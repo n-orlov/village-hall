@@ -18,8 +18,8 @@ func TestHelpAgentPrintsTheEmbeddedProtocolAndMatchesTheGolden(t *testing.T) {
 	if code != ExitOK || errs != "" {
 		t.Fatalf("got %d %q", code, errs)
 	}
-	if !strings.HasPrefix(out, "vh protocol v6\n") {
-		t.Fatalf("the text is not headed vh protocol v6: %q", firstLine(out))
+	if !strings.HasPrefix(out, "vh protocol v7\n") {
+		t.Fatalf("the text is not headed vh protocol v7: %q", firstLine(out))
 	}
 	if *update {
 		if err := os.WriteFile(goldenPath, []byte(out), 0o600); err != nil {
@@ -39,8 +39,8 @@ func firstLine(s string) string { l, _, _ := strings.Cut(s, "\n"); return l }
 
 func TestHelpAgentTextFitsTheLineBudget(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(ProtocolText(), "\n"), "\n")
-	if len(lines) > 45 {
-		t.Errorf("the text has %d lines, the budget is 45", len(lines))
+	if len(lines) > 55 {
+		t.Errorf("the text has %d lines, the budget is 55", len(lines))
 	}
 	for i, l := range lines {
 		if n := len([]rune(l)); n > 100 {
@@ -110,7 +110,7 @@ func TestCommandsListsTheFlagsOfEachCommand(t *testing.T) {
 }
 
 func TestProtocolVersionIsTheNumberInTheHeader(t *testing.T) {
-	if v := ProtocolVersion(); v != 6 {
+	if v := ProtocolVersion(); v != 7 {
 		t.Fatalf("version %d", v)
 	}
 	defer func(old string) { protocolText = old }(protocolText)
@@ -127,7 +127,7 @@ func TestHelpAgentVersionPrintsJustTheNumberAndRecordsNothing(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	code, out, errs := runEnv(f.env(srv), "help", "agent", "--version")
-	if code != ExitOK || out != "6\n" || errs != "" || len(f.requests) != 0 {
+	if code != ExitOK || out != "7\n" || errs != "" || len(f.requests) != 0 {
 		t.Fatalf("got %d %q %q with %d requests", code, out, errs, len(f.requests))
 	}
 }
@@ -146,7 +146,7 @@ func TestHelpAgentRecordsTheVersionAsRead(t *testing.T) {
 		t.Fatalf("%d requests, want 1", len(f.requests))
 	}
 	r := f.requests[0]
-	if r.Method != http.MethodPut || r.URL.Path != "/api/v1/actors/me/protocol-seen" || f.bodies[0] != `{"version":6}` {
+	if r.Method != http.MethodPut || r.URL.Path != "/api/v1/actors/me/protocol-seen" || f.bodies[0] != `{"version":7}` {
 		t.Fatalf("request %s %s %q", r.Method, r.URL.Path, f.bodies[0])
 	}
 	if r.Header.Get("Board-Actor") != "claude:test" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer brd_") {
@@ -206,5 +206,31 @@ func TestHelpAgentTextIsWrittenAroundTheShortcutCommands(t *testing.T) {
 		if strings.Contains(text, gone) {
 			t.Errorf("the text still mentions %s", gone)
 		}
+	}
+}
+
+func TestHelpAgentTextHasTheSixCheckInPoints(t *testing.T) {
+	text := ProtocolText()
+	for _, want := range []string{
+		"`vh now`", "start the task again if its lease ended",
+		"`vh task ls --q ", "`vh lease renew ", "--ttl", "An expired lease nudges you",
+		"`vh block ", "`vh finish \"paused: ", "paused:", "--notice", "not a series of", "`vh catchup --all`",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the text does not mention %s", want)
+		}
+	}
+	if p := UnknownReferences(text, Commands()); len(p) != 0 {
+		t.Errorf("the text names what does not exist: %v", p)
+	}
+}
+
+func TestHelpAgentIsHeadedV7AndItsVersionIs7(t *testing.T) {
+	if got := firstLine(ProtocolText()); got != "vh protocol v7" {
+		t.Fatalf("header %q", got)
+	}
+	_, out, _ := runEnv(envWith(nil), "help", "agent", "--version")
+	if out != "7\n" {
+		t.Fatalf("--version printed %q", out)
 	}
 }

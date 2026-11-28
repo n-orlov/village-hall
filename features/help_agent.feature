@@ -14,17 +14,17 @@ Feature: The agent protocol, vh help agent
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
     And stderr is empty
-    And stdout line 1 matches "^vh protocol v6$"
+    And stdout line 1 matches "^vh protocol v7$"
     And the stdout text names at least 5 commands
     And every board command and flag the stdout text names exists in the command tree
     When I run the client 'vh help agent --version' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout is exactly "6"
+    And stdout is exactly "7"
 
-  Scenario: protocol v6 is written around the shortcuts, keeps the v3 rules, asks for task tags and describes notices
+  Scenario: protocol v7 is written around the shortcuts, keeps the v3 rules and asks for task tags
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v6$"
+    And stdout line 1 matches "^vh protocol v7$"
     And the stdout text names the command 'vh start <task> "<intent>" --res host-a --ttl 2h'
     And the stdout text names the command 'vh new <slug> "<title>" --start "<intent>"'
     And the stdout text names the command 'vh ping "<progress>"'
@@ -39,15 +39,28 @@ Feature: The agent protocol, vh help agent
     And the stdout text names the command 'vh task add'
     And stdout has the line "  Tag each task you create with what the work is about (`--tag t` on `vh new` and `vh task add`);"
 
-  Scenario: protocol v6 describes notices: post, renew, end with an outcome, read notices at check-in
+  Scenario: protocol v7 describes notices: post, renew, end with an outcome, read notices at check-in
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v6$"
+    And stdout line 1 matches "^vh protocol v7$"
     And the stdout text names the command 'vh start <task> "<what, until>" --notice'
     And the stdout text names the command 'vh ping'
     And the stdout text names the command 'vh finish <task> "<outcome>"'
     And the stdout text names the command 'vh now'
     And stdout has the line "NOTICES: a broadcast that every agent and view sees until it ends or expires"
+    And every board command and flag the stdout text names exists in the command tree
+
+  Scenario: protocol v7 names the six check-in points by their commands
+    When I run the client 'vh help agent' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout line 1 matches "^vh protocol v7$"
+    And the stdout text names the command 'vh now'
+    And the stdout text names the command 'vh task ls --q "<keywords>"'
+    And the stdout text names the command 'vh lease renew <task> --ttl 30m --intent "waiting on <what>"'
+    And the stdout text names the command 'vh block'
+    And the stdout text names the command 'vh finish "paused: <where; next step>"'
+    And the stdout text names the command 'vh start <task> "<what, until>" --notice'
+    And the stdout text names the command 'vh catchup --all'
     And every board command and flag the stdout text names exists in the command tree
 
   Scenario: reading the text records protocol_seen through the actors endpoint
@@ -56,13 +69,13 @@ Feature: The agent protocol, vh help agent
     Then there is no actor row for "claude@laptop"
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And the protocol_seen of the actor "claude@laptop" is 6
-    When I record protocol version 7 as read as actor "claude@laptop" through the API
+    And the protocol_seen of the actor "claude@laptop" is 7
+    When I record protocol version 8 as read as actor "claude@laptop" through the API
     Then the response status is 200
     And the response field "actor" is "claude@laptop"
-    And the response field "protocol_seen" is "7"
+    And the response field "protocol_seen" is "8"
     When I run the client 'vh help agent' as actor "claude@laptop"
-    Then the protocol_seen of the actor "claude@laptop" is 7
+    Then the protocol_seen of the actor "claude@laptop" is 8
     When I record protocol version -1 as read as actor "claude@laptop" through the API
     Then the response status is 400
     And the problem has a next field containing "version"
@@ -71,5 +84,5 @@ Feature: The agent protocol, vh help agent
     When I run the client 'vh help agent' as actor "claude@laptop" against the address "http://127.0.0.1:1"
     Then the exit code is 0
     And stderr is empty
-    And stdout line 1 matches "^vh protocol v6$"
+    And stdout line 1 matches "^vh protocol v7$"
     And every board command and flag the stdout text names exists in the command tree

@@ -1,6 +1,5 @@
-vh protocol v6
-The board tracks what is being worked on. Read this once, then follow it.
-
+vh protocol v7
+Read this once, then follow it. The board tracks what is being worked on.
 IDENTITY
   Export before any other command (the operator's instructions say what to put in them):
     VH_URL (server address), VH_API_KEY (never print, log or commit it),
@@ -8,7 +7,9 @@ IDENTITY
   Unset VH_ACTOR acts as agent:<host>:<ppid>. Subagents use the parent's handle (`vh whoami`).
 
 START, PING, FINISH
-  Search first, never duplicate an open task: `vh init ls`, `vh task ls <slug>`.
+  Every turn that will change something: `vh now` first; start the task again if its lease ended.
+  Search first, never duplicate an open task: `vh init ls`, `vh task ls <slug>` (one
+  initiative), `vh task ls --q "<keywords>"` (every initiative).
   `vh start <task> "<intent>" --res host-a --ttl 2h` takes the task and prints your check-in.
   `vh new <slug> "<title>" --start "<intent>"` creates the task and starts it in one step.
   Tag each task you create with what the work is about (`--tag t` on `vh new` and `vh task add`);
@@ -18,8 +19,15 @@ START, PING, FINISH
   --done it stays open); `vh task done <ref>` also ends it. A done task refuses a start:
   `vh task reopen <ref>` first. A lease that ran out: `vh lease ack L5` once seen.
 
+WAITING AND ENDING A TURN
+  Waiting on a build, a run or a timer: keep the lease, TTL = when you check back:
+  `vh lease renew <task> --ttl 30m --intent "waiting on <what>"`. An expired lease nudges you.
+  End every turn in one true state: finished (`vh finish "<outcome>" --done`), waiting (lease
+  kept), needs a human (`vh block`), paused (`vh finish "paused: <where; next step>"`, left open).
+
 NOTICES: a broadcast that every agent and view sees until it ends or expires
-  For an outage, freeze or reboot that affects others: `vh start <task> "<what, until>" --notice`.
+  An outage, freeze or reboot that affects others and holds a while is a notice, not a series of
+  broadcast notes: `vh start <task> "<what, until>" --notice`. A note records what happened.
   `vh ping` renews it while the situation holds; `vh finish <task> "<outcome>"` ends it when over.
   Read `notices` at check-in (`vh now`).
 
@@ -36,7 +44,9 @@ BLOCK: a question only a human can answer
   moot; a human's chat answer: `vh answer A3 "<a>" --relay`.
 
 CATCHUP, NOTES, CLOSING AND EXIT CODES
-  `vh catchup` at check-in and after long waits: new notes and answers, your cursor moves.
+  `vh catchup` at check-in and after long waits: answers and the notes that concern you
+  (broadcasts, your leased tasks and resources, mentions); `vh catchup --all` shows every note.
+  Act on a note that touches a host or service you use.
   `vh note "<summary>" --task <ref> --body -` (body on stdin); no --task: broadcast.
   `vh note show N7` opens a body; `vh attention` lists what needs a human.
   Agents mark tasks done and never close one unless asked: `vh task close <ref> --for operator`;

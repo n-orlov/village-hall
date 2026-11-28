@@ -2658,8 +2658,8 @@ download release assets anonymously over HTTPS, with no token.
 ### 8.6 Agent protocol: `vh help agent`
 
 The rules an agent follows live **in the binary**, not in a skill file each operator copies and
-lets drift. `vh help agent` prints a cheat sheet of about 40 lines, headed
-`vh protocol vN`, that is the whole working protocol:
+lets drift. `vh help agent` prints a cheat sheet of about 50 lines, headed
+`vh protocol vN`, that is the whole working protocol (v7 is about 55 lines):
 
 - **identity**: export `VH_URL`, `VH_API_KEY`, `VH_ACTOR`, `VH_WAY_BACK` per the
   operator's instructions (§9); check with `vh whoami`; subagents use the parent's handle;
@@ -2765,20 +2765,43 @@ shortcuts of §8.4, and replaced v3's lease and ask commands rather than adding 
 task it creates with what the work is about (`--tag t` on `vh new` and `vh task add`, §5.5), and
 does not repeat the initiative's tags, which already apply to its tasks.
 
-**Protocol v6** is the current text, headed `vh protocol v6`. It is v5 plus notices (§4.4), which is the whole reason for
+**Protocol v6** was the text before v7, headed `vh protocol v6`. It is v5 plus notices (§4.4), which is the whole reason for
 the bump, because an agent now has something new to do: for an outage, freeze or reboot that affects others it posts a
 notice with `vh start <task> "<what, until>" --notice`, renews it with `vh ping` while the situation holds, ends it with an
 outcome with `vh finish <task> "<outcome>"` when it is over, and reads `notices` (the first section of `vh now` and of the
 `vh start` check-in, §8.3) at check-in. The text has a `NOTICES` section for this and makes room by tightening wording
-elsewhere, so the 45-line budget of 100 columns still holds. Because v6 is higher than the `5` that an actor which read v5
+elsewhere, so the 45-line budget of 100 columns held. Because v6 is higher than the `5` that an actor which read v5
 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those actors until they run
 `vh help agent` again, and not for an actor at 6.
 
-`features/help_agent.feature` asserts the version line `vh protocol v6`, the version number 6, each of the commands and
-the tagging request in the printed text, and a scenario for the notices section (its heading and the three commands, each
-checked against the command tree); `internal/cli/helpagent_test.go` holds the same version, the notices wording and the
-golden file, and `internal/cli/start_test.go` the hint across the v5 to v6 bump (an actor at 5 is told to re-read, an
-actor at 6 is not).
+**Protocol v7** is the current text, headed `vh protocol v7`. It keeps everything v6 covers, reworded where needed, and
+tells an agent *when* to check in, not only how. It adds six points, each something an agent would otherwise do wrong:
+
+1. **every turn that will change something**: `vh now` before the first change, and start the task again if its lease
+   ended or expired;
+2. **search across initiatives**: `vh task ls --q "<keywords>"` before creating a task, next to `vh init ls`;
+3. **waiting**: to wait on a build, a run or a timer, keep the lease and set its TTL to when to check back,
+   `vh lease renew <task> --ttl <d> --intent "waiting on <what>"`; an expired lease is the operator's cue to nudge the
+   agent;
+4. **end every turn in one true state**: finished (`vh finish "<outcome>" --done`), waiting (the lease kept as in 3),
+   needs a human (`vh block`), or paused (`vh finish "paused: <where it stands; next step>"`, the task left open);
+5. **notice or note**: a situation that holds for a while and affects others (outage, freeze, reboot) is a notice
+   (`--notice`), renewed while it holds and ended when it is over; a note records something that happened, so an outage
+   is not posted as a series of broadcast notes;
+6. **catch-up**: `vh catchup` shows the answers and the notes that concern the caller (broadcasts, notes on its leased
+   tasks and resources, mentions, §6.5), and `vh catchup --all` shows every note; the agent acts on a note that touches a
+   host or service it uses.
+
+The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an
+actor which read v6 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those
+actors until they run `vh help agent` again, and not for an actor at 7.
+
+`features/help_agent.feature` asserts the version line `vh protocol v7`, the version number 7, each of the commands and
+the tagging request in the printed text, the notices section, and a scenario for the six points by their command spans
+(each checked against the command tree); `internal/cli/helpagent_test.go` holds the same version, the six spans
+(`vh now`, `vh task ls --q `, `vh lease renew ` with `--ttl`, `vh block `, `paused:`, `--notice`, `vh catchup --all`),
+the 55-line budget and the golden file, and `internal/cli/start_test.go` the hint across the v6 to v7 bump (an actor at 6
+is told to re-read, an actor at 7 is not).
 
 **Server side.** `GET /meta` answers `{version, revision, protocol, principal, actor}`: the server binary's
 version (as `vh version` prints it first), the commit it was built from (`revision`, omitted when the
@@ -2817,7 +2840,7 @@ three cases: a stub server newer than the binary, a `protocol_seen` older than t
   `protocol_seen` and that the text prints with the server unreachable; `features/meta.feature`
   covers `GET /meta`. The text
   never mentions a command that does not exist in that build.
-- Line budget: the test fails above 45 lines or 100 columns.
+- Line budget: the test fails above 55 lines or 100 columns.
 
 ---
 
@@ -4159,7 +4182,7 @@ name appears only where a user sees it:
 |---|---|
 | HTTP headers `Board-Actor`, `Board-Actor-Way-Back`, `Board-Actor-Meta`, `Board-On-Behalf-Of` (no `VH-*` aliases) | binary `vh`; image entrypoint `/vh` |
 | every path under `/api/v1`, every event type and SSE event name, every response field | `usage: vh …`, `→ vh …` hints, `vh version` |
-| database schema, table and column names; the default database file `/data/board.db` | protocol header `vh protocol v6` |
+| database schema, table and column names; the default database file `/data/board.db` | protocol header `vh protocol v7` |
 | cookies `board_session`, `board_login`; API key prefix `brd_` | OpenAPI `info.title` "Village Hall API" |
 | notification payload field `board_url` | page title "Village Hall", manifest `name` "Village Hall", `short_name` "Hall" |
 | CI-internal names: `BOARD_CI_*`, `BOARD_GODOG_*`, `BOARD_DB_LEG`, `BOARD_MUTATION_*`, `BOARD_IMAGE_*`, `BOARD_ALLURE_*`, `BOARD_FEATURES_*`; `board-ci:local`, `board:ci`, `board-image*.tar`; Jenkins labels `board`, `board-test`; job paths; credential IDs | Go module `github.com/n-orlov/village-hall`; `cmd/vh` |
