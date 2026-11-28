@@ -81,3 +81,42 @@ func TestCatchupReturnsOnlyTheNotesThatConcernTheCaller(t *testing.T) {
 		t.Fatalf("catchup = %d %s, want the broadcast and the note that mentions the caller, not the one on a task it holds no lease on", rec.Code, rec.Body)
 	}
 }
+
+func TestWantsAllIsTrueOnlyForAnExplicitTrue(t *testing.T) {
+	t.Parallel()
+	yes, no := true, false
+	for name, tc := range map[string]struct {
+		body *CatchupJSONRequestBody
+		want bool
+	}{
+		"no body":      {nil, false},
+		"empty object": {&CatchupJSONRequestBody{}, false},
+		"all false":    {&CatchupJSONRequestBody{All: &no}, false},
+		"all true":     {&CatchupJSONRequestBody{All: &yes}, true},
+	} {
+		if got := wantsAll(tc.body); got != tc.want {
+			t.Errorf("%s: wantsAll = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestCatchupRefusesABodyThatIsNotJSON(t *testing.T) {
+	t.Parallel()
+	s := newKeyServer(t)
+	for _, body := range []string{`{`, `[]`, `{"all":"yes"}`} {
+		if rec := s.send(http.MethodPost, "/api/v1/catchup", body, "claude@host"); rec.Code != http.StatusBadRequest {
+			t.Errorf("catchup with body %q = %d %s, want 400", body, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestCatchupReturnsAServerErrorWhenItsStoreFails(t *testing.T) {
+	t.Parallel()
+	s := newKeyServer(t)
+	if _, err := s.st.Writer().ExecContext(context.Background(), `DROP TABLE notes`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.send(http.MethodPost, "/api/v1/catchup", "", "claude@host"); rec.Code != http.StatusInternalServerError {
+		t.Errorf("catchup over a broken store = %d %s, want 500", rec.Code, rec.Body)
+	}
+}

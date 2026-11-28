@@ -27,6 +27,11 @@ func (o catchupOps) ready() (problemResponse, bool) {
 	return failure(http.StatusServiceUnavailable, "the catch-up is not available"), off
 }
 
+// wantsAll reports whether the optional body asks for every note ("all": true).
+func wantsAll(b *CatchupJSONRequestBody) bool {
+	return b != nil && b.All != nil && *b.All
+}
+
 // Catchup answers the notes after the caller's notes cursor, moving the cursor
 // to the last of them, and the answers to its asks since its previous catch-up.
 func (o catchupOps) Catchup(ctx context.Context, req CatchupRequestObject) (CatchupResponseObject, error) {
@@ -37,7 +42,7 @@ func (o catchupOps) Catchup(ctx context.Context, req CatchupRequestObject) (Catc
 	if !ok {
 		return r, nil
 	}
-	res, err := o.checkin.Catchup(ctx, who.AuditActor(), who.Principal, req.Body != nil && req.Body.All != nil && *req.Body.All)
+	res, err := o.checkin.Catchup(ctx, who.AuditActor(), who.Principal, wantsAll(req.Body))
 	if err != nil {
 		return nil, err
 	}
