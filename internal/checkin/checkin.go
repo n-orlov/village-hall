@@ -75,18 +75,19 @@ func (s Store) Check(ctx context.Context, me string, queried []string) (Result, 
 	if r.MyAsks, err = s.myAsks(ctx, me, cursor); err != nil {
 		return Result{}, err
 	}
-	if r.Notes, r.NotesMore, err = s.Notes.Concerning(ctx, concern(me, cursor, s.notesStart(cursor), held(me, r.Leases)), NotesLimit); err != nil {
+	if r.Notes, r.NotesMore, err = s.Notes.Concerning(ctx, s.concernOf(me, cursor, append(append([]leases.Lease{}, r.Leases.Mine...), r.Leases.Notices...)), NotesLimit); err != nil {
 		return Result{}, err
 	}
 	r.Counts, err = s.Attention.Counts(ctx, attention.Query{})
 	return r, err
 }
 
-// held is the live leases of the actor me, notices included: a note on the task
-// of a notice the actor holds concerns it like one on any other lease it holds.
-func held(me string, n leases.Now) []leases.Lease {
-	out := append([]leases.Lease{}, n.Mine...)
-	for _, l := range n.Notices {
+// held is the live leases among live that the actor me holds, notices included:
+// a note on the task of a notice the actor holds concerns it like one on any
+// other lease it holds.
+func held(me string, live []leases.Lease) []leases.Lease {
+	out := []leases.Lease{}
+	for _, l := range live {
 		if l.Actor == me {
 			out = append(out, l)
 		}
@@ -104,13 +105,15 @@ func (s Store) notesStart(cursor string) time.Time {
 	return s.now().Add(-NotesWindow)
 }
 
-// concern is what the notes of a check-in must concern: the tasks and resources
-// of the actor's live leases, its handle, and every broadcast, after cursor and
-// created at or after notBefore.
-func concern(me, cursor string, notBefore time.Time, mine []leases.Lease) notes.Concern {
-	c := notes.Concern{Handle: me, After: cursor, NotBefore: notBefore}
+// concernOf is what the notes of a check-in and of a default catch-up must
+// concern (SPEC 6.5), the one place the rule is built: the tasks and resources
+// of the live leases among live that the actor me holds (notices included), its
+// handle, and every broadcast, after cursor and within the window that cursor
+// leaves (notesStart).
+func (s Store) concernOf(me, cursor string, live []leases.Lease) notes.Concern {
+	c := notes.Concern{Handle: me, After: cursor, NotBefore: s.notesStart(cursor)}
 	seen := map[string]bool{}
-	for _, l := range mine {
+	for _, l := range held(me, live) {
 		c.TaskIDs = append(c.TaskIDs, l.TaskID)
 		for _, res := range l.Resources {
 			if !seen[res] {

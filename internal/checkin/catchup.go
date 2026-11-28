@@ -22,8 +22,8 @@ const (
 	CatchupNotesLimit = 100
 )
 
-// CatchupResult is what a catch-up answers: the notes after the actor's notes
-// cursor that it acknowledged (summaries, oldest first, at most
+// CatchupResult is what a catch-up answers: the notes that concern the actor
+// after its notes cursor that it acknowledged (summaries, oldest first, at most
 // CatchupNotesLimit), how many more there are, and the answers to the actor's
 // asks since its previous catch-up, oldest first. Neither list is nil.
 type CatchupResult struct {
@@ -32,13 +32,15 @@ type CatchupResult struct {
 	Answers   []asks.Ask
 }
 
-// Catchup reads what the actor missed (SPEC 8.4): the notes after its notes
-// cursor (those of the last NotesWindow when it has none), which it acknowledges by moving the cursor to the last one returned,
+// Catchup reads what the actor missed (SPEC 8.4): the notes that concern it
+// (the rule of Check, SPEC 6.5) after its notes cursor (those of the last
+// NotesWindow when it has none), which it acknowledges by moving the cursor to
+// the last one returned,
 // and the answers to its asks given since its previous catch-up (in the last
 // AnswerWindow when it never caught up). The cursor move and the catchup event
 // are one transaction, so a failure leaves the cursor where it was. A catch-up
-// that returns nothing writes nothing. The request needs Cursors, Notes and
-// Asks.
+// that returns nothing writes nothing. The request needs Cursors, Notes, Leases
+// and Asks.
 func (s Store) Catchup(ctx context.Context, actor audit.Actor, principal string) (CatchupResult, error) {
 	out, through, err := s.unread(ctx, actor.Handle)
 	if err != nil {
@@ -58,7 +60,11 @@ func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64,
 		return CatchupResult{}, 0, err
 	}
 	out := CatchupResult{}
-	if out.Notes, out.NotesMore, err = s.Notes.After(ctx, cursor, s.notesStart(cursor), CatchupNotesLimit); err != nil {
+	live, err := s.Leases.Live(ctx)
+	if err != nil {
+		return CatchupResult{}, 0, err
+	}
+	if out.Notes, out.NotesMore, err = s.Notes.Concerning(ctx, s.concernOf(handle, cursor, live), CatchupNotesLimit); err != nil {
 		return CatchupResult{}, 0, err
 	}
 	through, err := s.answeredThrough(ctx)

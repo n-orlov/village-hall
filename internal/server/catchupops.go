@@ -23,7 +23,7 @@ func newCatchupOps(o operations) catchupOps {
 
 func (o catchupOps) ready() (problemResponse, bool) {
 	c := o.checkin
-	off := c.Cursors == nil || c.Notes == nil || c.Asks == nil
+	off := c.Cursors == nil || c.Notes == nil || c.Leases == nil || c.Asks == nil
 	return failure(http.StatusServiceUnavailable, "the catch-up is not available"), off
 }
 

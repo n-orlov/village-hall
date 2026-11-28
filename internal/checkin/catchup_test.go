@@ -67,11 +67,11 @@ func TestACatchupWithNothingNewReturnsEmptyListsAndWritesNothing(t *testing.T) {
 func TestACatchupWithNotesOnlyAcknowledgesThemAndWritesOneEvent(t *testing.T) {
 	e := newEnv(t)
 	e.note(t, bob, notes.New{Summary: "one"})
-	last := e.note(t, bob, notes.New{Task: "aa-2", Summary: "two"})
+	last := e.note(t, bob, notes.New{Task: "aa-2", Summary: "two", Mentions: []string{me.Handle}})
 	n := e.eventCount(t)
 	r := e.catchup(t)
 	if noteRefs(r.Notes) != "N1,N2" || len(r.Answers) != 0 || r.NotesMore != 0 {
-		t.Fatalf("catch-up = %+v, want N1 and N2 (every note, not only those that concern me) and no answers", r)
+		t.Fatalf("catch-up = %+v, want N1 (a broadcast) and N2 (mentions me) and no answers", r)
 	}
 	if r.Notes[0].HasBody || r.Notes[0].Body != "" {
 		t.Errorf("a catch-up note carries a body: %+v", r.Notes[0])

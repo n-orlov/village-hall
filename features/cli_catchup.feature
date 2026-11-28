@@ -1,5 +1,6 @@
 Feature: Catching up from the command line, vh catchup
-  vh catchup reads the notes after the caller's notes cursor, acknowledging them, and the answers to the caller's asks
+  vh catchup reads the notes that concern the caller (the rule of vh now, SPEC 6.5) after the caller's notes cursor,
+  acknowledging them, and the answers to the caller's asks
   since its previous catch-up, with one request. It prints the line vh notes prints for each note, then the line
   vh ask --poll prints for each answer (ok A<n> answered by <actor>: <answer>), and nothing when there is nothing new.
   It exits 0, and 2 for a malformed command line.
@@ -22,7 +23,7 @@ Feature: Catching up from the command line, vh catchup
     And the counts of events and cursors changed by 0 and 0
 
   Scenario: notes only print one vh notes line for each note and acknowledge them
-    Given I run the client 'vh note "found the cause" --task aa-1' as actor "codex@laptop"
+    Given I run the client 'vh note "found the cause" --task aa-1 --mention claude@laptop' as actor "codex@laptop"
     And I run the client 'vh note "registry is slow" --res host:gw1' as actor "codex@laptop"
     And I note the counts of events and cursors
     When I run the client 'vh catchup' as actor "claude@laptop"
@@ -36,6 +37,24 @@ Feature: Catching up from the command line, vh catchup
     And the counts of events and cursors changed by 1 and 1
     And exactly 1 catchup event exists for the actor "claude@laptop"
     When I run the client 'vh notes --since last' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is empty
+
+  Scenario: notes that do not concern the caller are not printed, those on its leased task and resource are
+    Given I run the client 'vh lease start aa-1 "wiring" --res repo:x' as actor "claude@laptop"
+    And I run the client 'vh note "on my task" --task aa-1' as actor "codex@laptop"
+    And I run the client 'vh note "on my resource" --task aa-2 --res repo:x' as actor "codex@laptop"
+    And I run the client 'vh note "on a task I do not hold" --task aa-3' as actor "codex@laptop"
+    And I run the client 'vh note "to everyone"' as actor "codex@laptop"
+    When I run the client 'vh catchup' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is:
+      """
+      N1  just now  codex@laptop  aa-1  on my task
+      N2  just now  codex@laptop  aa-2  [repo:x]  on my resource
+      N4  just now  codex@laptop  broadcast  to everyone
+      """
+    When I run the client 'vh catchup' as actor "claude@laptop"
     Then the exit code is 0
     And stdout is empty
 

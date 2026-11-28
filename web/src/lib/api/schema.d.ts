@@ -937,7 +937,7 @@ export interface paths {
         put?: never;
         /**
          * Read what happened since the caller last caught up
-         * @description Answers the notes after the caller's `notes` cursor (the notes `GET /api/v1/notes?since=cursor&ack=true` reads: every note, summaries without bodies, oldest first, at most 100 of them; a caller with no `notes` cursor gets only the notes of the last 24 hours, where that explicit read starts at the first note) and moves the cursor to the last one returned, plus the `answers`: the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer (in the 24 hours before the call when the caller never caught up before). `notes_more` is how many notes there are after the ones returned; the next call returns them. It is a POST because it moves a cursor. The cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing, and a second call straight after returns nothing. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data` `{notes, answers, answers_through}`) records the previous catch-up.
+         * @description Answers the notes that concern the caller after its `notes` cursor, by the same rule as the `notes` of `GET /api/v1/now` (a note on a task the caller holds a live lease on, a note bound to a resource one of its live leases holds, a note that mentions it, or a broadcast; summaries without bodies, oldest first, at most 100 of them; a caller with no `notes` cursor gets only the notes of the last 24 hours, where the explicit read `GET /api/v1/notes?since=cursor` starts at the first note) and moves the cursor to the last one returned, plus the `answers`: the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer (in the 24 hours before the call when the caller never caught up before). `notes_more` is how many notes that concern the caller there are after the ones returned; the next call returns them. It is a POST because it moves a cursor. The cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing, and a second call straight after returns nothing. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data` `{notes, answers, answers_through}`) records the previous catch-up.
          */
         post: operations["catchup"];
         delete?: never;
@@ -1726,9 +1726,9 @@ export interface components {
         };
         /** @description What a catch-up read, the notes it acknowledged and the answers it delivered. */
         CatchupResult: {
-            /** @description The notes after the caller's cursor, summaries without bodies, oldest first; the cursor now sits on the last one. */
+            /** @description The notes that concern the caller after its cursor, summaries without bodies, oldest first; the cursor now sits on the last one. */
             notes: components["schemas"]["Note"][];
-            /** @description How many notes there are after the ones returned, which the next call returns. */
+            /** @description How many notes that concern the caller there are after the ones returned, which the next call returns. */
             notes_more: number;
             /** @description The caller's asks that were answered since its previous catch-up, oldest first, each with its answer. */
             answers: components["schemas"]["Ask"][];
@@ -4294,7 +4294,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The notes since the caller's cursor, now acknowledged, and the answers to its asks since the previous catch-up. */
+            /** @description The notes that concern the caller since its cursor, now acknowledged, and the answers to its asks since the previous catch-up. */
             200: {
                 headers: {
                     [name: string]: unknown;

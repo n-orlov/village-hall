@@ -1489,10 +1489,10 @@ type CatchupResult struct {
 	// Answers The caller's asks that were answered since its previous catch-up, oldest first, each with its answer.
 	Answers []Ask `json:"answers"`
 
-	// Notes The notes after the caller's cursor, summaries without bodies, oldest first; the cursor now sits on the last one.
+	// Notes The notes that concern the caller after its cursor, summaries without bodies, oldest first; the cursor now sits on the last one.
 	Notes []Note `json:"notes"`
 
-	// NotesMore How many notes there are after the ones returned, which the next call returns.
+	// NotesMore How many notes that concern the caller there are after the ones returned, which the next call returns.
 	NotesMore int `json:"notes_more"`
 }
 

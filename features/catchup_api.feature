@@ -1,6 +1,6 @@
 Feature: Catching up in one request, POST /api/v1/catchup
-  POST /api/v1/catchup answers the notes after the caller's notes cursor, and acknowledges them by moving the cursor to
-  the last one, plus the answers to the caller's asks given since its previous catch-up. A catch-up that returns
+  POST /api/v1/catchup answers the notes that concern the caller (the rule of GET /now, SPEC 6.5) after the caller's
+  notes cursor, and acknowledges them by moving the cursor to the last one, plus the answers to the caller's asks given since its previous catch-up. A catch-up that returns
   something appends one catchup event in the same transaction as the cursor move; one that returns nothing writes
   nothing, and a second call straight after a catch-up returns nothing.
 
@@ -25,7 +25,7 @@ Feature: Catching up in one request, POST /api/v1/catchup
     And the "notes" cursor of "claude@laptop" is not set
 
   Scenario: notes only are returned in order and acknowledged
-    Given I post a note with body "{'task':'aa-1','summary':'found the cause','body':'the cache'}" as actor "codex@laptop"
+    Given I post a note with body "{'task':'aa-1','summary':'found the cause','body':'the cache','mentions':['claude@laptop']}" as actor "codex@laptop"
     And I post a note with body "{'summary':'registry is slow'}" as actor "codex@laptop"
     And I note the counts of events and cursors
     When I catch up as actor "claude@laptop"
@@ -42,6 +42,30 @@ Feature: Catching up in one request, POST /api/v1/catchup
     And exactly 1 catchup event exists for the actor "claude@laptop"
     And the newest catchup event of "claude@laptop" says "catch-up: 2 notes, 0 answers" with 2 notes and 0 answers
     And the "notes" cursor of "claude@laptop" holds the id of "N2"
+
+  Scenario: the notes that concern the caller are returned and the others are left out
+    Given I create a task in "aa" titled "two" as actor "claude@laptop"
+    And I create a task in "aa" titled "three" as actor "claude@laptop"
+    And I start a lease with body "{'task':'aa-1','intent':'wiring','resources':['repo:x']}" as actor "claude@laptop"
+    And I start a lease with body "{'task':'aa-3','intent':'theirs'}" as actor "codex@laptop"
+    And I post a note with body "{'summary':'to everyone'}" as actor "codex@laptop"
+    And I post a note with body "{'task':'aa-1','summary':'on my task'}" as actor "codex@laptop"
+    And I post a note with body "{'task':'aa-2','resource':'repo:x','summary':'on my resource'}" as actor "codex@laptop"
+    And I post a note with body "{'task':'aa-2','summary':'hello you','mentions':['claude@laptop']}" as actor "codex@laptop"
+    And I post a note with body "{'task':'aa-3','summary':'on their task'}" as actor "codex@laptop"
+    And I post a note with body "{'initiative':'aa','summary':'on the initiative'}" as actor "codex@laptop"
+    When I catch up as actor "claude@laptop"
+    Then the response status is 200
+    And the response path "notes" has 4 items
+    And the response path "notes.0.ref" is "N1"
+    And the response path "notes.1.ref" is "N2"
+    And the response path "notes.2.ref" is "N3"
+    And the response path "notes.3.ref" is "N4"
+    And the response path "notes_more" is "0"
+    And the "notes" cursor of "claude@laptop" holds the id of "N4"
+    When I catch up as actor "claude@laptop"
+    Then the response status is 200
+    And the response path "notes" has 0 items
 
   Scenario: answers only are returned and leave the notes cursor alone
     Given I raise an ask with body "{'task':'aa-1','question':'Which database?'}" as actor "claude@laptop"

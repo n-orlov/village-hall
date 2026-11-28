@@ -1474,11 +1474,14 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   actor's leases are never touched. A refused request writes no renewal, no milestone, no event and no actor row.
 
 - **`POST /api/v1/catchup`** (§8.4) answers what the caller missed, in one transaction: `{notes, notes_more, answers}`. `notes` are
-  the notes after the caller's `notes` cursor, every note and not only those that concern the caller (as `GET
-  /api/v1/notes?since=cursor&ack=true` reads them, except that a caller with no `notes` cursor gets only the notes of the last
-  24 hours, a note exactly 24 hours old included, where that explicit read starts at the first note), as summaries without
+  the notes that concern the caller after its `notes` cursor, by exactly the `notes` rule of `GET /api/v1/now` below (a note on
+  a task the caller holds a live lease on, a notice of the caller's included, a note bound to a `resource` one of the caller's
+  live leases holds, a note that mentions the caller, or a broadcast; the one rule, built in one place for both), where a caller
+  with no `notes` cursor gets only the notes of the last 24 hours, a note exactly 24 hours old included (an explicit read, `GET
+  /api/v1/notes?since=cursor&ack=true`, keeps every note and starts at the first one), as summaries without
   bodies, oldest first, at most 100; the cursor is moved to
-  the last one returned (the acknowledgement) and `notes_more` is how many notes remain after it, which the next call returns.
+  the last one returned (the acknowledgement, which also passes the notes that did not concern the caller before it) and
+  `notes_more` is how many notes that concern the caller remain after it, which the next call returns.
   `answers` are the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer;
   a caller that never caught up gets the answers of the last 24 hours. The previous catch-up is the caller's newest `catchup`
   event, whose `data` is `{notes, answers, answers_through}`: `answers_through` is the number of the newest event when that
@@ -2066,7 +2069,7 @@ The CLI is written for agents first: every line costs context.
 - **List caps**: each list section in `vh now`, `vh attention` and `vh notes` shows at most **5**
   items, then `+K more → <command that shows them>`. `--limit N` changes the cap, `--all` removes it.
   `vh catchup` has no such cap: it acknowledges every note it returns, so it prints every one of
-  them (at most 100 a call, then `+K more → vh catchup`). Plain list commands (`vh task ls`, …) cap
+  them (the notes that concern me, at most 100 a call, then `+K more → vh catchup`). Plain list commands (`vh task ls`, …) cap
   at 20 by the same rule.
 
 Exit codes:
@@ -2473,7 +2476,7 @@ calls, the server has a composite endpoint doing it in **one round trip and one 
 | `vh new <initiative> "<title>" --start "<intent>" [--tag t]… [--res r]…` | create a task and start a lease on it | `task add` + `start` | `POST /api/v1/start` with `new_task` |
 | `vh ping ["<progress>"]` | renew all my live leases; with text, also a milestone on each leased task | `lease renew` (all) + `milestone` | `POST /api/v1/ping` |
 | `vh block <task> "<question>" [--poll D \| --stop]` | raise an ask on the task; `--poll` keeps the lease and waits (renewing it while waiting); `--stop` ends the lease with outcome "blocked on A…" | `ask` + `lease end` (stop) | `POST /api/v1/asks` with `lease_action` |
-| `vh catchup` | notes since my cursor (acknowledged), plus answers to my asks since then | `notes --since last --ack` + `asks --mine --answered-since` | `POST /api/v1/catchup` (a POST: it moves the notes cursor) |
+| `vh catchup` | notes that concern me since my cursor (acknowledged, the `vh now` rule), plus answers to my asks since then | `notes --since last --ack` + `asks --mine --answered-since` | `POST /api/v1/catchup` (a POST: it moves the notes cursor) |
 
 Shortcuts print the same `ok …` lines as the primitives they replace (one per effect, so
 `vh finish --done` prints two lines) and follow the same exit codes.
@@ -2528,9 +2531,9 @@ sent). `block` is in `cli.Commands()` with its flag table (`--poll --stop --json
 
 **Built: `vh catchup`.** `vh catchup [--json]` sends one `POST /api/v1/catchup` (§6.5) and prints one line per effect, the lines of
 the commands it replaces: the `vh notes` line (§8.2, `N<n>  <age>  <author>  <task|initiative|broadcast>  [<resource>]
-<summary>`, ending `  +` for a note with a body) of each note after the notes cursor, oldest first, which it acknowledges, then
+<summary>`, ending `  +` for a note with a body) of each note that concerns me (the rule of `vh now`, §6.5) after the notes cursor, oldest first, which it acknowledges, then
 the `vh ask --poll` answer line `ok A<n> answered by <actor>: <answer>` of each answer to my asks since my previous catch-up. With
-nothing new it prints nothing and exits 0; with more than 100 notes waiting it ends with `+K more → vh catchup`. `--json`
+nothing new it prints nothing and exits 0; with more than 100 concerning notes waiting it ends with `+K more → vh catchup`. `--json`
 prints the response as it came. The exit code is **0**; **2** for an argument or a flag the command does not have (one `usage:
 vh catchup [--json]` line on stderr, nothing sent). `catchup` is in `cli.Commands()` with its flag table (`--json`).
 

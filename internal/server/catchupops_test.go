@@ -8,18 +8,20 @@ import (
 	"github.com/n-orlov/village-hall/internal/asks"
 	"github.com/n-orlov/village-hall/internal/checkin"
 	"github.com/n-orlov/village-hall/internal/cursors"
+	"github.com/n-orlov/village-hall/internal/leases"
 	"github.com/n-orlov/village-hall/internal/notes"
 )
 
 func TestCatchupAnswers503WithoutItsStores(t *testing.T) {
 	t.Parallel()
-	full := checkin.Store{Cursors: &cursors.Store{}, Notes: &notes.Store{}, Asks: &asks.Store{}}
+	full := checkin.Store{Cursors: &cursors.Store{}, Notes: &notes.Store{}, Leases: &leases.Store{}, Asks: &asks.Store{}}
 	if p, off := (catchupOps{checkin: full}).ready(); off || p.status != http.StatusServiceUnavailable {
 		t.Errorf("every store present: off = %v, status %d", off, p.status)
 	}
 	for name, drop := range map[string]func(*checkin.Store){
 		"cursors": func(c *checkin.Store) { c.Cursors = nil }, "notes": func(c *checkin.Store) { c.Notes = nil },
-		"asks": func(c *checkin.Store) { c.Asks = nil },
+		"leases": func(c *checkin.Store) { c.Leases = nil },
+		"asks":   func(c *checkin.Store) { c.Asks = nil },
 	} {
 		c := full
 		drop(&c)
@@ -32,7 +34,7 @@ func TestCatchupAnswers503WithoutItsStores(t *testing.T) {
 
 func TestCatchupWithoutAPrincipalIsRefused(t *testing.T) {
 	t.Parallel()
-	full := checkin.Store{Cursors: &cursors.Store{}, Notes: &notes.Store{}, Asks: &asks.Store{}}
+	full := checkin.Store{Cursors: &cursors.Store{}, Notes: &notes.Store{}, Leases: &leases.Store{}, Asks: &asks.Store{}}
 	got, _ := catchupOps{checkin: full}.Catchup(context.Background(), CatchupRequestObject{})
 	if p, ok := got.(problemResponse); !ok || p.status != http.StatusUnauthorized {
 		t.Errorf("catchup without a principal = %#v, want 401", got)
@@ -61,5 +63,21 @@ func TestCatchupRoundTripThroughTheHandler(t *testing.T) {
 	doc = decode(t, rec)
 	if len(doc["notes"].([]any)) != 0 || len(doc["answers"].([]any)) != 0 {
 		t.Errorf("second catchup = %s, want nothing", rec.Body)
+	}
+}
+
+func TestCatchupReturnsOnlyTheNotesThatConcernTheCaller(t *testing.T) {
+	t.Parallel()
+	s := newKeyServer(t)
+	s.send(http.MethodPost, "/api/v1/initiatives", `{"slug":"aa","title":"t"}`, "nik@phone")
+	s.send(http.MethodPost, "/api/v1/tasks", `{"initiative":"aa","title":"t"}`, "nik@phone")
+	s.send(http.MethodPost, "/api/v1/notes", `{"summary":"everyone"}`, "nik@phone")
+	s.send(http.MethodPost, "/api/v1/notes", `{"summary":"not mine","task":"aa-1"}`, "nik@phone")
+	s.send(http.MethodPost, "/api/v1/notes", `{"summary":"for you","task":"aa-1","mentions":["claude@host"]}`, "nik@phone")
+	rec := s.send(http.MethodPost, "/api/v1/catchup", "", "claude@host")
+	doc := decode(t, rec)
+	ns := doc["notes"].([]any)
+	if rec.Code != http.StatusOK || len(ns) != 2 || ns[0].(map[string]any)["summary"] != "everyone" || ns[1].(map[string]any)["summary"] != "for you" {
+		t.Fatalf("catchup = %d %s, want the broadcast and the note that mentions the caller, not the one on a task it holds no lease on", rec.Code, rec.Body)
 	}
 }

@@ -208,12 +208,28 @@ func TestConcernNamesEachLeasedTaskAndResourceOnce(t *testing.T) {
 		{Task: "aa-1", TaskID: "T1", Resources: []string{"db:x", "repo:y"}},
 		{Task: "aa-2", TaskID: "T2", Resources: []string{"db:x"}},
 	}
-	got := concern("me@host", "01CURSOR", t0, mine)
+	for i := range mine {
+		mine[i].Actor = "me@host"
+	}
+	s := Store{Now: func() time.Time { return t0 }}
+	got := s.concernOf("me@host", "01CURSOR", mine)
 	if strings.Join(got.TaskIDs, ",") != "T1,T2" || len(got.Tasks) != 0 || strings.Join(got.Resources, ",") != "db:x,repo:y" ||
-		got.Handle != "me@host" || got.After != "01CURSOR" || !got.NotBefore.Equal(t0) {
+		got.Handle != "me@host" || got.After != "01CURSOR" || !got.NotBefore.IsZero() {
 		t.Errorf("concern = %+v", got)
 	}
-	if none := concern("me@host", "", time.Time{}, nil); len(none.TaskIDs) != 0 || len(none.Resources) != 0 {
+	if none := s.concernOf("me@host", "", nil); len(none.TaskIDs) != 0 || len(none.Resources) != 0 || !none.NotBefore.Equal(t0.Add(-NotesWindow)) {
 		t.Errorf("with no lease concern = %+v", none)
+	}
+}
+
+func TestConcernNamesOnlyTheLeasesOfTheActor(t *testing.T) {
+	live := []leases.Lease{
+		{Actor: "me@host", TaskID: "T1", Resources: []string{"db:x"}},
+		{Actor: "bob@host", TaskID: "T2", Resources: []string{"db:y"}},
+		{Actor: "me@host", Notice: true, TaskID: "T3", Resources: []string{"svc:j"}},
+	}
+	got := Store{}.concernOf("me@host", "01C", live)
+	if strings.Join(got.TaskIDs, ",") != "T1,T3" || strings.Join(got.Resources, ",") != "db:x,svc:j" {
+		t.Errorf("concern = %+v, want only the actor's own leases, its notice included", got)
 	}
 }
