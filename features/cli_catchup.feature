@@ -103,6 +103,19 @@ Feature: Catching up from the command line, vh catchup
     And the counts of events and cursors changed by 0 and 0
     And exactly 1 catchup event exists for the actor "claude@laptop"
 
+  Scenario: --all prints every note after the cursor, concerning or not
+    Given I run the client 'vh lease start aa-1 "wiring"' as actor "claude@laptop"
+    And I run the client 'vh note "on my task" --task aa-1' as actor "codex@laptop"
+    And I run the client 'vh note "on a task I do not hold" --task aa-3' as actor "codex@laptop"
+    When I run the client 'vh catchup --all' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is:
+      """
+      N1  just now  codex@laptop  aa-1  on my task
+      N2  just now  codex@laptop  aa-3  on a task I do not hold
+      """
+    And stderr is empty
+
   Scenario: --json prints the response with the notes and the answers
     Given I run the client 'vh note "registry is slow"' as actor "codex@laptop"
     And I run the client 'vh ask aa-1 "Which database?"' as actor "claude@laptop"
@@ -118,7 +131,7 @@ Feature: Catching up from the command line, vh catchup
     When I run the client '<command>' as actor "claude@laptop"
     Then the exit code is 2
     And stdout is empty
-    And stderr is one line ending with 'usage: vh catchup [--json]'
+    And stderr is one line ending with 'usage: vh catchup [--all] [--json]'
     And the counts of events and cursors changed by 0 and 0
 
     Examples:

@@ -9,9 +9,9 @@ import (
 )
 
 // CatchupUsage is the single stderr line for a malformed `vh catchup`.
-const CatchupUsage = "usage: vh catchup [--json]"
+const CatchupUsage = "usage: vh catchup [--all] [--json]"
 
-var catchupFlags = []flagSpec{{"--json", false}}
+var catchupFlags = []flagSpec{{"--all", false}, {"--json", false}}
 
 // catchupView is what POST /api/v1/catchup answers: the notes it acknowledged,
 // how many more there are and the answers to my asks since the last catch-up.
@@ -36,8 +36,12 @@ func catchupCmd(args []string, stdout, stderr io.Writer, env Env) int {
 	}
 	ctx, stop := clientContext()
 	defer stop()
+	body := map[string]any{}
+	if p.has("--all") {
+		body["all"] = true
+	}
 	var raw json.RawMessage
-	if err := c.do(ctx, "POST", "/api/v1/catchup", nil, map[string]any{}, &raw); err != nil {
+	if err := c.do(ctx, "POST", "/api/v1/catchup", nil, body, &raw); err != nil {
 		return report(stderr, err)
 	}
 	var v catchupView
@@ -47,15 +51,16 @@ func catchupCmd(args []string, stdout, stderr io.Writer, env Env) int {
 	if p.has("--json") {
 		_, _ = fmt.Fprintln(stdout, string(raw))
 	} else {
-		_, _ = fmt.Fprint(stdout, catchupText(v, nowFn()))
+		_, _ = fmt.Fprint(stdout, catchupText(v, nowFn(), p.has("--all")))
 	}
 	return ExitOK
 }
 
 // catchupText is one `vh notes` line for each note, then one `ok A<n> answered
-// by <actor>: <answer>` line for each answer, then `+K more → vh catchup` when
+// by <actor>: <answer>` line for each answer, then `+K more → vh catchup` (`vh
+// catchup --all` when all was asked, so the next call reads the same way) when
 // notes are left for the next call.
-func catchupText(v catchupView, now time.Time) string {
+func catchupText(v catchupView, now time.Time, all bool) string {
 	var b strings.Builder
 	for _, line := range noteLines(v.Notes, now) {
 		b.WriteString(line + "\n")
@@ -64,7 +69,11 @@ func catchupText(v catchupView, now time.Time) string {
 		b.WriteString(pollLine(a) + "\n")
 	}
 	if v.NotesMore > 0 {
-		fmt.Fprintf(&b, "+%d more → vh catchup\n", v.NotesMore)
+		next := "vh catchup"
+		if all {
+			next += " --all"
+		}
+		fmt.Fprintf(&b, "+%d more → %s\n", v.NotesMore, next)
 	}
 	return b.String()
 }

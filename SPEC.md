@@ -2489,7 +2489,7 @@ calls, the server has a composite endpoint doing it in **one round trip and one 
 | `vh new <initiative> "<title>" --start "<intent>" [--tag t]… [--res r]…` | create a task and start a lease on it | `task add` + `start` | `POST /api/v1/start` with `new_task` |
 | `vh ping ["<progress>"]` | renew all my live leases; with text, also a milestone on each leased task | `lease renew` (all) + `milestone` | `POST /api/v1/ping` |
 | `vh block <task> "<question>" [--poll D \| --stop]` | raise an ask on the task; `--poll` keeps the lease and waits (renewing it while waiting); `--stop` ends the lease with outcome "blocked on A…" | `ask` + `lease end` (stop) | `POST /api/v1/asks` with `lease_action` |
-| `vh catchup` | notes that concern me since my cursor (acknowledged, the `vh now` rule), plus answers to my asks since then | `notes --since last --ack` + `asks --mine --answered-since` | `POST /api/v1/catchup` (a POST: it moves the notes cursor) |
+| `vh catchup [--all]` | notes that concern me (`--all`: every note) since my cursor (acknowledged, the `vh now` rule), plus answers to my asks since then | `notes --since last --ack` + `asks --mine --answered-since` | `POST /api/v1/catchup` (a POST: it moves the notes cursor) |
 
 Shortcuts print the same `ok …` lines as the primitives they replace (one per effect, so
 `vh finish --done` prints two lines) and follow the same exit codes.
@@ -2542,13 +2542,14 @@ closed task or initiative, and **2** for `--poll` together with `--stop`, a bad 
 command does not have (one `usage: vh block <task> "<question>" [--poll D | --stop] [--json]` line on stderr, nothing
 sent). `block` is in `cli.Commands()` with its flag table (`--poll --stop --json`).
 
-**Built: `vh catchup`.** `vh catchup [--json]` sends one `POST /api/v1/catchup` (§6.5) and prints one line per effect, the lines of
+**Built: `vh catchup`.** `vh catchup [--all] [--json]` sends one `POST /api/v1/catchup` (§6.5) and prints one line per effect, the lines of
 the commands it replaces: the `vh notes` line (§8.2, `N<n>  <age>  <author>  <task|initiative|broadcast>  [<resource>]
 <summary>`, ending `  +` for a note with a body) of each note that concerns me (the rule of `vh now`, §6.5) after the notes cursor, oldest first, which it acknowledges, then
 the `vh ask --poll` answer line `ok A<n> answered by <actor>: <answer>` of each answer to my asks since my previous catch-up. With
-nothing new it prints nothing and exits 0; with more than 100 concerning notes waiting it ends with `+K more → vh catchup`. `--json`
-prints the response as it came. The exit code is **0**; **2** for an argument or a flag the command does not have (one `usage:
-vh catchup [--json]` line on stderr, nothing sent). `catchup` is in `cli.Commands()` with its flag table (`--json`).
+nothing new it prints nothing and exits 0; with more than 100 concerning notes waiting it ends with `+K more → vh catchup`. `--all` sends `{"all": true}` (§6.5) to read every
+note after the cursor, not only those that concern me, and its cap line reads `+K more → vh catchup --all`; without it the body
+has no `all` key. `--json` prints the response as it came. The exit code is **0**; **2** for an argument or a flag the command does not have (one `usage:
+vh catchup [--all] [--json]` line on stderr, nothing sent). `catchup` is in `cli.Commands()` with its flag table (`--all --json`).
 
 Example `vh now` output:
 

@@ -46,9 +46,16 @@ func TestCatchupWithNothingNewPrintsNothing(t *testing.T) {
 
 func TestCatchupSaysHowManyNotesAreLeft(t *testing.T) {
 	atNoon(t)
-	text := catchupText(catchupView{Notes: []noteView{{Ref: "N1", CreatedAt: "2026-01-01T11:59:00Z", Author: "a", Summary: "s"}}, NotesMore: 3}, nowFn())
-	if text != "N1  1m ago  a  broadcast  s\n+3 more → vh catchup\n" {
-		t.Errorf("got %q", text)
+	text := catchupView{Notes: []noteView{{Ref: "N1", CreatedAt: "2026-01-01T11:59:00Z", Author: "a", Summary: "s"}}, NotesMore: 3}
+	if got := catchupText(text, nowFn(), false); got != "N1  1m ago  a  broadcast  s\n+3 more → vh catchup\n" {
+		t.Errorf("got %q", got)
+	}
+	if got := catchupText(text, nowFn(), true); got != "N1  1m ago  a  broadcast  s\n+3 more → vh catchup --all\n" {
+		t.Errorf("--all: got %q", got)
+	}
+	text.NotesMore = 0
+	if got := catchupText(text, nowFn(), true); strings.Contains(got, "more") {
+		t.Errorf("nothing left but got %q", got)
 	}
 }
 
@@ -84,7 +91,7 @@ func TestCatchupMalformedLinesAreUsageErrorsThatSendNothing(t *testing.T) {
 	f := answering(200, catchupBoth)
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	for _, args := range [][]string{{"catchup", "extra"}, {"catchup", "--no-such"}, {"catchup", "--json=1"}} {
+	for _, args := range [][]string{{"catchup", "extra"}, {"catchup", "--no-such"}, {"catchup", "--json=1"}, {"catchup", "--all=1"}, {"catchup", "--all", "extra"}} {
 		code, out, errs := runEnv(f.env(srv), args...)
 		if code != ExitUsage || out != "" || errs != CatchupUsage+"\n" {
 			t.Errorf("%v: got %d %q %q", args, code, out, errs)
@@ -97,7 +104,45 @@ func TestCatchupMalformedLinesAreUsageErrorsThatSendNothing(t *testing.T) {
 
 func TestCatchupIsInTheTreeWithItsFlags(t *testing.T) {
 	got, ok := Commands()["catchup"]
-	if !ok || strings.Join(got, ",") != "--json" {
+	if !ok || strings.Join(got, ",") != "--all,--json" {
 		t.Errorf("Commands()[catchup] = %v", got)
+	}
+}
+
+func TestCatchupAllSendsAllTrueAndPlainCatchupSendsNoAllKey(t *testing.T) {
+	_, _, body := sentBody(t, answering(200, catchupBoth), "catchup", "--all")
+	if v, ok := body["all"]; !ok || v != true || len(body) != 1 {
+		t.Errorf("--all body = %v, want {all: true}", body)
+	}
+	_, _, plain := sentBody(t, answering(200, catchupBoth), "catchup")
+	if _, ok := plain["all"]; ok || len(plain) != 0 {
+		t.Errorf("plain body = %v, want no all key", plain)
+	}
+	_, _, js := sentBody(t, answering(200, catchupBoth), "catchup", "--json")
+	if _, ok := js["all"]; ok {
+		t.Errorf("--json body = %v, want no all key", js)
+	}
+}
+
+func TestCatchupAllCapLineAndJSONAndUsage(t *testing.T) {
+	atNoon(t)
+	more := `{"notes":[],"notes_more":4,"answers":[]}`
+	for args, want := range map[string]string{"catchup --all": "+4 more → vh catchup --all\n", "catchup": "+4 more → vh catchup\n"} {
+		f := answering(200, more)
+		srv := httptest.NewServer(f)
+		code, out, errs := runEnv(f.env(srv), strings.Fields(args)...)
+		srv.Close()
+		if code != ExitOK || out != want || errs != "" {
+			t.Errorf("%s: got %d %q %q, want %q", args, code, out, errs, want)
+		}
+	}
+	f := answering(200, catchupBoth)
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	if code, out, _ := runEnv(f.env(srv), "catchup", "--all", "--json"); code != ExitOK || out != catchupBoth+"\n" {
+		t.Errorf("--all --json: got %d %q", code, out)
+	}
+	if CatchupUsage != "usage: vh catchup [--all] [--json]" {
+		t.Errorf("CatchupUsage = %q", CatchupUsage)
 	}
 }
