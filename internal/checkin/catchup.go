@@ -65,8 +65,14 @@ func ackTarget(r CatchupResult, cursor, newest string) string {
 // are one transaction, so a failure leaves the cursor where it was. A catch-up
 // that returns nothing writes nothing. The request needs Cursors, Notes, Leases
 // and Asks.
-func (s Store) Catchup(ctx context.Context, actor audit.Actor, principal string) (CatchupResult, error) {
-	out, through, err := s.unread(ctx, actor.Handle)
+//
+// With all, the notes are every note after the cursor (those of the last
+// NotesWindow when there is none) whether or not it concerns the actor, oldest
+// first and at most CatchupNotesLimit; the cursor moves to the last one
+// returned and NotesMore counts the notes after it. The answers are the same
+// with and without all.
+func (s Store) Catchup(ctx context.Context, actor audit.Actor, principal string, all bool) (CatchupResult, error) {
+	out, through, err := s.unread(ctx, actor.Handle, all)
 	if err != nil {
 		return CatchupResult{}, err
 	}
@@ -78,7 +84,7 @@ func (s Store) Catchup(ctx context.Context, actor audit.Actor, principal string)
 
 // unread reads what the actor with this handle missed, and the number of the
 // newest event it was read up to. It writes nothing.
-func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64, error) {
+func (s Store) unread(ctx context.Context, handle string, all bool) (CatchupResult, int64, error) {
 	cursor, err := s.Cursors.Get(ctx, handle, cursors.StreamNotes)
 	if err != nil {
 		return CatchupResult{}, 0, err
@@ -88,11 +94,7 @@ func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64,
 		return CatchupResult{}, 0, err
 	}
 	out := CatchupResult{}
-	live, err := s.Leases.Live(ctx)
-	if err != nil {
-		return CatchupResult{}, 0, err
-	}
-	if out.Notes, out.NotesMore, err = s.Notes.Concerning(ctx, s.concernOf(handle, cursor, live), CatchupNotesLimit); err != nil {
+	if out.Notes, out.NotesMore, err = s.notesFor(ctx, handle, cursor, all); err != nil {
 		return CatchupResult{}, 0, err
 	}
 	out.Ack = ackTarget(out, cursor, newest)
@@ -102,6 +104,19 @@ func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64,
 	}
 	out.Answers, err = s.answers(ctx, handle, through)
 	return out, through, err
+}
+
+// notesFor reads the notes of a catch-up after cursor: those that concern the
+// actor with this handle, or every one when all is set.
+func (s Store) notesFor(ctx context.Context, handle, cursor string, all bool) ([]notes.Note, int, error) {
+	if all {
+		return s.Notes.After(ctx, cursor, s.notesStart(cursor), CatchupNotesLimit)
+	}
+	live, err := s.Leases.Live(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.Notes.Concerning(ctx, s.concernOf(handle, cursor, live), CatchupNotesLimit)
 }
 
 // answeredThrough is the number of the newest event, read before the answers

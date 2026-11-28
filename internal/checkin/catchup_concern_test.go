@@ -230,3 +230,29 @@ func TestAnAckTargetNeverGoesBackwardsAndNeverPassesAnUnreadConcerningNote(t *te
 		}
 	}
 }
+
+func TestACatchupWithAllStartsAtTheLastDayWithNoCursorAndAtTheCursorOtherwise(t *testing.T) {
+	e := newEnv(t)
+	e.noteAged(t, 25*time.Hour, "25h")
+	exact := e.noteAged(t, NotesWindow, "24h")
+	e.noteAged(t, time.Hour, "1h")
+	r, err := e.S.Catchup(ctx, me, "k", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameStrings(summaries(r.Notes), "24h", "1h") || r.NotesMore != 0 {
+		t.Fatalf("catch-up all with no cursor = %v (more %d), want the notes of the last 24 hours, the one exactly 24 hours old included", summaries(r.Notes), r.NotesMore)
+	}
+	if r.Notes[0].ID != exact.ID || r.Ack != r.Notes[1].ID {
+		t.Errorf("first %s ack %s, want %s and the last note returned %s", r.Notes[0].ID, r.Ack, exact.ID, r.Notes[1].ID)
+	}
+	e.advance(time.Second)
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "later"})
+	r, err = e.S.Catchup(ctx, me, "k", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameStrings(summaries(r.Notes), "later") {
+		t.Errorf("catch-up all with a cursor = %v, want only the note after it", summaries(r.Notes))
+	}
+}

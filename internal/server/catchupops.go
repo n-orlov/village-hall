@@ -29,7 +29,7 @@ func (o catchupOps) ready() (problemResponse, bool) {
 
 // Catchup answers the notes after the caller's notes cursor, moving the cursor
 // to the last of them, and the answers to its asks since its previous catch-up.
-func (o catchupOps) Catchup(ctx context.Context, _ CatchupRequestObject) (CatchupResponseObject, error) {
+func (o catchupOps) Catchup(ctx context.Context, req CatchupRequestObject) (CatchupResponseObject, error) {
 	if r, off := o.ready(); off {
 		return r, nil
 	}
@@ -37,7 +37,7 @@ func (o catchupOps) Catchup(ctx context.Context, _ CatchupRequestObject) (Catchu
 	if !ok {
 		return r, nil
 	}
-	res, err := o.checkin.Catchup(ctx, who.AuditActor(), who.Principal)
+	res, err := o.checkin.Catchup(ctx, who.AuditActor(), who.Principal, req.Body != nil && req.Body.All != nil && *req.Body.All)
 	if err != nil {
 		return nil, err
 	}

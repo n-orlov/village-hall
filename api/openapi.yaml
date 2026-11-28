@@ -2499,12 +2499,21 @@ paths:
         notes that concern the caller there are after the ones returned; the next call returns them. It is a POST because it moves a cursor. The
         cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing, and a second
         call straight after returns nothing. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data`
-        `{notes, answers, answers_through}`) records the previous catch-up.
+        `{notes, answers, answers_through}`) records the previous catch-up. The body is optional (none, `{}` and
+        `{"all": false}` mean the same): with `"all": true` the `notes` are every note after the cursor, concerning the caller
+        or not, oldest first, at most 100; the cursor then moves to the last note returned and `notes_more` counts the notes
+        after it. The `answers` are the same with and without `all`.
       security:
         - bearerAuth: []
         - cookieAuth: []
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CatchupRequest"
       responses:
         "200":
           description: The notes that concern the caller since its cursor, now acknowledged, and the answers to its asks since the previous catch-up.
@@ -3930,6 +3939,17 @@ components:
         done:
           type: boolean
           description: True when the request marked the task done.
+    CatchupRequest:
+      type: object
+      description: The optional body of a catch-up. Without a body, or with an empty object, `all` is false.
+      properties:
+        all:
+          type: boolean
+          default: false
+          description: >-
+            When true the `notes` are every note after the caller's cursor, whether or not it concerns the caller (at most 100,
+            oldest first, the cursor moving to the last one returned and `notes_more` counting the notes after it). The `answers`
+            are the same either way.
     CatchupResult:
       type: object
       description: What a catch-up read, the notes it acknowledged and the answers it delivered.

@@ -91,7 +91,7 @@ func TestPreviousCatchupAnswersTheNewestCatchupOfOnlyThatActor(t *testing.T) {
 		t.Errorf("answers_through after each catch-up = %v, want the newest catch-up each time", through)
 	}
 	e.note(t, me, notes.New{Summary: "n"})
-	if _, err := e.S.Catchup(ctx, bob, "k"); err != nil {
+	if _, err := e.S.Catchup(ctx, bob, "k", false); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, _ := e.S.previousCatchup(ctx, me.Handle); got != through[2] {

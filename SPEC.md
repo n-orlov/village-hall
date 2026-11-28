@@ -1497,6 +1497,13 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   call straight after a catch-up returns nothing. The cases: nothing new; notes only (cursor moved, one event); answers only
   (one event; the cursor moves to the newest note, which is no concerning note left unread); both (one event); a second call straight after; each actor has its own cursor and previous
   catch-up. Withdrawn asks and other actors' asks are never listed.
+  **The optional `all` field.** The request body is optional: none, `{}` and `{"all": false}` all mean the default catch-up
+  above. With `{"all": true}` the `notes` are every note after the caller's `notes` cursor, whether or not it concerns the
+  caller (a caller with no cursor still starts at the notes of the last 24 hours), as summaries without bodies, oldest first,
+  at most 100; the cursor moves to the last note returned, and `notes_more` is how many notes there are after it, which the
+  next call (with `all` or without) returns. A second call straight after returns no note, in both modes. The `answers` are
+  the same with and without `all`. `all` is additive: no other field changes meaning, and a server that does not know it
+  ignores it.
 
 - **`GET /api/v1/now`**, `?resources=r1,r2` (optional), is the check-in of the caller. It answers exactly `{actor, my_leases,
   others_leases, notices, conflicts, my_asks, notes, notes_more, attention}`, every list `[]` when empty. Like every lease read it

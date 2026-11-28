@@ -937,7 +937,7 @@ export interface paths {
         put?: never;
         /**
          * Read what happened since the caller last caught up
-         * @description Answers the notes that concern the caller after its `notes` cursor, by the same rule as the `notes` of `GET /api/v1/now` (a note on a task the caller holds a live lease on, a note bound to a resource one of its live leases holds, a note that mentions it, or a broadcast; summaries without bodies, oldest first, at most 100 of them; a caller with no `notes` cursor gets only the notes of the last 24 hours, where the explicit read `GET /api/v1/notes?since=cursor` starts at the first note) and moves the cursor: when no note that concerns the caller remains after those returned (`notes_more` 0), to the newest note that existed when the read began, which also passes the notes that did not concern the caller; otherwise to the last note returned, so a note that concerns the caller is never passed unread. The cursor moves whenever the call writes at all, so a call that returns only an answer moves it past the non-concerning notes too, plus the `answers`: the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer (in the 24 hours before the call when the caller never caught up before). `notes_more` is how many notes that concern the caller there are after the ones returned; the next call returns them. It is a POST because it moves a cursor. The cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing, and a second call straight after returns nothing. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data` `{notes, answers, answers_through}`) records the previous catch-up.
+         * @description Answers the notes that concern the caller after its `notes` cursor, by the same rule as the `notes` of `GET /api/v1/now` (a note on a task the caller holds a live lease on, a note bound to a resource one of its live leases holds, a note that mentions it, or a broadcast; summaries without bodies, oldest first, at most 100 of them; a caller with no `notes` cursor gets only the notes of the last 24 hours, where the explicit read `GET /api/v1/notes?since=cursor` starts at the first note) and moves the cursor: when no note that concerns the caller remains after those returned (`notes_more` 0), to the newest note that existed when the read began, which also passes the notes that did not concern the caller; otherwise to the last note returned, so a note that concerns the caller is never passed unread. The cursor moves whenever the call writes at all, so a call that returns only an answer moves it past the non-concerning notes too, plus the `answers`: the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer (in the 24 hours before the call when the caller never caught up before). `notes_more` is how many notes that concern the caller there are after the ones returned; the next call returns them. It is a POST because it moves a cursor. The cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing, and a second call straight after returns nothing. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data` `{notes, answers, answers_through}`) records the previous catch-up. The body is optional (none, `{}` and `{"all": false}` mean the same): with `"all": true` the `notes` are every note after the cursor, concerning the caller or not, oldest first, at most 100; the cursor then moves to the last note returned and `notes_more` counts the notes after it. The `answers` are the same with and without `all`.
          */
         post: operations["catchup"];
         delete?: never;
@@ -1723,6 +1723,14 @@ export interface components {
             note: components["schemas"]["Note"];
             /** @description True when the request marked the task done. */
             done: boolean;
+        };
+        /** @description The optional body of a catch-up. Without a body, or with an empty object, `all` is false. */
+        CatchupRequest: {
+            /**
+             * @description When true the `notes` are every note after the caller's cursor, whether or not it concerns the caller (at most 100, oldest first, the cursor moving to the last one returned and `notes_more` counting the notes after it). The `answers` are the same either way.
+             * @default false
+             */
+            all: boolean;
         };
         /** @description What a catch-up read, the notes it acknowledged and the answers it delivered. */
         CatchupResult: {
@@ -4292,7 +4300,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CatchupRequest"];
+            };
+        };
         responses: {
             /** @description The notes that concern the caller since its cursor, now acknowledged, and the answers to its asks since the previous catch-up. */
             200: {

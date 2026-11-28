@@ -34,7 +34,7 @@ func (e env) answer(t *testing.T, ref string) {
 
 func (e env) catchup(t *testing.T) CatchupResult {
 	t.Helper()
-	r, err := e.S.Catchup(ctx, me, "k")
+	r, err := e.S.Catchup(ctx, me, "k", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestACatchupOnAnUnreadableDatabaseFailsAndReturnsNothing(t *testing.T) {
 	if err := e.S.Cursors.Store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := e.S.Catchup(ctx, me, "k"); err == nil || len(r.Notes) != 0 || len(r.Answers) != 0 {
+	if r, err := e.S.Catchup(ctx, me, "k", false); err == nil || len(r.Notes) != 0 || len(r.Answers) != 0 {
 		t.Errorf("Catchup on a closed database = %+v, %v; want an error and nothing", r, err)
 	}
 }

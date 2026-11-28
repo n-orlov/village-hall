@@ -1484,6 +1484,12 @@ type AttentionWatch struct {
 	Title string   `json:"title"`
 }
 
+// CatchupRequest The optional body of a catch-up. Without a body, or with an empty object, `all` is false.
+type CatchupRequest struct {
+	// All When true the `notes` are every note after the caller's cursor, whether or not it concerns the caller (at most 100, oldest first, the cursor moving to the last one returned and `notes_more` counting the notes after it). The `answers` are the same either way.
+	All *bool `json:"all,omitempty"`
+}
+
 // CatchupResult What a catch-up read, the notes it acknowledged and the answers it delivered.
 type CatchupResult struct {
 	// Answers The caller's asks that were answered since its previous catch-up, oldest first, each with its answer.
@@ -3436,6 +3442,9 @@ type AnswerAskJSONRequestBody = AskAnswer
 
 // WithdrawAskJSONRequestBody defines body for WithdrawAsk for application/json ContentType.
 type WithdrawAskJSONRequestBody = AskWithdraw
+
+// CatchupJSONRequestBody defines body for Catchup for application/json ContentType.
+type CatchupJSONRequestBody = CatchupRequest
 
 // PutCursorJSONRequestBody defines body for PutCursor for application/json ContentType.
 type PutCursorJSONRequestBody = CursorSet
@@ -7544,6 +7553,7 @@ func (response GetAttentionNow503ApplicationProblemPlusJSONResponse) VisitGetAtt
 
 type CatchupRequestObject struct {
 	Params CatchupParams
+	Body   *CatchupJSONRequestBody
 }
 
 type CatchupResponseObject interface {
@@ -12997,6 +13007,16 @@ func (sh *strictHandler) Catchup(w http.ResponseWriter, r *http.Request, params 
 	var request CatchupRequestObject
 
 	request.Params = params
+
+	var body CatchupJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.Catchup(ctx, request.(CatchupRequestObject))
