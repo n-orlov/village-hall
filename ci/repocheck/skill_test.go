@@ -14,7 +14,7 @@ import (
 )
 
 // maxSkillLines is the length cap on skill/SKILL.md.
-const maxSkillLines = 15
+const maxSkillLines = 25
 
 // installerVariables is R8's list: the names install.sh and INSTALL-AGENT.md
 // read that are not in the product's variable table.
@@ -155,12 +155,32 @@ func TestSkillShapeRulesFailOnEachDefect(t *testing.T) {
 	}
 }
 
+// skillRepositoryURL is where the skill sends an agent for the installer.
+const skillRepositoryURL = "https://github.com/n-orlov/village-hall"
+
+var placeholder = regexp.MustCompile(`<[^<>\n]*>`)
+
 func TestSkillFileTellsTheAgentWhatToDo(t *testing.T) {
 	text := readRepoFile(t, "skill/SKILL.md")
-	for _, want := range []string{"`vh help agent`", "operator's", "INSTALL-AGENT.md", "`vh` is missing"} {
+	for _, want := range []string{
+		"`vh help agent`", "operator's", "INSTALL-AGENT.md", "`vh` is missing",
+		"`vh now`", "`vh catchup`", skillRepositoryURL, skillRepositoryURL + "/blob/main/INSTALL-AGENT.md",
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("skill/SKILL.md does not say %q", want)
 		}
+	}
+	if got := placeholder.FindString(text); got != "" {
+		t.Errorf("skill/SKILL.md carries the placeholder %q", got)
+	}
+}
+
+func TestSkillPlaceholderCheckSeesAnAngleBracketSpan(t *testing.T) {
+	if placeholder.FindString("see <repo URL>/INSTALL-AGENT.md") != "<repo URL>" {
+		t.Error("the placeholder pattern misses <repo URL>")
+	}
+	if placeholder.FindString("run `vh now` then `vh catchup`") != "" {
+		t.Error("the placeholder pattern flags text without angle brackets")
 	}
 }
 
