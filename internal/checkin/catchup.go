@@ -30,13 +30,37 @@ type CatchupResult struct {
 	Notes     []notes.Note
 	NotesMore int
 	Answers   []asks.Ask
+	// Ack is the note the catch-up moves the notes cursor to, "" when it
+	// moves none.
+	Ack string
+}
+
+// ackTarget is the note the notes cursor moves to after a read that returned
+// r.Notes, from cursor, when newest was the newest note before it began: the
+// last note returned while more that concern the actor remain after it, else
+// the newest note that existed (or the last returned, if a later one was
+// posted meanwhile), which passes the notes that do not concern the actor and
+// none that does. It is "" when that is where the cursor already is.
+func ackTarget(r CatchupResult, cursor, newest string) string {
+	target := newest
+	if n := len(r.Notes); n > 0 {
+		last := r.Notes[n-1].ID
+		if r.NotesMore > 0 || last > newest {
+			target = last
+		}
+	}
+	if target <= cursor {
+		return ""
+	}
+	return target
 }
 
 // Catchup reads what the actor missed (SPEC 8.4): the notes that concern it
 // (the rule of Check, SPEC 6.5) after its notes cursor (those of the last
 // NotesWindow when it has none), which it acknowledges by moving the cursor to
-// the last one returned,
-// and the answers to its asks given since its previous catch-up (in the last
+// the last one returned, or, when no note that concerns it is left after those,
+// to the newest note that existed when the read began (so the notes that did not
+// concern it are passed, and never one that does), and the answers to its asks given since its previous catch-up (in the last
 // AnswerWindow when it never caught up). The cursor move and the catchup event
 // are one transaction, so a failure leaves the cursor where it was. A catch-up
 // that returns nothing writes nothing. The request needs Cursors, Notes, Leases
@@ -59,6 +83,10 @@ func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64,
 	if err != nil {
 		return CatchupResult{}, 0, err
 	}
+	newest, err := s.Notes.Newest(ctx)
+	if err != nil {
+		return CatchupResult{}, 0, err
+	}
 	out := CatchupResult{}
 	live, err := s.Leases.Live(ctx)
 	if err != nil {
@@ -67,6 +95,7 @@ func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64,
 	if out.Notes, out.NotesMore, err = s.Notes.Concerning(ctx, s.concernOf(handle, cursor, live), CatchupNotesLimit); err != nil {
 		return CatchupResult{}, 0, err
 	}
+	out.Ack = ackTarget(out, cursor, newest)
 	through, err := s.answeredThrough(ctx)
 	if err != nil {
 		return CatchupResult{}, 0, err
@@ -122,7 +151,7 @@ func (s Store) previousCatchup(ctx context.Context, handle string) (int64, bool,
 	return marker.Through, true, nil
 }
 
-// record moves the notes cursor to the last note of the catch-up and appends
+// record moves the notes cursor to r.Ack, when it has one, and appends
 // its catchup event, in one transaction.
 func (s Store) record(ctx context.Context, actor audit.Actor, principal string, r CatchupResult, through int64) error {
 	tx, err := s.Cursors.Store.Begin(ctx)
@@ -140,8 +169,8 @@ func (s Store) record(ctx context.Context, actor audit.Actor, principal string, 
 }
 
 func (s Store) recordIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, r CatchupResult, through int64) error {
-	if len(r.Notes) > 0 {
-		if err := s.Cursors.AckIn(ctx, tx, actor, cursors.StreamNotes, r.Notes[len(r.Notes)-1].ID); err != nil {
+	if r.Ack != "" {
+		if err := s.Cursors.AckIn(ctx, tx, actor, cursors.StreamNotes, r.Ack); err != nil {
 			return err
 		}
 	}

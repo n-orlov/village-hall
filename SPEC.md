@@ -700,7 +700,9 @@ resolves an `N<n>` or `E<n>` ref to it, upserts the actor and the row (one per a
 reads a handle's position (empty when none is set, which reads from the start). A cursor write adds no event. An actor with
 no notes cursor is read from the start only by an explicit read (`since=cursor` on the note list, `vh notes --since last`);
 `GET /now` and `POST /catchup` (§6.5) start such an actor at the notes of the last 24 hours (a note created exactly 24 hours
-before the read is included) and write no cursor row to do so. An actor with a cursor is read after it, however old the notes.
+before the read is included) and write no cursor row to do so. An actor with a cursor is read after it, however old the notes. `POST /catchup` (§6.5) moves a notes cursor to
+the last note it returned while more notes that concern the actor remain, and otherwise to the newest note that existed when
+its read began, so it passes the notes that do not concern the actor but never one that does.
 
 ### 4.9 `api_keys`, `sessions`
 
@@ -1479,9 +1481,13 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   live leases holds, a note that mentions the caller, or a broadcast; the one rule, built in one place for both), where a caller
   with no `notes` cursor gets only the notes of the last 24 hours, a note exactly 24 hours old included (an explicit read, `GET
   /api/v1/notes?since=cursor&ack=true`, keeps every note and starts at the first one), as summaries without
-  bodies, oldest first, at most 100; the cursor is moved to
-  the last one returned (the acknowledgement, which also passes the notes that did not concern the caller before it) and
-  `notes_more` is how many notes that concern the caller remain after it, which the next call returns.
+  bodies, oldest first, at most 100; `notes_more` is how many notes that concern the caller remain after the ones
+  returned, which the next call returns. **The cursor rule**: when `notes_more` is 0, the cursor moves to the newest note that
+  existed when the read began (read before the concerning notes, so a note posted during the call is neither passed nor
+  lost), which acknowledges the notes that did not concern the caller too; when `notes_more` is above 0 it moves to the last
+  note returned, so no note that concerns the caller is ever passed unread. The move is made whenever the call writes at
+  all, an answer alone included: a call whose only news is an answer still moves the cursor past the non-concerning notes
+  after it, and the next call returns nothing. A call that returns neither a note nor an answer moves nothing.
   `answers` are the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer;
   a caller that never caught up gets the answers of the last 24 hours. The previous catch-up is the caller's newest `catchup`
   event, whose `data` is `{notes, answers, answers_through}`: `answers_through` is the number of the newest event when that
@@ -1489,7 +1495,7 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   returns something (a note or an answer) moves the cursor and appends one `catchup` event (summary `catch-up: <n> notes, <m>
   answers`) in one transaction; a call that returns nothing writes nothing, no event, no cursor and no actor row, so a second
   call straight after a catch-up returns nothing. The cases: nothing new; notes only (cursor moved, one event); answers only
-  (cursor untouched, one event); both (one event); a second call straight after; each actor has its own cursor and previous
+  (one event; the cursor moves to the newest note, which is no concerning note left unread); both (one event); a second call straight after; each actor has its own cursor and previous
   catch-up. Withdrawn asks and other actors' asks are never listed.
 
 - **`GET /api/v1/now`**, `?resources=r1,r2` (optional), is the check-in of the caller. It answers exactly `{actor, my_leases,

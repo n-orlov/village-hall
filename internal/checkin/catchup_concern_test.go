@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/n-orlov/village-hall/internal/cursors"
 	"github.com/n-orlov/village-hall/internal/leases"
 	"github.com/n-orlov/village-hall/internal/notes"
 )
@@ -116,6 +117,9 @@ func TestACatchupOverInterleavedConcerningNotesReturnsEachExactlyOnceAcrossPages
 	if len(first.Notes) != CatchupNotesLimit || first.NotesMore != 5 {
 		t.Fatalf("first catch-up = %d notes, %d more, want %d and 5", len(first.Notes), first.NotesMore, CatchupNotesLimit)
 	}
+	if pos, _ := e.Cur.Get(ctx, me.Handle, cursors.StreamNotes); pos != first.Notes[CatchupNotesLimit-1].ID {
+		t.Fatalf("cursor after the first call = %s, want the %dth returned note %s", pos, CatchupNotesLimit, first.Notes[CatchupNotesLimit-1].ID)
+	}
 	second := e.catchup(t)
 	if len(second.Notes) != 5 || second.NotesMore != 0 {
 		t.Fatalf("second catch-up = %d notes, %d more, want 5 and 0", len(second.Notes), second.NotesMore)
@@ -128,5 +132,101 @@ func TestACatchupOverInterleavedConcerningNotesReturnsEachExactlyOnceAcrossPages
 	}
 	if third := e.catchup(t); len(third.Notes) != 0 {
 		t.Errorf("third catch-up = %v", summaries(third.Notes))
+	}
+}
+
+func (e env) notesCursor(t *testing.T) string {
+	t.Helper()
+	pos, err := e.Cur.Get(ctx, me.Handle, cursors.StreamNotes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pos
+}
+
+func TestACatchupOverOnlyNonConcerningNotesAndNoAnswerReturnsNothingAndWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	e.note(t, bob, notes.New{Initiative: "aa", Summary: "nor this"})
+	events, cursorRows, actors := e.tableRows(t, "events"), e.tableRows(t, "cursors"), e.tableRows(t, "actors")
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || len(r.Answers) != 0 || r.NotesMore != 0 {
+		t.Fatalf("catch-up = %+v, want nothing", r)
+	}
+	for table, was := range map[string]int{"events": events, "cursors": cursorRows, "actors": actors} {
+		if got := e.tableRows(t, table); got != was {
+			t.Errorf("%s rows = %d, were %d: a catch-up that returned nothing wrote", table, got, was)
+		}
+	}
+}
+
+func TestACatchupThatReturnsOnlyAnAnswerMovesTheCursorPastTheNonConcerningNotes(t *testing.T) {
+	e := newEnv(t)
+	k := e.ask(t, "me", "q")
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	newest := e.note(t, bob, notes.New{Initiative: "aa", Summary: "nor this"})
+	e.answer(t, k.Ref)
+	r := e.catchup(t)
+	if askRefs(r.Answers) != k.Ref || len(r.Notes) != 0 {
+		t.Fatalf("catch-up = %+v, want only the answer", r)
+	}
+	if pos := e.notesCursor(t); pos != newest.ID {
+		t.Fatalf("cursor = %q, want the newest note %s", pos, newest.ID)
+	}
+	if again := e.catchup(t); len(again.Notes) != 0 || len(again.Answers) != 0 {
+		t.Errorf("a third call returned %+v", again)
+	}
+}
+
+func TestACatchupWithNoConcerningNoteLeftMovesTheCursorToTheNewestNote(t *testing.T) {
+	e := newEnv(t)
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine before"})
+	e.note(t, bob, notes.New{Summary: "broadcast"})
+	newest := e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine after"})
+	if r := e.catchup(t); !sameStrings(summaries(r.Notes), "broadcast") {
+		t.Fatalf("catch-up = %v, want the broadcast", summaries(r.Notes))
+	}
+	if pos := e.notesCursor(t); pos != newest.ID {
+		t.Errorf("cursor = %q, want the newest note %s, not the broadcast", pos, newest.ID)
+	}
+}
+
+func TestACatchupWithConcerningNotesLeftStopsTheCursorAtTheLastReturnedNote(t *testing.T) {
+	e := newEnv(t)
+	for range CatchupNotesLimit + 1 {
+		e.note(t, bob, notes.New{Summary: "b"})
+	}
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	r := e.catchup(t)
+	if r.NotesMore != 1 {
+		t.Fatalf("more = %d, want 1", r.NotesMore)
+	}
+	if pos := e.notesCursor(t); pos != r.Notes[CatchupNotesLimit-1].ID {
+		t.Errorf("cursor = %q, want the last returned note %s: the notes after it were not read", pos, r.Notes[CatchupNotesLimit-1].ID)
+	}
+}
+
+func TestAnAckTargetNeverGoesBackwardsAndNeverPassesAnUnreadConcerningNote(t *testing.T) {
+	note := func(id string) notes.Note { return notes.Note{ID: id} }
+	one := CatchupResult{Notes: []notes.Note{note("B")}}
+	cases := []struct {
+		name           string
+		r              CatchupResult
+		cursor, newest string
+		want           string
+	}{
+		{"nothing returned moves to the newest note", CatchupResult{}, "A", "C", "C"},
+		{"nothing returned and nothing newer", CatchupResult{}, "C", "C", ""},
+		{"no notes at all", CatchupResult{}, "", "", ""},
+		{"the last returned when none is left moves to the newest", one, "A", "C", "C"},
+		{"the newest is the last returned", one, "A", "B", "B"},
+		{"a note posted meanwhile is the last returned", one, "A", "A", "B"},
+		{"more left stops at the last returned", CatchupResult{Notes: one.Notes, NotesMore: 1}, "A", "C", "B"},
+		{"a cursor already at the target moves nothing", one, "B", "B", ""},
+	}
+	for _, c := range cases {
+		if got := ackTarget(c.r, c.cursor, c.newest); got != c.want {
+			t.Errorf("%s: ackTarget = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

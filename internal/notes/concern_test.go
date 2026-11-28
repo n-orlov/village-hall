@@ -155,3 +155,15 @@ func TestNotBeforeKeepsNotesCreatedAtOrAfterIt(t *testing.T) {
 		t.Errorf("After a millisecond past the note = %s, %v; want the later one only", noteRefs(got), err)
 	}
 }
+
+func TestNewestIsTheLastPostedNoteAndEmptyWithNone(t *testing.T) {
+	e := newEnv(t)
+	if id, err := e.S.Newest(ctx); err != nil || id != "" {
+		t.Fatalf("Newest with no notes = %q, %v; want empty", id, err)
+	}
+	e.post(t, New{Summary: "one"})
+	last := e.post(t, New{Task: "aa-2", Summary: "two"})
+	if id, err := e.S.Newest(ctx); err != nil || id != last.ID {
+		t.Errorf("Newest = %q, %v; want %s", id, err, last.ID)
+	}
+}

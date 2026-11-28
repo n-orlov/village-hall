@@ -2,6 +2,7 @@ package notes
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -211,4 +212,15 @@ func (s Store) After(ctx context.Context, cursor string, from time.Time, limit i
 	}
 	notBefore(f, from)
 	return s.firstRows(ctx, f, limit)
+}
+
+// Newest returns the id of the newest note, or "" when there is none. A
+// catch-up reads it before the notes that concern the caller, to know how far
+// the notes it read cover.
+func (s Store) Newest(ctx context.Context) (string, error) {
+	var id sql.NullString
+	if err := s.Store.ReaderFor(ctx).QueryRowContext(ctx, `SELECT MAX(id) FROM notes`).Scan(&id); err != nil {
+		return "", fmt.Errorf("read newest note: %w", err)
+	}
+	return id.String, nil
 }
