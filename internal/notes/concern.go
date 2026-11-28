@@ -159,15 +159,19 @@ func (s Store) concernParts(ctx context.Context, c Concern) (concernParts, error
 		return concernParts{}, err
 	}
 	p.reasons = append(p.reasons, splitReasons(others)...)
-	if c.After != "" {
-		if err := after(&p.after, c.After); err != nil {
-			return concernParts{}, err
-		}
-	}
-	if err := s.notBefore(ctx, &p.after, c.NotBefore); err != nil {
+	if err := s.cursorAndWindow(ctx, &p.after, c); err != nil {
 		return concernParts{}, err
 	}
 	return p, nil
+}
+
+// cursorAndWindow adds to f the conditions of the after cursor and of the
+// creation-time lower bound of c.
+func (s Store) cursorAndWindow(ctx context.Context, f *filter, c Concern) error {
+	if err := after(f, c.After); err != nil {
+		return err
+	}
+	return s.notBefore(ctx, f, c.NotBefore)
 }
 
 // splitReasons gives each condition of f the arguments it holds, in order.
