@@ -58,6 +58,23 @@ Feature: Catching up from the command line, vh catchup
     Then the exit code is 0
     And stdout is empty
 
+  Scenario: an actor with no lease sees the broadcast and not another actor's note on its own leased task
+    Given I run the client 'vh lease start aa-1 "wiring"' as actor "claude@laptop"
+    And I run the client 'vh note "registry is slow"' as actor "claude@laptop"
+    And I run the client 'vh note "found the cause" --task aa-1' as actor "claude@laptop"
+    When I run the client 'vh catchup' as actor "codex@laptop"
+    Then the exit code is 0
+    And stdout is exactly 'N1  just now  claude@laptop  broadcast  registry is slow'
+    And stderr is empty
+    When I run the client 'vh catchup --all' as actor "nik@phone"
+    Then the exit code is 0
+    And stdout is:
+      """
+      N1  just now  claude@laptop  broadcast  registry is slow
+      N2  just now  claude@laptop  aa-1  found the cause
+      """
+    And stderr is empty
+
   Scenario: answers only print one ok line for each answer to my asks
     Given I run the client 'vh ask aa-1 "Which database?"' as actor "claude@laptop"
     And I run the client 'vh ask aa-1 "Which port?"' as actor "claude@laptop"
