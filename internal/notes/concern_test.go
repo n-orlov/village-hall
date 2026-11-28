@@ -1,6 +1,7 @@
 package notes
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -150,9 +151,45 @@ func TestNotBeforeKeepsNotesCreatedAtOrAfterIt(t *testing.T) {
 	if err != nil || noteRefs(got) != all[1].Ref || more != 1 {
 		t.Errorf("After NotBefore = %s, %d more, %v; want the first of the two and 1 more", noteRefs(got), more, err)
 	}
+	got, _, err = e.S.After(ctx, "", from.Add(time.Microsecond), 20)
+	if err != nil || noteRefs(got) != all[2].Ref {
+		t.Errorf("After a microsecond past the note = %s, %v; want the later one only", noteRefs(got), err)
+	}
 	got, _, err = e.S.After(ctx, "", from.Add(time.Millisecond), 20)
 	if err != nil || noteRefs(got) != all[2].Ref {
 		t.Errorf("After a millisecond past the note = %s, %v; want the later one only", noteRefs(got), err)
+	}
+}
+
+func TestNotBeforeEarlierThanEveryNoteKeepsThemAllAndNoNotesIsNone(t *testing.T) {
+	e := newEnv(t)
+	from := e.Clock.now.Add(-time.Hour)
+	got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20)
+	if err != nil || len(got) != 0 || more != 0 {
+		t.Errorf("Concerning NotBefore over no notes = %s, %d more, %v; want none", noteRefs(got), more, err)
+	}
+	a := e.postAs(t, bob, New{Summary: "first"})
+	b := e.postAs(t, bob, New{Summary: "second"})
+	got, more, err = e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20)
+	if err != nil || noteRefs(got) != a.Ref+","+b.Ref || more != 0 {
+		t.Errorf("Concerning NotBefore earlier than every note = %s, %d more, %v; want both", noteRefs(got), more, err)
+	}
+	got, _, err = e.S.After(ctx, "", from, 20)
+	if err != nil || noteRefs(got) != a.Ref+","+b.Ref {
+		t.Errorf("After NotBefore earlier than every note = %s, %v; want both", noteRefs(got), err)
+	}
+}
+
+func TestNotBeforeReportsAFailedLookupOfTheWindow(t *testing.T) {
+	e := newEnv(t)
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	from := e.Clock.now.Add(-time.Hour)
+	if _, _, err := e.S.Concerning(gone, Concern{Handle: me.Handle, NotBefore: from}, 20); err == nil {
+		t.Error("Concerning NotBefore on a cancelled context = nil error, want the failed lookup")
+	}
+	if _, _, err := e.S.After(gone, "", from, 20); err == nil {
+		t.Error("After NotBefore on a cancelled context = nil error, want the failed lookup")
 	}
 }
 

@@ -3,6 +3,7 @@ package notes
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -163,7 +164,9 @@ func (s Store) concernParts(ctx context.Context, c Concern) (concernParts, error
 			return concernParts{}, err
 		}
 	}
-	notBefore(&p.after, c.NotBefore)
+	if err := s.notBefore(ctx, &p.after, c.NotBefore); err != nil {
+		return concernParts{}, err
+	}
 	return p, nil
 }
 
@@ -192,11 +195,27 @@ func (s Store) taskIDs(ctx context.Context, refs []string) ([]string, error) {
 }
 
 // notBefore adds the condition that a note was created at or after t: none for
-// the zero time.
-func notBefore(f *filter, t time.Time) {
-	if !t.IsZero() {
-		f.add(`k.created_at >= ?`, store.EncodeBound(t))
+// the zero time. It is a condition on the id, after the newest note created
+// before t (none when every note is at or after t): the covering indexes of a
+// concern count (migration 00011) hold the id and not created_at, so a condition
+// on created_at made the count read the notes table. The newest note before t is
+// found walking the ids down from the end, which reads the notes of the window
+// and one more.
+func (s Store) notBefore(ctx context.Context, f *filter, t time.Time) error {
+	if t.IsZero() {
+		return nil
 	}
+	var id string
+	err := s.Store.ReaderFor(ctx).QueryRowContext(ctx,
+		s.Store.Dialect().Rebind(`SELECT id FROM notes WHERE created_at < ? ORDER BY id DESC LIMIT 1`), store.EncodeBound(t)).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("find the first note of the window: %w", err)
+	}
+	f.add(`k.id > ?`, id)
+	return nil
 }
 
 // After returns the first limit notes after the note cursor (a ULID; empty for
@@ -210,7 +229,9 @@ func (s Store) After(ctx context.Context, cursor string, from time.Time, limit i
 			return nil, 0, err
 		}
 	}
-	notBefore(f, from)
+	if err := s.notBefore(ctx, f, from); err != nil {
+		return nil, 0, err
+	}
 	return s.firstRows(ctx, f, limit)
 }
 
