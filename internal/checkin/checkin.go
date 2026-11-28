@@ -18,6 +18,10 @@ const (
 	// AnswerWindow is how long an answered ask stays in my_asks without the
 	// notes cursor having passed its answer.
 	AnswerWindow = 24 * time.Hour
+	// NotesWindow is how far back the notes of a check-in and of a catch-up
+	// reach for an actor with no notes cursor (SPEC 6.5). An explicit read of
+	// the notes is not bound by it.
+	NotesWindow = 24 * time.Hour
 )
 
 // Store reads the five stores a check-in is made of. Now is the clock; nil
@@ -71,7 +75,7 @@ func (s Store) Check(ctx context.Context, me string, queried []string) (Result, 
 	if r.MyAsks, err = s.myAsks(ctx, me, cursor); err != nil {
 		return Result{}, err
 	}
-	if r.Notes, r.NotesMore, err = s.Notes.Concerning(ctx, concern(me, cursor, held(me, r.Leases)), NotesLimit); err != nil {
+	if r.Notes, r.NotesMore, err = s.Notes.Concerning(ctx, concern(me, cursor, s.notesStart(cursor), held(me, r.Leases)), NotesLimit); err != nil {
 		return Result{}, err
 	}
 	r.Counts, err = s.Attention.Counts(ctx, attention.Query{})
@@ -90,10 +94,21 @@ func held(me string, n leases.Now) []leases.Lease {
 	return out
 }
 
+// notesStart is the earliest creation time of the notes a check-in or a catch-up
+// reads for an actor whose notes cursor is cursor: NotesWindow before now when
+// it has none, and no bound (the zero time) when it has one.
+func (s Store) notesStart(cursor string) time.Time {
+	if cursor != "" {
+		return time.Time{}
+	}
+	return s.now().Add(-NotesWindow)
+}
+
 // concern is what the notes of a check-in must concern: the tasks and resources
-// of the actor's live leases, its handle, and every broadcast.
-func concern(me, cursor string, mine []leases.Lease) notes.Concern {
-	c := notes.Concern{Handle: me, After: cursor}
+// of the actor's live leases, its handle, and every broadcast, after cursor and
+// created at or after notBefore.
+func concern(me, cursor string, notBefore time.Time, mine []leases.Lease) notes.Concern {
+	c := notes.Concern{Handle: me, After: cursor, NotBefore: notBefore}
 	seen := map[string]bool{}
 	for _, l := range mine {
 		c.TaskIDs = append(c.TaskIDs, l.TaskID)

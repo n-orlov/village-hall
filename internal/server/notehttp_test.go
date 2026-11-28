@@ -20,6 +20,13 @@ import (
 // handler, not only as methods.
 func boardRig(t *testing.T, dbs databases) *rig {
 	t.Helper()
+	r, _ := boardRigOn(t, dbs)
+	return r
+}
+
+// boardRigOn is boardRig with the store it serves, for a test that writes to it.
+func boardRigOn(t *testing.T, dbs databases) (*rig, *store.Store) {
+	t.Helper()
 	st := openStore(t, dbs.New(t))
 	if err := st.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
@@ -30,7 +37,7 @@ func boardRig(t *testing.T, dbs databases) *rig {
 			WithAttention(&attention.Store{Store: s}), WithAsks(&asks.Store{Store: s}),
 		}
 	}}
-	return startRig(t, st, newToken(t, st), cfg)
+	return startRig(t, st, newToken(t, st), cfg), st
 }
 
 // call sends one request and returns its status and decoded JSON object.
@@ -128,6 +135,26 @@ func TestNotesAckMovesTheCursorAndSinceCursorReadsAfterIt(t *testing.T) {
 			if s := strings.Join(itemSummaries(got), ","); s != "two,three" {
 				t.Errorf("read %d without ack = %s, want two,three", i, s)
 			}
+		}
+	})
+}
+
+// An actor with no notes cursor reads `since=cursor` from the start: the 24-hour
+// start of now and catch-up (SPEC 6.5) does not apply to an explicit read.
+func TestSinceCursorWithNoCursorStillReadsANoteOlderThanADay(t *testing.T) {
+	t.Parallel()
+	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
+		r, st := boardRigOn(t, dbs)
+		r.want(http.MethodPost, "/api/v1/notes", `{"summary":"old"}`, http.StatusCreated)
+		r.want(http.MethodPost, "/api/v1/notes", `{"summary":"new"}`, http.StatusCreated)
+		threeDays := store.EncodeBound(time.Now().Add(-72 * time.Hour))
+		q := st.Dialect().Rebind(`UPDATE notes SET created_at = ? WHERE summary = ?`)
+		if _, err := st.Writer().ExecContext(t.Context(), q, threeDays, "old"); err != nil {
+			t.Fatal(err)
+		}
+		got := r.want(http.MethodGet, "/api/v1/notes?since=cursor", "", http.StatusOK)
+		if s := strings.Join(itemSummaries(got), ","); s != "old,new" {
+			t.Errorf("since=cursor with no cursor = %s, want old,new (from the start)", s)
 		}
 	})
 }

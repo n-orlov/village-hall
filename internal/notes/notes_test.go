@@ -511,7 +511,7 @@ func TestAfterReadsEveryNoteAfterTheCursorWithTheCountOfTheRest(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := func(cursor string, limit int) (string, int) {
-		items, more, err := e.S.After(ctx, cursor, limit)
+		items, more, err := e.S.After(ctx, cursor, time.Time{}, limit)
 		if err != nil {
 			t.Fatalf("After(%q, %d): %v", cursor, limit, err)
 		}
@@ -533,7 +533,7 @@ func TestAfterReadsEveryNoteAfterTheCursorWithTheCountOfTheRest(t *testing.T) {
 	if refs, more := got(all.Items[6].ID, 100); refs != "" || more != 0 {
 		t.Errorf("after the last note = %q, %d more; want nothing", refs, more)
 	}
-	if _, _, err := e.S.After(ctx, "not-an-id", 5); !errors.Is(err, ErrInvalid) {
+	if _, _, err := e.S.After(ctx, "not-an-id", time.Time{}, 5); !errors.Is(err, ErrInvalid) {
 		t.Errorf("After an unreadable cursor = %v, want ErrInvalid", err)
 	}
 }

@@ -697,7 +697,10 @@ An optional server-side read cursor per actor and stream, so an agent may ask "s
 state itself (`since=cursor`). Updated only when the reader asks: `PUT /cursors/{stream}` or `ack=true` on the note
 list (§6.7). The position is always the ULID of an existing note or event; `internal/cursors` (`Store.Set`, `Ack`, `Get`)
 resolves an `N<n>` or `E<n>` ref to it, upserts the actor and the row (one per actor and stream) in one transaction, and
-reads a handle's position (empty when none is set, which reads from the start). A cursor write adds no event.
+reads a handle's position (empty when none is set, which reads from the start). A cursor write adds no event. An actor with
+no notes cursor is read from the start only by an explicit read (`since=cursor` on the note list, `vh notes --since last`);
+`GET /now` and `POST /catchup` (§6.5) start such an actor at the notes of the last 24 hours (a note created exactly 24 hours
+before the read is included) and write no cursor row to do so. An actor with a cursor is read after it, however old the notes.
 
 ### 4.9 `api_keys`, `sessions`
 
@@ -1472,7 +1475,9 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
 
 - **`POST /api/v1/catchup`** (§8.4) answers what the caller missed, in one transaction: `{notes, notes_more, answers}`. `notes` are
   the notes after the caller's `notes` cursor, every note and not only those that concern the caller (as `GET
-  /api/v1/notes?since=cursor&ack=true` reads them), as summaries without bodies, oldest first, at most 100; the cursor is moved to
+  /api/v1/notes?since=cursor&ack=true` reads them, except that a caller with no `notes` cursor gets only the notes of the last
+  24 hours, a note exactly 24 hours old included, where that explicit read starts at the first note), as summaries without
+  bodies, oldest first, at most 100; the cursor is moved to
   the last one returned (the acknowledgement) and `notes_more` is how many notes remain after it, which the next call returns.
   `answers` are the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer;
   a caller that never caught up gets the answers of the last 24 hours. The previous catch-up is the caller's newest `catchup`
@@ -1505,7 +1510,9 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
     day, and longer while the notes cursor lies further back); with no `notes` cursor it is the 24 hours alone. A withdrawn
     ask and the asks of other actors are never listed.
   - **`notes`** are `Note` summaries (§6.7, with `has_body` and no `body`), oldest first, of the notes **after the caller's
-    `notes` cursor** (all of them when none is set; a note at or before the cursor is acknowledged and absent) that concern
+    `notes` cursor** (when none is set, those created in the last 24 hours, a note exactly 24 hours old included; a note at or
+    before the cursor is acknowledged and absent; an actor with a cursor gets every note after it whatever its age, and
+    the 24-hour start is a read-time bound that writes no cursor and moves no data) that concern
     the caller: a note on a task the caller holds a live lease on, a note bound to a `resource` that one of the caller's live
     leases holds, a note whose `mentions` hold the caller's handle exactly, or a broadcast (§4.7). A note on another actor's
     task that is none of these is absent. At most 20 are listed (the oldest 20, so acking the list moves the cursor on

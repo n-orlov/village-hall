@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func noteRefs(items []Note) string {
@@ -128,5 +129,29 @@ func TestConcerningTakesTaskIDsAsWellAsRefs(t *testing.T) {
 	got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, Tasks: []string{"aa-1"}, TaskIDs: []string{id}}, 20)
 	if want := byRef.Ref + "," + byID.Ref; err != nil || noteRefs(got) != want || more != 0 {
 		t.Errorf("Concerning = %s, %d, %v; want %s", noteRefs(got), more, err, want)
+	}
+}
+
+func TestNotBeforeKeepsNotesCreatedAtOrAfterIt(t *testing.T) {
+	e := newEnv(t)
+	base := e.Clock.now.Add(time.Hour)
+	var all []Note
+	for i, s := range []string{"early", "on", "late"} {
+		e.Clock.now = base.Add(time.Duration(i) * time.Minute)
+		all = append(all, e.postAs(t, bob, New{Summary: s}))
+	}
+	e.Clock.now = base.Add(time.Hour)
+	from := all[1].CreatedAt
+	got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20)
+	if err != nil || noteRefs(got) != all[1].Ref+","+all[2].Ref || more != 0 {
+		t.Errorf("Concerning NotBefore = %s, %d more, %v; want the notes created at or after it", noteRefs(got), more, err)
+	}
+	got, more, err = e.S.After(ctx, "", from, 1)
+	if err != nil || noteRefs(got) != all[1].Ref || more != 1 {
+		t.Errorf("After NotBefore = %s, %d more, %v; want the first of the two and 1 more", noteRefs(got), more, err)
+	}
+	got, _, err = e.S.After(ctx, "", from.Add(time.Millisecond), 20)
+	if err != nil || noteRefs(got) != all[2].Ref {
+		t.Errorf("After a millisecond past the note = %s, %v; want the later one only", noteRefs(got), err)
 	}
 }

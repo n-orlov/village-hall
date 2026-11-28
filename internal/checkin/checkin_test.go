@@ -208,12 +208,12 @@ func TestConcernNamesEachLeasedTaskAndResourceOnce(t *testing.T) {
 		{Task: "aa-1", TaskID: "T1", Resources: []string{"db:x", "repo:y"}},
 		{Task: "aa-2", TaskID: "T2", Resources: []string{"db:x"}},
 	}
-	got := concern("me@host", "01CURSOR", mine)
+	got := concern("me@host", "01CURSOR", t0, mine)
 	if strings.Join(got.TaskIDs, ",") != "T1,T2" || len(got.Tasks) != 0 || strings.Join(got.Resources, ",") != "db:x,repo:y" ||
-		got.Handle != "me@host" || got.After != "01CURSOR" {
+		got.Handle != "me@host" || got.After != "01CURSOR" || !got.NotBefore.Equal(t0) {
 		t.Errorf("concern = %+v", got)
 	}
-	if none := concern("me@host", "", nil); len(none.TaskIDs) != 0 || len(none.Resources) != 0 {
+	if none := concern("me@host", "", time.Time{}, nil); len(none.TaskIDs) != 0 || len(none.Resources) != 0 {
 		t.Errorf("with no lease concern = %+v", none)
 	}
 }

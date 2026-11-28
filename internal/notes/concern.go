@@ -4,18 +4,23 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/n-orlov/village-hall/internal/store"
 )
 
 // Concern selects the notes that concern an actor (SPEC 6.5): a note on one of
 // Tasks (refs or ULIDs) or TaskIDs (ULIDs the caller already holds, which cost
 // no lookup), on one of Resources, one mentioning Handle, or a broadcast, among
-// those after the note After (a ULID; empty for all).
+// those after the note After (a ULID; empty for all) and created at or after
+// NotBefore (the zero time for no lower bound).
 type Concern struct {
 	Handle    string
 	Tasks     []string
 	TaskIDs   []string
 	Resources []string
 	After     string
+	NotBefore time.Time
 }
 
 // Concerning returns the first limit notes that concern c, oldest first and
@@ -157,6 +162,7 @@ func (s Store) concernParts(ctx context.Context, c Concern) (concernParts, error
 			return concernParts{}, err
 		}
 	}
+	notBefore(&p.after, c.NotBefore)
 	return p, nil
 }
 
@@ -184,15 +190,25 @@ func (s Store) taskIDs(ctx context.Context, refs []string) ([]string, error) {
 	return ids, nil
 }
 
+// notBefore adds the condition that a note was created at or after t: none for
+// the zero time.
+func notBefore(f *filter, t time.Time) {
+	if !t.IsZero() {
+		f.add(`k.created_at >= ?`, store.EncodeBound(t))
+	}
+}
+
 // After returns the first limit notes after the note cursor (a ULID; empty for
-// all of them), oldest first and without bodies, and how many more there are
+// all of them) that were created at or after notBefore (the zero time for no
+// lower bound), oldest first and without bodies, and how many more there are
 // after them. It is what a catch-up reads.
-func (s Store) After(ctx context.Context, cursor string, limit int) ([]Note, int, error) {
+func (s Store) After(ctx context.Context, cursor string, from time.Time, limit int) ([]Note, int, error) {
 	f := &filter{}
 	if cursor != "" {
 		if err := after(f, cursor); err != nil {
 			return nil, 0, err
 		}
 	}
+	notBefore(f, from)
 	return s.firstRows(ctx, f, limit)
 }

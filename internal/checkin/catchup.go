@@ -33,7 +33,7 @@ type CatchupResult struct {
 }
 
 // Catchup reads what the actor missed (SPEC 8.4): the notes after its notes
-// cursor, which it acknowledges by moving the cursor to the last one returned,
+// cursor (those of the last NotesWindow when it has none), which it acknowledges by moving the cursor to the last one returned,
 // and the answers to its asks given since its previous catch-up (in the last
 // AnswerWindow when it never caught up). The cursor move and the catchup event
 // are one transaction, so a failure leaves the cursor where it was. A catch-up
@@ -58,7 +58,7 @@ func (s Store) unread(ctx context.Context, handle string) (CatchupResult, int64,
 		return CatchupResult{}, 0, err
 	}
 	out := CatchupResult{}
-	if out.Notes, out.NotesMore, err = s.Notes.After(ctx, cursor, CatchupNotesLimit); err != nil {
+	if out.Notes, out.NotesMore, err = s.Notes.After(ctx, cursor, s.notesStart(cursor), CatchupNotesLimit); err != nil {
 		return CatchupResult{}, 0, err
 	}
 	through, err := s.answeredThrough(ctx)

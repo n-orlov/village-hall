@@ -2134,7 +2134,7 @@ type Now struct {
 	// MyLeases The caller's live ordinary leases, oldest first. Notices are in `notices`.
 	MyLeases []NowLease `json:"my_leases"`
 
-	// Notes The notes after the caller's `notes` cursor that concern it (on a task it holds a live lease on, on a resource of one of its live leases, mentioning it, or a broadcast): at most 20, oldest first, without bodies.
+	// Notes The notes after the caller's `notes` cursor (the notes of the last 24 hours when it has none) that concern it (on a task it holds a live lease on, on a resource of one of its live leases, mentioning it, or a broadcast): at most 20, oldest first, without bodies.
 	Notes []Note `json:"notes"`
 
 	// NotesMore How many more notes concern the caller after the ones listed.
