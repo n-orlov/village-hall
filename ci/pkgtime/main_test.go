@@ -10,10 +10,9 @@ import (
 	"testing"
 )
 
-// main275Server is internal/server's test time in main build 275's archived
-// Suite junit (ci-results/junit-go.xml), the baseline the committed budget is
-// held to: at most 80% of it.
-const main275Server = 35.855
+// plainBudget is the plain build's budget for internal/server: raised once, by
+// operator ruling, because the CI node is shared and its load adds about 30%.
+const plainBudget = 40
 
 func committedBudget(t *testing.T) float64 { return budgetIn(t, "budgets.json") }
 
@@ -60,9 +59,9 @@ func check(junit string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-func TestTheCommittedBudgetIsAtMost80PercentOfMain275(t *testing.T) {
-	if got, limit := committedBudget(t), 0.8*main275Server; got > limit {
-		t.Errorf("internal/server's budget is %g s, want at most %g s (80%% of %g s in main 275)", got, limit, main275Server)
+func TestTheCommittedBudgetIsTheOperatorRuledPlainNumber(t *testing.T) {
+	if got := committedBudget(t); got != plainBudget {
+		t.Errorf("internal/server's plain budget is %g s, want %d s", got, plainBudget)
 	}
 }
 

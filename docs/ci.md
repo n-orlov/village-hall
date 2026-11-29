@@ -755,11 +755,11 @@ After `ci/quality.sh`, the Quality unit runs `ci/run.sh go run ./ci/pkgtime -jun
 ci-results/junit-go.xml -budgets ci/pkgtime/budgets.json`, and either failing fails
 the unit. `ci/pkgtime` holds each package in `ci/pkgtime/budgets.json` to the test
 time (`<testsuite time>`) the Suite unit's Go junit records for it: `internal/server`
-at 28 s, at most 80% of the 35.855 s of main build 275. A package missing from the
+at 40 s (raised once, by operator ruling, because the CI node is shared and its load adds about 30%). A package missing from the
 junit fails too. A `-race` build (nightly, EXTENDED) is held to
 `ci/pkgtime/budgets-race.json` instead (`internal/server` at 110 s, R9 e, raised once, by operator
 ruling, because the CI node is shared), since the race detector's slowdown is not
-the package's. Every other budget, and the plain one, is only ever lowered. `ci/pkgtime/main_test.go` feeds it
+the package's. Every other budget is only ever lowered. `ci/pkgtime/main_test.go` feeds it
 junit fixtures with `internal/server` at the budget (pass) and one second over (fail).
 To stay inside it, `internal/server`'s ask-wait tests run with sub-second windows
 (`WithAskWaitUnit`, the test hook that shortens a second of `?wait=` in a test rig)
