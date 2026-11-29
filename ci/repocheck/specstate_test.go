@@ -125,6 +125,9 @@ func TestSpecAndOpenAPIDocumentBothCatchupModesAlike(t *testing.T) {
 			"notes of any kind",
 			"second default call straight after an uncapped default",
 			"straight after a default call that returned nothing",
+			"no note when there are none",
+			"ids need not follow creation time",
+			"an answer alone",
 		} {
 			if !strings.Contains(flat, want) {
 				t.Errorf("%s does not say %q", name, want)
@@ -135,7 +138,11 @@ func TestSpecAndOpenAPIDocumentBothCatchupModesAlike(t *testing.T) {
 			"second call straight after an uncapped one (`notes_more` 0) returns nothing",
 			"returns no note in either mode only when",
 			"the next call returns nothing (when",
-			"The notes that concern the caller since its cursor, now acknowledged"} {
+			"The notes that concern the caller since its cursor, now acknowledged",
+			"returns no note only when",
+			"The cursor moves whenever the call writes at all",
+			"The move is made whenever the call writes at all",
+			"When the call returned a note or an answer, the cursor now sits on the last note returned"} {
 			if strings.Contains(flat, stale) {
 				t.Errorf("%s still says %q", name, stale)
 			}

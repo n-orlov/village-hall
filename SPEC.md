@@ -704,7 +704,8 @@ before the read is included) and write no cursor row to do so. The window is dec
 the last note it returned while more notes that concern the actor remain, and otherwise to the newest note that existed when
 its read began, so it passes the notes that do not concern the actor but never one that does; it moves the cursor only when
 it returns a note or an answer, so a call that returns neither leaves those notes after the cursor. With `all` (§6.5) it reads
-every note after the cursor and moves the cursor only to the last note it returned, never past it.
+every note after the cursor and moves the cursor only to the last note it returned, never past it, so an all call that
+returns no note (an answer alone included) moves no cursor and creates none.
 
 ### 4.9 `api_keys`, `sessions`
 
@@ -1484,25 +1485,29 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   with no `notes` cursor gets only the notes of the last 24 hours, a note exactly 24 hours old included (an explicit read, `GET
   /api/v1/notes?since=cursor&ack=true`, keeps every note and starts at the first one), as summaries without
   bodies, oldest first, at most 100; `notes_more` is how many notes that concern the caller remain after the ones
-  returned, which the next default call returns. **The cursor rule**: when `notes_more` is 0, the cursor moves to the newest note that
-  existed when the read began (read before the concerning notes, so a note posted during the call is neither passed nor
-  lost), which acknowledges the notes that did not concern the caller too; when `notes_more` is above 0 it moves to the last
-  note returned, so no note that concerns the caller is ever passed unread. The move is made whenever the call writes at
-  all, an answer alone included: a call whose only news is an answer still moves the cursor past the non-concerning notes
-  after it, and the next call, in either mode, returns no note (when `notes_more` was 0). A call that returns neither a note nor an
-  answer moves nothing, so the notes that did not concern the caller stay after the cursor and a following `{"all": true}` call
-  returns them.
+  returned, which the next default call returns. **The cursor rule** (the default mode's; `all` below has its own): when
+  `notes_more` is 0, the cursor moves to the newest note that existed when the read began (read before the concerning notes,
+  so a note posted during the call is neither passed nor lost), which acknowledges the notes that did not concern the caller
+  too, and any note older than the 24-hour window that a caller with no cursor did not read; when `notes_more` is above 0 it
+  moves to the last note returned, so no note that concerns the caller and that the read reaches is ever passed unread. A
+  default call makes the move whenever it writes at all, an answer alone included: a default call whose only news is an
+  answer still moves the cursor past the non-concerning notes after it, and the next call, in either mode, returns no note
+  (when `notes_more` was 0 and no note was posted since). A call that returns neither a note nor an answer moves nothing, so
+  the notes that did not concern the caller stay after the cursor and a following `{"all": true}` call returns those its read
+  reaches (with no cursor, only those of the last 24 hours, so none when every such note is older).
   `answers` are the asks the caller raised that were answered since its previous catch-up, oldest first, each with its answer;
   a caller that never caught up gets the answers of the last 24 hours. The previous catch-up is the caller's newest `catchup`
   event, whose `data` is `{notes, answers, answers_through}`: `answers_through` is the number of the newest event when that
   catch-up read, so every answer is delivered once and none is skipped. It is a POST because it moves a cursor. A call that
-  returns something (a note or an answer) moves the cursor and appends one `catchup` event (summary `catch-up: <n> notes, <m>
-  answers`) in one transaction; a call that returns nothing writes nothing, no event, no cursor and no actor row, so a second
-  default call straight after an uncapped default catch-up (`notes_more` 0) returns nothing; an `{"all": true}` call straight after a
-  default call that returned nothing still returns the notes that did not concern the caller (`all` below). The cases: nothing new;
-  notes only (cursor moved, one event); answers only (one event; the cursor moves to the newest note, which is no concerning note
-  left unread); both (one event); a second default call straight after; each actor has its own cursor and previous
-  catch-up. Withdrawn asks and other actors' asks are never listed.
+  returns something (a note or an answer) appends one `catchup` event (summary `catch-up: <n> notes, <m> answers`) and moves
+  the cursor by its mode's rule, in one transaction: a default call by the cursor rule above, an `{"all": true}` call only when
+  it returns a note (an answer alone moves no cursor in that mode); a call that returns nothing writes nothing, no event, no
+  cursor and no actor row, so a second default call straight after an uncapped default catch-up (`notes_more` 0) returns
+  nothing; an `{"all": true}` call straight after a default call that returned nothing still returns the notes that did not
+  concern the caller, when its read reaches any (`all` below). The cases: nothing new; notes only (cursor moved, one event);
+  answers only (one event; in the default mode the cursor moves to the newest note, which is no concerning note left unread,
+  and with `all` it stays where it was, set or not); both (one event); a second default call straight after; each actor has
+  its own cursor and previous catch-up. Withdrawn asks and other actors' asks are never listed.
   **The optional `all` field.** The request body is optional: none, `{}` and `{"all": false}` all mean the default catch-up
   above, and each call applies the mode it asks for, never the mode of an earlier call. The two modes differ in four things:
   - *Selection.* Default: the notes that concern the caller (the `GET /api/v1/now` `notes` rule). `{"all": true}`: every note
@@ -1512,19 +1517,25 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
     exactly 24 hours before is included; each note's `created_at` decides, never id order), and a read writes no cursor row
     to do so. With a cursor both read after it, however old the notes.
   - *`notes_more` and the cursor.* Default: `notes_more` is how many notes that concern the caller remain after the ones
-    returned; when it is 0 the cursor moves to the newest note that existed when the read began (past the notes that do not
-    concern the caller), otherwise to the last note returned. All: `notes_more` is how many notes of any kind remain after the
-    ones returned, and the cursor moves to the last note returned and never past it (the newest-note rule above is the default
+    returned; when the call returns a note or an answer the cursor moves, while it is 0, to the newest note that existed when
+    the read began (past the notes that do not concern the caller), and while it is above 0 to the last note returned; a
+    default call that returns neither moves no cursor. All: `notes_more` is how many notes of any kind remain after the
+    ones returned (with no cursor, of the last 24 hours), and the cursor moves to the last note returned and never past it (the newest-note rule above is the default
     mode's alone), so a call that returns no note moves no cursor and creates none.
   - *Continuation.* A page is capped when `notes_more` is above 0; the cursor sits on its last note, so the next call reads on
     from there, and a capped page is not exhausted. A default call continues only the notes that concern the caller, so the
     unfiltered notes after an all-mode page are returned only by a next call that again sends `{"all": true}`; a default call
     does not return the notes that do not concern the caller and, once `notes_more` is 0, passes them when it returns a note or
     an answer. A second call straight
-    after (no note posted between) returns no note only when the first was uncapped (`notes_more` 0) and either asked the same
-    mode or moved the cursor: an all call followed by a default one, or a default call that returned a note or an answer
-    followed by an all one. A default call that returned nothing wrote nothing and moved no cursor, so the notes that do not
-    concern the caller are still after the cursor and an `{"all": true}` call straight after it returns them.
+    after (no note posted during or between them) reads after the cursor the first left, in its own mode. When the first was
+    uncapped (`notes_more` 0) and asked the same mode, or was an all call, or was a default call that returned a note or an
+    answer (which moved the cursor to the newest note), the second returns no note, with one exception: ids need not follow
+    creation time, so an all call that created the cursor leaves after it any note older than the 24-hour window whose id
+    sorts after the last note returned, and the next call, now reading after a cursor with no age bound, returns such a note
+    when its mode selects it. A default call that returned nothing wrote nothing and moved no cursor, so an `{"all": true}`
+    call straight after it returns the notes that do not concern the caller still after the cursor (with no cursor, those
+    created in the last 24 hours), and no note when there are none: with no cursor and every note older than 24 hours, both
+    calls return no note and neither writes.
   A call with `all` that returns an answer but no note appends its `catchup` event and moves no cursor and creates none. The
   `answers` are the same with and without `all`. `all` is additive: no other field changes meaning, and a server that does
   not know it ignores it.

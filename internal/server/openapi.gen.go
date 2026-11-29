@@ -1486,7 +1486,7 @@ type AttentionWatch struct {
 
 // CatchupRequest The optional body of a catch-up. Without a body, or with an empty object, `all` is false.
 type CatchupRequest struct {
-	// All When true the `notes` are every note after the caller's cursor, whether or not it concerns the caller (at most 100, oldest first; with no cursor, those created in the last 24 hours, as in the default mode). The cursor moves to the last note returned and never past it, and creates none when no note is returned; `notes_more` counts the notes of any kind after it. Each call applies its own mode: an `all` call straight after a default call that returned nothing returns the notes that call left. Continuing an unfiltered page that was capped (`notes_more` above 0) needs `all` true again: a call without it returns only the notes that concern the caller. The `answers` are the same either way.
+	// All When true the `notes` are every note after the caller's cursor, whether or not it concerns the caller (at most 100, oldest first; with no cursor, those created in the last 24 hours, as in the default mode). The cursor moves to the last note returned and never past it, and creates none when no note is returned; `notes_more` counts the notes of any kind after it. Each call applies its own mode: an `all` call straight after a default call that returned nothing returns the notes that call left after the cursor (with no cursor, those of the last 24 hours), none when there are none. Continuing an unfiltered page that was capped (`notes_more` above 0) needs `all` true again: a call without it returns only the notes that concern the caller. The `answers` are the same either way.
 	All *bool `json:"all,omitempty"`
 }
 
@@ -1495,10 +1495,10 @@ type CatchupResult struct {
 	// Answers The caller's asks that were answered since its previous catch-up, oldest first, each with its answer.
 	Answers []Ask `json:"answers"`
 
-	// Notes The notes after the caller's cursor, summaries without bodies, oldest first, at most 100: those that concern the caller, or every note when the request sent `all` true. When the call returned a note or an answer, the cursor now sits on the last note returned, or, in the default mode when no concerning note remains (`notes_more` 0), on the newest note that existed when the read began; a call that returned neither moved no cursor, so an `all` call straight after it still returns the notes that do not concern the caller.
+	// Notes The notes after the caller's cursor, summaries without bodies, oldest first, at most 100: those that concern the caller, or every note when the request sent `all` true. With `all` true the cursor now sits on the last note returned, and did not move when no note was returned, an answer alone included. In the default mode, when the call returned a note or an answer, the cursor now sits on the newest note that existed when the read began if no concerning note remains (`notes_more` 0), else on the last note returned; a default call that returned neither moved no cursor, so an `all` call straight after it returns the notes that do not concern the caller still after the cursor (with no cursor, those of the last 24 hours), if any.
 	Notes []Note `json:"notes"`
 
-	// NotesMore How many notes there are after the ones returned: those that concern the caller, or every note when the request sent `all` true. A next call of the same mode returns them; a page with this above 0 is capped, not exhausted.
+	// NotesMore How many notes there are after the ones returned (with no cursor, of the last 24 hours): those that concern the caller, or every note when the request sent `all` true. A next call of the same mode returns them; a page with this above 0 is capped, not exhausted.
 	NotesMore int `json:"notes_more"`
 }
 

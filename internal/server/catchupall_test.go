@@ -217,8 +217,8 @@ func TestACappedAllPageIsFollowedByTheNextNotesNotByNothing(t *testing.T) {
 
 // A default call that returns nothing writes nothing, so it moves no cursor: the
 // notes that do not concern the caller stay after the cursor and a following all
-// call returns them. "A second call straight after returns nothing" holds only
-// for a call of the same mode, or after a call that moved the cursor.
+// call returns them (TestAnAllCallAfterAnEmptyDefaultOneReturnsOnlyWhatItsReadReaches
+// covers the case where its read reaches none).
 func TestAnEmptyDefaultCatchupLeavesTheOtherNotesForAnAllCall(t *testing.T) {
 	t.Parallel()
 	for _, cursor := range []bool{true, false} {
