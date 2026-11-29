@@ -66,7 +66,8 @@ func TestTheCommittedBudgetIsTheOperatorRuledPlainNumber(t *testing.T) {
 }
 
 // raceBudget is the -race build's budget for internal/server: R9 e's covered
-// run, raised once by operator ruling because the node is shared.
+// run, raised once by operator ruling because the node is shared. It is
+// advisory (operator ruling): an overrun is reported, never a failure.
 const raceBudget = 110
 
 func TestTheRaceBudgetIsR9eNumberAndNotBelowThePlainOne(t *testing.T) {
@@ -76,15 +77,35 @@ func TestTheRaceBudgetIsR9eNumberAndNotBelowThePlainOne(t *testing.T) {
 	}
 }
 
-func TestARaceBuildIsHeldToTheRaceBudgetAtItsEdge(t *testing.T) {
+func TestARaceBuildOverTheRaceBudgetPassesAndSaysItIsAdvisory(t *testing.T) {
 	budget := budgetIn(t, "budgets-race.json")
 	var out, errb bytes.Buffer
-	if code := run([]string{"-junit", fixture(t, "race-at.xml", budget), "-budgets", "budgets-race.json"}, &out, &errb); code != 0 {
-		t.Errorf("at the race budget: code %d, out %q; want 0", code, out.String())
+	if code := run([]string{"-junit", fixture(t, "race-at.xml", budget), "-budgets", "budgets-race.json", "-advisory"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "ok   internal/server:") {
+		t.Errorf("at the race budget: code %d, out %q; want 0 and an ok line", code, out.String())
 	}
 	out.Reset()
+	if code := run([]string{"-junit", fixture(t, "race-over.xml", budget+1), "-budgets", "budgets-race.json", "-advisory"}, &out, &errb); code != 0 ||
+		!strings.HasPrefix(out.String(), "advisory: over race budget:") || !strings.Contains(out.String(), "internal/server") || strings.Contains(out.String(), "FAIL") {
+		t.Errorf("one second over the race budget: code %d, out %q; want 0 and an advisory line, no FAIL", code, out.String())
+	}
+}
+
+func TestARaceBuildWithNoTestsuiteStillFails(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "none.xml")
+	if err := os.WriteFile(p, []byte(`<testsuites><testsuite name="github.com/n-orlov/village-hall/internal/store" time="1"/></testsuites>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"-junit", p, "-budgets", "budgets-race.json", "-advisory"}, &out, &errb); code != 1 || !strings.Contains(out.String(), "FAIL internal/server: no testsuite") {
+		t.Errorf("code %d, out %q; want 1 and a missing-testsuite FAIL line", code, out.String())
+	}
+}
+
+func TestAPlainRunOverTheRaceBudgetNumberWithoutAdvisoryStillFails(t *testing.T) {
+	budget := budgetIn(t, "budgets-race.json")
+	var out, errb bytes.Buffer
 	if code := run([]string{"-junit", fixture(t, "race-over.xml", budget+1), "-budgets", "budgets-race.json"}, &out, &errb); code != 1 || !strings.HasPrefix(out.String(), "FAIL internal/server:") {
-		t.Errorf("one second over the race budget: code %d, out %q; want 1 and a FAIL line", code, out.String())
+		t.Errorf("over the budget without -advisory: code %d, out %q; want 1 and a FAIL line", code, out.String())
 	}
 }
 

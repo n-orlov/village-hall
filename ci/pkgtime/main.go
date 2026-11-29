@@ -1,7 +1,7 @@
 // Command pkgtime fails when a Go package's test time in the Suite unit's JUnit
 // is over its committed budget (R2, R9 e: the slowest packages stay fast).
 //
-//	go run ./ci/pkgtime -junit ci-results/junit-go.xml -budgets ci/pkgtime/budgets.json
+//	go run ./ci/pkgtime -junit ci-results/junit-go.xml -budgets ci/pkgtime/budgets.json [-advisory]
 //
 // The budgets file maps a package path relative to the module (internal/server)
 // to the most seconds its tests may take. Each budgeted package is read from the
@@ -11,6 +11,11 @@
 // under its budget, 1 when one is over or has no testsuite in the file (a
 // package that did not run cannot be shown fast), and 2 on a usage or input
 // error. A budget is a bound, never a target: it is only ever lowered.
+//
+// With -advisory (the -race builds, by operator ruling: the CI node is shared
+// and the detector's time depends on its load) a package over its budget is
+// still measured and reported, on an "advisory: over race budget" line, but
+// never fails the check. A package with no testsuite in the file fails either way.
 package main
 
 import (
@@ -40,8 +45,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	junit := fs.String("junit", "", "the Suite unit's Go JUnit file")
 	budgets := fs.String("budgets", "", "the JSON file of budgets in seconds, by package path")
+	advisory := fs.Bool("advisory", false, "report a package over its budget without failing (the -race builds)")
 	if err := fs.Parse(args); err != nil || *junit == "" || *budgets == "" || fs.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: pkgtime -junit <junit-go.xml> -budgets <budgets.json>")
+		_, _ = fmt.Fprintln(stderr, "usage: pkgtime -junit <junit-go.xml> -budgets <budgets.json> [-advisory]")
 		return 2
 	}
 	limits, err := readBudgets(*budgets)
@@ -54,15 +60,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "pkgtime:", err)
 		return 2
 	}
-	if !report(stdout, *junit, limits, times) {
+	if !report(stdout, *junit, limits, times, *advisory) {
 		return 1
 	}
 	return 0
 }
 
 // report prints one line per budgeted package, in path order, and says whether
-// every one is at or under its budget.
-func report(stdout io.Writer, junit string, limits map[string]float64, times []suite) bool {
+// every one is at or under its budget. In advisory mode an overrun prints an
+// advisory line and still counts as within budget; a missing testsuite never does.
+func report(stdout io.Writer, junit string, limits map[string]float64, times []suite, advisory bool) bool {
 	pkgs := make([]string, 0, len(limits))
 	for p := range limits {
 		pkgs = append(pkgs, p)
@@ -75,6 +82,8 @@ func report(stdout io.Writer, junit string, limits map[string]float64, times []s
 		case !ok:
 			allOK = false
 			_, _ = fmt.Fprintf(stdout, "FAIL %s: no testsuite in %s, so its test time is unknown (budget %g s)\n", p, junit, limits[p])
+		case took > limits[p] && advisory:
+			_, _ = fmt.Fprintf(stdout, "advisory: over race budget: %s took %g s of test time, over its budget of %g s (not a failure, the node is shared)\n", p, took, limits[p])
 		case took > limits[p]:
 			allOK = false
 			_, _ = fmt.Fprintf(stdout, "FAIL %s: %g s of test time, over its budget of %g s\n", p, took, limits[p])

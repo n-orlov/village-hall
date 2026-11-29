@@ -19,13 +19,16 @@ func pkgtimeProblems(jf string) []string {
 	if end := strings.Index(quality, "parallel branches"); end >= 0 {
 		quality = quality[:end]
 	}
-	call := `go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile}`
+	call := `go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} ${advisory}`
 	i := strings.Index(quality, call)
 	if i < 0 {
 		return append(problems, "Quality never runs ci/pkgtime over $BOARD_CI_OUT/junit-go.xml and a budgets file")
 	}
 	if !strings.Contains(quality, `(env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'`) {
 		problems = append(problems, "a -race build is not held to ci/pkgtime/budgets-race.json, nor any other build to ci/pkgtime/budgets.json")
+	}
+	if !strings.Contains(quality, `String advisory = budgetsFile.contains('-race') ? '-advisory' : ''`) {
+		problems = append(problems, "only a -race build is not made advisory (-advisory), nor is any plain build left a hard gate")
 	}
 	gates := strings.Index(quality, "ci/quality.sh")
 	if gates < 0 || gates > i {
@@ -46,7 +49,9 @@ func TestQualityRunsThePackageTimeBudgetAfterTheGates(t *testing.T) {
 		"no check": replaceOnce(t, jf, "go run ./ci/pkgtime -junit", "true -junit"),
 		"other junit": replaceOnce(t, jf, `-junit \"\$BOARD_CI_OUT/junit-go.xml\"`,
 			`-junit \"\$BOARD_CI_OUT/junit-features.xml\"`),
-		"other budgets":                  replaceOnce(t, jf, "-budgets ${budgetsFile}", "-budgets /dev/null"),
+		"other budgets":                  replaceOnce(t, jf, "-budgets ${budgetsFile} ${advisory}", "-budgets /dev/null"),
+		"race advisory dropped":          replaceOnce(t, jf, "contains('-race') ? '-advisory' : ''", "contains('-race') ? '' : ''"),
+		"plain build made advisory":      replaceOnce(t, jf, "contains('-race') ? '-advisory' : ''", "contains('-race') ? '-advisory' : '-advisory'"),
 		"race build on the plain budget": replaceOnce(t, jf, "? 'ci/pkgtime/budgets-race.json' :", "? 'ci/pkgtime/budgets.json' :"),
 		"plain build on the race budget": replaceOnce(t, jf, ": 'ci/pkgtime/budgets.json'\n", ": 'ci/pkgtime/budgets-race.json'\n"),
 		"status dropped": replaceOnce(t, jf, "gates != 0 ? gates : budgets",
