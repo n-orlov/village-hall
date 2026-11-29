@@ -416,6 +416,67 @@ func TestADefaultCatchupWithAnAnswerAndAnOldNoteToAcknowledgeCreatesTheCursor(t 
 	}
 }
 
+// With a cursor set and several non-concerning notes beyond it, a default
+// answer-only call passes all of them, so an all call after it has none left.
+func TestADefaultAnswerOnlyCatchupPassesEveryNonConcerningNoteBeyondASetCursor(t *testing.T) {
+	e := newEnv(t)
+	first := e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine 0"})
+	k0 := e.ask(t, "me", "q0")
+	e.answer(t, k0.Ref)
+	if r := e.catchup(t); askRefs(r.Answers) != k0.Ref || e.notesCursor(t) != first.ID {
+		t.Fatalf("setup catch-up = %+v, cursor %q, want the answer and cursor %s", r, e.notesCursor(t), first.ID)
+	}
+	var newest notes.Note
+	for i := range 3 {
+		newest = e.note(t, bob, notes.New{Task: "aa-2", Summary: fmt.Sprintf("not mine %d", i+1)})
+	}
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	events, cursorRows := e.eventCount(t), e.tableRows(t, "cursors")
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || r.NotesMore != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up = %+v, want only the answer", r)
+	}
+	if got := e.eventTypes(t, events); got != "catchup" {
+		t.Errorf("events = %s, want one catchup", got)
+	}
+	if pos := e.notesCursor(t); pos != newest.ID {
+		t.Errorf("cursor = %q, want the newest note %s beyond the old cursor", pos, newest.ID)
+	}
+	if got := e.tableRows(t, "cursors"); got != cursorRows {
+		t.Errorf("cursor rows = %d, were %d: the existing row moves, none is added", got, cursorRows)
+	}
+	if rest := e.catchupAll(t); len(rest.Notes) != 0 {
+		t.Errorf("all after = %d notes, want none: the answer-only call passed them", len(rest.Notes))
+	}
+}
+
+// An answer-only call that left the cursor unset (no note on the board) leaves
+// nothing behind it: a second call with nothing new writes nothing at all.
+func TestADefaultAnswerOnlyCatchupOnAnEmptyBoardThenASecondCallWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	cursorRows := e.tableRows(t, "cursors")
+	if r := e.catchup(t); len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("first catch-up = %+v, want only the answer", r)
+	}
+	events := e.eventCount(t)
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || r.NotesMore != 0 || len(r.Answers) != 0 {
+		t.Fatalf("second catch-up = %+v, want nothing", r)
+	}
+	if got := e.eventCount(t); got != events {
+		t.Errorf("events = %d, were %d: a call that returns nothing writes nothing", got, events)
+	}
+	if pos := e.notesCursor(t); pos != "" {
+		t.Errorf("cursor = %q, want none", pos)
+	}
+	if got := e.tableRows(t, "cursors"); got != cursorRows {
+		t.Errorf("cursor rows = %d, were %d", got, cursorRows)
+	}
+}
+
 // A capped page is not exhausted: the next call continues from the returned
 // cursor in its own mode, so a default call after a default page is not empty,
 // and an all call after a capped default page also sees the notes the default

@@ -1487,7 +1487,7 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   /api/v1/notes?since=cursor&ack=true`, keeps every note and starts at the first one), as summaries without
   bodies, oldest first, at most 100; `notes_more` is how many notes that concern the caller remain after the ones
   returned, which the next default call returns. **The cursor rule** (the default mode's; `all` below has its own): when
-  `notes_more` is 0, the cursor moves to the newest note that existed when the read began (read before the concerning notes,
+  the call moves the cursor (the sentences below say when) and `notes_more` is 0, it moves to the newest note that existed when the read began (read before the concerning notes,
   so a note posted during the call is neither passed nor lost), which acknowledges the notes that did not concern the caller
   too, and any note older than the 24-hour window that a caller with no cursor did not read; when `notes_more` is above 0 it
   moves to the last note returned, so no note that concerns the caller and that the read reaches is ever passed unread. A
@@ -1518,8 +1518,10 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
     exactly 24 hours before is included; each note's `created_at` decides, never id order), and a read writes no cursor row
     to do so. With a cursor both read after it, however old the notes.
   - *`notes_more` and the cursor.* Default: `notes_more` is how many notes that concern the caller remain after the ones
-    returned; when the call returns a note or an answer the cursor moves, while it is 0, to the newest note that existed when
-    the read began (past the notes that do not concern the caller), and while it is above 0 to the last note returned; a
+    returned; when the call returns a note the cursor moves, while it is 0, to the newest note that existed when the read
+    began (past the notes that do not concern the caller), and while it is above 0 to the last note returned; a call whose
+    only news is an answer records its event and moves the cursor to that newest note only when a note lies beyond the
+    cursor (or, with the cursor unset, a note to acknowledge exists), and otherwise leaves it where it was, unset if unset; a
     default call that returns neither moves no cursor. All: `notes_more` is how many notes of any kind remain after the
     ones returned (with no cursor, of the last 24 hours), and the cursor moves to the last note returned and never past it (the newest-note rule above is the default
     mode's alone), so a call that returns no note moves no cursor and creates none.

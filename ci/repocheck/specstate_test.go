@@ -150,10 +150,44 @@ func TestSpecAndOpenAPIDocumentBothCatchupModesAlike(t *testing.T) {
 			"an answer alone moves it past the non-concerning notes too",
 			"The cursor moves whenever the call writes at all",
 			"The move is made whenever the call writes at all",
-			"When the call returned a note or an answer, the cursor now sits on the last note returned"} {
+			"When the call returned a note or an answer, the cursor now sits on the last note returned",
+			"when the call returns a note or an answer the cursor moves",
+			"when the call returned a note or an answer, the cursor now sits on the newest note"} {
 			if strings.Contains(flat, stale) {
 				t.Errorf("%s still says %q", name, stale)
 			}
+		}
+		for _, clause := range answerOnlyNewestNoteClausesWithoutCondition(flat) {
+			t.Errorf("%s moves the cursor to the newest note on an answer without the beyond-the-cursor condition: %.200s", name, clause)
+		}
+	}
+}
+
+// answerOnlyNewestNoteClausesWithoutCondition returns each clause (split at '.', ';' and ':') that ties an answer to the
+// newest note without saying the move needs a note beyond the cursor: a default call whose only news is an answer moves the
+// cursor only when a note lies beyond it (or, unset, a note to acknowledge exists), so no clause may promise it unconditionally.
+func answerOnlyNewestNoteClausesWithoutCondition(flat string) []string {
+	var bad []string
+	for _, clause := range regexp.MustCompile(`[.;:]\s`).Split(flat, -1) {
+		if strings.Contains(clause, "answer") && strings.Contains(clause, "newest note") && !strings.Contains(clause, "beyond") {
+			bad = append(bad, clause)
+		}
+	}
+	return bad
+}
+
+func TestAnAnswerOnlyNewestNoteClauseIsFlaggedOnlyWithoutTheBeyondCondition(t *testing.T) {
+	for _, tc := range []struct {
+		flat string
+		bad  int
+	}{
+		{"when the call returns a note or an answer the cursor moves, while it is 0, to the newest note; a call moves none.", 1},
+		{"an answer alone moves it to the newest note only when a note lies beyond the cursor.", 0},
+		{"a note moves the cursor to the newest note; an answer alone records its event.", 0},
+		{"An answer arrives. The newest note stays.", 0},
+	} {
+		if got := len(answerOnlyNewestNoteClausesWithoutCondition(tc.flat)); got != tc.bad {
+			t.Errorf("%q: %d flagged clauses, want %d", tc.flat, got, tc.bad)
 		}
 	}
 }
