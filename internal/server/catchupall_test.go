@@ -214,3 +214,66 @@ func TestACappedAllPageIsFollowedByTheNextNotesNotByNothing(t *testing.T) {
 		}
 	}
 }
+
+// A default call that returns nothing writes nothing, so it moves no cursor: the
+// notes that do not concern the caller stay after the cursor and a following all
+// call returns them. "A second call straight after returns nothing" holds only
+// for a call of the same mode, or after a call that moved the cursor.
+func TestAnEmptyDefaultCatchupLeavesTheOtherNotesForAnAllCall(t *testing.T) {
+	t.Parallel()
+	for _, cursor := range []bool{true, false} {
+		s := newKeyServer(t)
+		s.send(http.MethodPost, "/api/v1/initiatives", `{"slug":"aa","title":"t"}`, "nik@phone")
+		s.send(http.MethodPost, "/api/v1/tasks", `{"initiative":"aa","title":"t"}`, "nik@phone")
+		if cursor {
+			s.send(http.MethodPost, "/api/v1/notes", `{"summary":"broadcast"}`, "nik@phone")
+			if doc := decode(t, s.send(http.MethodPost, "/api/v1/catchup", "", "claude@host")); !sameSummaries(noteSummaries(t, doc), "broadcast") {
+				t.Fatalf("first catchup = %v, want the broadcast", doc)
+			}
+		}
+		s.send(http.MethodPost, "/api/v1/notes", `{"summary":"unleased","task":"aa-1"}`, "nik@phone")
+		plain := decode(t, s.send(http.MethodPost, "/api/v1/catchup", `{"all":false}`, "claude@host"))
+		if len(noteSummaries(t, plain)) != 0 || plain["notes_more"] != float64(0) {
+			t.Fatalf("cursor %v: default catchup = %v, want no note and none more", cursor, plain)
+		}
+		all := decode(t, s.send(http.MethodPost, "/api/v1/catchup", `{"all":true}`, "claude@host"))
+		if got := noteSummaries(t, all); !sameSummaries(got, "unleased") || all["notes_more"] != float64(0) {
+			t.Errorf("cursor %v: all catchup straight after the empty default one = %v, want the unleased note", cursor, got)
+		}
+	}
+}
+
+// A default call that writes (a note or an answer returned) with notes_more 0
+// moves the cursor to the newest note, past the notes that do not concern the
+// caller, so an all call straight after returns nothing.
+func TestADefaultCatchupThatWritesPassesTheOtherNotesForAnAllCall(t *testing.T) {
+	t.Parallel()
+	t.Run("notes", func(t *testing.T) {
+		t.Parallel()
+		s := sixNoteServer(t)
+		if doc := decode(t, s.send(http.MethodPost, "/api/v1/catchup", "", "claude@host")); len(noteSummaries(t, doc)) != 4 {
+			t.Fatalf("default catchup = %v, want the four concerning notes", doc)
+		}
+		all := decode(t, s.send(http.MethodPost, "/api/v1/catchup", `{"all":true}`, "claude@host"))
+		if got := noteSummaries(t, all); len(got) != 0 || all["notes_more"] != float64(0) {
+			t.Errorf("all catchup after an uncapped default one = %v, want none: the cursor passed both other notes", got)
+		}
+	})
+	t.Run("answer only", func(t *testing.T) {
+		t.Parallel()
+		s := newKeyServer(t)
+		s.send(http.MethodPost, "/api/v1/initiatives", `{"slug":"aa","title":"t"}`, "nik@phone")
+		s.send(http.MethodPost, "/api/v1/tasks", `{"initiative":"aa","title":"t"}`, "nik@phone")
+		s.send(http.MethodPost, "/api/v1/asks", `{"question":"which?","mode":"poll"}`, "claude@host")
+		s.send(http.MethodPost, "/api/v1/asks/A1/answer", `{"answer":"this one"}`, "nik@phone")
+		s.send(http.MethodPost, "/api/v1/notes", `{"summary":"unleased","task":"aa-1"}`, "nik@phone")
+		doc := decode(t, s.send(http.MethodPost, "/api/v1/catchup", "", "claude@host"))
+		if len(noteSummaries(t, doc)) != 0 || len(doc["answers"].([]any)) != 1 {
+			t.Fatalf("default catchup = %v, want the answer and no note", doc)
+		}
+		all := decode(t, s.send(http.MethodPost, "/api/v1/catchup", `{"all":true}`, "claude@host"))
+		if got := noteSummaries(t, all); len(got) != 0 {
+			t.Errorf("all catchup after an answer-only default one = %v, want none: the answer moved the cursor past it", got)
+		}
+	})
+}

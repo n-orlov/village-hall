@@ -2497,8 +2497,9 @@ paths:
         plus the `answers`: the asks the caller raised that were answered since its previous catch-up, oldest first, each
         with its answer (in the 24 hours before the call when the caller never caught up before). `notes_more` is how many
         notes that concern the caller there are after the ones returned; the next default call returns them. It is a POST because it moves a cursor. The
-        cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing, and a second
-        call straight after an uncapped one (`notes_more` 0) returns nothing. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data`
+        cursor move and the `catchup` event are one transaction; a call that returns nothing writes nothing and moves no cursor,
+        so a second default call straight after an uncapped default one (`notes_more` 0) returns nothing, while an `"all": true`
+        call straight after a default call that returned nothing still returns the notes that did not concern the caller. The `catchup` event (summary `catch-up: <n> notes, <m> answers`, `data`
         `{notes, answers, answers_through}`) records the previous catch-up. The body is optional (none, `{}` and
         `{"all": false}` mean the same), and each call applies the mode it asks for. With `"all": true` the `notes` are every note
         after the cursor, concerning the caller or not, oldest first, at most 100, and `notes_more` counts the notes of any kind
@@ -2506,7 +2507,9 @@ paths:
         last note returned and never past it, so a call that returns no note (an answer alone) moves no cursor and creates none.
         A capped page (`notes_more` above 0) is not exhausted: the cursor sits on its last note and the next call reads on from
         there, but a default call continues only the notes that concern the caller, so the unfiltered continuation of an `all`
-        page needs `"all": true` again. The `answers` are the same with and without `all`.
+        page needs `"all": true` again. A second call straight after an uncapped call returns no note only when it asks the same
+        mode, follows an `all` call, or follows a default call that returned a note or an answer (which moved the cursor to the
+        newest note). The `answers` are the same with and without `all`.
       security:
         - bearerAuth: []
         - cookieAuth: []
@@ -2520,7 +2523,10 @@ paths:
               $ref: "#/components/schemas/CatchupRequest"
       responses:
         "200":
-          description: The notes that concern the caller since its cursor, now acknowledged, and the answers to its asks since the previous catch-up.
+          description: >-
+            The notes after the caller's cursor in the mode the request asked for (those that concern the caller, or every note
+            with `all` true), how many remain, and the answers to its asks since the previous catch-up. The cursor moved only when
+            a note or an answer was returned.
           content:
             application/json:
               schema:
@@ -3954,7 +3960,8 @@ components:
             When true the `notes` are every note after the caller's cursor, whether or not it concerns the caller (at most 100,
             oldest first; with no cursor, those created in the last 24 hours, as in the default mode). The cursor moves to the last
             note returned and never past it, and creates none when no note is returned; `notes_more` counts the notes of any kind
-            after it. Continuing an unfiltered page that was capped (`notes_more` above 0) needs `all` true again: a call without
+            after it. Each call applies its own mode: an `all` call straight after a default call that returned nothing returns
+            the notes that call left. Continuing an unfiltered page that was capped (`notes_more` above 0) needs `all` true again: a call without
             it returns only the notes that concern the caller. The `answers` are the same either way.
     CatchupResult:
       type: object
@@ -3965,8 +3972,10 @@ components:
           type: array
           description: >-
             The notes after the caller's cursor, summaries without bodies, oldest first, at most 100: those that concern the caller,
-            or every note when the request sent `all` true. The cursor now sits on the last one returned, or, in the default mode
-            when no concerning note remains (`notes_more` 0), on the newest note that existed when the read began.
+            or every note when the request sent `all` true. When the call returned a note or an answer, the cursor now sits on the
+            last note returned, or, in the default mode when no concerning note remains (`notes_more` 0), on the newest note that
+            existed when the read began; a call that returned neither moved no cursor, so an `all` call straight after it still
+            returns the notes that do not concern the caller.
           items:
             $ref: "#/components/schemas/Note"
         notes_more:

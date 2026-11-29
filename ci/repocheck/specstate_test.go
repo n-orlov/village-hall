@@ -123,12 +123,19 @@ func TestSpecAndOpenAPIDocumentBothCatchupModesAlike(t *testing.T) {
 			"is not exhausted",
 			`all": true`,
 			"notes of any kind",
+			"second default call straight after an uncapped default",
+			"straight after a default call that returned nothing",
 		} {
 			if !strings.Contains(flat, want) {
 				t.Errorf("%s does not say %q", name, want)
 			}
 		}
-		for _, stale := range []string{"the next call (with `all` or without) returns", "a second call straight after returns nothing."} {
+		for _, stale := range []string{"the next call (with `all` or without) returns", "a second call straight after returns nothing.",
+			"call straight after an uncapped catch-up (`notes_more` 0) returns nothing",
+			"second call straight after an uncapped one (`notes_more` 0) returns nothing",
+			"returns no note in either mode only when",
+			"the next call returns nothing (when",
+			"The notes that concern the caller since its cursor, now acknowledged"} {
 			if strings.Contains(flat, stale) {
 				t.Errorf("%s still says %q", name, stale)
 			}
