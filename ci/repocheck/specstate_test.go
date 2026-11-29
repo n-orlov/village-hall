@@ -108,3 +108,30 @@ func TestSpecAttentionViewAndSingleOperatorAreOnlyEverHistorical(t *testing.T) {
 		}
 	}
 }
+
+// The catch-up documents (SPEC §6.5 and the OpenAPI operation the clients are generated from) tell the same story about
+// both modes: what each selects, the unset-cursor window, where the cursor moves, and that continuing an unfiltered
+// capped page needs `all` again.
+func TestSpecAndOpenAPIDocumentBothCatchupModesAlike(t *testing.T) {
+	docs := map[string]string{"SPEC.md": readRepoFile(t, "SPEC.md"), "api/openapi.yaml": readRepoFile(t, "api", "openapi.yaml")}
+	for name, doc := range docs {
+		flat := strings.Join(strings.Fields(doc), " ")
+		for _, want := range []string{
+			"never past it",
+			"last 24 hours",
+			"moves no cursor and creates none",
+			"is not exhausted",
+			`all": true`,
+			"notes of any kind",
+		} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%s does not say %q", name, want)
+			}
+		}
+		for _, stale := range []string{"the next call (with `all` or without) returns", "a second call straight after returns nothing."} {
+			if strings.Contains(flat, stale) {
+				t.Errorf("%s still says %q", name, stale)
+			}
+		}
+	}
+}
