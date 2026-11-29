@@ -407,12 +407,92 @@ func TestADefaultCatchupWithAnAnswerAndAnOldNoteToAcknowledgeCreatesTheCursor(t 
 	old := e.noteAged(t, 30*time.Hour, "older than the window")
 	k := e.ask(t, "me", "q")
 	e.answer(t, k.Ref)
+	events := e.eventCount(t)
 	r := e.catchup(t)
 	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
 		t.Fatalf("catch-up = %+v, want only the answer", r)
 	}
 	if pos := e.notesCursor(t); pos != old.ID {
 		t.Errorf("cursor = %q, want %s: the unset cursor moves to the newest note", pos, old.ID)
+	}
+	if got := e.eventTypes(t, events); got != "catchup" {
+		t.Errorf("events = %s, want one catchup: the call that moves the cursor records its event too", got)
+	}
+}
+
+// lastEventSummary is the summary of the newest event.
+func (e env) lastEventSummary(t *testing.T) string {
+	t.Helper()
+	var s string
+	if err := e.S.Leases.Store.Reader().QueryRowContext(ctx, `SELECT summary FROM events ORDER BY n DESC LIMIT 1`).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// A default answer-only call that creates the cursor (unset, a non-concerning
+// note of the window to acknowledge) records exactly one catchup event for the
+// move, counting the answers and no note, and adds exactly one cursor row.
+func TestADefaultAnswerOnlyCatchupThatCreatesTheCursorRecordsOneEventWithTheMove(t *testing.T) {
+	e := newEnv(t)
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine 0"})
+	newest := e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine 1"})
+	k1, k2 := e.ask(t, "me", "q1"), e.ask(t, "me", "q2")
+	e.answer(t, k1.Ref)
+	e.answer(t, k2.Ref)
+	events, cursorRows := e.eventCount(t), e.tableRows(t, "cursors")
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || r.NotesMore != 0 || len(r.Answers) != 2 {
+		t.Fatalf("catch-up = %+v, want only the two answers", r)
+	}
+	if got := e.eventTypes(t, events); got != "catchup" {
+		t.Errorf("events = %s, want exactly one catchup", got)
+	}
+	if got := e.lastEventSummary(t); got != "catch-up: 0 notes, 2 answers" {
+		t.Errorf("event summary = %q", got)
+	}
+	if pos := e.notesCursor(t); pos != newest.ID {
+		t.Errorf("cursor = %q, want the newest note %s", pos, newest.ID)
+	}
+	if got := e.tableRows(t, "cursors"); got != cursorRows+1 {
+		t.Errorf("cursor rows = %d, want %d: the move creates the one row", got, cursorRows+1)
+	}
+}
+
+// An all-mode answer-only call over a set cursor records exactly one catchup
+// event and never moves the cursor; a default call after it, with nothing new,
+// returns nothing and writes nothing.
+func TestAnAllAnswerOnlyCatchupOverASetCursorRecordsOneEventAndMovesNothing(t *testing.T) {
+	e := newEnv(t)
+	first := e.note(t, bob, notes.New{Summary: "one"})
+	if r := e.catchupAll(t); len(r.Notes) != 1 || e.notesCursor(t) != first.ID {
+		t.Fatalf("setup catch-up all = %+v, cursor %q", r, e.notesCursor(t))
+	}
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	events, cursorRows := e.eventCount(t), e.tableRows(t, "cursors")
+	r := e.catchupAll(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up all = %+v, want only the answer", r)
+	}
+	if got := e.eventTypes(t, events); got != "catchup" {
+		t.Errorf("events = %s, want exactly one catchup", got)
+	}
+	if got := e.lastEventSummary(t); got != "catch-up: 0 notes, 1 answers" {
+		t.Errorf("event summary = %q", got)
+	}
+	if pos := e.notesCursor(t); pos != first.ID {
+		t.Errorf("cursor = %q, want it still at %s", pos, first.ID)
+	}
+	if got := e.tableRows(t, "cursors"); got != cursorRows {
+		t.Errorf("cursor rows = %d, were %d", got, cursorRows)
+	}
+	events = e.eventCount(t)
+	if again := e.catchup(t); len(again.Notes) != 0 || len(again.Answers) != 0 {
+		t.Fatalf("default after = %+v, want nothing", again)
+	}
+	if got := e.eventCount(t); got != events {
+		t.Errorf("events = %d, were %d: a call that returns nothing writes nothing", got, events)
 	}
 }
 

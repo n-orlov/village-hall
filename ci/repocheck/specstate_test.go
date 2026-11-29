@@ -160,6 +160,9 @@ func TestSpecAndOpenAPIDocumentBothCatchupModesAlike(t *testing.T) {
 		for _, clause := range answerOnlyNewestNoteClausesWithoutCondition(flat) {
 			t.Errorf("%s moves the cursor to the newest note on an answer without the beyond-the-cursor condition: %.200s", name, clause)
 		}
+		for _, sentence := range answerOnlyMoveSentencesWithoutTheEvent(flat) {
+			t.Errorf("%s conditions an answer-only cursor move without saying the event is recorded whether or not it moves: %.200s", name, sentence)
+		}
 	}
 }
 
@@ -188,6 +191,39 @@ func TestAnAnswerOnlyNewestNoteClauseIsFlaggedOnlyWithoutTheBeyondCondition(t *t
 	} {
 		if got := len(answerOnlyNewestNoteClausesWithoutCondition(tc.flat)); got != tc.bad {
 			t.Errorf("%q: %d flagged clauses, want %d", tc.flat, got, tc.bad)
+		}
+	}
+}
+
+// answerOnlyMoveSentencesWithoutTheEvent returns each sentence that states when a call whose only news is an answer moves
+// the cursor (it names the answer-only call and the beyond-the-cursor condition) without saying, in that same sentence,
+// that the call records its event whether or not it moves the cursor: an "otherwise the event is recorded" alone leaves the
+// event of the call that does move the cursor unstated.
+func answerOnlyMoveSentencesWithoutTheEvent(flat string) []string {
+	var bad []string
+	for _, sentence := range regexp.MustCompile(`\.\s`).Split(flat, -1) {
+		answerOnly := strings.Contains(sentence, "answer alone") || strings.Contains(sentence, "only news is an answer") ||
+			strings.Contains(sentence, "an answer and no note")
+		if answerOnly && strings.Contains(sentence, "beyond") && !strings.Contains(sentence, "whether or not") {
+			bad = append(bad, sentence)
+		}
+	}
+	return bad
+}
+
+func TestAnAnswerOnlyMoveSentenceIsFlaggedOnlyWithoutTheEventEitherWay(t *testing.T) {
+	for _, tc := range []struct {
+		flat string
+		bad  int
+	}{
+		{"an answer alone moves it only when a note lay beyond the cursor, and otherwise the event is recorded.", 1},
+		{"a default call with an answer and no note does the same unless a note lies beyond the cursor.", 1},
+		{"a call whose only news is an answer records its event whether or not it moves the cursor, and moves it only when a note lies beyond it.", 0},
+		{"an `all` call that returned an answer alone records its event and never moves the cursor.", 0},
+		{"An answer alone arrives. A note lies beyond the cursor.", 0},
+	} {
+		if got := len(answerOnlyMoveSentencesWithoutTheEvent(tc.flat)); got != tc.bad {
+			t.Errorf("%q: %d flagged sentences, want %d", tc.flat, got, tc.bad)
 		}
 	}
 }

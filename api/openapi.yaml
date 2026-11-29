@@ -2499,9 +2499,10 @@ paths:
         and moves the cursor only to a note beyond the one it read: when `notes_more` is 0 to the newest note that existed when the
         read began, which also passes the notes that did not concern the caller (and any note older than the window that a caller
         with no cursor did not read), otherwise to the last note returned, so a note that concerns the caller and that the read
-        reaches is never passed unread. A default call with an answer and no note returned moves the cursor past the
-        non-concerning notes only when a note lies beyond the existing cursor, or, with the cursor unset, a note to
-        acknowledge exists; otherwise it records the event and leaves the cursor where it was (unset if unset). With `"all": true` the notes are every note after the cursor, concerning the caller or
+        reaches is never passed unread. A default call with an answer and no note returned records its event whether or not it
+        moves the cursor, and moves the cursor past the non-concerning notes only when a note lies beyond the existing cursor,
+        or, with the cursor unset, a note to acknowledge exists; otherwise it records the event and leaves the cursor where it
+        was (unset if unset). With `"all": true` the notes are every note after the cursor, concerning the caller or
         not, and `notes_more` counts the notes of any kind after them (with no cursor, of the last 24 hours). The cursor moves to the
         last note returned and never past it, so an `all` call that returns no note (an answer alone included) moves no cursor and
         creates none, however many notes lie after the cursor. It is a POST because it moves a cursor. A call that returns a note or an answer appends one `catchup` event (summary
@@ -2534,9 +2535,9 @@ paths:
             The notes after the caller's cursor in the mode the request asked for (those that concern the caller, or every note
             with `all` true), how many remain, and the answers to its asks since the previous catch-up. A default call that returned
             a note moved the cursor to the last note returned or, when none that concerns the caller remains, to the newest note; a
-            default call that returned an answer alone recorded its event and moved the cursor only when a note lay beyond the
-            existing cursor (or, with it unset, a note to acknowledge existed). An `all` call moved the cursor only to the last note
-            it returned: one that returned an answer alone recorded its event and moved none.
+            default call that returned an answer alone recorded its event whether or not it moved the cursor, and moved the cursor
+            only when a note lay beyond the existing cursor (or, with it unset, a note to acknowledge existed). An `all` call moved
+            the cursor only to the last note it returned: one that returned an answer alone recorded its event and moved none.
           content:
             application/json:
               schema:
@@ -3985,9 +3986,11 @@ components:
             or every note when the request sent `all` true. With `all` true the cursor now sits on the last note returned, and never
             moves when no note was returned, an answer alone included. In the default mode, when the call returned a note, the
             cursor now sits on the newest note that existed when the read began if no concerning note remains (`notes_more` 0),
-            else on the last note returned; an answer alone moves it only when a note lay beyond the existing
-            cursor (or, with it unset, a note to acknowledge existed), and otherwise the event is recorded and the cursor stays
-            where it was; a default call that returned neither moved no cursor, so an `all`
+            else on the last note returned. A default call that returned an answer alone records its event whether or not it moves
+            the cursor: it moves the cursor to that newest note only when a note lay beyond the existing cursor (or, with it unset,
+            a note to acknowledge existed), and otherwise it records the event and leaves the cursor where it was (unset if unset).
+            An `all` call that returned an answer alone records its event and never moves the cursor. A default call that returned
+            neither moved no cursor, so an `all`
             call straight after it returns the notes that do not concern the caller still after the cursor (with no cursor, those
             of the last 24 hours), if any.
           items:
