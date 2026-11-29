@@ -700,7 +700,7 @@ resolves an `N<n>` or `E<n>` ref to it, upserts the actor and the row (one per a
 reads a handle's position (empty when none is set, which reads from the start). A cursor write adds no event. An actor with
 no notes cursor is read from the start only by an explicit read (`since=cursor` on the note list, `vh notes --since last`);
 `GET /now` and `POST /catchup` (§6.5) start such an actor at the notes of the last 24 hours (a note created exactly 24 hours
-before the read is included) and write no cursor row to do so. An actor with a cursor is read after it, however old the notes. `POST /catchup` (§6.5) moves a notes cursor to
+before the read is included) and write no cursor row to do so. The window is decided by each note's `created_at`, never by id order: a note created within it is read, and counted in `more`, whatever the ids of older notes are (the store takes the cheap id bound only when no note of the window has a lower id than the newest older note, and otherwise filters on `created_at`). An actor with a cursor is read after it, however old the notes. `POST /catchup` (§6.5) moves a notes cursor to
 the last note it returned while more notes that concern the actor remain, and otherwise to the newest note that existed when
 its read began, so it passes the notes that do not concern the actor but never one that does.
 

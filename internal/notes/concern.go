@@ -199,24 +199,37 @@ func (s Store) taskIDs(ctx context.Context, refs []string) ([]string, error) {
 }
 
 // notBefore adds the condition that a note was created at or after t: none for
-// the zero time. It is a condition on the id, after the newest note created
-// before t (none when every note is at or after t): the covering indexes of a
-// concern count (migration 00011) hold the id and not created_at, so a condition
-// on created_at made the count read the notes table. The newest note before t is
-// found walking the ids down from the end, which reads the notes of the window
-// and one more.
+// the zero time. The covering indexes of a concern count (migration 00011) hold
+// the id and not created_at, so a condition on created_at makes the count read
+// the notes table. The condition is therefore on the id, after the newest note
+// created before t (found walking the ids down from the end, which reads the
+// notes of the window and one more; none when every note is at or after t), when
+// that is exact: when a note created at or after t has an id below that note's,
+// as notes written out of id order are, the id would drop it, so the condition
+// is the creation time itself.
 func (s Store) notBefore(ctx context.Context, f *filter, t time.Time) error {
 	if t.IsZero() {
 		return nil
 	}
+	bound := store.EncodeBound(t)
 	var id string
 	err := s.Store.ReaderFor(ctx).QueryRowContext(ctx,
-		s.Store.Dialect().Rebind(`SELECT id FROM notes WHERE created_at < ? ORDER BY id DESC LIMIT 1`), store.EncodeBound(t)).Scan(&id)
+		s.Store.Dialect().Rebind(`SELECT id FROM notes WHERE created_at < ? ORDER BY id DESC LIMIT 1`), bound).Scan(&id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil
 	case err != nil:
 		return fmt.Errorf("find the first note of the window: %w", err)
+	}
+	var early int
+	err = s.Store.ReaderFor(ctx).QueryRowContext(ctx,
+		s.Store.Dialect().Rebind(`SELECT COUNT(*) FROM (SELECT 1 FROM notes WHERE id < ? AND created_at >= ? LIMIT 1) e`), id, bound).Scan(&early)
+	if err != nil {
+		return fmt.Errorf("find the notes of the window below its first id: %w", err)
+	}
+	if early > 0 {
+		f.add(`k.created_at >= ?`, bound)
+		return nil
 	}
 	f.add(`k.id > ?`, id)
 	return nil

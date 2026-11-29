@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/n-orlov/village-hall/internal/store"
 )
 
 func noteRefs(items []Note) string {
@@ -202,5 +204,65 @@ func TestNewestIsTheLastPostedNoteAndEmptyWithNone(t *testing.T) {
 	last := e.post(t, New{Task: "aa-2", Summary: "two"})
 	if id, err := e.S.Newest(ctx); err != nil || id != last.ID {
 		t.Errorf("Newest = %q, %v; want %s", id, err, last.ID)
+	}
+}
+
+// backdate rewrites the creation time of a note, as a note written out of id
+// order has one: its id is newer than the time it was created.
+func (e env) backdate(t *testing.T, n Note, at time.Time) {
+	t.Helper()
+	if _, err := e.S.Store.Writer().ExecContext(ctx, e.S.Store.Dialect().Rebind(`UPDATE notes SET created_at = ? WHERE id = ?`), store.EncodeTime(at), n.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A note created in the window is kept whatever the ids of the old notes are
+// relative to it: an old note with a newer id than a note of the window must not
+// hide the window's note, in the concern count and in the catch-up read of all.
+func TestNotBeforeKeepsEveryNoteOfTheWindowWhateverTheIDOrderOfTheOldOnes(t *testing.T) {
+	e := newEnv(t)
+	inWindow1 := e.postAs(t, bob, New{Summary: "in the window, lowest id"})
+	oldHighID := e.postAs(t, bob, New{Summary: "old with a newer id"})
+	inWindow2 := e.postAs(t, bob, New{Summary: "in the window, highest id"})
+	oldHighID2 := e.postAs(t, bob, New{Summary: "another old one with a newer id"})
+	from := e.Clock.now
+	e.backdate(t, oldHighID, from.Add(-time.Hour))
+	e.backdate(t, oldHighID2, from.Add(-48*time.Hour))
+	e.backdate(t, inWindow1, from.Add(time.Minute))
+	e.backdate(t, inWindow2, from)
+	want := inWindow1.Ref + "," + inWindow2.Ref
+	for _, limit := range []int{20, 1} {
+		got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, limit)
+		if wantNow := strings.Split(want, ",")[:min(limit, 2)]; err != nil || noteRefs(got) != strings.Join(wantNow, ",") || more != 2-len(got) {
+			t.Errorf("Concerning limit %d = %s, %d more, %v; want %v and %d more", limit, noteRefs(got), more, err, wantNow, 2-len(got))
+		}
+		got, more, err = e.S.After(ctx, "", from, limit)
+		if err != nil || len(got) != min(limit, 2) || more != 2-len(got) || got[0].Ref != inWindow1.Ref {
+			t.Errorf("After limit %d = %s, %d more, %v; want the window's notes and %d more", limit, noteRefs(got), more, err, 2-min(limit, 2))
+		}
+	}
+}
+
+// With notes in id order the window still starts after the newest old note, and
+// an explicit cursor reads past the age bound's absence: notes older than the
+// window are kept when the bound is the zero time.
+func TestNotBeforeDropsOldNotesAndAnExplicitNoBoundKeepsThemAll(t *testing.T) {
+	e := newEnv(t)
+	old := e.postAs(t, bob, New{Summary: "old"})
+	mid := e.postAs(t, bob, New{Summary: "in the window"})
+	from := e.Clock.now
+	e.backdate(t, old, from.Add(-time.Hour))
+	e.backdate(t, mid, from.Add(time.Second))
+	got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20)
+	if err != nil || noteRefs(got) != mid.Ref || more != 0 {
+		t.Errorf("Concerning with a bound = %s, %d more, %v; want only the note of the window", noteRefs(got), more, err)
+	}
+	got, more, err = e.S.Concerning(ctx, Concern{Handle: me.Handle}, 20)
+	if err != nil || noteRefs(got) != old.Ref+","+mid.Ref || more != 0 {
+		t.Errorf("Concerning without a bound = %s, %d more, %v; want both", noteRefs(got), more, err)
+	}
+	got, _, err = e.S.After(ctx, old.ID, from, 20)
+	if err != nil || noteRefs(got) != mid.Ref {
+		t.Errorf("After the old note with a bound = %s, %v; want the note of the window", noteRefs(got), err)
 	}
 }
