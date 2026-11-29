@@ -79,10 +79,17 @@ export async function expectInitiatives(page: Page, slugs: string[]): Promise<vo
   await expect.poll(() => chosenInitiatives(page)).toEqual([...slugs].sort());
 }
 
+/**
+ * Picks a tag chip. On a phone the filter's toggle only draws once the page's catalog read is in, so a single openChips can run
+ * before it and leave the filter folded (the chip is in the DOM, hidden): open it again until the chip is on show, inside the
+ * same 10 s the plain expect had.
+ */
 export async function pickTag(page: Page, tag: string): Promise<void> {
-  await openChips(page);
   const chip = tagChip(page, tag);
-  await expect(chip).toBeVisible();
+  await expect(async () => {
+    await openChips(page);
+    await expect(chip).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   await chip.click();
 }
 
