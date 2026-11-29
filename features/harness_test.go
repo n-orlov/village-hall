@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -278,6 +279,31 @@ func (h *harness) startServerWith(ctx context.Context, extra ...string) (context
 	return ctx, fmt.Errorf("server never listened on %s: %s", h.addr, logs.String())
 }
 
+// ephemeralPorts is the kernel's local port range: the ports it hands to
+// net.Listen(":0") and to the source side of every outgoing connection.
+func ephemeralPorts() (lo, hi int) {
+	lo, hi = 32768, 60999
+	raw, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		return lo, hi
+	}
+	var l, h int
+	if n, _ := fmt.Sscanf(string(raw), "%d %d", &l, &h); n == 2 && l > 0 && h >= l && h <= 65535 {
+		return l, h
+	}
+	return lo, hi
+}
+
+// reservablePorts are the ports reserveListenAddr draws from: the ones below
+// the kernel's ephemeral range when it leaves room, else the ones above it.
+func reservablePorts(lo, hi int) (first, last int) {
+	const floor = 10000
+	if lo-floor >= 1000 {
+		return floor, lo - 1
+	}
+	return hi + 1, 65535
+}
+
 // listenPorts are the loopback ports reserveListenAddr has handed out and not
 // yet taken back.
 var listenPorts = struct {
@@ -291,25 +317,28 @@ var listenPorts = struct {
 // the kernel offers through net.Listen(":0") is free only until the listener
 // closes: two scenarios were handed one port, one server failed to bind it,
 // and that scenario's requests reached the other scenario's server, whose keys
-// answered 401 (main build #323, task_transitions.feature:151).
+// answered 401 (main build #323, task_transitions.feature:151). The same gap
+// let a process outside this binary take the port: the kernel gives its
+// ephemeral range to the source side of any outgoing connection on the shared
+// node, and a server that then found its port taken never listened (main
+// build #455, oidc_login.feature:73, 127.0.0.1:33425). So the port is drawn
+// from outside that range, where only a service bound to a fixed port could
+// hold it, and checked free at the moment it is chosen.
 func reserveListenAddr() (addr string, release func(), err error) {
 	listenPorts.Lock()
 	defer listenPorts.Unlock()
-	var refused []net.Listener // held open while picking, so the kernel offers another port
-	defer func() {
-		for _, ln := range refused {
-			_ = ln.Close()
-		}
-	}()
-	for range 64 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return "", nil, err
-		}
-		port := ln.Addr().(*net.TCPAddr).Port
+	first, last := reservablePorts(ephemeralPorts())
+	if last < first {
+		return "", nil, errors.New("the kernel's ephemeral port range leaves no port to reserve")
+	}
+	for range 256 {
+		port := first + rand.IntN(last-first+1) //nolint:gosec // a port to try, not a secret
 		if listenPorts.held[port] {
-			refused = append(refused, ln)
 			continue
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+		if err != nil {
+			continue // another process holds it
 		}
 		_ = ln.Close()
 		listenPorts.held[port] = true
@@ -319,7 +348,7 @@ func reserveListenAddr() (addr string, release func(), err error) {
 			delete(listenPorts.held, port)
 		}, nil
 	}
-	return "", nil, errors.New("no free loopback port that no running server holds")
+	return "", nil, errors.New("no free loopback port outside the ephemeral range that no running server holds")
 }
 
 // serverLog is a started server's stdout and stderr, safe to read while the
