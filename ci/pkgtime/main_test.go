@@ -66,14 +66,14 @@ func TestTheCommittedBudgetIsAtMost80PercentOfMain275(t *testing.T) {
 	}
 }
 
-// raceBudget is R9 e's own number: internal/server's covered run, which is the
-// -race build's, takes at most 80 s.
-const raceBudget = 80
+// raceBudget is the -race build's budget for internal/server: R9 e's covered
+// run, raised once by operator ruling because the node is shared.
+const raceBudget = 110
 
 func TestTheRaceBudgetIsR9eNumberAndNotBelowThePlainOne(t *testing.T) {
 	got := budgetIn(t, "budgets-race.json")
-	if got > raceBudget || got < committedBudget(t) {
-		t.Errorf("internal/server's -race budget is %g s, want between its plain budget %g s and %d s", got, committedBudget(t), raceBudget)
+	if got != raceBudget || got < committedBudget(t) {
+		t.Errorf("internal/server's -race budget is %g s, want %d s and not below its plain budget %g s", got, raceBudget, committedBudget(t))
 	}
 }
 

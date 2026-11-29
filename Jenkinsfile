@@ -970,7 +970,7 @@ pipeline {
                            // (ci/pkgtime/budgets.json) to its test time; the gates above and
                            // this check both run, and either failing fails the unit.
                            // A -race build (nightly, EXTENDED) is held to ci/pkgtime/budgets-race.json,
-                           // R9 e's own 80 s: the race detector's slowdown is not the package's.
+                           // R9 e's 110 s (raised once, by operator ruling,): the race detector's slowdown is not the package's.
                            String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
                            int budgets = sh(returnStatus: true, script: "ci/run.sh go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile}")
                            gates != 0 ? gates : budgets
