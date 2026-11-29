@@ -2495,22 +2495,24 @@ paths:
         a cursor every note after it, whatever its age. Default mode: the notes that concern the caller, by the same rule as the
         `notes` of `GET /api/v1/now` (a note on a task the caller holds a live lease on, a note bound to a resource one of its live
         leases holds, a note that mentions it, or a broadcast); `notes_more` is how many notes that concern the caller remain after
-        the ones returned, and the next default call returns them. A default call that returns a note or an answer moves the
-        cursor: when `notes_more` is 0 to the newest note that existed when the read began, which also passes the notes that did
-        not concern the caller (and any note older than the window that a caller with no cursor did not read), otherwise to the last
-        note returned, so a note that concerns the caller and that the read reaches is never passed unread; an answer alone moves
-        it past the non-concerning notes too. With `"all": true` the notes are every note after the cursor, concerning the caller or
+        the ones returned, and the next default call returns them. A default call that returns a note or an answer records its event
+        and moves the cursor only to a note beyond the one it read: when `notes_more` is 0 to the newest note that existed when the
+        read began, which also passes the notes that did not concern the caller (and any note older than the window that a caller
+        with no cursor did not read), otherwise to the last note returned, so a note that concerns the caller and that the read
+        reaches is never passed unread. A default call with an answer and no note returned moves the cursor past the
+        non-concerning notes only when a note lies beyond the existing cursor, or, with the cursor unset, a note to
+        acknowledge exists; otherwise it records the event and leaves the cursor where it was (unset if unset). With `"all": true` the notes are every note after the cursor, concerning the caller or
         not, and `notes_more` counts the notes of any kind after them (with no cursor, of the last 24 hours). The cursor moves to the
-        last note returned and never past it, so a call that returns no note (an answer alone included) moves no cursor and creates
-        none. It is a POST because it moves a cursor. A call that returns a note or an answer appends one `catchup` event (summary
+        last note returned and never past it, so an `all` call that returns no note (an answer alone included) moves no cursor and
+        creates none, however many notes lie after the cursor. It is a POST because it moves a cursor. A call that returns a note or an answer appends one `catchup` event (summary
         `catch-up: <n> notes, <m> answers`, `data` `{notes, answers, answers_through}`, which records the previous catch-up) in the
         same transaction as its cursor move; a call that returns nothing writes nothing and moves no cursor. A capped page
-        (`notes_more` above 0) is not exhausted: the cursor sits on its last note and the next call reads on from there, but a
-        default call continues only the notes that concern the caller, so the unfiltered continuation of an `all` page needs
-        `"all": true` again. A second call straight after (no note posted during or between them) reads after the cursor the first
-        left, in its own mode. A second default call straight after an uncapped default one (`notes_more` 0) returns nothing, and
-        after an uncapped `all` call, or a default call that returned a note or an answer, neither mode returns a note, with one
-        exception: ids need not follow creation time, so an `all` call that created the cursor leaves after it any note older than
+        (`notes_more` above 0) is not exhausted: the cursor sits on its last note and the next call reads on from there in the
+        mode that request asks for, so no empty follow-up is promised before `notes_more` has reached 0. A default call continues
+        only the notes that concern the caller, so the unfiltered continuation of an `all` page needs `"all": true` again. A second
+        call straight after (no note posted during or between them) reads after the cursor the first left, in its own mode. After
+        an uncapped call of the same mode, or an uncapped `all` call, or an uncapped default call that returned a note, neither
+        mode returns a note, with one exception: ids need not follow creation time, so an `all` call that created the cursor leaves after it any note older than
         the 24-hour window whose id sorts after the last note returned, and the next call, now reading after a cursor with no age
         bound, returns such a note when its mode selects it. An `"all": true` call straight after a default call that returned
         nothing returns the notes that did not concern the caller still after the cursor (with no cursor, those of the last 24
@@ -2530,8 +2532,11 @@ paths:
         "200":
           description: >-
             The notes after the caller's cursor in the mode the request asked for (those that concern the caller, or every note
-            with `all` true), how many remain, and the answers to its asks since the previous catch-up. The cursor moved only when
-            a note was returned, or, in the default mode, an answer; an `all` call that returned an answer alone moved none.
+            with `all` true), how many remain, and the answers to its asks since the previous catch-up. A default call that returned
+            a note moved the cursor to the last note returned or, when none that concerns the caller remains, to the newest note; a
+            default call that returned an answer alone recorded its event and moved the cursor only when a note lay beyond the
+            existing cursor (or, with it unset, a note to acknowledge existed). An `all` call moved the cursor only to the last note
+            it returned: one that returned an answer alone recorded its event and moved none.
           content:
             application/json:
               schema:
@@ -3977,10 +3982,12 @@ components:
           type: array
           description: >-
             The notes after the caller's cursor, summaries without bodies, oldest first, at most 100: those that concern the caller,
-            or every note when the request sent `all` true. With `all` true the cursor now sits on the last note returned, and did
-            not move when no note was returned, an answer alone included. In the default mode, when the call returned a note or an
+            or every note when the request sent `all` true. With `all` true the cursor now sits on the last note returned, and never
+            moves when no note was returned, an answer alone included. In the default mode, when the call returned a note or an
             answer, the cursor now sits on the newest note that existed when the read began if no concerning note remains
-            (`notes_more` 0), else on the last note returned; a default call that returned neither moved no cursor, so an `all`
+            (`notes_more` 0), else on the last note returned; an answer alone moves it only when a note lay beyond the existing
+            cursor (or, with it unset, a note to acknowledge existed), and otherwise the event is recorded and the cursor stays
+            where it was; a default call that returned neither moved no cursor, so an `all`
             call straight after it returns the notes that do not concern the caller still after the cursor (with no cursor, those
             of the last 24 hours), if any.
           items:
@@ -3989,7 +3996,8 @@ components:
           type: integer
           description: >-
             How many notes there are after the ones returned (with no cursor, of the last 24 hours): those that concern the caller,
-            or every note when the request sent `all` true. A next call of the same mode returns them; a page with this above 0 is capped, not exhausted.
+            or every note when the request sent `all` true. The next call, in the mode that request asks for, continues from the cursor; a page with this above 0 is capped, not
+            exhausted, and its follow-up is not promised empty.
         answers:
           type: array
           description: The caller's asks that were answered since its previous catch-up, oldest first, each with its answer.

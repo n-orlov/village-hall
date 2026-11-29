@@ -356,3 +356,102 @@ func TestADefaultCatchupWithAnAnswerButNoNoteStillSkipsAheadToTheNewestNote(t *t
 		t.Errorf("cursor = %q, want the newest note %s (default mode skips ahead)", pos, newest.ID)
 	}
 }
+
+// The default mode records an answer-only call's event but moves the cursor
+// only to a note beyond it (or, with no cursor, to a note to acknowledge).
+func TestADefaultCatchupWithAnAnswerAndNoNoteBeyondTheCursorRecordsTheEventAndLeavesTheCursor(t *testing.T) {
+	e := newEnv(t)
+	last := e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	k0 := e.ask(t, "me", "q0")
+	e.answer(t, k0.Ref)
+	if r := e.catchup(t); askRefs(r.Answers) != k0.Ref || e.notesCursor(t) != last.ID {
+		t.Fatalf("setup catch-up = %+v, cursor %q, want the answer and cursor %s", r, e.notesCursor(t), last.ID)
+	}
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	events, cursorRows := e.eventCount(t), e.tableRows(t, "cursors")
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up = %+v, want only the answer", r)
+	}
+	if got := e.eventTypes(t, events); got != "catchup" {
+		t.Errorf("events = %s, want one catchup", got)
+	}
+	if pos := e.notesCursor(t); pos != last.ID {
+		t.Errorf("cursor = %q, want it still at %s: no note lay beyond it", pos, last.ID)
+	}
+	if got := e.tableRows(t, "cursors"); got != cursorRows {
+		t.Errorf("cursor rows = %d, were %d", got, cursorRows)
+	}
+}
+
+func TestADefaultCatchupWithAnAnswerAndNoNoteAtAllRecordsTheEventAndCreatesNoCursor(t *testing.T) {
+	e := newEnv(t)
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	events := e.eventCount(t)
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up = %+v, want only the answer", r)
+	}
+	if got := e.eventTypes(t, events); got != "catchup" {
+		t.Errorf("events = %s, want one catchup", got)
+	}
+	if pos := e.notesCursor(t); pos != "" {
+		t.Errorf("cursor = %q, want none: there was no note to acknowledge", pos)
+	}
+}
+
+func TestADefaultCatchupWithAnAnswerAndAnOldNoteToAcknowledgeCreatesTheCursor(t *testing.T) {
+	e := newEnv(t)
+	old := e.noteAged(t, 30*time.Hour, "older than the window")
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up = %+v, want only the answer", r)
+	}
+	if pos := e.notesCursor(t); pos != old.ID {
+		t.Errorf("cursor = %q, want %s: the unset cursor moves to the newest note", pos, old.ID)
+	}
+}
+
+// A capped page is not exhausted: the next call continues from the returned
+// cursor in its own mode, so a default call after a default page is not empty,
+// and an all call after a capped default page also sees the notes the default
+// mode does not return.
+func TestACappedDefaultPageHasANonEmptyContinuationInTheNextRequestsOwnMode(t *testing.T) {
+	e := newEnv(t)
+	for range CatchupNotesLimit + 2 {
+		e.note(t, bob, notes.New{Summary: "b"})
+	}
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	first := e.catchup(t)
+	if len(first.Notes) != CatchupNotesLimit || first.NotesMore != 2 {
+		t.Fatalf("first = %d notes, %d more, want %d and 2", len(first.Notes), first.NotesMore, CatchupNotesLimit)
+	}
+	second := e.catchupAll(t)
+	if got := summaries(second.Notes); !sameStrings(got, "b", "b", "not mine") || second.NotesMore != 0 {
+		t.Fatalf("all after a capped default page = %v, %d more, want the 3 notes left", got, second.NotesMore)
+	}
+	if third := e.catchup(t); len(third.Notes) != 0 {
+		t.Errorf("default after the exhausted all page = %v, want none", summaries(third.Notes))
+	}
+}
+
+func TestADefaultCallAfterACappedAllPageContinuesOnlyTheConcerningNotes(t *testing.T) {
+	e := newEnv(t)
+	for range CatchupNotesLimit {
+		e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	}
+	e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine either"})
+	e.note(t, bob, notes.New{Summary: "broadcast"})
+	first := e.catchupAll(t)
+	if len(first.Notes) != CatchupNotesLimit || first.NotesMore != 2 {
+		t.Fatalf("all = %d notes, %d more, want %d and 2", len(first.Notes), first.NotesMore, CatchupNotesLimit)
+	}
+	second := e.catchup(t)
+	if got := summaries(second.Notes); !sameStrings(got, "broadcast") || second.NotesMore != 0 {
+		t.Errorf("default after a capped all page = %v, %d more, want only the broadcast", got, second.NotesMore)
+	}
+}
