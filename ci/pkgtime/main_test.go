@@ -67,7 +67,8 @@ func TestTheCommittedBudgetIsTheOperatorRuledPlainNumber(t *testing.T) {
 
 // raceBudget is the -race build's budget for internal/server: R9 e's covered
 // run, raised once by operator ruling because the node is shared. It is
-// advisory (operator ruling): an overrun is reported, never a failure.
+// advisory (operator ruling), as is the plain one: an overrun is reported,
+// never a failure.
 const raceBudget = 110
 
 func TestTheRaceBudgetIsR9eNumberAndNotBelowThePlainOne(t *testing.T) {
@@ -80,11 +81,11 @@ func TestTheRaceBudgetIsR9eNumberAndNotBelowThePlainOne(t *testing.T) {
 func TestARaceBuildOverTheRaceBudgetPassesAndSaysItIsAdvisory(t *testing.T) {
 	budget := budgetIn(t, "budgets-race.json")
 	var out, errb bytes.Buffer
-	if code := run([]string{"-junit", fixture(t, "race-at.xml", budget), "-budgets", "budgets-race.json", "-advisory"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "ok   internal/server:") {
+	if code := run([]string{"-junit", fixture(t, "race-at.xml", budget), "-budgets", "budgets-race.json", "-race"}, &out, &errb); code != 0 || !strings.HasPrefix(out.String(), "ok   internal/server:") {
 		t.Errorf("at the race budget: code %d, out %q; want 0 and an ok line", code, out.String())
 	}
 	out.Reset()
-	if code := run([]string{"-junit", fixture(t, "race-over.xml", budget+1), "-budgets", "budgets-race.json", "-advisory"}, &out, &errb); code != 0 ||
+	if code := run([]string{"-junit", fixture(t, "race-over.xml", budget+1), "-budgets", "budgets-race.json", "-race"}, &out, &errb); code != 0 ||
 		!strings.HasPrefix(out.String(), "advisory: over race budget:") || !strings.Contains(out.String(), "internal/server") || strings.Contains(out.String(), "FAIL") {
 		t.Errorf("one second over the race budget: code %d, out %q; want 0 and an advisory line, no FAIL", code, out.String())
 	}
@@ -96,16 +97,15 @@ func TestARaceBuildWithNoTestsuiteStillFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"-junit", p, "-budgets", "budgets-race.json", "-advisory"}, &out, &errb); code != 1 || !strings.Contains(out.String(), "FAIL internal/server: no testsuite") {
+	if code := run([]string{"-junit", p, "-budgets", "budgets-race.json", "-race"}, &out, &errb); code != 1 || !strings.Contains(out.String(), "FAIL internal/server: no testsuite") {
 		t.Errorf("code %d, out %q; want 1 and a missing-testsuite FAIL line", code, out.String())
 	}
 }
 
-func TestAPlainRunOverTheRaceBudgetNumberWithoutAdvisoryStillFails(t *testing.T) {
-	budget := budgetIn(t, "budgets-race.json")
+func TestThereIsNoHardOverrunModeLeft(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"-junit", fixture(t, "race-over.xml", budget+1), "-budgets", "budgets-race.json"}, &out, &errb); code != 1 || !strings.HasPrefix(out.String(), "FAIL internal/server:") {
-		t.Errorf("over the budget without -advisory: code %d, out %q; want 1 and a FAIL line", code, out.String())
+	if code := run([]string{"-junit", fixture(t, "x.xml", 1), "-budgets", "budgets.json", "-advisory"}, &out, &errb); code != 2 {
+		t.Errorf("-advisory: code %d, want 2 (an unknown flag: advisory is the only mode, so there is nothing to switch on)", code)
 	}
 }
 
@@ -116,10 +116,12 @@ func TestAPackageAtItsBudgetPasses(t *testing.T) {
 	}
 }
 
-func TestAPackageOneSecondOverItsBudgetFails(t *testing.T) {
+// A plain overrun is advisory, by operator ruling: the CI node is shared.
+func TestAPackageOneSecondOverItsBudgetPassesAndSaysItIsAdvisory(t *testing.T) {
 	code, out, _ := check(fixture(t, "over.xml", committedBudget(t)+1))
-	if code != 1 || !strings.HasPrefix(out, "FAIL internal/server:") || !strings.Contains(out, "over its budget") {
-		t.Fatalf("code %d, out %q; want 1 and a FAIL line for internal/server", code, out)
+	if code != 0 || !strings.HasPrefix(out, "advisory: over budget:") || !strings.Contains(out, "internal/server") ||
+		!strings.Contains(out, "41 s") || strings.Contains(out, "FAIL") {
+		t.Fatalf("code %d, out %q; want 0 and an advisory line naming internal/server and 41 s, no FAIL", code, out)
 	}
 }
 
