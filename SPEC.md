@@ -1500,8 +1500,10 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   **The optional `all` field.** The request body is optional: none, `{}` and `{"all": false}` all mean the default catch-up
   above. With `{"all": true}` the `notes` are every note after the caller's `notes` cursor, whether or not it concerns the
   caller (a caller with no cursor still starts at the notes of the last 24 hours), as summaries without bodies, oldest first,
-  at most 100; the cursor moves to the last note returned, and `notes_more` is how many notes there are after it, which the
-  next call (with `all` or without) returns. A second call straight after returns no note, in both modes. The `answers` are
+  at most 100; the cursor moves to the last note returned (never past it: the newest-note rule above is the default mode's
+  alone), and `notes_more` is how many notes there are after it, which the
+  next call (with `all` or without) returns. A call with `all` that returns an answer but no note appends its `catchup` event and
+  moves no cursor and creates none. A second call straight after returns no note, in both modes. The `answers` are
   the same with and without `all`. `all` is additive: no other field changes meaning, and a server that does not know it
   ignores it.
 

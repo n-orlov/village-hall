@@ -40,8 +40,17 @@ type CatchupResult struct {
 // last note returned while more that concern the actor remain after it, else
 // the newest note that existed (or the last returned, if a later one was
 // posted meanwhile), which passes the notes that do not concern the actor and
-// none that does. It is "" when that is where the cursor already is.
-func ackTarget(r CatchupResult, cursor, newest string) string {
+// none that does. In all mode every note is returned whether or not it
+// concerns the actor, so nothing is passed unread and the target is only ever
+// the last note returned, "" when none was. It is "" when that is where the
+// cursor already is.
+func ackTarget(r CatchupResult, cursor, newest string, all bool) string {
+	if all {
+		if n := len(r.Notes); n > 0 && r.Notes[n-1].ID > cursor {
+			return r.Notes[n-1].ID
+		}
+		return ""
+	}
 	target := newest
 	if n := len(r.Notes); n > 0 {
 		last := r.Notes[n-1].ID
@@ -69,8 +78,9 @@ func ackTarget(r CatchupResult, cursor, newest string) string {
 // With all, the notes are every note after the cursor (those of the last
 // NotesWindow when there is none) whether or not it concerns the actor, oldest
 // first and at most CatchupNotesLimit; the cursor moves to the last one
-// returned and NotesMore counts the notes after it. The answers are the same
-// with and without all.
+// returned and NotesMore counts the notes after it; when none is returned (an
+// answer alone) the catchup event is recorded and the cursor is neither moved
+// nor created. The answers are the same with and without all.
 func (s Store) Catchup(ctx context.Context, actor audit.Actor, principal string, all bool) (CatchupResult, error) {
 	out, through, err := s.unread(ctx, actor.Handle, all)
 	if err != nil {
@@ -97,7 +107,7 @@ func (s Store) unread(ctx context.Context, handle string, all bool) (CatchupResu
 	if out.Notes, out.NotesMore, err = s.notesFor(ctx, handle, cursor, all); err != nil {
 		return CatchupResult{}, 0, err
 	}
-	out.Ack = ackTarget(out, cursor, newest)
+	out.Ack = ackTarget(out, cursor, newest, all)
 	through, err := s.answeredThrough(ctx)
 	if err != nil {
 		return CatchupResult{}, 0, err

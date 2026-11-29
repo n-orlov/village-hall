@@ -225,7 +225,7 @@ func TestAnAckTargetNeverGoesBackwardsAndNeverPassesAnUnreadConcerningNote(t *te
 		{"a cursor already at the target moves nothing", one, "B", "B", ""},
 	}
 	for _, c := range cases {
-		if got := ackTarget(c.r, c.cursor, c.newest); got != c.want {
+		if got := ackTarget(c.r, c.cursor, c.newest, false); got != c.want {
 			t.Errorf("%s: ackTarget = %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -254,5 +254,105 @@ func TestACatchupWithAllStartsAtTheLastDayWithNoCursorAndAtTheCursorOtherwise(t 
 	}
 	if !sameStrings(summaries(r.Notes), "later") {
 		t.Errorf("catch-up all with a cursor = %v, want only the note after it", summaries(r.Notes))
+	}
+}
+
+func TestAnAckTargetOfAllModeIsOnlyTheLastNoteReturned(t *testing.T) {
+	note := func(id string) notes.Note { return notes.Note{ID: id} }
+	cases := []struct {
+		name           string
+		r              CatchupResult
+		cursor, newest string
+		want           string
+	}{
+		{"no note returned moves nothing though newer notes exist", CatchupResult{}, "A", "C", ""},
+		{"no note returned and no cursor creates none", CatchupResult{}, "", "C", ""},
+		{"the last returned, though a newer note exists", CatchupResult{Notes: []notes.Note{note("B")}}, "A", "C", "B"},
+		{"the last of several", CatchupResult{Notes: []notes.Note{note("B"), note("C")}, NotesMore: 2}, "A", "F", "C"},
+		{"a cursor already at the last returned moves nothing", CatchupResult{Notes: []notes.Note{note("B")}}, "B", "C", ""},
+	}
+	for _, c := range cases {
+		if got := ackTarget(c.r, c.cursor, c.newest, true); got != c.want {
+			t.Errorf("%s: ackTarget = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func (e env) catchupAll(t *testing.T) CatchupResult {
+	t.Helper()
+	r, err := e.S.Catchup(ctx, me, "k", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestACatchupWithAllAndAnAnswerButNoNoteLeavesTheCursorUncreated(t *testing.T) {
+	e := newEnv(t)
+	// Notes older than the 24-hour start: all mode returns none of them.
+	e.noteAged(t, 30*time.Hour, "old one")
+	e.noteAged(t, 26*time.Hour, "old two")
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	n := e.eventCount(t)
+	r := e.catchupAll(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up all = %+v, want the answer and no note", r)
+	}
+	if pos := e.notesCursor(t); pos != "" {
+		t.Errorf("cursor = %q, want none created by an answer-only all-mode catch-up", pos)
+	}
+	if got := e.eventTypes(t, n); got != "catchup" {
+		t.Errorf("events = %s, want one catchup", got)
+	}
+}
+
+func TestACatchupWithAllAndAnAnswerButNoNoteLeavesAnExistingCursorWhereItWas(t *testing.T) {
+	e := newEnv(t)
+	first := e.note(t, bob, notes.New{Summary: "one"})
+	if r := e.catchupAll(t); len(r.Notes) != 1 {
+		t.Fatalf("first catch-up all = %+v", r)
+	}
+	// No note after the cursor: an answer alone must leave the cursor at the first note.
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	r := e.catchupAll(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up all = %+v, want only the answer", r)
+	}
+	if pos := e.notesCursor(t); pos != first.ID {
+		t.Errorf("cursor = %q, want it still at %s", pos, first.ID)
+	}
+}
+
+func TestACatchupWithAllMovesTheCursorOnlyToTheLastNoteReturnedNotPastNotesItDidNotReturn(t *testing.T) {
+	e := newEnv(t)
+	for range CatchupNotesLimit + 3 {
+		e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	}
+	r := e.catchupAll(t)
+	if len(r.Notes) != CatchupNotesLimit || r.NotesMore != 3 {
+		t.Fatalf("catch-up all = %d notes, %d more, want %d and 3", len(r.Notes), r.NotesMore, CatchupNotesLimit)
+	}
+	if pos := e.notesCursor(t); pos != r.Notes[CatchupNotesLimit-1].ID {
+		t.Errorf("cursor = %q, want the last returned %s", pos, r.Notes[CatchupNotesLimit-1].ID)
+	}
+	// An answer-only all-mode call after that must not jump the cursor to the newest note.
+	if rest := e.catchupAll(t); len(rest.Notes) != 3 || rest.NotesMore != 0 {
+		t.Fatalf("second catch-up all = %d notes, %d more, want the 3 left", len(rest.Notes), rest.NotesMore)
+	}
+}
+
+func TestADefaultCatchupWithAnAnswerButNoNoteStillSkipsAheadToTheNewestNote(t *testing.T) {
+	e := newEnv(t)
+	newest := e.note(t, bob, notes.New{Task: "aa-2", Summary: "not mine"})
+	k := e.ask(t, "me", "q")
+	e.answer(t, k.Ref)
+	r := e.catchup(t)
+	if len(r.Notes) != 0 || askRefs(r.Answers) != k.Ref {
+		t.Fatalf("catch-up = %+v, want only the answer", r)
+	}
+	if pos := e.notesCursor(t); pos != newest.ID {
+		t.Errorf("cursor = %q, want the newest note %s (default mode skips ahead)", pos, newest.ID)
 	}
 }
