@@ -12,8 +12,7 @@ START, PING, FINISH
   initiative), `vh task ls --q "<keywords>"` (every initiative).
   `vh start <task> "<intent>" --res host-a --ttl 2h` takes the task and prints your check-in.
   `vh new <slug> "<title>" --start "<intent>"` creates the task and starts it in one step.
-  Tag each task you create with what the work is about (`--tag t` on `vh new` and `vh task add`);
-  the initiative's tags already apply to its tasks, so do not repeat them.
+  Tag each task you create by topic (`--tag t` on `vh new`, `vh task add`); skip initiative tags.
   `vh ping "<progress>"` at each milestone and at least every half TTL, else leases expire.
   `vh finish "<outcome>" --done` ends your lease with a note and marks the task done (without
   --done it stays open); `vh task done <ref>` also ends it. A done task refuses a start:
@@ -21,7 +20,8 @@ START, PING, FINISH
 
 WAITING AND ENDING A TURN
   Waiting on a build, a run or a timer: keep the lease, TTL = when you check back:
-  `vh lease renew <task> --ttl 30m --intent "waiting on <what>"`. An expired lease nudges you.
+  `vh lease renew <task> --ttl 30m --intent "waiting on <what>"`.
+  An expired lease is the operator's cue to nudge you, the waiting agent.
   End every turn in one true state: finished (`vh finish "<outcome>" --done`), waiting (lease
   kept), needs a human (`vh block`), paused (`vh finish "paused: <where; next step>"`, left open).
 

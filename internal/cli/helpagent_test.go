@@ -213,7 +213,7 @@ func TestHelpAgentTextHasTheSixCheckInPoints(t *testing.T) {
 	text := ProtocolText()
 	for _, want := range []string{
 		"`vh now`", "start the task again if its lease ended",
-		"`vh task ls --q ", "`vh lease renew ", "--ttl", "An expired lease nudges you",
+		"`vh task ls --q ", "`vh lease renew ", "--ttl", "An expired lease is the operator's cue to nudge you, the waiting agent",
 		"`vh block ", "`vh finish \"paused: ", "paused:", "--notice", "not a series of", "`vh catchup --all`",
 	} {
 		if !strings.Contains(text, want) {
@@ -232,5 +232,48 @@ func TestHelpAgentIsHeadedV7AndItsVersionIs7(t *testing.T) {
 	_, out, _ := runEnv(envWith(nil), "help", "agent", "--version")
 	if out != "7\n" {
 		t.Fatalf("--version printed %q", out)
+	}
+}
+
+// The waiting guidance names the operator, not the agent, as the one who acts
+// on an expired lease (SPEC §8.6 point 3), in the WAITING section, beside the
+// renew command and its TTL.
+func TestHelpAgentWaitingGuidanceMakesLeaseExpiryTheOperatorsCueToNudge(t *testing.T) {
+	text := ProtocolText()
+	_, rest, ok := strings.Cut(text, "WAITING AND ENDING A TURN\n")
+	if !ok {
+		t.Fatal("the text has no WAITING AND ENDING A TURN section")
+	}
+	section, _, _ := strings.Cut(rest, "\n\n")
+	for _, want := range []string{
+		"keep the lease, TTL = when you check back",
+		"`vh lease renew <task> --ttl 30m --intent \"waiting on <what>\"`",
+		"An expired lease is the operator's cue to nudge you, the waiting agent",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the waiting section does not say %q:\n%s", want, section)
+		}
+	}
+	for _, wrong := range []string{"An expired lease nudges you", "nudges you"} {
+		if strings.Contains(text, wrong) {
+			t.Errorf("the text still says %q, which makes the lease nudge the agent", wrong)
+		}
+	}
+	if strings.Count(text, "nudge") != 1 {
+		t.Errorf("the text names the nudge %d times, want once", strings.Count(text, "nudge"))
+	}
+}
+
+// Every line of the section keeps the width and line budgets after the
+// operator's cue was added.
+func TestHelpAgentWaitingSectionStaysInsideTheBudgets(t *testing.T) {
+	lines := strings.Split(strings.TrimSuffix(ProtocolText(), "\n"), "\n")
+	if len(lines) > 55 {
+		t.Errorf("%d lines, budget 55", len(lines))
+	}
+	for i, l := range lines {
+		if strings.Contains(l, "nudge") && len([]rune(l)) > 100 {
+			t.Errorf("line %d is %d columns", i+1, len([]rune(l)))
+		}
 	}
 }
