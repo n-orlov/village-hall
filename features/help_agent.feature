@@ -37,7 +37,7 @@ Feature: The agent protocol, vh help agent
     And the stdout text names the command 'vh lease ack L5'
     And the stdout text names the command 'vh task done --force'
     And the stdout text names the command 'vh task add'
-    And stdout has the line "  Tag each task you create with what the work is about (`--tag t` on `vh new` and `vh task add`);"
+    And stdout has the line "  Tag each task you create by topic (`--tag t` on `vh new`, `vh task add`); skip initiative tags."
 
   Scenario: protocol v7 describes notices: post, renew, end with an outcome, read notices at check-in
     When I run the client 'vh help agent' as actor "claude@laptop"
