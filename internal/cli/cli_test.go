@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/n-orlov/village-hall/internal/auth"
 	"github.com/n-orlov/village-hall/internal/idempotency"
 	"github.com/n-orlov/village-hall/internal/store"
+	"github.com/n-orlov/village-hall/internal/testport"
 	"github.com/n-orlov/village-hall/internal/version"
 )
 
@@ -139,6 +141,20 @@ func serveReady(t *testing.T, url string, migrate bool) (int, string) {
 	return code, withoutLogLines(t, errs)
 }
 
+// serveTestAddr is the listen address every serve test in this package binds
+// later: a free loopback port outside the kernel's ephemeral range, so nothing
+// on a shared node can take it between the choice and serveUntil's bind. It is
+// handed back when the test ends.
+func serveTestAddr(t *testing.T) string {
+	t.Helper()
+	addr, release, err := testport.Reserve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	return addr
+}
+
 // serveReadyLog runs serveUntil against url on a free port, waits until /healthz
 // answers 200 (it does even on an unmigrated store), then cancels it and
 // returns its exit code and stderr. Startup time does not count against the
@@ -146,12 +162,7 @@ func serveReady(t *testing.T, url string, migrate bool) (int, string) {
 // deadline error.
 func serveReadyLog(t *testing.T, url string, migrate bool) (int, string) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := serveTestAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var errb bytes.Buffer
@@ -406,4 +417,23 @@ func withoutLogLines(t *testing.T, stderr string) string {
 		}
 	}
 	return rest.String()
+}
+
+// TestServeTestAddrIsOutsideTheEphemeralRange pins the address the serve tests
+// bind later: the kernel hands ports in its ephemeral range to the source side
+// of outgoing connections, so a port taken from ":0" can be gone before the
+// server binds it. A port of 0, or one inside that range, fails.
+func TestServeTestAddrIsOutsideTheEphemeralRange(t *testing.T) {
+	host, portText, err := net.SplitHostPort(serveTestAddr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lo, hi := testport.EphemeralPorts()
+	if host != "127.0.0.1" || port < 1 || (port >= lo && port <= hi) {
+		t.Fatalf("serve test address %s:%d must be a fixed loopback port outside the ephemeral range %d-%d", host, port, lo, hi)
+	}
 }

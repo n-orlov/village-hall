@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -39,12 +38,7 @@ func TestServeServesTheStreamWithTheConfiguredHeartbeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = st.Close()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	addr := serveTestAddr(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
