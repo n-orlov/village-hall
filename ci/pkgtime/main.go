@@ -61,44 +61,78 @@ type suites struct {
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-func run(args []string, stdout, stderr io.Writer) int {
+// options are the command line's settings.
+type options struct {
+	junit, budgets, load string
+	race                 bool
+}
+
+// parseOptions reads the command line; false is a usage error.
+func parseOptions(args []string, stderr io.Writer) (options, bool) {
+	var o options
 	fs := flag.NewFlagSet("pkgtime", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	junit := fs.String("junit", "", "the Suite unit's Go JUnit file")
-	budgets := fs.String("budgets", "", "the JSON file of budgets in seconds, by package path")
-	load := fs.String("load", "", "the Suite unit's load samples file (ci/loadsample.sh rows); without rows the load is unknown and the check fails")
-	race := fs.Bool("race", false, "the budgets are the -race builds', advisory in every load case")
-	if err := fs.Parse(args); err != nil || *junit == "" || *budgets == "" || fs.NArg() != 0 {
+	fs.StringVar(&o.junit, "junit", "", "the Suite unit's Go JUnit file")
+	fs.StringVar(&o.budgets, "budgets", "", "the JSON file of budgets in seconds, by package path")
+	fs.StringVar(&o.load, "load", "", "the Suite unit's load samples file (ci/loadsample.sh rows); without rows the load is unknown and the check fails")
+	fs.BoolVar(&o.race, "race", false, "the budgets are the -race builds', advisory in every load case")
+	if err := fs.Parse(args); err != nil || o.junit == "" || o.budgets == "" || fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(stderr, "usage: pkgtime -junit <junit-go.xml> -budgets <budgets.json> -load <load-samples.txt> [-race]")
-		return 2
+		return o, false
 	}
-	limits, err := readBudgets(*budgets)
+	return o, true
+}
+
+// readInputs reads the budgets and the JUnit file.
+func readInputs(o options) (map[string]float64, []suite, error) {
+	limits, err := readBudgets(o.budgets)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "pkgtime:", err)
-		return 2
+		return nil, nil, err
 	}
-	times, err := readTimes(*junit)
+	times, err := readTimes(o.junit)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "pkgtime:", err)
-		return 2
+		return nil, nil, err
 	}
-	// The run's lines are also the record ci/cause reads, pkgtime.txt beside the
-	// junit file (the unit's ci-results): a "FAIL ... under trusted load" line
-	// there is how a timing cause is told from a test one. A record that cannot
-	// be written is not a failure of the check.
-	if rec, err := os.Create(filepath.Join(filepath.Dir(*junit), "pkgtime.txt")); err == nil {
-		defer func() { _ = rec.Close() }()
-		stdout = io.MultiWriter(stdout, rec)
+	return limits, times, nil
+}
+
+// recordTo tees stdout into pkgtime.txt beside the junit file (the unit's
+// ci-results), the record ci/cause reads: a "FAIL ... under trusted load" line
+// there is how a timing cause is told from a test one. A record that cannot be
+// written is not a failure of the check. The returned func closes it.
+func recordTo(stdout io.Writer, junit string) (io.Writer, func()) {
+	rec, err := os.Create(filepath.Join(filepath.Dir(junit), "pkgtime.txt"))
+	if err != nil {
+		return stdout, func() {}
 	}
-	verdict, loadErr := readLoad(*load)
+	return io.MultiWriter(stdout, rec), func() { _ = rec.Close() }
+}
+
+// loadLine states the load case, once, on every run.
+func loadLine(stdout io.Writer, v loadVerdict, loadErr error) {
 	if loadErr != nil {
 		_, _ = fmt.Fprintf(stdout, "load: unknown (max load1 unavailable, no samples, ceiling %g)\n", loadCeiling)
 		_, _ = fmt.Fprintf(stdout, "FAIL load unknown: %v, so whether an overrun is the package's or the node's cannot be judged\n", loadErr)
-	} else {
-		_, _ = fmt.Fprintf(stdout, "load: %s (max load1 %g over %d samples, ceiling %g)\n", verdict.name(), verdict.max, verdict.rows, loadCeiling)
+		return
 	}
-	ok := report(stdout, *junit, limits, times, verdict, *race)
-	if loadErr != nil || !ok {
+	_, _ = fmt.Fprintf(stdout, "load: %s (max load1 %g over %d samples, ceiling %g)\n", v.name(), v.max, v.rows, loadCeiling)
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	o, ok := parseOptions(args, stderr)
+	if !ok {
+		return 2
+	}
+	limits, times, err := readInputs(o)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "pkgtime:", err)
+		return 2
+	}
+	stdout, closeRecord := recordTo(stdout, o.junit)
+	defer closeRecord()
+	verdict, loadErr := readLoad(o.load)
+	loadLine(stdout, verdict, loadErr)
+	if !report(stdout, o.junit, limits, times, verdict, o.race) || loadErr != nil {
 		return 1
 	}
 	return 0
@@ -126,15 +160,20 @@ func (v loadVerdict) name() string {
 // readLoad reads the "load1=<n>" field of each row of the samples file. A file
 // that is not named, is missing or has no row is an error: the load is unknown.
 func readLoad(path string) (loadVerdict, error) {
-	var v loadVerdict
 	if path == "" {
-		return v, errors.New("no samples file was given (-load)")
+		return loadVerdict{}, errors.New("no samples file was given (-load)")
 	}
 	b, err := os.ReadFile(path) //nolint:gosec // G304: the samples path is the tool's own command-line argument
 	if err != nil {
-		return v, fmt.Errorf("no samples file: %w", err)
+		return loadVerdict{}, fmt.Errorf("no samples file: %w", err)
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	return parseRows(path, string(b))
+}
+
+// parseRows folds the rows of a samples file into the largest load1 and the count.
+func parseRows(path, text string) (loadVerdict, error) {
+	var v loadVerdict
+	for _, line := range strings.Split(text, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -168,10 +207,6 @@ func load1Field(line string) (float64, bool) {
 // a plain budget under trusted load; under untrusted load (or unknown, which
 // fails on its own) and under -race it is an advisory line.
 func report(stdout io.Writer, junit string, limits map[string]float64, times []suite, v loadVerdict, race bool) bool {
-	kind := "budget"
-	if race {
-		kind = "race budget"
-	}
 	pkgs := make([]string, 0, len(limits))
 	for p := range limits {
 		pkgs = append(pkgs, p)
@@ -179,23 +214,62 @@ func report(stdout io.Writer, junit string, limits map[string]float64, times []s
 	sort.Strings(pkgs)
 	allOK := true
 	for _, p := range pkgs {
-		took, ok := lookup(times, p)
-		switch {
-		case !ok:
+		if !pkgLine(stdout, junit, p, limits[p], times, v, race) {
 			allOK = false
-			_, _ = fmt.Fprintf(stdout, "FAIL %s: no testsuite in %s, so its test time is unknown (budget %g s)\n", p, junit, limits[p])
-		case took > limits[p] && !race && v.rows > 0 && !v.untrusted():
-			allOK = false
-			_, _ = fmt.Fprintf(stdout, "FAIL %s: %g s of test time, over its budget of %g s under trusted load (max load1 %g)\n", p, took, limits[p], v.max)
-		case took > limits[p] && v.untrusted():
-			_, _ = fmt.Fprintf(stdout, "advisory: over %s under load %g: %s took %g s of test time, over its budget of %g s (not a failure, the node was oversubscribed)\n", kind, v.max, p, took, limits[p])
-		case took > limits[p]:
-			_, _ = fmt.Fprintf(stdout, "advisory: over %s: %s took %g s of test time, over its budget of %g s (not a failure)\n", kind, p, took, limits[p])
-		default:
-			_, _ = fmt.Fprintf(stdout, "ok   %s: %g s of test time, within its budget of %g s\n", p, took, limits[p])
 		}
 	}
 	return allOK
+}
+
+// outcome is what one package's test time comes to.
+type outcome int
+
+const (
+	outWithin       outcome = iota // within its budget
+	outMissing                     // no testsuite: the time is unknown
+	outOverTrusted                 // a plain budget overrun under trusted load
+	outOverLoaded                  // an overrun under untrusted load
+	outOverAdvisory                // any other overrun (-race, unknown load)
+)
+
+// classify decides the outcome of a package that took took seconds (ok false: it
+// has no testsuite) against its limit.
+func classify(took, limit float64, ok, race bool, v loadVerdict) outcome {
+	switch {
+	case !ok:
+		return outMissing
+	case took <= limit:
+		return outWithin
+	case !race && v.rows > 0 && !v.untrusted():
+		return outOverTrusted
+	case v.untrusted():
+		return outOverLoaded
+	}
+	return outOverAdvisory
+}
+
+// pkgLine prints the line of package p and says whether it passed.
+func pkgLine(stdout io.Writer, junit, p string, limit float64, times []suite, v loadVerdict, race bool) bool {
+	took, ok := lookup(times, p)
+	kind := "budget"
+	if race {
+		kind = "race budget"
+	}
+	switch classify(took, limit, ok, race, v) {
+	case outMissing:
+		_, _ = fmt.Fprintf(stdout, "FAIL %s: no testsuite in %s, so its test time is unknown (budget %g s)\n", p, junit, limit)
+		return false
+	case outOverTrusted:
+		_, _ = fmt.Fprintf(stdout, "FAIL %s: %g s of test time, over its budget of %g s under trusted load (max load1 %g)\n", p, took, limit, v.max)
+		return false
+	case outOverLoaded:
+		_, _ = fmt.Fprintf(stdout, "advisory: over %s under load %g: %s took %g s of test time, over its budget of %g s (not a failure, the node was oversubscribed)\n", kind, v.max, p, took, limit)
+	case outOverAdvisory:
+		_, _ = fmt.Fprintf(stdout, "advisory: over %s: %s took %g s of test time, over its budget of %g s (not a failure)\n", kind, p, took, limit)
+	default:
+		_, _ = fmt.Fprintf(stdout, "ok   %s: %g s of test time, within its budget of %g s\n", p, took, limit)
+	}
+	return true
 }
 
 func readBudgets(path string) (map[string]float64, error) {

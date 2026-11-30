@@ -75,15 +75,20 @@ func (l Load) Case() string {
 // ci/loadsample.sh. A file that is not named, is missing, has no row or has an
 // unreadable row is an error: the load is unknown.
 func ReadLoad(path string) (Load, error) {
-	var l Load
 	if path == "" {
-		return l, errors.New("no samples file was given (-load)")
+		return Load{}, errors.New("no samples file was given (-load)")
 	}
 	b, err := os.ReadFile(path) //nolint:gosec // G304: the samples path is the tool's own command-line argument
 	if err != nil {
-		return l, fmt.Errorf("no samples file: %w", err)
+		return Load{}, fmt.Errorf("no samples file: %w", err)
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	return parseRows(path, string(b))
+}
+
+// parseRows folds the rows of a samples file into the largest load1 and the count.
+func parseRows(path, text string) (Load, error) {
+	var l Load
+	for _, line := range strings.Split(text, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
@@ -130,39 +135,69 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	if loadErr == nil {
 		m := load.Max
 		r.MaxLoad1 = &m
-		_, _ = fmt.Fprintf(w, "load: %s (max load1 %s over %d samples, ceiling %s)\n", c, fmtNumber(load.Max), load.Rows, fmtNumber(LoadCeiling))
-	} else {
-		_, _ = fmt.Fprintf(w, "load: unknown (max load1 unavailable, no samples, ceiling %s)\n", fmtNumber(LoadCeiling))
-		_, _ = fmt.Fprintf(w, "FAIL load unknown: %v, so whether a latency or throughput breach is the harness's or the node's cannot be judged\n", loadErr)
 	}
+	loadLine(w, c, load, loadErr)
 	passed := loadErr == nil
 	budget, other := false, false
 	for i := range r.Checks {
-		ck := &r.Checks[i]
-		ck.Advisory = false
-		kind := KindOf(ck.Metric)
-		switch {
-		case ck.Pass:
-		case !ck.Measured:
+		switch judgeCheck(w, &r.Checks[i], c, load) {
+		case verdictHard:
 			passed, other = false, true
-			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s\n", kind, ck.Name, ck.Detail)
-		case kind == KindResource:
-			passed, other = false, true
-			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s (a resource gate stays hard under every load case)\n", kind, ck.Name, ck.Detail)
-		case c == CaseUntrusted:
-			ck.Advisory = true
-			_, _ = fmt.Fprintf(w, "advisory: %s %s: %s, under load: max load1 %s (not a failure, the node was oversubscribed)\n", kind, ck.Name, ck.Detail, fmtNumber(load.Max))
-		case c == CaseTrusted:
+		case verdictBudget:
 			passed, budget = false, true
-			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s, under trusted load (max load1 %s)\n", kind, ck.Name, ck.Detail, fmtNumber(load.Max))
-		default:
+		case verdictLoadless:
 			passed = false
-			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s\n", kind, ck.Name, ck.Detail)
 		}
 	}
 	r.Passed = passed
 	r.TimingBreach = budget && !other
 	return passed
+}
+
+// loadLine states the load case, once, and for an unknown load says the unit fails.
+func loadLine(w io.Writer, c string, load Load, loadErr error) {
+	if loadErr != nil {
+		_, _ = fmt.Fprintf(w, "load: unknown (max load1 unavailable, no samples, ceiling %s)\n", fmtNumber(LoadCeiling))
+		_, _ = fmt.Fprintf(w, "FAIL load unknown: %v, so whether a latency or throughput breach is the harness's or the node's cannot be judged\n", loadErr)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "load: %s (max load1 %s over %d samples, ceiling %s)\n", c, fmtNumber(load.Max), load.Rows, fmtNumber(LoadCeiling))
+}
+
+// checkVerdict is what one check does to the unit's verdict.
+type checkVerdict int
+
+const (
+	verdictPass     checkVerdict = iota // the check passed, or is an advisory line
+	verdictHard                         // not measured, or a resource gate breached: fails in every case
+	verdictBudget                       // a latency or throughput breach under trusted load
+	verdictLoadless                     // a breach under an unknown load
+)
+
+// judgeCheck applies load case c to one check, marking it advisory or not and
+// writing the line that says what it found.
+func judgeCheck(w io.Writer, ck *ReportCheck, c string, load Load) checkVerdict {
+	ck.Advisory = false
+	kind := KindOf(ck.Metric)
+	switch {
+	case ck.Pass:
+		return verdictPass
+	case !ck.Measured:
+		_, _ = fmt.Fprintf(w, "FAIL %s %s: %s\n", kind, ck.Name, ck.Detail)
+		return verdictHard
+	case kind == KindResource:
+		_, _ = fmt.Fprintf(w, "FAIL %s %s: %s (a resource gate stays hard under every load case)\n", kind, ck.Name, ck.Detail)
+		return verdictHard
+	case c == CaseUntrusted:
+		ck.Advisory = true
+		_, _ = fmt.Fprintf(w, "advisory: %s %s: %s, under load: max load1 %s (not a failure, the node was oversubscribed)\n", kind, ck.Name, ck.Detail, fmtNumber(load.Max))
+		return verdictPass
+	case c == CaseTrusted:
+		_, _ = fmt.Fprintf(w, "FAIL %s %s: %s, under trusted load (max load1 %s)\n", kind, ck.Name, ck.Detail, fmtNumber(load.Max))
+		return verdictBudget
+	}
+	_, _ = fmt.Fprintf(w, "FAIL %s %s: %s\n", kind, ck.Name, ck.Detail)
+	return verdictLoadless
 }
 
 // RunJudge is the command ci/perf/judge: it reads <dir>/perf.json (the harness's
