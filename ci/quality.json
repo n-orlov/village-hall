@@ -62,7 +62,8 @@
             "internal/sweep",
             "internal/update",
             "internal/auth",
-            "internal/actors"
+            "internal/actors",
+            "internal/testport"
         ],
         "lanes": {
             "base": [
@@ -91,7 +92,8 @@
                 "internal/sweep",
                 "internal/update",
                 "internal/auth",
-                "internal/actors"
+                "internal/actors",
+                "internal/testport"
             ],
             "server-ops": [
                 "internal/server#ops"
