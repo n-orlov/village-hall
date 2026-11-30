@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -320,5 +321,60 @@ func TestAMissingPerfJSONFails(t *testing.T) {
 	}
 	if rc, out := runJudgeCmd(t, dir, samples); rc == 0 {
 		t.Fatalf("exit 0 with no perf.json:\n%s", out)
+	}
+}
+
+// TimingBreach is the record ci/cause.sh reads to tell a timing cause from a
+// test cause: a failure under trusted load on measured latency or throughput
+// breaches alone.
+func TestTimingBreachIsATrustedBudgetBreachAlone(t *testing.T) {
+	unmeasured := func(m map[string]float64) map[string]float64 {
+		delete(m, MetricSSEFailed)
+		return m
+	}
+	rssAndP99 := breach(MetricIdleRSSBytes, 1e12)
+	rssAndP99[MetricNowP99Millis] = 25
+	trusted, untrusted := Load{Max: 3, Rows: 2}, Load{Max: 13, Rows: 2}
+	cases := map[string]struct {
+		metrics map[string]float64
+		load    Load
+		loadErr error
+		want    bool
+	}{
+		"latency breach, trusted load":         {breach(MetricNowP99Millis, 25), trusted, nil, true},
+		"throughput breach, trusted load":      {breach(MetricLoadErrors, 4), trusted, nil, true},
+		"latency breach, untrusted load":       {breach(MetricNowP99Millis, 25), untrusted, nil, false},
+		"latency breach, unknown load":         {breach(MetricNowP99Millis, 25), Load{}, errors.New("no samples file"), false},
+		"no measurement, trusted load":         {unmeasured(passing()), trusted, nil, false},
+		"latency breach beside no measurement": {unmeasured(breach(MetricNowP99Millis, 25)), trusted, nil, false},
+		"idle rss breach, trusted load":        {breach(MetricIdleRSSBytes, 1e12), trusted, nil, false},
+		"latency breach beside idle rss":       {rssAndP99, trusted, nil, false},
+		"clean run, trusted load":              {passing(), trusted, nil, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := NewReport(DefaultConfig(), c.metrics, t0, t0)
+			Judge(io.Discard, &r, c.load, c.loadErr)
+			if r.TimingBreach != c.want {
+				t.Fatalf("timing_breach %v, want %v (passed %v, case %s)", r.TimingBreach, c.want, r.Passed, r.LoadCase)
+			}
+		})
+	}
+}
+
+// The judge binary writes timing_breach into perf.json, where ci/cause.sh
+// greps it.
+func TestTheJudgeRecordsTimingBreachInPerfJSON(t *testing.T) {
+	_, _, dir := rows12(t, breach(MetricNowP99Millis, 25))
+	b, err := os.ReadFile(filepath.Join(dir, "perf.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"timing_breach": true`) {
+		t.Fatalf("perf.json has no \"timing_breach\": true line after a trusted latency breach:\n%s", b)
+	}
+	_, _, dir = rows12then13(t, breach(MetricNowP99Millis, 25))
+	if r := readReport(t, dir); r.TimingBreach {
+		t.Fatal("perf.json records timing_breach true for an advisory (untrusted) breach")
 	}
 }

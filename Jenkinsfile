@@ -975,7 +975,7 @@ pipeline {
                              return rc
                            }
                            int gates = sh(returnStatus: true, script: 'ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred')
-                           // The gates' own status, for ci/cause: a unit failure that
+                           // The gates' own status, for ci/cause.sh: a unit failure that
                            // ci/pkgtime's trusted-load line explains is a timing cause only when
                            // the gates passed (quality-gates-rc.txt is 0).
                            writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
@@ -1171,7 +1171,7 @@ exit $rc
           timeout(time: 30, unit: 'MINUTES') {
             node(AMD) {
               sh 'rm -rf ci-results ci-summary allure-report previous'
-              // The report runs the build's own scripts (ci/flakygate.sh, ci/cause,
+              // The report runs the build's own scripts (ci/flakygate.sh, ci/cause.sh,
               // ci/jenkins-report.sh), so it checks out the build's revision: a
               // report workspace no unit used holds no checkout at all, and one a
               // unit used may hold another build's.
@@ -1191,14 +1191,15 @@ exit $rc
               }
               writeFile file: 'ci-results/distributed/timing.md', text: timingReport()
               echo timingReport()
-              // A failed build's description gets its one cause (ci/cause, from the
-              // records the units wrote: timing.md, pkgtime.txt, perf.json, the flaky
-              // lists): test, timing, flaky or infra. It runs in the CI image
-              // (ci/jenkins-image.sh: a no-op build when a unit already built it on
-              // this node). Never fatal to the report.
+              // A failed build's description gets its one cause (ci/cause.sh, from
+              // the records the units wrote: timing.md, pkgtime.txt, perf.json, the
+              // flaky lists): test, timing, flaky or infra. It runs on the agent
+              // itself (a POSIX shell, grep and awk; no CI image, no Docker), so a
+              // build that failed on infrastructure still gets its cause. Never
+              // fatal to the report.
               if (currentBuild.currentResult == 'FAILURE') {
                 try {
-                  String cause = sh(returnStdout: true, script: 'ci/jenkins-image.sh >/dev/null && ci/run.sh go run ./ci/cause -dir "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
+                  String cause = sh(returnStdout: true, script: 'ci/cause.sh "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
                   if (cause) {
                     currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause
                   }

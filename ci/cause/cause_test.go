@@ -1,13 +1,64 @@
-package main
+// Package cause tests ci/cause.sh, the tool the Jenkinsfile's report step runs
+// to put one cause on a failed build's description (SPEC §15.4, docs/ci.md). The
+// script runs on the agent with a POSIX shell, grep and awk only, so these tests
+// run it the same way: with a PATH that holds those tools and nothing else (no
+// go, no docker) and DOCKER_HOST naming a socket that does not exist.
+package cause
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+// script is ci/cause.sh, from this package's directory.
+var script = filepath.Join("..", "cause.sh")
+
+// bareEnv is an environment whose PATH holds only the tools ci/cause.sh may use,
+// linked into a directory of their own, with no Docker reachable.
+func bareEnv(t *testing.T) []string {
+	t.Helper()
+	bin := t.TempDir()
+	for _, tool := range []string{"sh", "awk", "grep", "tr"} {
+		p, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		if err := os.Symlink(p, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return []string{"PATH=" + bin, "DOCKER_HOST=unix://" + filepath.Join(bin, "no-docker.sock")}
+}
+
+// runScript runs ci/cause.sh with args in bareEnv and returns its exit status,
+// stdout and stderr.
+func runScript(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	cmd := exec.Command(sh, append([]string{script}, args...)...)
+	cmd.Env = bareEnv(t)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err = cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, out.String(), errb.String()
+	case errors.As(err, &ee):
+		return ee.ExitCode(), out.String(), errb.String()
+	}
+	t.Fatalf("ci/cause.sh: %v", err)
+	return 0, "", ""
+}
 
 const timingHead = "| unit | result | attempt | node | queue (min) | run (min) | outcome |\n" +
 	"|------|--------|---------|------|-------------|-----------|---------|\n"
@@ -56,7 +107,18 @@ func derive(t *testing.T, files map[string]string) string {
 	for name, text := range files {
 		write(t, dir, name, text)
 	}
-	return Derive(dir)
+	rc, out, errb := runScript(t, dir)
+	if rc != 0 || errb != "" {
+		t.Fatalf("ci/cause.sh: exit %d, stderr %q", rc, errb)
+	}
+	if out == "" {
+		return ""
+	}
+	cause, ok := strings.CutPrefix(out, "cause: ")
+	if !ok || strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+		t.Fatalf("ci/cause.sh printed %q, want one \"cause: <cause>\" line", out)
+	}
+	return strings.TrimSuffix(cause, "\n")
 }
 
 func TestCause(t *testing.T) {
@@ -69,22 +131,14 @@ func TestCause(t *testing.T) {
 	}
 }
 
-// Perf checks as ci/perf/judge writes them into perf.json.
-const (
-	p99Breach     = `{"metric": "now_p99_ms", "measured": true, "value": 31, "pass": false, "detail": "31 ms, over 20 ms"}`
-	errorsBreach  = `{"metric": "load_errors", "measured": true, "value": 4, "pass": false, "detail": "4, over 0"}`
-	p99Unmeasured = `{"metric": "attention_p99_ms", "measured": false, "pass": false, "detail": "no measurement"}`
-	rssBreach     = `{"metric": "idle_rss_bytes", "measured": true, "value": 5e7, "pass": false, "detail": "over 4e7"}`
-	renewWithin   = `{"metric": "lease_renew_p99_ms", "measured": true, "value": 3, "pass": true}`
-)
-
-// perfFiles: a failed Perf unit whose perf.json the judge failed under the load
-// case, with a passing check beside the given ones.
-func perfFiles(loadCase string, checks ...string) map[string]string {
+// perfFiles: a failed Perf unit whose perf.json ci/perf/judge wrote with
+// timing_breach as given (true: it failed under trusted load on measured latency
+// or throughput breaches alone).
+func perfFiles(timingBreach string) map[string]string {
 	return map[string]string{
 		"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:1"),
-		"perf.json": `{"passed": false, "load_case": "` + loadCase + `", "checks": [` +
-			strings.Join(append([]string{renewWithin}, checks...), ", ") + `]}`,
+		"perf.json": "{\n  \"passed\": false,\n  \"load_case\": \"trusted\",\n  \"max_load1\": 3,\n  \"timing_breach\": " +
+			timingBreach + "\n}\n",
 	}
 }
 
@@ -111,15 +165,10 @@ func TestCauseTimingBoundaries(t *testing.T) {
 		"an untrusted advisory is a test":    {with("pkgtime.txt", "load: untrusted (max load1 13)\nadvisory: over budget under load 13: x\n"), "test"},
 		"load unknown is a test":             {with("pkgtime.txt", "load: unknown\nFAIL load unknown: no samples file\n"), "test"},
 		"a passing quality unit is no cause": {with("distributed/timing.md", timingHead+row("Quality", "pass", 1, "pass")), ""},
-		"perf latency breach, trusted load":  {perfFiles("trusted", p99Breach), "timing"},
-		"perf throughput breach, trusted":    {perfFiles("trusted", errorsBreach), "timing"},
-		"perf breach, untrusted load":        {perfFiles("untrusted", p99Breach), "test"},
-		"perf breach, unknown load":          {perfFiles("unknown", p99Breach), "test"},
-		"perf no measurement, trusted load":  {perfFiles("trusted", p99Unmeasured), "test"},
-		"perf breach beside no measurement":  {perfFiles("trusted", p99Breach, p99Unmeasured), "test"},
-		"perf idle rss breach, trusted load": {perfFiles("trusted", rssBreach), "test"},
-		"perf failed with no failed check":   {perfFiles("trusted"), "test"},
-		"perf advisory breach only":          {perfFiles("trusted", `{"metric": "now_p99_ms", "measured": true, "pass": false, "advisory": true}`), "test"},
+		"perf timing breach":                 {perfFiles("true"), "timing"},
+		"perf failure, no timing breach":     {perfFiles("false"), "test"},
+		"perf.json without the record":       {map[string]string{"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:1"), "perf.json": `{"passed": false}`}, "test"},
+		"a perf timing breach, perf passed":  {map[string]string{"distributed/timing.md": timingHead + row("Perf", "pass", 1, "pass"), "perf.json": `{"timing_breach": true}`}, ""},
 		"a test beside a timing failure":     {with("distributed/timing.md", timingHead+row("Quality", "fail", 1, "fail:1")+row("Suite", "fail", 1, "fail:2")), "test"},
 		"two infra attempts are no cause":    {map[string]string{"distributed/timing.md": timingHead + row("E2E", "fail", 1, "infra:docker") + row("E2E", "fail", 2, "infra:docker")}, ""},
 		"an empty flaky list is no cause":    {map[string]string{"flaky-go.txt": "\n"}, ""},
@@ -135,20 +184,21 @@ func TestCauseTimingBoundaries(t *testing.T) {
 	}
 }
 
-func TestRunPrintsOneCauseLine(t *testing.T) {
+func TestTheScriptPrintsOneCauseLine(t *testing.T) {
 	dir := t.TempDir()
-	for name, text := range fixtures["timing"] {
+	for name, text := range fixtures["infra"] {
 		write(t, dir, name, text)
 	}
-	var out, errb bytes.Buffer
-	if rc := run([]string{"-dir", dir}, &out, &errb); rc != 0 || out.String() != "cause: timing\n" {
-		t.Fatalf("rc %d, stdout %q, stderr %q", rc, out.String(), errb.String())
+	if rc, out, errb := runScript(t, dir); rc != 0 || out != "cause: infra\n" {
+		t.Fatalf("infra records with no docker and no go on PATH: rc %d, stdout %q, stderr %q", rc, out, errb)
 	}
-	out.Reset()
-	if rc := run([]string{"-dir", t.TempDir()}, &out, &errb); rc != 0 || out.Len() != 0 {
-		t.Fatalf("no records: rc %d, stdout %q", rc, out.String())
+	if rc, out, _ := runScript(t, t.TempDir()); rc != 0 || out != "" {
+		t.Fatalf("no records: rc %d, stdout %q", rc, out)
 	}
-	if rc := run([]string{"stray"}, &out, &errb); rc != 2 || !strings.Contains(errb.String(), "usage") {
-		t.Fatalf("a stray argument: rc %d, stderr %q", rc, errb.String())
+	if rc, _, errb := runScript(t); rc != 2 || !strings.Contains(errb, "usage") {
+		t.Fatalf("no argument: rc %d, stderr %q", rc, errb)
+	}
+	if rc, _, errb := runScript(t, dir, "stray"); rc != 2 || !strings.Contains(errb, "usage") {
+		t.Fatalf("a stray argument: rc %d, stderr %q", rc, errb)
 	}
 }

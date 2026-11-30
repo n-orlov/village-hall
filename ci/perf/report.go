@@ -23,6 +23,12 @@ type Report struct {
 	// largest load1 of its samples (null when there is none).
 	LoadCase string   `json:"load_case,omitempty"`
 	MaxLoad1 *float64 `json:"max_load1"`
+	// TimingBreach, also the judge's, is true when the run failed under trusted
+	// load on budget breaches alone: at least one measured latency or throughput
+	// gate over its limit, and no gate that was not measured and no breached idle
+	// RSS. ci/cause.sh reads it, without Go or Docker, to tell a timing cause from
+	// a test cause.
+	TimingBreach bool `json:"timing_breach"`
 }
 
 // ReportCheck is one gate's line of the report.

@@ -117,8 +117,9 @@ func load1Field(line string) (float64, bool) {
 // (idle RSS) fail in every case; a breached latency or throughput gate fails
 // under trusted load and is an advisory line under untrusted load; under unknown
 // load the run fails whatever the gates say. It returns whether the run passed
-// and marks the report: its case, the maximum load1, each advisory check and
-// the verdict.
+// and marks the report: its case, the maximum load1, each advisory check, the
+// verdict and whether the failure is a trusted-load budget breach alone
+// (TimingBreach, the record ci/cause.sh reads).
 func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	c := load.Case()
 	if loadErr != nil {
@@ -135,6 +136,7 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 		_, _ = fmt.Fprintf(w, "FAIL load unknown: %v, so whether a latency or throughput breach is the harness's or the node's cannot be judged\n", loadErr)
 	}
 	passed := loadErr == nil
+	budget, other := false, false
 	for i := range r.Checks {
 		ck := &r.Checks[i]
 		ck.Advisory = false
@@ -142,16 +144,16 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 		switch {
 		case ck.Pass:
 		case !ck.Measured:
-			passed = false
+			passed, other = false, true
 			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s\n", kind, ck.Name, ck.Detail)
 		case kind == KindResource:
-			passed = false
+			passed, other = false, true
 			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s (a resource gate stays hard under every load case)\n", kind, ck.Name, ck.Detail)
 		case c == CaseUntrusted:
 			ck.Advisory = true
 			_, _ = fmt.Fprintf(w, "advisory: %s %s: %s, under load: max load1 %s (not a failure, the node was oversubscribed)\n", kind, ck.Name, ck.Detail, fmtNumber(load.Max))
 		case c == CaseTrusted:
-			passed = false
+			passed, budget = false, true
 			_, _ = fmt.Fprintf(w, "FAIL %s %s: %s, under trusted load (max load1 %s)\n", kind, ck.Name, ck.Detail, fmtNumber(load.Max))
 		default:
 			passed = false
@@ -159,6 +161,7 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 		}
 	}
 	r.Passed = passed
+	r.TimingBreach = budget && !other
 	return passed
 }
 

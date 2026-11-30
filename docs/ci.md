@@ -326,28 +326,33 @@ bring the count back to 1 if two cross 12.
 ### The cause line on a failed build
 
 The report step checks out the build's revision on its node (`checkout scm`:
-it runs the build's own `ci/flakygate.sh`, `ci/cause` and
+it runs the build's own `ci/flakygate.sh`, `ci/cause.sh` and
 `ci/jenkins-report.sh`, and a report workspace no unit used has no checkout),
-and runs `ci/jenkins-image.sh` then `ci/run.sh go run ./ci/cause -dir ci-results`
-once `ci-results/distributed/timing.md` is written, for a FAILURE build only. It
-appends `| cause: <cause>` to the build description. The cause is exactly one
-of four, derived from records the units already write and tried in this order:
+and runs `ci/cause.sh ci-results` on the agent itself once
+`ci-results/distributed/timing.md` is written, for a FAILURE build only. It
+appends `| cause: <cause>` to the build description. `ci/cause.sh` needs only a
+POSIX shell, `grep` and `awk`, never `ci/run.sh`, the CI image, Go or Docker,
+so a build that failed on infrastructure gets its cause while Docker is
+down. The cause is exactly one of four, derived from records the units
+already write and tried in this order:
 
 | cause | the record |
 | --- | --- |
 | `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and the timing records below do not explain it |
-| `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `passed` false and `load_case` `trusted`, and its failed checks are measured latency or throughput breaches only (at least one) |
+| `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check) |
 | `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line |
 | `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*` |
 
 An overrun under untrusted or unknown load, a failure of the gates
 themselves, a perf gate with no measurement (`measured` false) or a breached
 idle RSS is a `test` cause. When no record names a cause nothing is
-appended. `ci/cause/main_test.go` has the four fixture cases `test`, `timing`,
-`flaky` and `infra` (the `timing` one fails without the timing branch)
-and boundary cases (the perf ones included); `ci/repocheck/cause_test.go` pins
-that the report node checks out the source and has the CI image before it calls
-the tool, for a failed build, after the timing table.
+appended. `ci/cause/cause_test.go` runs the script with a `PATH` of only
+`sh`, `awk`, `grep` and `tr` and an unreachable `DOCKER_HOST`; it has the
+four fixture cases `test`, `timing`, `flaky` and `infra` (the `timing` one
+fails without the timing branch) and boundary cases (the perf ones included).
+`ci/perf/judge_test.go` covers `timing_breach`; `ci/repocheck/cause_test.go`
+pins that the report node checks out the source before it calls the script,
+through no CI image or Docker, for a failed build, after the timing table.
 
 ### What Quality and the report read from a failed or cut unit
 
@@ -984,11 +989,13 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 - `ci/perf/judge`: decides the Perf unit's exit status after the unit's sampler has exited,
   from `perf.json` and `ci-results/load-samples-perf.txt`: the latency and throughput gates
   fail under trusted load, are an advisory line under untrusted load and fail when the load is
-  unknown; idle RSS and a gate that was not measured fail in every case. It records the case and
-  the maximum load1 in `perf.json`.
-- `ci/cause`: derives one cause (`test`, `timing`, `flaky` or `infra`) for a failed build
+  unknown; idle RSS and a gate that was not measured fail in every case. It records the case,
+  the maximum load1 and `timing_breach` (failed under trusted load on latency or throughput
+  breaches alone) in `perf.json`.
+- `ci/cause.sh`: derives one cause (`test`, `timing`, `flaky` or `infra`) for a failed build
   from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf.json`
-  and the flaky lists; the report step appends it to the build description.
+  (its `timing_breach`) and the flaky lists, with a POSIX shell, `grep` and `awk` alone; the
+  report step runs it on the agent, without Docker, and appends it to the build description.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the
