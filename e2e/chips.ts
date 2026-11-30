@@ -58,11 +58,15 @@ export async function showAllInitiatives(page: Page): Promise<void> {
   if ((await more.count()) > 0 && (await more.getAttribute('aria-expanded')) === 'false') await more.click();
 }
 
-/** The chip of an initiative, scrolled into reach: the filter opened and the list unfolded when it is not on show. */
+/**
+ * The chip of an initiative, scrolled into reach: the filter opened and the list unfolded when it is not on show. On a phone the
+ * filter's toggle can draw after the chip is already in the DOM (folded away), so the filter is opened again on every pass of
+ * the 10 s loop until the chip is on show.
+ */
 export async function revealInitiative(page: Page, slug: string): Promise<Locator> {
-  await openChips(page);
   const chip = initiativeChip(page, slug);
   await expect(async () => {
+    await openChips(page);
     if ((await chip.count()) === 0) await showAllInitiatives(page);
     await expect(chip).toBeVisible({ timeout: 500 });
   }).toPass({ timeout: 10_000 });
