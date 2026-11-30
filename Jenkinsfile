@@ -110,11 +110,13 @@
 // to the console and the build description and to
 // ci-results/unit-failure-<unit>.txt in the unit's stash.
 //
-// Load samples (R6): the Suite and E2E units (sample: true) run under ci/loadsample.sh,
+// Load samples (R6): the Suite and E2E units (sample: true) and the Perf unit (its body
+// wraps its command itself) run under ci/loadsample.sh,
 // on int21h-ws, for the whole run of their commands: one row per minute of load
-// average (1 minute), CPU busy and iowait in ci-results/load-samples-suite.txt (Suite)
-// and ci-results/load-samples.txt (E2E), and the runnable threads by process name and
-// cgroup beside each (load-samples-suite-procs.txt, load-samples-procs.txt;
+// average (1 minute), CPU busy and iowait in ci-results/load-samples-suite.txt (Suite),
+// ci-results/load-samples.txt (E2E) and ci-results/load-samples-perf.txt (Perf), and the
+// runnable threads by process name and cgroup beside each (load-samples-suite-procs.txt,
+// load-samples-procs.txt, load-samples-perf-procs.txt;
 // ci/loadsample.sh header), which the report archives. The ceiling (load at most 12 on every row) and the
 // Playwright worker count are judged on that file.
 //
@@ -1122,9 +1124,13 @@ pipeline {
           // mutation units, alone on the agent: its p99 and RSS gates measure
           // the product, not suites or mutants running beside it. Its failure
           // fails the build like any unit's; perf.json is archived with the
-          // rest.
+          // rest. The body calls sh directly, not unitSh, so it runs under
+          // ci/loadsample.sh itself (as unitSh does for Suite and E2E), into a
+          // samples file of its own: the report unstashes res-perf beside
+          // res-suite and res-e2e into one ci-results/, and a shared name would
+          // be overwritten. The report archives it (ci-results/**/*.txt).
           def perf = [name: 'Perf', minutes: 30,
-                      body: { sh(returnStatus: true, script: 'ci/run.sh ci/perf.sh "$BOARD_CI_OUT"') }]
+                      body: { sh(returnStatus: true, script: 'ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT"') }]
           unitBranch(perf).call()
         }
       }

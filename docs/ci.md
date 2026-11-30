@@ -228,21 +228,27 @@ R6 chooses the Playwright worker count from, and judges its load ceiling (the
 1-minute load average at most 12 on every sample) on, load measured during a
 push build. The Suite and E2E units (`sample: true` in the `Jenkinsfile`) run their
 commands under `ci/loadsample.sh ci-results/<file> -- ci/unitrun.sh ...`, on
-int21h-ws itself, outside the CI container. Each unit has a samples file of its own
-(its `samples:` key): `ci-results/load-samples-suite.txt` for Suite and
-`ci-results/load-samples.txt` for E2E, because the report and Quality unstash
-`res-suite` and `res-e2e` into one `ci-results/` and two units writing one name
-would overwrite each other. The script appends one row per
+int21h-ws itself, outside the CI container. The Perf unit's body calls `sh`
+directly (not `unitSh`), so it wraps its command itself:
+`ci/loadsample.sh ci-results/load-samples-perf.txt -- ci/run.sh ci/perf.sh ...`.
+Each unit has a samples file of its own (its `samples:` key for Suite and E2E):
+`ci-results/load-samples-suite.txt` for Suite, `ci-results/load-samples.txt` for
+E2E and `ci-results/load-samples-perf.txt` for Perf, because the report and Quality
+unstash `res-suite`, `res-e2e` and the report also `res-perf` into one
+`ci-results/` and two units writing one name would overwrite each other. The script appends one row per
 interval (60 s by default, `-i`) to the file: a UTC timestamp, `load1=` (the
 first field of `/proc/loadavg`), `busy=` and `iowait=` (percent of all CPU time
 between two reads of the `cpu` line of `/proc/stat`). The first row is written 1 s
 (`-w`) after the start and the command starts once it is on disk; a final row is
 written when the command ends, and the script exits with the command's exit
 status. Without a command it samples until TERM or INT, writes its last row and
-exits 0. The report archives both files, `ci-results/load-samples-suite.txt` and
-`ci-results/load-samples.txt` (`ci-results/**/*.txt`), with the build's other
-artifacts. Each file covers its unit's command; they run side by side with Image
-and Allure smoke, so together they are the load of the whole Core phase.
+exits 0. The report archives the three files, `ci-results/load-samples-suite.txt`,
+`ci-results/load-samples.txt` and `ci-results/load-samples-perf.txt`
+(`ci-results/**/*.txt`), with the build's other artifacts. Each file covers its
+unit's command; Suite and E2E run side by side with Image and Allure smoke, so
+together they are the load of the whole Core phase, and Perf (nightly and EXTENDED
+builds only) runs alone after Stability and Mutation, so its file is the load of
+the harness run.
 
 The load average says how much, not whose. After each row the script also takes
 `-n` snapshots (5 by default when the interval is a whole number of at least 10
@@ -250,7 +256,7 @@ seconds, none otherwise), one second apart, of every thread that is runnable or 
 uninterruptible sleep (the states the load average counts, from
 `/proc/<pid>/task/<tid>/stat`), and appends one line to
 `ci-results/<file without .txt>-procs.txt` (`load-samples-procs.txt`,
-`load-samples-suite-procs.txt`): the time, `runnable=` (the mean per snapshot),
+`load-samples-suite-procs.txt`, `load-samples-perf-procs.txt`): the time, `runnable=` (the mean per snapshot),
 the ten largest process names (`comm`, a node process as `node:<script>`) and the five
 largest cgroups (`cgroup`: a CI container, the agent's service, anything else on the
 host), each as `<name>=<mean threads>`. The wait after a row is shortened by the
@@ -259,7 +265,8 @@ and which process push the load past 12 (task 020).
 `ci/repocheck/loadsample_test.go` runs the script against a fake proc directory
 at a short interval (rows, fields, the exact percentages, a clean stop on TERM,
 the command's exit status) and checks the Jenkinsfile runs the E2E unit under it and the Suite unit under it into
-a distinct file the report archives (`TestSuiteUnitSamplesLoad`).
+a distinct file the report archives (`TestSuiteUnitSamplesLoad`), and the Perf unit's
+command under it into a third distinct file, also archived (`TestPerfUnitSamplesLoad`).
 
 ### CPU caps on Core units (R6, task 020)
 
@@ -943,8 +950,8 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 - `ci/attempt-id.sh` (tested by `ci/repocheck/attemptid_test.go`): the cleanup id
   of a unit attempt, unique per job, build, unit and attempt.
 - `ci/loadsample.sh` (tested by `ci/repocheck/loadsample_test.go`): the per-minute
-  load average, CPU busy and iowait samples of the Suite and E2E units' runs
-  (`load-samples-suite.txt`, `load-samples.txt`), and the runnable threads by
+  load average, CPU busy and iowait samples of the Suite, E2E and Perf units' runs
+  (`load-samples-suite.txt`, `load-samples.txt`, `load-samples-perf.txt`), and the runnable threads by
   process name and cgroup beside them (`*-procs.txt`).
 - `ci/junit2allure`, `ci/junitflaky`, `ci/allureverify`: JUnit to Allure
   conversion, the flaky-test list, and the check that the Allure report keeps

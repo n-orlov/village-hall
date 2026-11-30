@@ -281,6 +281,56 @@ func TestSuiteUnitSamplesLoad(t *testing.T) {
 	}
 }
 
+// TestPerfUnitSamplesLoad: the Perf unit's body calls sh directly (not unitSh),
+// so the sampler is wrapped explicitly: the command is `ci/loadsample.sh
+// <ci-results file> -- ci/run.sh ci/perf.sh ...`, into a file that is neither
+// the E2E unit's nor the Suite unit's, and the report archives that file.
+func TestPerfUnitSamplesLoad(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	perf, ok := jenkinsStage(jf, "Perf")
+	if !ok {
+		t.Fatal("no Perf stage in the Jenkinsfile")
+	}
+	m := regexp.MustCompile(`ci/loadsample\.sh "\$BOARD_CI_OUT/([^"/]+\.txt)" -- ci/run\.sh ci/perf\.sh `).FindStringSubmatch(perf)
+	if m == nil {
+		t.Fatalf("the Perf unit's command does not run under ci/loadsample.sh into a $BOARD_CI_OUT .txt file:\n%s", perf)
+	}
+	file := m[1]
+	suite, _ := coreUnitDecl(jf, "Suite")
+	e2e, _ := coreUnitDecl(jf, "E2E")
+	for name, decl := range map[string]string{"Suite": suite, "E2E": e2e} {
+		u := regexp.MustCompile(`samples: '([^']+)'`).FindStringSubmatch(decl)
+		if u == nil {
+			t.Fatalf("the %s unit names no samples file", name)
+		}
+		if u[1] == file {
+			t.Errorf("the Perf unit and the %s unit both write ci-results/%s", name, file)
+		}
+	}
+	if file == "load-samples.txt" || file == "load-samples-suite.txt" {
+		t.Errorf("the Perf unit's samples file %s is the E2E unit's or the Suite unit's", file)
+	}
+	// The report archives the file (and its -procs.txt companion).
+	var pattern string
+	for _, l := range strings.Split(jf, "\n") {
+		if strings.Contains(l, "archiveArtifacts artifacts: 'ci-results/**/*.txt") {
+			pattern = l
+		}
+	}
+	if pattern == "" {
+		t.Fatal("no report archiveArtifacts pattern with ci-results/**/*.txt")
+	}
+	for _, f := range []string{file, strings.TrimSuffix(file, ".txt") + "-procs.txt"} {
+		if ok, _ := path.Match("ci-results/*.txt", "ci-results/"+f); !ok {
+			t.Errorf("ci-results/%s is not matched by the report's archive pattern", f)
+		}
+	}
+	// The perf command is still run once.
+	if strings.Count(perf, "ci/run.sh ci/perf.sh") != 1 {
+		t.Errorf("the Perf unit does not run ci/perf.sh once")
+	}
+}
+
 // writeTask writes <proc>/<pid>/task/<tid>/stat as the kernel does: "<tid> (<comm>) <state> ...".
 func writeTask(t *testing.T, proc string, pid int, tid int, comm, state string) {
 	t.Helper()
