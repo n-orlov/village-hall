@@ -9,6 +9,11 @@
 //
 //	ci/perf.sh [dir]    # go test -tags perf ./ci/perf/, results in dir (default ci-results)
 //
+// The harness fails only on a measurement it could not take. Whether a breached
+// or unmeasured gate fails the Perf unit is decided by ci/perf/judge, after the
+// unit's load sampler has exited: latency and throughput gates follow the
+// trusted/untrusted/unknown load cases (judge.go), idle RSS is always hard.
+//
 // The numbers in the gate table are SPEC 14's and are judged on the CI agent
 // only. A run on a reduced seed (VH_PERF_EVENTS and the other VH_PERF_ settings
 // of Config) is a smoke check of the harness itself: its report says so, and its

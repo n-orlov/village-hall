@@ -449,11 +449,28 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     measures, under a 30-minute bound (about 4 minutes on `int21h-ws`). It seeds 1 M
     events, 50 k notes and 200 live leases, starts the real `vh` binary and checks the
     eight targets (idle RSS, cold start, `/now` and `/attention` p99, lease renew p99,
-    200 req/s for 60 s, 500 SSE clients, `vh now` and `vh version` p95). A breached or
-    unmeasured gate fails the unit and the build; `ci-results/perf.json` (every measured
-    figure and its gate) is archived with the build. The targets are verified on the
-    agent; no baseline is committed. A gate the agent misses is cured in the code or
-    petitioned with the `perf.json` numbers, never loosened.
+    200 req/s for 60 s, 500 SSE clients, `vh now` and `vh version` p95). The harness
+    measures and fails only on a measurement it could not take; the unit's exit status is
+    decided by `ci/perf/judge`, a step of its own that runs after `ci/loadsample.sh` has
+    exited (the sampler writes its closing row when the sampled command ends, so a judge
+    inside that command would miss it). The judge reads `ci-results/load-samples-perf.txt`
+    and `perf.json` and applies the same three load cases as `ci/pkgtime` (ceiling 12, one
+    `load:` line naming the case and the maximum load1). The latency gates (cold start,
+    the p99s and p95s, the slowest SSE client's wait) and the throughput gates (errors
+    under the sustained load, SSE clients that did not get the event) follow the cases:
+    *trusted* (no row over 12) a breach fails the unit (`FAIL ... under trusted load`);
+    *untrusted* (some row over 12) a breach prints an `advisory: ... max load1 <n>` line
+    and the unit passes; *unknown* (no samples file, or no rows) the unit fails with the
+    `load: unknown (max load1 unavailable, no samples, ceiling 12)` line. Idle RSS stays
+    hard in every case, and a gate that was not measured fails in every case. The judge
+    writes `load_case` and `max_load1` (null when unknown) into `perf.json`, marks each
+    advisory check, and sets `passed` to its verdict; `ci-results/perf.json` is archived
+    with the build. `ci/perf/judge_test.go` drives the verdict through
+    `ci/loadsample.sh -p <fake procdir>` (load1 12 at the first row, 13 only in the
+    closing row), and `ci/repocheck` pins that the Jenkinsfile runs the judge after the
+    sampled command. The targets are verified on the agent; no baseline is committed. A
+    gate the agent misses is cured in the code or petitioned with the `perf.json`
+    numbers, never loosened.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
   - *diff* (`MUTATION=true`): only the lines changed since a base, in one
@@ -938,6 +955,11 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   reports an advisory line under untrusted load, and fails when the load is unknown (no samples
   file or no rows). The `-race` budget is advisory in every case. It also fails when the
   package has no testsuite there (Quality runs it after `ci/quality.sh`).
+- `ci/perf/judge`: decides the Perf unit's exit status after the unit's sampler has exited,
+  from `perf.json` and `ci-results/load-samples-perf.txt`: the latency and throughput gates
+  fail under trusted load, are an advisory line under untrusted load and fail when the load is
+  unknown; idle RSS and a gate that was not measured fail in every case. It records the case and
+  the maximum load1 in `perf.json`.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the

@@ -331,6 +331,51 @@ func TestPerfUnitSamplesLoad(t *testing.T) {
 	}
 }
 
+// perfJudgeProblems: the Perf unit's exit status is decided by ci/perf/judge, a
+// step of its own after ci/loadsample.sh has exited (the sampler writes its
+// closing row when the sampled command ends, so a judge inside that command
+// would miss it), reading the samples file the sampler wrote.
+func perfJudgeProblems(jf string) []string {
+	var problems []string
+	perf, ok := jenkinsStage(jf, "Perf")
+	if !ok {
+		return []string{"no Perf stage in the Jenkinsfile"}
+	}
+	sampler := regexp.MustCompile(`(?m)^ci/loadsample\.sh "\$BOARD_CI_OUT/([^"/]+\.txt)" -- (.*)$`).FindStringSubmatch(perf)
+	if sampler == nil {
+		return []string{"the Perf unit's body has no line of its own running ci/loadsample.sh"}
+	}
+	if strings.Contains(sampler[2], "judge") {
+		problems = append(problems, "the judge is inside the sampled command")
+	}
+	judge := regexp.MustCompile(`(?m)^ci/run\.sh go run \./ci/perf/judge -dir "\$BOARD_CI_OUT" -load "\$BOARD_CI_OUT/([^"/]+\.txt)"`).FindStringSubmatchIndex(perf)
+	if judge == nil {
+		return append(problems, "the Perf unit does not run ci/perf/judge on $BOARD_CI_OUT with -load")
+	}
+	if got := perf[judge[2]:judge[3]]; got != sampler[1] {
+		problems = append(problems, "the judge reads "+got+", not the sampler's "+sampler[1])
+	}
+	if at := strings.Index(perf, sampler[0]); at < 0 || judge[0] < at+len(sampler[0]) {
+		problems = append(problems, "the judge does not run after the sampler's line")
+	}
+	if strings.Count(perf, "go run ./ci/perf/judge") != 1 {
+		problems = append(problems, "the Perf unit does not run the judge once")
+	}
+	return problems
+}
+
+func TestPerfUnitJudgesAfterTheSampler(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	expectProblems(t, jf, perfJudgeProblems, map[string]string{
+		"no judge": replaceOnce(t, jf, "ci/run.sh go run ./ci/perf/judge", "ci/run.sh true"),
+		"the judge inside the sampled command": replaceOnce(t, jf,
+			"-- ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" || rc=$?\nci/run.sh go run ./ci/perf/judge",
+			"-- sh -c 'ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" && ci/run.sh go run ./ci/perf/judge"),
+		"the judge before the sampler":      replaceOnce(t, jf, "rc=0\nci/loadsample.sh", "rc=0\nci/run.sh go run ./ci/perf/judge -dir \"$BOARD_CI_OUT\" -load \"$BOARD_CI_OUT/load-samples-perf.txt\"\nci/loadsample.sh"),
+		"the judge on another samples file": replaceOnce(t, jf, "-load \"$BOARD_CI_OUT/load-samples-perf.txt\" ||", "-load \"$BOARD_CI_OUT/load-samples.txt\" ||"),
+	})
+}
+
 // writeTask writes <proc>/<pid>/task/<tid>/stat as the kernel does: "<tid> (<comm>) <state> ...".
 func writeTask(t *testing.T, proc string, pid int, tid int, comm, state string) {
 	t.Helper()

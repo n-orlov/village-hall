@@ -18,6 +18,11 @@ type Report struct {
 	Metrics    map[string]float64 `json:"metrics"`
 	Checks     []ReportCheck      `json:"checks"`
 	Passed     bool               `json:"passed"`
+	// LoadCase and MaxLoad1 are written by the judge (ci/perf/judge) after the
+	// Perf unit's sampler has exited: trusted, untrusted or unknown, and the
+	// largest load1 of its samples (null when there is none).
+	LoadCase string   `json:"load_case,omitempty"`
+	MaxLoad1 *float64 `json:"max_load1"`
 }
 
 // ReportCheck is one gate's line of the report.
@@ -31,6 +36,9 @@ type ReportCheck struct {
 	Value    float64 `json:"value"`
 	Pass     bool    `json:"pass"`
 	Detail   string  `json:"detail"`
+	// Advisory marks a breach the judge reported without failing the unit (a
+	// latency or throughput gate under untrusted load).
+	Advisory bool `json:"advisory,omitempty"`
 }
 
 // NewReport judges the metrics of a run and states the verdict: passed only when

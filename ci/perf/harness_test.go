@@ -11,8 +11,11 @@ package perf
 //
 // VH_PERF_EVENTS and the other VH_PERF_ settings of Config size a smoke run on a
 // reduced seed, VH_PERF_OUT moves the results (default ci-results at the
-// repository root) and VH_PERF_VH names a prebuilt binary. A gate that is breached
-// or was not measured fails the test.
+// repository root) and VH_PERF_VH names a prebuilt binary. The test fails on a
+// harness error (a measurement that could not be taken); whether a gate that is
+// breached or was not measured fails the Perf unit is not decided here but by
+// ci/perf/judge, after the unit's load sampler has exited (it needs the sampler's
+// closing row to name the load case).
 
 import (
 	"context"
@@ -78,8 +81,8 @@ func TestPerf(t *testing.T) {
 	r.cli(srv, key)
 }
 
-// finish writes perf.json and the JUnit file and fails the test on any gate that
-// did not pass.
+// finish writes perf.json and the JUnit file and logs every gate. It does not
+// fail the test on a breached gate: the Perf unit's exit status is ci/perf/judge's.
 func (r *run) finish(started time.Time) {
 	t := r.t
 	report := NewReport(r.cfg, r.metrics, started, time.Now())
@@ -97,7 +100,7 @@ func (r *run) finish(started time.Time) {
 		t.Logf("%-16s %-4v %s: %s", c.Target, c.Pass, c.Name, c.Detail)
 	}
 	if !report.Passed {
-		t.Errorf("a perf gate was breached or not measured (reduced run: %v)", report.Reduced)
+		t.Logf("a perf gate was breached or not measured (reduced run: %v): ci/perf/judge decides, by load case, whether that fails the unit", report.Reduced)
 	}
 }
 

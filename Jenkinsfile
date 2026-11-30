@@ -1129,8 +1129,21 @@ pipeline {
           // samples file of its own: the report unstashes res-perf beside
           // res-suite and res-e2e into one ci-results/, and a shared name would
           // be overwritten. The report archives it (ci-results/**/*.txt).
+          // The unit's exit status is the judge's (ci/perf/judge), a step of its
+          // own AFTER ci/loadsample.sh has exited: the sampler writes its closing
+          // row when the sampled command ends, so a judge inside that command
+          // would miss it. The harness measures and fails only on a measurement
+          // it could not take; the judge applies the trusted/untrusted/unknown
+          // load cases to the latency and throughput gates (idle RSS stays hard)
+          // and writes the case and the maximum load1 into perf.json. A failed
+          // harness fails the unit whatever the judge says.
           def perf = [name: 'Perf', minutes: 30,
-                      body: { sh(returnStatus: true, script: 'ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT"') }]
+                      body: { sh(returnStatus: true, script: '''
+rc=0
+ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?
+ci/run.sh go run ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
+exit $rc
+''') }]
           unitBranch(perf).call()
         }
       }
