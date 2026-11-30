@@ -13,4 +13,7 @@ import (
 	"github.com/n-orlov/village-hall/ci/perf"
 )
 
-func main() { os.Exit(perf.RunJudge(os.Args[1:], os.Stdout, os.Stderr)) }
+// exit ends the process; a test replaces it.
+var exit = os.Exit
+
+func main() { exit(perf.RunJudge(os.Args[1:], os.Stdout, os.Stderr)) }
