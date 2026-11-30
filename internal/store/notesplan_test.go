@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/n-orlov/village-hall/internal/notes"
 	"github.com/n-orlov/village-hall/internal/store"
+	"github.com/n-orlov/village-hall/internal/store/storetest"
 )
 
 // planOf is the plan the database gives for query with args, one line per step.
@@ -151,5 +153,154 @@ func TestMigration00018NotesCreatedAtIndex(t *testing.T) {
 		if v, err := s.SchemaVersion(ctx); err != nil || v != 18 {
 			t.Errorf("latest version = %d, %v; want 18", v, err)
 		}
+	})
+}
+
+// notesAccessOK says whether the plan of a statement on the notes table reads
+// them only through covering indexes or a range of the id, never through a scan or
+// a filter on created_at: on SQLite no `SCAN k`/`SCAN notes`, every search of
+// notes a covering index or the id; on Postgres no `Seq Scan on notes`, every
+// read of notes index-only or an Index Cond on the id.
+func notesAccessOK(leg string, plan []string) []string {
+	var bad []string
+	for i, line := range plan {
+		l := strings.TrimSpace(line)
+		if leg == "sqlite" {
+			if !strings.Contains(l, " k ") && !strings.Contains(l, " notes ") && !strings.HasSuffix(l, " k") && !strings.HasSuffix(l, " notes") {
+				continue
+			}
+			covered := strings.Contains(l, "COVERING INDEX") || strings.Contains(l, "(id>?") || strings.Contains(l, "(id=?") ||
+				strings.Contains(l, "AND id>?") || strings.Contains(l, "AND id>=?")
+			if strings.HasPrefix(l, "SCAN") || !covered || strings.Contains(l, "created_at") && !strings.Contains(l, "COVERING INDEX") {
+				bad = append(bad, line)
+			}
+			continue
+		}
+		if !strings.Contains(l, " on notes") {
+			continue
+		}
+		ok := strings.Contains(l, "Index Only Scan")
+		if strings.Contains(l, "Index Scan using") {
+			for _, next := range plan[i+1 : min(i+3, len(plan))] {
+				if strings.Contains(next, "Index Cond:") && (strings.Contains(next, "(id >") || strings.Contains(next, "(id =")) {
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			bad = append(bad, line)
+		}
+	}
+	return bad
+}
+
+// TestTheWholeConcernReadOfAWindowPlansWithoutAScanOfTheNotes is the R9 test of
+// the concern read behind `GET /now` and a catch-up with no cursor: every
+// statement on notes that Store.Concerning and Store.After issue for a window
+// that starts at a bound, as the store ran them (the statements are recorded off
+// the database, not copied here), must plan on every database leg without a scan
+// of the notes table and without a filter on created_at: the concern counts and
+// the count of firstRows through covering indexes or a range of the id, the notes
+// query by a range of the id. It does so for a window that holds no note, as an
+// idle board has, and for one that holds some, with many notes below the bound.
+// Run one leg with: BOARD_DB_LEG=sqlite|postgres ci/run.sh go test -count=1 -run TestTheWholeConcernRead ./internal/store/
+func TestTheWholeConcernReadOfAWindowPlansWithoutAScanOfTheNotes(t *testing.T) {
+	ctx := context.Background()
+	eachLeg(t, func(t *testing.T, leg string) {
+		url := "sqlite://" + filepath.Join(t.TempDir(), "board.db")
+		if leg == "postgres" {
+			url = testPostgres.Load().create(t, "")
+		}
+		s, rec, err := storetest.Open(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		exec := func(q string, args ...any) {
+			t.Helper()
+			if _, err := s.Writer().ExecContext(ctx, s.Dialect().Rebind(q), args...); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+		analyze := func() {
+			if leg == "postgres" {
+				exec(`VACUUM ANALYZE notes`)
+			} else {
+				exec(`ANALYZE`)
+			}
+		}
+		exec(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES (?, ?, 'agent', 1, 1)`, "A1", "a@h")
+		const old, inWindow = 6000, 30
+		bound := time.UnixMilli(1_000_000)
+		post := func(from, to int, at int64) {
+			for i := from; i < to; i++ {
+				exec(`INSERT INTO notes (id, actor_id, summary, created_at) VALUES (?, 'A1', 'n', ?)`, fmt.Sprintf("N%08d", i), at+int64(i))
+			}
+		}
+		post(0, old, 1_000)
+		analyze()
+		ns := notes.Store{Store: s}
+		concern := notes.Concern{Handle: "a@h", TaskIDs: []string{"T1"}, Resources: []string{"r"}, NotBefore: bound}
+		check := func(t *testing.T, window string) {
+			t.Helper()
+			rec.Reset()
+			if _, _, err := ns.Concerning(ctx, concern, 20); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := ns.After(ctx, "", bound, 20); err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]int{}
+			for _, st := range rec.All() {
+				if st.Kind != storetest.Query || !strings.Contains(st.SQL, "notes") {
+					continue
+				}
+				kind := "other"
+				switch {
+				case st.SQL == s.Dialect().Rebind(notes.WindowSQL):
+					kind = "window"
+				case st.SQL == s.Dialect().Rebind(notes.FromFirstSQL):
+					kind = "from-first"
+				case strings.HasPrefix(st.SQL, "SELECT COUNT(*) FROM (SELECT k.id FROM notes k"):
+					kind = "concern-count"
+				case strings.HasPrefix(st.SQL, "SELECT COUNT(*) FROM notes k WHERE"):
+					kind = "window-count"
+				case strings.Contains(st.SQL, "ORDER BY k.id LIMIT"):
+					kind = "notes"
+				case st.SQL == "SELECT MAX(id) FROM notes":
+					kind = "newest"
+				}
+				seen[kind]++
+				args := make([]any, len(st.Args))
+				for i, a := range st.Args {
+					args[i] = a
+				}
+				plan := planOf(t, s, st.SQL, args...)
+				if kind == "window" {
+					continue
+				}
+				for _, line := range notesAccessOK(leg, plan) {
+					t.Errorf("%s window, %s read reads notes through %q:\n%s\n%s", window, kind, line, st.SQL, strings.Join(plan, "\n"))
+				}
+			}
+			for _, kind := range []string{"window", "concern-count", "window-count", "notes"} {
+				if seen[kind] == 0 {
+					t.Errorf("%s window: the read issued no %s statement on notes (saw %v)", window, kind, seen)
+				}
+			}
+			if want := map[string]string{"empty": "newest", "non-empty": "from-first"}[window]; seen[want] == 0 {
+				t.Errorf("%s window: the read issued no %s statement on notes (saw %v)", window, want, seen)
+			}
+			if seen["other"] != 0 {
+				t.Errorf("%s window: statements on notes this test does not know: %v", window, seen)
+			}
+		}
+		t.Run("empty", func(t *testing.T) { check(t, "empty") })
+		post(old, old+inWindow, 2_000_000)
+		analyze()
+		t.Run("non-empty", func(t *testing.T) { check(t, "non-empty") })
 	})
 }

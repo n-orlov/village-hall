@@ -216,8 +216,8 @@ const (
 // after that one was created at or after t (as many notes are as the window
 // holds), the two sets are the same. A note created before t with an id above
 // the window's first, as notes written out of id order are, would pass the id
-// and not the window, so the condition is then the creation time itself, as it
-// is for a window that holds no note.
+// and not the window, so the condition is then the creation time itself. A
+// window that holds no note is the id above the newest note's (afterEveryNote).
 func (s Store) notBefore(ctx context.Context, f *filter, t time.Time) error {
 	if t.IsZero() {
 		return nil
@@ -230,8 +230,7 @@ func (s Store) notBefore(ctx context.Context, f *filter, t time.Time) error {
 		return fmt.Errorf("find the first note of the window: %w", err)
 	}
 	if !first.Valid {
-		f.add(`k.created_at >= ?`, bound)
-		return nil
+		return s.afterEveryNote(ctx, f)
 	}
 	var fromFirst int
 	err = s.Store.ReaderFor(ctx).QueryRowContext(ctx, s.Store.Dialect().Rebind(FromFirstSQL), first.String).Scan(&fromFirst)
@@ -243,6 +242,22 @@ func (s Store) notBefore(ctx context.Context, f *filter, t time.Time) error {
 		return nil
 	}
 	f.add(`k.id >= ?`, first.String)
+	return nil
+}
+
+// afterEveryNote adds the condition of a window that holds no note: the id above
+// the newest note's, which no existing note passes and a note created later
+// (with a higher id) does. It is on the id, as the window's other condition is,
+// so the concern counts stay on the covering indexes and never filter on
+// created_at. A board with no note needs no condition: every later note is one.
+func (s Store) afterEveryNote(ctx context.Context, f *filter) error {
+	newest, err := s.Newest(ctx)
+	if err != nil {
+		return err
+	}
+	if newest != "" {
+		f.add(`k.id > ?`, newest)
+	}
 	return nil
 }
 

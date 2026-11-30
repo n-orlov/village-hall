@@ -38,6 +38,8 @@ type Statement struct {
 	// InTx is true for a statement run, or a Commit or Rollback issued, on a
 	// connection with a transaction open.
 	InTx bool
+	// Args are the values the statement ran with, for a test that plans it.
+	Args []driver.Value
 }
 
 // Recorder collects the statements of one store. It is safe for concurrent use.
@@ -142,8 +144,8 @@ type recConn struct {
 	inTx bool
 }
 
-func (c *recConn) note(sql string, kind Kind) {
-	c.rec.add(Statement{SQL: sql, Pool: c.pool, Kind: kind, InTx: c.inTx})
+func (c *recConn) note(sql string, kind Kind, args []driver.NamedValue) {
+	c.rec.add(Statement{SQL: sql, Pool: c.pool, Kind: kind, InTx: c.inTx, Args: values(args)})
 }
 
 func (c *recConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
@@ -151,7 +153,7 @@ func (c *recConn) QueryContext(ctx context.Context, query string, args []driver.
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	c.note(query, Query)
+	c.note(query, Query, args)
 	return q.QueryContext(ctx, query, args)
 }
 
@@ -160,7 +162,7 @@ func (c *recConn) ExecContext(ctx context.Context, query string, args []driver.N
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	c.note(query, Exec)
+	c.note(query, Exec, args)
 	return e.ExecContext(ctx, query, args)
 }
 
@@ -189,7 +191,7 @@ func (c *recConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx
 	if err != nil {
 		return nil, err
 	}
-	c.note("BEGIN", Begin)
+	c.note("BEGIN", Begin, nil)
 	c.inTx = true
 	return &txn{Tx: tx, c: c}, nil
 }
@@ -214,13 +216,13 @@ type txn struct {
 }
 
 func (t *txn) Commit() error {
-	t.c.note("COMMIT", Commit)
+	t.c.note("COMMIT", Commit, nil)
 	t.c.inTx = false
 	return t.Tx.Commit()
 }
 
 func (t *txn) Rollback() error {
-	t.c.note("ROLLBACK", Rollback)
+	t.c.note("ROLLBACK", Rollback, nil)
 	t.c.inTx = false
 	return t.Tx.Rollback()
 }
@@ -233,7 +235,7 @@ type stmt struct {
 }
 
 func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	s.c.note(s.query, Exec)
+	s.c.note(s.query, Exec, args)
 	if e, ok := s.Stmt.(driver.StmtExecContext); ok {
 		return e.ExecContext(ctx, args)
 	}
@@ -241,7 +243,7 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 }
 
 func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	s.c.note(s.query, Query)
+	s.c.note(s.query, Query, args)
 	if q, ok := s.Stmt.(driver.StmtQueryContext); ok {
 		return q.QueryContext(ctx, args)
 	}

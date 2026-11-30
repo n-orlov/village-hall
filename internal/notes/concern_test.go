@@ -289,3 +289,27 @@ func TestNotBeforeLaterThanEveryNoteReadsNone(t *testing.T) {
 		}
 	}
 }
+
+// An empty window is the id above the newest note's: a note written after the
+// read has a higher id and belongs to the window, in the concern and in the
+// catch-up read, and a board with no note holds no bound at all.
+func TestAnEmptyWindowStillAdmitsANoteWrittenLater(t *testing.T) {
+	e := newEnv(t)
+	from := e.Clock.now.Add(time.Hour)
+	if got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20); err != nil || len(got) != 0 || more != 0 {
+		t.Fatalf("Concerning on a board with no note = %s, %d more, %v; want none", noteRefs(got), more, err)
+	}
+	old := e.postAs(t, bob, New{Summary: "old"})
+	e.backdate(t, old, from.Add(-time.Hour))
+	if got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20); err != nil || len(got) != 0 || more != 0 {
+		t.Fatalf("Concerning with only an old note = %s, %d more, %v; want none", noteRefs(got), more, err)
+	}
+	later := e.postAs(t, bob, New{Summary: "later"})
+	e.backdate(t, later, from.Add(time.Minute))
+	if got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20); err != nil || noteRefs(got) != later.Ref || more != 0 {
+		t.Errorf("Concerning after a note was written = %s, %d more, %v; want %s", noteRefs(got), more, err, later.Ref)
+	}
+	if got, more, err := e.S.After(ctx, "", from, 20); err != nil || noteRefs(got) != later.Ref || more != 0 {
+		t.Errorf("After after a note was written = %s, %d more, %v; want %s", noteRefs(got), more, err, later.Ref)
+	}
+}

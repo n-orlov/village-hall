@@ -122,3 +122,25 @@ func TestTheDayStartCountsTheNotesBeyondTheLimitOnlyWithinTheDay(t *testing.T) {
 		t.Errorf("catch-up = %d notes, %d more, want %d and 3: the old notes must not count", len(r.Notes), r.NotesMore, CatchupNotesLimit)
 	}
 }
+
+// When every note is older than the day, a no-cursor check-in and a default
+// catch-up read none, and a note written after that (so with a higher id) is
+// read by the next of each: the empty window must not match later notes out.
+func TestANoteWrittenAfterAnEmptyDayWindowIsStillReadByTheNextRead(t *testing.T) {
+	e := newEnv(t)
+	e.noteAged(t, 72*time.Hour, "3d")
+	e.noteAged(t, 25*time.Hour, "25h")
+	if r := e.check(t); len(r.Notes) != 0 || r.NotesMore != 0 {
+		t.Fatalf("check-in over only old notes = %v (more %d), want none", summaries(r.Notes), r.NotesMore)
+	}
+	if r := e.catchup(t); len(r.Notes) != 0 || r.NotesMore != 0 {
+		t.Fatalf("catch-up over only old notes = %v (more %d), want none", summaries(r.Notes), r.NotesMore)
+	}
+	e.noteAged(t, time.Hour, "1h")
+	if r := e.check(t); !sameStrings(summaries(r.Notes), "1h") || r.NotesMore != 0 {
+		t.Errorf("check-in after a note was written = %v (more %d), want the 1h note", summaries(r.Notes), r.NotesMore)
+	}
+	if r := e.catchup(t); !sameStrings(summaries(r.Notes), "1h") || r.NotesMore != 0 {
+		t.Errorf("catch-up after a note was written = %v (more %d), want the 1h note", summaries(r.Notes), r.NotesMore)
+	}
+}

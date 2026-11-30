@@ -2,6 +2,7 @@ package storetest_test
 
 import (
 	"context"
+	"database/sql/driver"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -146,5 +147,31 @@ func TestAStoreOpenedWithoutTheHookIsUnchanged(t *testing.T) {
 	// An unsupported scheme is refused with or without a wrapper.
 	if _, _, err := storetest.Open("mysql://x"); err == nil {
 		t.Error("Open(mysql://) succeeded")
+	}
+}
+
+func TestAStatementIsRecordedWithTheArgumentsItRanWith(t *testing.T) {
+	st, rec := storetest.OpenMigrated(t)
+	var n int
+	if err := st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notes WHERE id > ? AND created_at >= ?`, "N1", int64(7)).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Writer().ExecContext(ctx, `DELETE FROM notes WHERE id = ?`, "N2"); err != nil {
+		t.Fatal(err)
+	}
+	var queries, execs [][]driver.Value
+	for _, s := range rec.All() {
+		switch s.Kind {
+		case storetest.Query:
+			queries = append(queries, s.Args)
+		case storetest.Exec:
+			execs = append(execs, s.Args)
+		}
+	}
+	if len(queries) != 1 || len(queries[0]) != 2 || queries[0][0] != "N1" || queries[0][1] != int64(7) {
+		t.Errorf("the query's arguments = %v, want N1 and 7", queries)
+	}
+	if len(execs) != 1 || len(execs[0]) != 1 || execs[0][0] != "N2" {
+		t.Errorf("the exec's arguments = %v, want N2", execs)
 	}
 }
