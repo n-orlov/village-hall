@@ -110,11 +110,12 @@
 // to the console and the build description and to
 // ci-results/unit-failure-<unit>.txt in the unit's stash.
 //
-// Load samples (R6): the E2E unit (sample: true) runs under ci/loadsample.sh,
-// on int21h-ws, for the whole run of its command: one row per minute of load
-// average (1 minute), CPU busy and iowait in ci-results/load-samples.txt, and
-// the runnable threads by process name and cgroup in ci-results/load-samples-procs.txt
-// (ci/loadsample.sh header), which the report archives. The ceiling (load at most 12 on every row) and the
+// Load samples (R6): the Suite and E2E units (sample: true) run under ci/loadsample.sh,
+// on int21h-ws, for the whole run of their commands: one row per minute of load
+// average (1 minute), CPU busy and iowait in ci-results/load-samples-suite.txt (Suite)
+// and ci-results/load-samples.txt (E2E), and the runnable threads by process name and
+// cgroup beside each (load-samples-suite-procs.txt, load-samples-procs.txt;
+// ci/loadsample.sh header), which the report archives. The ceiling (load at most 12 on every row) and the
 // Playwright worker count are judged on that file.
 //
 // CPU caps (R6, task 020): a unit's cpus: is exported as BOARD_CI_CPUS, which
@@ -453,9 +454,11 @@ String classify(Throwable e, Map a) {
 int unitSh(Map m) {
   writeFile file: '.unit-command', text: m.script + '\n'
   // A unit marked sample: true runs under ci/loadsample.sh, which appends a
-  // row of load average, CPU busy and iowait per minute to
-  // ci-results/load-samples.txt for the whole run of its command.
-  String sampler = env.BOARD_UNIT_SAMPLE ? 'ci/loadsample.sh "$BOARD_CI_OUT/load-samples.txt" -- ' : ''
+  // row of load average, CPU busy and iowait per minute to the unit's own
+  // ci-results file (its samples: key; Suite and E2E are stashed and unstashed
+  // into one ci-results/, so each unit has a file name of its own) for the
+  // whole run of its command.
+  String sampler = env.BOARD_UNIT_SAMPLE ? "ci/loadsample.sh \"\$BOARD_CI_OUT/${env.BOARD_UNIT_SAMPLES_FILE}\" -- " : ''
   int rc = sh(returnStatus: true,
               script: sampler + 'ci/unitrun.sh "$BOARD_UNIT_NAME" "$BOARD_UNIT_BOUND_SECONDS" "$BOARD_CI_OUT" -- sh -xe .unit-command')
   String summary = "${env.BOARD_CI_OUT}/unit-failure-${slug(env.BOARD_UNIT_NAME)}.txt"
@@ -534,7 +537,7 @@ def runUnit(Map u) {
               int left = u.minutes * 60 - (int) ((nowMs() - a.start) / 1000) - 120
               withEnv(["RALPHD_RUN_ID=${runId}", "BOARD_CI_SHA=${commitSha}",
                        "BOARD_IMAGE_REVISION=${commitSha}", "BOARD_IMAGE_VERSION=${imageVersion}",
-                       "BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}", "BOARD_CI_CPUS=${u.cpus ?: ''}", "BOARD_UNIT_BOUND_SECONDS=${left > 60 ? left : 60}"]) {
+                       "BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}", "BOARD_UNIT_SAMPLES_FILE=${u.sample ? u.samples : ''}", "BOARD_CI_CPUS=${u.cpus ?: ''}", "BOARD_UNIT_BOUND_SECONDS=${left > 60 ? left : 60}"]) {
                 int rc = u.body()
                 // -1: the durable-task wrapper died (agent restart killed its
                 // process group), so the command never finished. 124: the
@@ -901,11 +904,11 @@ pipeline {
                     extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
           // Everything but Playwright: Vitest, the Go passes and the merged files
           // (BOARD_CI_PLAYWRIGHT=skip, ci/suite.sh header), on the stashed web build.
-          units << [name: 'Suite', minutes: nightly ? 120 : 45, cpus: 4, signal: 'Suite', after: 'Web UI', needs: ['web-dist'],
+          units << [name: 'Suite', minutes: nightly ? 120 : 45, cpus: 4, signal: 'Suite', after: 'Web UI', needs: ['web-dist'], sample: true, samples: 'load-samples-suite.txt',
                     body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }]
           // Playwright alone (BOARD_CI_PLAYWRIGHT=only): every spec, on
           // E2E_WORKERS workers, run once with no repeat of a failed run. 40 minutes on every build.
-          units << [name: 'E2E', minutes: 40, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'],
+          units << [name: 'E2E', minutes: 40, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt',
                     body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh') }]
           // Both platforms cross-built and never pushed; the amd64 image is run
           // and probed. The root Dockerfile is built once per architecture, by the

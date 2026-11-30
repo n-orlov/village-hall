@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -208,17 +209,75 @@ func TestLoadSampleRefusesAnUnreadableProcDirectory(t *testing.T) {
 func TestJenkinsfileRunsTheE2EUnitUnderTheLoadSampler(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	for _, want := range []string{
-		"name: 'E2E', minutes: 40, cpus: 3, signal: 'E2E', sample: true",
-		`ci/loadsample.sh "$BOARD_CI_OUT/load-samples.txt" -- `,
+		"name: 'E2E', minutes: 40, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt'",
+		`"ci/loadsample.sh \"\$BOARD_CI_OUT/${env.BOARD_UNIT_SAMPLES_FILE}\" -- "`,
 		"BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}",
+		"BOARD_UNIT_SAMPLES_FILE=${u.sample ? u.samples : ''}",
 	} {
 		if !strings.Contains(jf, want) {
 			t.Errorf("Jenkinsfile lacks %q", want)
 		}
 	}
-	// No other unit is sampled: one file, one unit.
-	if n := strings.Count(jf, ", sample: true"); n != 1 {
-		t.Errorf("%d units are marked sample: true, want only E2E", n)
+}
+
+// TestSuiteUnitSamplesLoad: the Suite unit runs under the load sampler too, into
+// a file of its own. The report and Quality unstash res-suite and res-e2e into
+// one ci-results/, so two units writing load-samples.txt would overwrite one
+// another; every sampled unit has a distinct file, and the report archives it.
+func TestSuiteUnitSamplesLoad(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	suite, ok := coreUnitDecl(jf, "Suite")
+	if !ok {
+		t.Fatal("no Suite unit in the Jenkinsfile")
+	}
+	if !strings.Contains(suite, "sample: true") {
+		t.Fatalf("the Suite unit is not declared sample: true:\n%s", suite)
+	}
+	m := regexp.MustCompile(`samples: '([^']+)'`).FindStringSubmatch(suite)
+	if m == nil {
+		t.Fatalf("the Suite unit names no samples file:\n%s", suite)
+	}
+	e2e, ok := coreUnitDecl(jf, "E2E")
+	if !ok {
+		t.Fatal("no E2E unit in the Jenkinsfile")
+	}
+	e := regexp.MustCompile(`samples: '([^']+)'`).FindStringSubmatch(e2e)
+	if e == nil {
+		t.Fatalf("the E2E unit names no samples file:\n%s", e2e)
+	}
+	if m[1] == e[1] {
+		t.Errorf("Suite and E2E both write ci-results/%s", m[1])
+	}
+	if m[1] == "load-samples.txt" {
+		t.Errorf("the Suite unit's samples file is the E2E unit's load-samples.txt")
+	}
+	// The samples files of all sampled units are pairwise distinct.
+	seen := map[string]bool{}
+	for _, f := range regexp.MustCompile(`sample: true,[^\n]*samples: '([^']+)'`).FindAllStringSubmatch(jf, -1) {
+		if seen[f[1]] {
+			t.Errorf("two units write the samples file %s", f[1])
+		}
+		seen[f[1]] = true
+	}
+	if len(seen) != 2 {
+		t.Errorf("%d sampled units with a samples file, want Suite and E2E", len(seen))
+	}
+	// The report archives the file (and its -procs.txt companion).
+	var pattern string
+	for _, l := range strings.Split(jf, "\n") {
+		if strings.Contains(l, "archiveArtifacts artifacts: 'ci-results/**/*.txt") {
+			pattern = l
+		}
+	}
+	if pattern == "" {
+		t.Fatal("no report archiveArtifacts pattern with ci-results/**/*.txt")
+	}
+	for _, f := range []string{m[1], strings.TrimSuffix(m[1], ".txt") + "-procs.txt"} {
+		// Ant's "**/" matches zero or more directories: drop it and glob.
+		ok, _ := path.Match("ci-results/*.txt", "ci-results/"+f)
+		if !ok || !strings.Contains(pattern, "ci-results/**/*.txt") {
+			t.Errorf("the report's archive pattern does not match ci-results/%s", f)
+		}
 	}
 }
 
