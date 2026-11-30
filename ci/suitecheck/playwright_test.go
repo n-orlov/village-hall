@@ -32,7 +32,8 @@ func playwrightRetriesProblem(cfg string) string {
 // serve.sh) and the worker fixture that does is in place, otherwise what is
 // wrong. fixtures is the text of e2e/fixtures.ts and workerServer that of
 // e2e/worker-server.ts: every worker starts the real binary on a free port of
-// its own, so one worker's specs never fill another's store.
+// its own, drawn outside the kernel's ephemeral range (never a listen(0, ...)
+// port: main build #455), so one worker's specs never fill another's store.
 func playwrightServerProblem(cfg, fixtures, workerServer string) string {
 	for _, banned := range []string{"webServer", "globalSetup", "globalTeardown", "sh serve.sh"} {
 		for _, line := range strings.Split(stripTSComments(cfg), "\n") {
@@ -44,10 +45,13 @@ func playwrightServerProblem(cfg, fixtures, workerServer string) string {
 	if !strings.Contains(fixtures, "scope: 'worker'") || !strings.Contains(fixtures, "startServer(") {
 		return "e2e/fixtures.ts has no worker-scoped fixture starting a server per worker"
 	}
-	for _, want := range []string{"listen(0,", "serve.sh", "admin"} {
+	for _, want := range []string{"freePort(", "ip_local_port_range", "serve.sh", "admin"} {
 		if !strings.Contains(workerServer, want) {
 			return "e2e/worker-server.ts: missing " + want
 		}
+	}
+	if strings.Contains(stripTSComments(workerServer), "listen(0,") {
+		return "e2e/worker-server.ts: a listen(0, ...) port is in the kernel's ephemeral range, where an outgoing connection can take it before serve.sh binds it"
 	}
 	return ""
 }
@@ -67,7 +71,7 @@ func stripTSComments(src string) string {
 func TestPlaywrightServerProblemFlagsAGlobalServer(t *testing.T) {
 	const cfg = "export default defineConfig({\n  retries: 0,\n  // no webServer here\n  projects: [],\n});\n"
 	const fixtures = "export const test = base.extend({ workerServer: [async () => { await startServer(dir); }, { scope: 'worker', auto: true }] });"
-	const workerServer = "probe.listen(0, '127.0.0.1'); spawn('sh', [join(dir, 'serve.sh')]); execFileSync(vh, ['admin', 'keys', 'create']);"
+	const workerServer = "const port = await freePort(); readFileSync('/proc/sys/net/ipv4/ip_local_port_range'); probe.listen(port, '127.0.0.1'); spawn('sh', [join(dir, 'serve.sh')]); execFileSync(vh, ['admin', 'keys', 'create']);"
 	if got := playwrightServerProblem(cfg, fixtures, workerServer); got != "" {
 		t.Fatalf("a correct config was flagged: %s", got)
 	}
@@ -78,7 +82,9 @@ func TestPlaywrightServerProblemFlagsAGlobalServer(t *testing.T) {
 		"global teardown":    {strings.Replace(cfg, "projects", "globalTeardown: './g.ts',\n  projects", 1), fixtures, workerServer},
 		"worker scope gone":  {cfg, strings.Replace(fixtures, "scope: 'worker'", "scope: 'test'", 1), workerServer},
 		"worker server gone": {cfg, strings.Replace(fixtures, "startServer(", "start(", 1), workerServer},
-		"no free port":       {cfg, fixtures, strings.Replace(workerServer, "listen(0,", "listen(8080,", 1)},
+		"no free port":       {cfg, fixtures, strings.Replace(workerServer, "freePort(", "port(", 1)},
+		"no range":           {cfg, fixtures, strings.Replace(workerServer, "ip_local_port_range", "x", 1)},
+		"ephemeral port":     {cfg, fixtures, workerServer + " probe.listen(0, '127.0.0.1');"},
 		"no key minted":      {cfg, fixtures, strings.Replace(workerServer, "'admin'", "'x'", 1)},
 	} {
 		if playwrightServerProblem(tc.cfg, tc.fixtures, tc.workerServer) == "" {

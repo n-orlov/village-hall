@@ -12,16 +12,57 @@ export interface WorkerServer {
   stop(): Promise<void>;
 }
 
-// A free port, asked of the kernel.
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
+/** The kernel's local port range: the ports it hands to `listen(0)` and to the source side of every outgoing connection. */
+export function ephemeralPorts(): { lo: number; hi: number } {
+  const fallback = { lo: 32768, hi: 60999 };
+  try {
+    const [lo, hi] = readFileSync('/proc/sys/net/ipv4/ip_local_port_range', 'utf8').trim().split(/\s+/).map(Number);
+    if (Number.isInteger(lo) && Number.isInteger(hi) && lo > 0 && hi >= lo && hi <= 65535) return { lo, hi };
+  } catch {
+    // no /proc: the Linux default
+  }
+  return fallback;
+}
+
+// The ports freePort draws from: those below the kernel's ephemeral range lo-hi (from 10000) when it leaves room, else
+// those above it.
+function reservablePorts({ lo, hi }: { lo: number; hi: number }): [number, number] {
+  const floor = 10000;
+  return lo - floor >= 1000 ? [floor, lo - 1] : [hi + 1, 65535];
+}
+
+function isFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
     const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address() as { port: number };
-      probe.close(() => resolve(port));
-    });
+    probe.once('error', () => resolve(false));
+    probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
   });
+}
+
+/**
+ * A free loopback port for the board server that serve.sh binds later. A port taken from `listen(0)` is free only
+ * until that probe closes, and the kernel gives its ephemeral range to the source side of any outgoing connection on
+ * the shared node, so another process can hold it before the server binds it (main build #455). So the port is drawn
+ * from outside that range and checked free when it is chosen. The workers are separate processes: each port is also
+ * claimed with a directory made under the run's directory (`mkdir` fails when it exists), so two workers never draw
+ * the same one. The claims go with the run's directory when the run ends.
+ */
+export async function freePort(): Promise<number> {
+  const [first, last] = reservablePorts(ephemeralPorts());
+  if (last < first) throw new Error("the kernel's ephemeral port range leaves no port to reserve");
+  const claims = join(runDir(), 'ports');
+  mkdirSync(claims, { recursive: true });
+  for (let attempt = 0; attempt < 256; attempt++) {
+    const port = first + Math.floor(Math.random() * (last - first + 1));
+    try {
+      mkdirSync(join(claims, String(port)));
+    } catch {
+      continue; // another worker holds it
+    }
+    if (await isFree(port)) return port;
+    // something else on the node holds it: the claim stays, so it is not drawn again
+  }
+  throw new Error('no free loopback port outside the ephemeral range');
 }
 
 // The environment a board process runs in: nothing from the caller's BOARD_* or VH_* leaks in.

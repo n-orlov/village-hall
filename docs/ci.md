@@ -1120,7 +1120,11 @@ Scripts, each run through `ci/run.sh` unless noted:
   `globalTeardown`. Only `GET /healthz` is open.
   Each Playwright worker starts a board server of its own (`e2e/worker-server.ts`
   runs `e2e/serve.sh` in a directory of the worker's own) before its first test:
-  its own port, work directory (binary and SQLite store) and API key, minted with
+  its own port (`freePort` draws it outside the kernel's ephemeral range, below it
+  from 10000 when there is room, else above it, checks it free and claims it with a
+  directory under the run's, so no other worker draws it, where a `listen(0)` port
+  could be taken by an outgoing connection before `serve.sh` binds it;
+  `e2e/worker-port.spec.ts` pins that), work directory (binary and SQLite store) and API key, minted with
   `vh admin keys create` at test time (no key is committed), stopped after its
   last test. These are worker-scoped fixtures of the `test` exported by
   `e2e/fixtures.ts`: a spec reaches its worker's server through `baseURL`, and its
