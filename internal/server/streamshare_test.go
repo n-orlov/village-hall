@@ -180,13 +180,59 @@ func (r *shareRig) open(query attention.Query) (*sse, AttentionCounts) {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &flushWriter{blocks: make(chan string, 64)}
 	done := make(chan struct{})
+	waiting := r.waitingForTheRecheck()
 	go func() {
 		defer close(done)
 		_ = streamResponse{ctx: ctx, hub: r.hub, topics: streamTopics{attention: true}, query: query}.VisitGetStreamResponse(w)
 	}()
 	r.t.Cleanup(func() { cancel(); <-done })
 	s := &sse{t: r.t, blocks: w.blocks}
-	return s, counts(r.t, s.nextMessage())
+	connect := counts(r.t, s.nextMessage())
+	if len(query.Initiatives) == 0 && len(query.Tags) == 0 {
+		r.awaitRecheckJoined(waiting + 1)
+	}
+	return s, connect
+}
+
+// awaitScopedComputations waits until the hub has made n scoped counts computations
+// since the last reset; the streams compute on their own goroutines, so how soon a
+// computation that sends nothing is made depends on the load of the host. It does not
+// stop at n: whatever the hub computes beyond it is still counted by the caller.
+func (r *shareRig) awaitScopedComputations(n int) {
+	r.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, scoped := r.log.read(); scoped >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			return // the caller's assertion reports the count that was reached
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waitingForTheRecheck is the number of unscoped streams that have joined the hub's recheck.
+func (r *shareRig) waitingForTheRecheck() int {
+	c := &r.hub.shared
+	c.tickMu.Lock()
+	defer c.tickMu.Unlock()
+	return len(c.tickers)
+}
+
+// awaitRecheckJoined waits until n unscoped streams are waiting for the hub's recheck.
+// A stream sends its counts of the connection before it joins the recheck, so a tick
+// sent as soon as open returns could be delivered to the streams that already joined
+// and miss the others, which then never see it.
+func (r *shareRig) awaitRecheckJoined(n int) {
+	r.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for r.waitingForTheRecheck() < n {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("only %d unscoped streams joined the recheck, want %d", r.waitingForTheRecheck(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestUnscopedAttentionStreamsShareOneCountsComputationPerFeedBatch(t *testing.T) {
@@ -222,6 +268,7 @@ func TestUnscopedAttentionStreamsShareOneCountsComputationPerFeedBatch(t *testin
 		if got := counts(t, onBB.nextMessage()); got != want {
 			t.Errorf("stream scoped to bb got %+v, want its own counts %+v", got, want)
 		}
+		r.awaitScopedComputations(2) // aa computes its own counts for the event, though it has nothing to send
 		onAA.quiet(300 * time.Millisecond) // nothing of aa changed: its own scoped counts are equal
 		unscoped, scoped := r.log.read()
 		if unscoped != 1 {
