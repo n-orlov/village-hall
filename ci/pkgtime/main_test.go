@@ -120,9 +120,11 @@ func TestLoadCases(t *testing.T) {
 		{name: "c trusted, under budget", junit: one(39, "budgets.json"), load: trusted, code: 0,
 			contains: []string{"load: trusted (max load1 12 over 3 samples", "ok   internal/server: 39 s"}, absent: []string{"FAIL", "advisory"}},
 		{name: "d no samples file", junit: one(1, "budgets.json"), load: func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone.txt") }, code: 1,
-			contains: []string{"FAIL load unknown: no samples file"}, absent: []string{"load: trusted", "load: untrusted"}},
+			contains: []string{"load: unknown (max load1 unavailable, no samples, ceiling 12)", "FAIL load unknown: no samples file"},
+			absent:   []string{"load: trusted", "load: untrusted"}},
 		{name: "e samples file with no rows", junit: one(1, "budgets.json"), load: func(t *testing.T) string { return samples(t) }, code: 1,
-			contains: []string{"FAIL load unknown: ", "has no rows"}, absent: []string{"load: trusted", "load: untrusted"}},
+			contains: []string{"load: unknown (max load1 unavailable, no samples, ceiling 12)", "FAIL load unknown: ", "has no rows"},
+			absent:   []string{"load: trusted", "load: untrusted"}},
 		{name: "f race overrun under trusted load", junit: one(111, "budgets-race.json"), load: trusted, race: true, code: 0,
 			contains: []string{"load: trusted (max load1 12 over 3 samples", "advisory: over race budget: internal/server took 111 s"}, absent: []string{"FAIL"}},
 	} {
@@ -146,18 +148,16 @@ func TestLoadCases(t *testing.T) {
 					t.Errorf("output has %q: %q", w, out.String())
 				}
 			}
-			want := 1
-			if strings.HasPrefix(c.name, "d ") || strings.HasPrefix(c.name, "e ") {
-				want = 0 // the unknown case has no case line, only its FAIL message
-			}
-			n := 0
+			// Exactly one line names the case and the maximum load1 (the
+			// unknown case names the maximum as unavailable).
+			var lines []string
 			for _, l := range strings.Split(out.String(), "\n") {
 				if strings.HasPrefix(l, "load: ") {
-					n++
+					lines = append(lines, l)
 				}
 			}
-			if n != want {
-				t.Errorf("%d case lines (\"load: ...\"), want %d: %q", n, want, out.String())
+			if len(lines) != 1 || !strings.Contains(lines[0], "max load1 ") || !strings.Contains(lines[0], "ceiling 12)") {
+				t.Errorf("case lines %q, want exactly one naming the case, the max load1 and the ceiling 12: %q", lines, out.String())
 			}
 		})
 	}
@@ -165,8 +165,9 @@ func TestLoadCases(t *testing.T) {
 
 func TestNoLoadFlagIsTheUnknownCase(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"-junit", fixture(t, "x.xml", 1), "-budgets", "budgets.json"}, &out, &errb); code != 1 || !strings.Contains(out.String(), "FAIL load unknown: no samples file") {
-		t.Errorf("code %d, out %q; want 1 and the unknown-case message", code, out.String())
+	if code := run([]string{"-junit", fixture(t, "x.xml", 1), "-budgets", "budgets.json"}, &out, &errb); code != 1 || !strings.Contains(out.String(), "FAIL load unknown: no samples file") ||
+		!strings.Contains(out.String(), "load: unknown (max load1 unavailable") {
+		t.Errorf("code %d, out %q; want 1, the unknown case line and the unknown-case message", code, out.String())
 	}
 }
 

@@ -782,15 +782,17 @@ ceiling of 12, and the case is one of three:
 - **untrusted** (some row over 12): each package over its budget prints an
   `advisory: over budget under load <max load1>` line and the check passes, because the time
   is the node's;
-- **unknown** (the samples file is missing or has no rows): the check fails
-  (`FAIL load unknown: ...`, exit 1), because it cannot tell the first two apart.
+- **unknown** (the samples file is missing or has no rows): the `load:` line is
+  `load: unknown (max load1 unavailable, no samples, ceiling 12)` and the check fails
+  (`FAIL load unknown: ...` naming why, exit 1), because it cannot tell the first two apart.
 
 The `-race` budget is advisory in every case, by operator ruling: the detector's slowdown is
 not the package's. An overrun prints an `advisory: over race budget` line (with
 `under load <max load1>` when untrusted; the Jenkinsfile passes `-race` for a `-race` build)
 and never fails; a missing testsuite and an unknown load still fail. No budget is raised and
 the ceiling stays 12. Every other budget is only ever lowered. `ci/pkgtime/main_test.go` drives the six
-cases with fixture junit and samples files, and `ci/repocheck/pkgtime_test.go` pins that the
+cases with fixture junit and samples files, asserting in each the one `load:` line naming the
+case and the maximum load1, and `ci/repocheck/pkgtime_test.go` pins that the
 Quality call passes `-load` with the Suite samples file.
 To stay inside it, `internal/server`'s ask-wait tests run with sub-second windows
 (`WithAskWaitUnit`, the test hook that shortens a second of `?wait=` in a test rig)

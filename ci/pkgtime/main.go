@@ -15,7 +15,8 @@
 // Whether an overrun fails depends on the load, which -load names: the Suite
 // unit's samples file from ci/loadsample.sh, one "load1=<n>" row per sample.
 // The tool prints one "load:" line naming the case and the maximum load1 of the
-// rows, and the case is one of three, against the ceiling of 12:
+// rows ("max load1 unavailable" when there are none), and the case is one of
+// three, against the ceiling of 12:
 //
 //   - trusted: no row's load1 is over 12. A package over its plain budget fails
 //     (exit 1): the node was not oversubscribed, so the time is the package's.
@@ -23,7 +24,8 @@
 //     reported on an "advisory: over budget under load <max load1>" line and
 //     does not fail: the time is the node's.
 //   - unknown: no samples file, or a file with no rows. The load cannot be
-//     judged, so the tool fails (exit 1) with that message.
+//     judged: the "load:" line says the maximum is unavailable, and the tool
+//     fails (exit 1) on a "FAIL load unknown:" line naming why.
 //
 // The -race budgets (budgets-race.json, the -race builds) are advisory in every
 // case, by operator ruling: the detector's slowdown is not the package's. An
@@ -78,6 +80,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	verdict, loadErr := readLoad(*load)
 	if loadErr != nil {
+		_, _ = fmt.Fprintf(stdout, "load: unknown (max load1 unavailable, no samples, ceiling %g)\n", loadCeiling)
 		_, _ = fmt.Fprintf(stdout, "FAIL load unknown: %v, so whether an overrun is the package's or the node's cannot be judged\n", loadErr)
 	} else {
 		_, _ = fmt.Fprintf(stdout, "load: %s (max load1 %g over %d samples, ceiling %g)\n", verdict.name(), verdict.max, verdict.rows, loadCeiling)
