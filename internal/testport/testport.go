@@ -6,6 +6,7 @@ package testport
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -16,8 +17,14 @@ import (
 // EphemeralPorts is the kernel's local port range: the ports it hands to
 // net.Listen(":0") and to the source side of every outgoing connection.
 func EphemeralPorts() (lo, hi int) {
+	return ephemeralPortsFrom(os.DirFS("/proc/sys/net/ipv4"), "ip_local_port_range")
+}
+
+// ephemeralPortsFrom reads the range from the sysctl file name in fsys, and gives
+// the common Linux default 32768-60999 when it is missing or malformed.
+func ephemeralPortsFrom(fsys fs.FS, name string) (lo, hi int) {
 	lo, hi = 32768, 60999
-	raw, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	raw, err := fs.ReadFile(fsys, name)
 	if err != nil {
 		return lo, hi
 	}
@@ -55,7 +62,11 @@ var held = struct {
 func Reserve() (addr string, release func(), err error) {
 	held.Lock()
 	defer held.Unlock()
-	first, last := ReservablePorts(EphemeralPorts())
+	return reserveIn(ReservablePorts(EphemeralPorts()))
+}
+
+// reserveIn draws a free port from first-last. The caller holds held's lock.
+func reserveIn(first, last int) (addr string, release func(), err error) {
 	if last < first {
 		return "", nil, errors.New("the kernel's ephemeral port range leaves no port to reserve")
 	}
