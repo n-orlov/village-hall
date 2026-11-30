@@ -44,10 +44,16 @@ export async function foldChips(page: Page): Promise<void> {
   if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click();
 }
 
-/** Shows every initiative chip (opens "more" when the list is folded). */
+/**
+ * Shows every initiative chip (opens "more" when the list is folded). On a phone the filter's toggle only draws once the page's
+ * catalog read is in, so a single openChips can run before it and leave the filter folded: open it again until the initiatives
+ * are on show, inside the same 10 s the plain expect had.
+ */
 export async function showAllInitiatives(page: Page): Promise<void> {
-  await openChips(page);
-  await expect(page.getByTestId('chip-initiatives')).toBeVisible();
+  await expect(async () => {
+    await openChips(page);
+    await expect(page.getByTestId('chip-initiatives')).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   const more = page.getByTestId('chip-more');
   if ((await more.count()) > 0 && (await more.getAttribute('aria-expanded')) === 'false') await more.click();
 }
