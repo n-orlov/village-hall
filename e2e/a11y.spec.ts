@@ -135,9 +135,13 @@ const states: State[] = [
     open: async (page) => {
       await page.goto('/#/tasks?initiative=e2e-a11y');
       await expect(page.locator('[data-testid=task-row], [data-testid=needs-row]').first()).toBeVisible();
+      // The toggle (phone only) can draw after the rows do, so the open is repeated until the conflict row is on show,
+      // inside the same 10 s the plain expect had, instead of deciding from one snapshot taken before the toggle exists.
       const toggle = page.getByTestId('now-toggle');
-      if (await toggle.isVisible()) await toggle.click();
-      await expect(page.locator('[data-testid=now-conflict][data-resource="repo:a11y"]')).toBeVisible();
+      await expect(async () => {
+        if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+        await expect(page.locator('[data-testid=now-conflict][data-resource="repo:a11y"]')).toBeVisible({ timeout: 500 });
+      }).toPass({ timeout: 10_000 });
     },
   },
   {
@@ -973,6 +977,34 @@ for (const theme of themes) {
     }
   });
 }
+
+test.describe('the Now-panel open at the phone', () => {
+  test.use({ viewport: viewports[0].size });
+
+  test("the Now-panel open of 'Tasks view with the Now panel open and a conflict' opens a toggle that draws late", async ({ page }) => {
+    // The toggle is held back for 3 s after the page loads: the task rows are on show, the toggle is not yet.
+    await page.addInitScript(() => {
+      const style = document.createElement('style');
+      style.textContent = '[data-testid="now-toggle"]{display:none!important}';
+      const attach = (): boolean => {
+        if (!document.documentElement) return false;
+        document.documentElement.append(style);
+        return true;
+      };
+      if (!attach()) {
+        const watch = new MutationObserver(() => {
+          if (attach()) watch.disconnect();
+        });
+        watch.observe(document, { childList: true });
+      }
+      setTimeout(() => style.remove(), 3_000);
+    });
+    const state = states.find((s) => s.name === 'Tasks view with the Now panel open and a conflict');
+    expect(state, 'the state is listed').toBeDefined();
+    await state!.open(page);
+    await expect(page.getByTestId('now-toggle')).toHaveAttribute('aria-expanded', 'true');
+  });
+});
 
 test('the Phase 1 list names the 3 views and the 9 dialogs', () => {
   const names = PHASE1_STATES.map((s) => s.name);
