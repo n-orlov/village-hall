@@ -174,9 +174,13 @@ const PHASE1_STATES: Phase1State[] = [
     open: async (page, seed) => {
       await page.goto(`/#/tasks?initiative=${P1_SLUG}`);
       await expect(page.locator(`[data-testid=task-row][data-ref=${seed.watch}]`)).toBeVisible();
+      // The toggle (phone only) can draw after the rows do, so the open is repeated until the conflict row is on show,
+      // inside the same 10 s the plain expect had, instead of deciding from one snapshot taken before the toggle exists.
       const toggle = page.getByTestId('now-toggle');
-      if (await toggle.isVisible()) await toggle.click();
-      await expect(page.locator(`[data-testid=now-conflict][data-resource="${P1_RESOURCE}"]`)).toBeVisible();
+      await expect(async () => {
+        if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+        await expect(page.locator(`[data-testid=now-conflict][data-resource="${P1_RESOURCE}"]`)).toBeVisible({ timeout: 500 });
+      }).toPass({ timeout: 10_000 });
     },
   },
   {
@@ -1040,6 +1044,36 @@ for (const vp of viewports) {
     });
   });
 }
+
+test.describe('the Now-panel open at the phone', () => {
+  test.use({ viewport: viewports[0].size });
+
+  test("the Now-panel open of 'view #/tasks' opens a toggle that draws late", async ({ page, playwright, baseURL }) => {
+    // The toggle is held back for 3 s after the page loads: the task rows are on show, the toggle is not yet.
+    await page.addInitScript(() => {
+      const style = document.createElement('style');
+      style.textContent = '[data-testid="now-toggle"]{display:none!important}';
+      const attach = (): boolean => {
+        if (!document.documentElement) return false;
+        document.documentElement.append(style);
+        return true;
+      };
+      if (!attach()) {
+        const watch = new MutationObserver(() => {
+          if (attach()) watch.disconnect();
+        });
+        watch.observe(document, { childList: true });
+      }
+      setTimeout(() => style.remove(), 3_000);
+    });
+    seeded ??= seedPhase1(playwright, baseURL);
+    const seed = await seeded;
+    const state = PHASE1_STATES.find((s) => s.name === 'view #/tasks');
+    expect(state, 'the state is listed').toBeDefined();
+    await state!.open(page, seed);
+    await expect(page.getByTestId('now-toggle')).toHaveAttribute('aria-expanded', 'true');
+  });
+});
 
 for (const vp of WIDE_VIEWPORTS) {
   test.describe(`${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
