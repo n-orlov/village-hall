@@ -135,10 +135,12 @@
 // Package test-time budget (R9 e): after ci/quality.sh, the Quality unit runs
 // ci/pkgtime over the Suite unit's ci-results/junit-go.xml and
 // ci/pkgtime/budgets.json (budgets-race.json for a -race build, whose slowdown is
-// the detector's): both budgets are advisory, by operator ruling, because the CI
-// node is shared. An overrun is reported ("advisory: over budget"), never a
-// failure; a budgeted package (internal/server) that has no testsuite in the
-// junit fails the unit.
+// the detector's). -load names the Suite unit's ci-results/load-samples-suite.txt:
+// under trusted load (no row's load1 over 12) a plain-budget overrun fails the unit;
+// under untrusted load it is reported ("advisory: over budget under load <max
+// load1>"); with no samples the load is unknown and the check fails. The -race
+// budget is advisory in every case, by operator ruling. A budgeted package
+// (internal/server) that has no testsuite in the junit fails the unit.
 //
 // Phases; each phase's units run in parallel:
 //   1. Core (every build): Lint, Web UI, Suite, E2E, Image, Allure smoke, then
@@ -976,12 +978,16 @@ pipeline {
                            // this check both run, and either failing fails the unit.
                            // A -race build (nightly, EXTENDED) is held to ci/pkgtime/budgets-race.json,
                            // R9 e's 110 s (raised once, by operator ruling,): the race detector's slowdown is not the package's.
-                           // Both checks are advisory (operator ruling: the node is shared and test time
-                           // depends on its load): an overrun is reported, never fails the unit; only a
-                           // missing testsuite does. -race only names the race budget in the advisory line.
+                           // -load names the Suite unit's samples (ci-results/load-samples-suite.txt) and
+                           // makes the plain budget hard under trusted load (no row's load1 over 12): an
+                           // overrun then fails the unit. Under untrusted load (a row over 12) it is an
+                           // "advisory: over budget under load <max load1>" line, and with no samples file
+                           // or no row the load is unknown and the check fails. The -race budget is
+                           // advisory in every case (operator ruling: the detector's slowdown is not the
+                           // package's); -race only names it in the advisory line. A missing testsuite fails.
                            String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
                            String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
-                           int budgets = sh(returnStatus: true, script: "ci/run.sh go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} ${raceFlag}")
+                           int budgets = sh(returnStatus: true, script: "ci/run.sh go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}")
                            gates != 0 ? gates : budgets
                          }])
                 env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'

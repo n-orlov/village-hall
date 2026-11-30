@@ -762,19 +762,36 @@ its threshold. A gate whose input does not exist yet fails; it never passes.
 missing input names the input in the report.
 
 After `ci/quality.sh`, the Quality unit runs `ci/run.sh go run ./ci/pkgtime -junit
-ci-results/junit-go.xml -budgets ci/pkgtime/budgets.json`, and either failing fails
-the unit. `ci/pkgtime` measures each package in `ci/pkgtime/budgets.json` against the test
+ci-results/junit-go.xml -budgets ci/pkgtime/budgets.json -load ci-results/load-samples-suite.txt`,
+and either failing fails the unit. `ci/pkgtime` measures each package in `ci/pkgtime/budgets.json` against the test
 time (`<testsuite time>`) the Suite unit's Go junit records for it: `internal/server`
 at 40 s (raised once, by operator ruling, because the CI node is shared and its load adds about 30%). A package missing from the
-junit fails the unit; an overrun does not (both budgets are advisory, below). A `-race` build (nightly, EXTENDED) is held to
+junit fails the unit. A `-race` build (nightly, EXTENDED) is held to
 `ci/pkgtime/budgets-race.json` instead (`internal/server` at 110 s, R9 e, raised once, by operator
 ruling, because the CI node is shared), since the race detector's slowdown is not
-the package's. Both the plain and the race budget are advisory, by operator ruling, because the node
-is shared and test time depends on its load: `ci/pkgtime` still measures and reports
-`internal/server`, and an overrun prints an `advisory: over budget` line (`advisory: over
-race budget` when the Jenkinsfile passes `-race` for a `-race` build) and never fails the
-build or the Quality gate (a missing testsuite still fails; the tool has no hard overrun mode). Every other budget is only ever lowered. `ci/pkgtime/main_test.go` feeds it
-junit fixtures with `internal/server` at the budget (pass) and one second over (pass with the advisory line, no `FAIL`).
+the package's.
+
+Whether an overrun fails is judged by the load the Suite unit ran under, from
+`-load`, the Suite unit's `ci/loadsample.sh` rows (`load-samples-suite.txt`). `ci/pkgtime`
+prints one `load:` line naming the case and the maximum load1 of the rows, against the
+ceiling of 12, and the case is one of three:
+
+- **trusted** (no row's load1 over 12): a package over its plain budget fails the check
+  (`FAIL <package>: ... under trusted load`, exit 1), because the node was not
+  oversubscribed and the time is the package's;
+- **untrusted** (some row over 12): each package over its budget prints an
+  `advisory: over budget under load <max load1>` line and the check passes, because the time
+  is the node's;
+- **unknown** (the samples file is missing or has no rows): the check fails
+  (`FAIL load unknown: ...`, exit 1), because it cannot tell the first two apart.
+
+The `-race` budget is advisory in every case, by operator ruling: the detector's slowdown is
+not the package's. An overrun prints an `advisory: over race budget` line (with
+`under load <max load1>` when untrusted; the Jenkinsfile passes `-race` for a `-race` build)
+and never fails; a missing testsuite and an unknown load still fail. No budget is raised and
+the ceiling stays 12. Every other budget is only ever lowered. `ci/pkgtime/main_test.go` drives the six
+cases with fixture junit and samples files, and `ci/repocheck/pkgtime_test.go` pins that the
+Quality call passes `-load` with the Suite samples file.
 To stay inside it, `internal/server`'s ask-wait tests run with sub-second windows
 (`WithAskWaitUnit`, the test hook that shortens a second of `?wait=` in a test rig)
 and its answer-cannot-be-stored cases run as parallel subtests. Those windows hold a
@@ -906,9 +923,12 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   function against the ceiling in `ci/quality.json`. There is no baseline file.
 - `ci/legcompare`: compares per-leg JUnit and lists the scenarios that are
   green on one database leg and red on another (exit 1).
-- `ci/pkgtime`: reports (advisory, never a failure) a package whose test time in
-  `ci-results/junit-go.xml` is over its budget in `ci/pkgtime/budgets.json`, and fails when
-  the package has no testsuite there (Quality runs it after `ci/quality.sh`).
+- `ci/pkgtime`: judges a package whose test time in `ci-results/junit-go.xml` is over
+  its budget in `ci/pkgtime/budgets.json` by the Suite unit's load (`-load
+  ci-results/load-samples-suite.txt`): it fails under trusted load (no row's load1 over 12),
+  reports an advisory line under untrusted load, and fails when the load is unknown (no samples
+  file or no rows). The `-race` budget is advisory in every case. It also fails when the
+  package has no testsuite there (Quality runs it after `ci/quality.sh`).
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the
