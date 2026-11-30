@@ -291,3 +291,17 @@ func TestUsageAndInputErrorsExitTwo(t *testing.T) {
 		t.Errorf("a budget of zero: code %d, want 2", code)
 	}
 }
+
+// The run's lines are also written to pkgtime.txt beside the junit file, which
+// ci/cause reads: a trusted-load overrun leaves its FAIL line there.
+func TestTheRunsLinesAreRecordedBesideTheJunit(t *testing.T) {
+	junit := fixture(t, "rec.xml", 41)
+	code, out, _ := check(t, junit)
+	rec, err := os.ReadFile(filepath.Join(filepath.Dir(junit), "pkgtime.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 1 || string(rec) != out || !strings.Contains(string(rec), "under trusted load") {
+		t.Fatalf("code %d, record %q, stdout %q", code, rec, out)
+	}
+}

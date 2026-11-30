@@ -323,6 +323,27 @@ not keep to it. The first minutes, when Suite, Image and E2E all start, peaked a
 the count and is judged by the load check (task 020) and the sweep, which can
 bring the count back to 1 if two cross 12.
 
+### The cause line on a failed build
+
+The report step runs `ci/run.sh go run ./ci/cause -dir ci-results` once
+`ci-results/distributed/timing.md` is written, for a FAILURE build only, and
+appends `| cause: <cause>` to the build description. The cause is exactly one
+of four, derived from records the units already write and tried in this order:
+
+| cause | the record |
+| --- | --- |
+| `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and the timing records below do not explain it |
+| `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `passed` false and `load_case` `trusted` |
+| `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line |
+| `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*` |
+
+An overrun under untrusted or unknown load, or a failure of the gates
+themselves, is a `test` cause. When no record names a cause nothing is
+appended. `ci/cause/main_test.go` has the four fixture cases `test`, `timing`,
+`flaky` and `infra` (the `timing` one derives `test` without the timing
+branch); `ci/repocheck/cause_test.go` pins that the report step calls the tool,
+for a failed build, after the timing table.
+
 ### What Quality and the report read from a failed or cut unit
 
 Quality runs once Suite, E2E and Image have ended, whatever their outcome, and
@@ -960,6 +981,9 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   fail under trusted load, are an advisory line under untrusted load and fail when the load is
   unknown; idle RSS and a gate that was not measured fail in every case. It records the case and
   the maximum load1 in `perf.json`.
+- `ci/cause`: derives one cause (`test`, `timing`, `flaky` or `infra`) for a failed build
+  from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf.json`
+  and the flaky lists; the report step appends it to the build description.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the

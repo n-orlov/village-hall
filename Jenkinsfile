@@ -975,6 +975,10 @@ pipeline {
                              return rc
                            }
                            int gates = sh(returnStatus: true, script: 'ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred')
+                           // The gates' own status, for ci/cause: a unit failure that
+                           // ci/pkgtime's trusted-load line explains is a timing cause only when
+                           // the gates passed (quality-gates-rc.txt is 0).
+                           writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
                            // R9 e: the Suite unit's Go junit holds each budgeted package
                            // (ci/pkgtime/budgets.json) to its test time; the gates above and
                            // this check both run, and either failing fails the unit.
@@ -1182,6 +1186,19 @@ exit $rc
               }
               writeFile file: 'ci-results/distributed/timing.md', text: timingReport()
               echo timingReport()
+              // A failed build's description gets its one cause (ci/cause, from the
+              // records the units wrote: timing.md, pkgtime.txt, perf.json, the flaky
+              // lists): test, timing, flaky or infra. Never fatal to the report.
+              if (currentBuild.currentResult == 'FAILURE') {
+                try {
+                  String cause = sh(returnStdout: true, script: 'ci/run.sh go run ./ci/cause -dir "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
+                  if (cause) {
+                    currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause
+                  }
+                } catch (Throwable e) {
+                  echo "cause not derived: ${e}"
+                }
+              }
               junit testResults: 'ci-results/junit-merged/*.xml', allowEmptyResults: true,
                     skipMarkingBuildUnstable: true, skipPublishingChecks: true
               // The history of the newest build that ran this report (historyBuild).

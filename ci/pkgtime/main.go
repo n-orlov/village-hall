@@ -31,6 +31,9 @@
 // case, by operator ruling: the detector's slowdown is not the package's. An
 // overrun there is reported on an "advisory: over race budget" line and never
 // fails. Exit status: 0 pass, 1 a failure, 2 a usage or input error.
+//
+// Every line it prints is also written to pkgtime.txt beside the junit file:
+// ci/cause reads a "FAIL ... under trusted load" line there as a timing cause.
 package main
 
 import (
@@ -41,6 +44,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,6 +81,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "pkgtime:", err)
 		return 2
+	}
+	// The run's lines are also the record ci/cause reads, pkgtime.txt beside the
+	// junit file (the unit's ci-results): a "FAIL ... under trusted load" line
+	// there is how a timing cause is told from a test one. A record that cannot
+	// be written is not a failure of the check.
+	if rec, err := os.Create(filepath.Join(filepath.Dir(*junit), "pkgtime.txt")); err == nil {
+		defer func() { _ = rec.Close() }()
+		stdout = io.MultiWriter(stdout, rec)
 	}
 	verdict, loadErr := readLoad(*load)
 	if loadErr != nil {
