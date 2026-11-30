@@ -1171,6 +1171,11 @@ exit $rc
           timeout(time: 30, unit: 'MINUTES') {
             node(AMD) {
               sh 'rm -rf ci-results ci-summary allure-report previous'
+              // The report runs the build's own scripts (ci/flakygate.sh, ci/cause,
+              // ci/jenkins-report.sh), so it checks out the build's revision: a
+              // report workspace no unit used holds no checkout at all, and one a
+              // unit used may hold another build's.
+              checkout scm
               // Plain lists: a map's key view is not serializable across steps.
               for (String name : attemptLog.collect { it.key }) {
                 try {
@@ -1188,10 +1193,12 @@ exit $rc
               echo timingReport()
               // A failed build's description gets its one cause (ci/cause, from the
               // records the units wrote: timing.md, pkgtime.txt, perf.json, the flaky
-              // lists): test, timing, flaky or infra. Never fatal to the report.
+              // lists): test, timing, flaky or infra. It runs in the CI image
+              // (ci/jenkins-image.sh: a no-op build when a unit already built it on
+              // this node). Never fatal to the report.
               if (currentBuild.currentResult == 'FAILURE') {
                 try {
-                  String cause = sh(returnStdout: true, script: 'ci/run.sh go run ./ci/cause -dir "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
+                  String cause = sh(returnStdout: true, script: 'ci/jenkins-image.sh >/dev/null && ci/run.sh go run ./ci/cause -dir "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
                   if (cause) {
                     currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause
                   }

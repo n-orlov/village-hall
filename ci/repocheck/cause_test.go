@@ -6,6 +6,7 @@ import (
 )
 
 // causeProblems: a failed build's description gets its one cause from ci/cause.
+// The report node checks out the build's revision and has the CI image first.
 // The post step runs the tool after timing.md is written, only for a FAILURE
 // build, and appends its line to the description; the Quality unit records the
 // gates' status (quality-gates-rc.txt) the timing cause is told apart by.
@@ -20,6 +21,16 @@ func causeProblems(jf string) []string {
 	call := strings.Index(tail, "go run ./ci/cause -dir \"$BOARD_CI_OUT\"")
 	if call < 0 {
 		return []string{"the post step never runs ci/cause over $BOARD_CI_OUT"}
+	}
+	// The report node runs the tool from the build's own checkout: a report
+	// workspace no unit used has no ci/run.sh.
+	node := strings.Index(tail, "node(AMD) {")
+	checkout := strings.Index(tail, "checkout scm")
+	if node < 0 || checkout < node || checkout > call || strings.Contains(tail[node:checkout], "}") {
+		problems = append(problems, "the report node does not check out the source before it runs ci/cause")
+	}
+	if !strings.Contains(tail, "ci/jenkins-image.sh >/dev/null && ci/run.sh go run ./ci/cause") {
+		problems = append(problems, "ci/cause does not run after the report node has the CI image (ci/jenkins-image.sh)")
 	}
 	if timing < 0 || timing > call {
 		problems = append(problems, "ci/cause does not run after timing.md is written")
@@ -45,6 +56,8 @@ func TestTheDescriptionStepCallsTheCauseTool(t *testing.T) {
 		"any build":    replaceOnce(t, jf, "if (currentBuild.currentResult == 'FAILURE') {\n                try {", "if (true) {\n                try {"),
 		"not written":  replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause", "echo cause"),
 		"no gates rc":  replaceOnce(t, jf, "quality-gates-rc.txt\", text:", "quality-gates.txt\", text:"),
+		"no checkout":  replaceOnce(t, jf, "              // unit used may hold another build's.\n              checkout scm\n", "              // unit used may hold another build's.\n"),
+		"no image":     replaceOnce(t, jf, "ci/jenkins-image.sh >/dev/null && ci/run.sh go run ./ci/cause", "ci/run.sh go run ./ci/cause"),
 		"before table": replaceOnce(t, jf, "writeFile file: 'ci-results/distributed/timing.md'", "writeFile file: 'ci-results/distributed/timing-x.md'"),
 	})
 }

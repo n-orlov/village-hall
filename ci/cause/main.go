@@ -16,7 +16,8 @@
 //     the gates' own results) says the gates passed, and pkgtime.txt holds a
 //     "FAIL ... under trusted load" line; or the Perf unit failed on its
 //     command and perf.json (written by ci/perf/judge) says passed false under
-//     the trusted load case.
+//     the trusted load case on measured latency or throughput breaches alone
+//     (a gate with no measurement, or a breached idle RSS, is a test cause).
 //   - flaky: ci/flakygate.sh fires: a flaky-*.txt or leg-divergence.txt with a
 //     line in it.
 //   - infra: a unit ended "fail" with three attempts whose outcome is infra:*.
@@ -32,6 +33,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/n-orlov/village-hall/ci/perf"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -157,16 +160,32 @@ func gatesPassed(dir string) bool {
 	return err == nil && strings.TrimSpace(string(b)) == "0"
 }
 
+// perfTrustedFail: ci/perf/judge failed the Perf unit under trusted load on
+// budget breaches alone: at least one latency or throughput check that was
+// measured, missed its limit and is not advisory, and no other failed check. A
+// gate the harness could not measure ("no measurement", measured false) or a
+// breached idle RSS (hard in every load case) is the unit's own failure, a test
+// cause.
 func perfTrustedFail(dir string) bool {
 	b, err := os.ReadFile(filepath.Join(dir, "perf.json")) //nolint:gosec // G304: see readTiming
 	if err != nil {
 		return false
 	}
-	var r struct {
-		Passed   bool   `json:"passed"`
-		LoadCase string `json:"load_case"`
+	var r perf.Report
+	if json.Unmarshal(b, &r) != nil || r.Passed || r.LoadCase != perf.CaseTrusted {
+		return false
 	}
-	return json.Unmarshal(b, &r) == nil && !r.Passed && r.LoadCase == "trusted"
+	breach := false
+	for _, ck := range r.Checks {
+		switch {
+		case ck.Pass || ck.Advisory:
+		case !ck.Measured || perf.KindOf(ck.Metric) == perf.KindResource:
+			return false
+		default:
+			breach = true
+		}
+	}
+	return breach
 }
 
 // flakyFired is ci/flakygate.sh's own condition.

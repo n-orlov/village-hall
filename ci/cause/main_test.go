@@ -69,6 +69,25 @@ func TestCause(t *testing.T) {
 	}
 }
 
+// Perf checks as ci/perf/judge writes them into perf.json.
+const (
+	p99Breach     = `{"metric": "now_p99_ms", "measured": true, "value": 31, "pass": false, "detail": "31 ms, over 20 ms"}`
+	errorsBreach  = `{"metric": "load_errors", "measured": true, "value": 4, "pass": false, "detail": "4, over 0"}`
+	p99Unmeasured = `{"metric": "attention_p99_ms", "measured": false, "pass": false, "detail": "no measurement"}`
+	rssBreach     = `{"metric": "idle_rss_bytes", "measured": true, "value": 5e7, "pass": false, "detail": "over 4e7"}`
+	renewWithin   = `{"metric": "lease_renew_p99_ms", "measured": true, "value": 3, "pass": true}`
+)
+
+// perfFiles: a failed Perf unit whose perf.json the judge failed under the load
+// case, with a passing check beside the given ones.
+func perfFiles(loadCase string, checks ...string) map[string]string {
+	return map[string]string{
+		"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:1"),
+		"perf.json": `{"passed": false, "load_case": "` + loadCase + `", "checks": [` +
+			strings.Join(append([]string{renewWithin}, checks...), ", ") + `]}`,
+	}
+}
+
 func TestCauseTimingBoundaries(t *testing.T) {
 	base := fixtures["timing"]
 	with := func(name, text string) map[string]string {
@@ -83,7 +102,6 @@ func TestCauseTimingBoundaries(t *testing.T) {
 		}
 		return m
 	}
-	perfRows := timingHead + row("Perf", "fail", 1, "fail:1")
 	cases := map[string]struct {
 		files map[string]string
 		want  string
@@ -93,8 +111,15 @@ func TestCauseTimingBoundaries(t *testing.T) {
 		"an untrusted advisory is a test":    {with("pkgtime.txt", "load: untrusted (max load1 13)\nadvisory: over budget under load 13: x\n"), "test"},
 		"load unknown is a test":             {with("pkgtime.txt", "load: unknown\nFAIL load unknown: no samples file\n"), "test"},
 		"a passing quality unit is no cause": {with("distributed/timing.md", timingHead+row("Quality", "pass", 1, "pass")), ""},
-		"perf under trusted load":            {map[string]string{"distributed/timing.md": perfRows, "perf.json": `{"passed": false, "load_case": "trusted"}`}, "timing"},
-		"perf under untrusted load":          {map[string]string{"distributed/timing.md": perfRows, "perf.json": `{"passed": false, "load_case": "untrusted"}`}, "test"},
+		"perf latency breach, trusted load":  {perfFiles("trusted", p99Breach), "timing"},
+		"perf throughput breach, trusted":    {perfFiles("trusted", errorsBreach), "timing"},
+		"perf breach, untrusted load":        {perfFiles("untrusted", p99Breach), "test"},
+		"perf breach, unknown load":          {perfFiles("unknown", p99Breach), "test"},
+		"perf no measurement, trusted load":  {perfFiles("trusted", p99Unmeasured), "test"},
+		"perf breach beside no measurement":  {perfFiles("trusted", p99Breach, p99Unmeasured), "test"},
+		"perf idle rss breach, trusted load": {perfFiles("trusted", rssBreach), "test"},
+		"perf failed with no failed check":   {perfFiles("trusted"), "test"},
+		"perf advisory breach only":          {perfFiles("trusted", `{"metric": "now_p99_ms", "measured": true, "pass": false, "advisory": true}`), "test"},
 		"a test beside a timing failure":     {with("distributed/timing.md", timingHead+row("Quality", "fail", 1, "fail:1")+row("Suite", "fail", 1, "fail:2")), "test"},
 		"two infra attempts are no cause":    {map[string]string{"distributed/timing.md": timingHead + row("E2E", "fail", 1, "infra:docker") + row("E2E", "fail", 2, "infra:docker")}, ""},
 		"an empty flaky list is no cause":    {map[string]string{"flaky-go.txt": "\n"}, ""},

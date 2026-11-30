@@ -325,24 +325,29 @@ bring the count back to 1 if two cross 12.
 
 ### The cause line on a failed build
 
-The report step runs `ci/run.sh go run ./ci/cause -dir ci-results` once
-`ci-results/distributed/timing.md` is written, for a FAILURE build only, and
+The report step checks out the build's revision on its node (`checkout scm`:
+it runs the build's own `ci/flakygate.sh`, `ci/cause` and
+`ci/jenkins-report.sh`, and a report workspace no unit used has no checkout),
+and runs `ci/jenkins-image.sh` then `ci/run.sh go run ./ci/cause -dir ci-results`
+once `ci-results/distributed/timing.md` is written, for a FAILURE build only. It
 appends `| cause: <cause>` to the build description. The cause is exactly one
 of four, derived from records the units already write and tried in this order:
 
 | cause | the record |
 | --- | --- |
 | `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and the timing records below do not explain it |
-| `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `passed` false and `load_case` `trusted` |
+| `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `passed` false and `load_case` `trusted`, and its failed checks are measured latency or throughput breaches only (at least one) |
 | `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line |
 | `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*` |
 
-An overrun under untrusted or unknown load, or a failure of the gates
-themselves, is a `test` cause. When no record names a cause nothing is
+An overrun under untrusted or unknown load, a failure of the gates
+themselves, a perf gate with no measurement (`measured` false) or a breached
+idle RSS is a `test` cause. When no record names a cause nothing is
 appended. `ci/cause/main_test.go` has the four fixture cases `test`, `timing`,
-`flaky` and `infra` (the `timing` one derives `test` without the timing
-branch); `ci/repocheck/cause_test.go` pins that the report step calls the tool,
-for a failed build, after the timing table.
+`flaky` and `infra` (the `timing` one fails without the timing branch)
+and boundary cases (the perf ones included); `ci/repocheck/cause_test.go` pins
+that the report node checks out the source and has the CI image before it calls
+the tool, for a failed build, after the timing table.
 
 ### What Quality and the report read from a failed or cut unit
 
