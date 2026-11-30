@@ -268,7 +268,7 @@ func TestUnscopedAttentionStreamsShareOneCountsComputationPerFeedBatch(t *testin
 		if got := counts(t, onBB.nextMessage()); got != want {
 			t.Errorf("stream scoped to bb got %+v, want its own counts %+v", got, want)
 		}
-		r.awaitScopedComputations(2) // aa computes its own counts for the event, though it has nothing to send
+		r.awaitScopedComputations(2)       // aa computes its own counts for the event, though it has nothing to send
 		onAA.quiet(300 * time.Millisecond) // nothing of aa changed: its own scoped counts are equal
 		unscoped, scoped := r.log.read()
 		if unscoped != 1 {
