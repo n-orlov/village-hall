@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -156,12 +157,21 @@ func TestMigration00018NotesCreatedAtIndex(t *testing.T) {
 	})
 }
 
-// notesAccessOK says whether the plan of a statement on the notes table reads
-// them only through covering indexes or a range of the id, never through a scan or
-// a filter on created_at: on SQLite no `SCAN k`/`SCAN notes`, every search of
-// notes a covering index or the id; on Postgres no `Seq Scan on notes`, every
-// read of notes index-only or an Index Cond on the id.
-func notesAccessOK(leg string, plan []string) []string {
+// sqliteIDRange is a SQLite search step bounded by the id alone, as a read of
+// the primary key's index or of notes_broadcast (a partial index on the id, which
+// SQLite does not call covering, since its predicate columns are not in it) is.
+var sqliteIDRange = regexp.MustCompile(`^SEARCH (k|notes) USING INDEX \S+ \((id>\?|id=\?|id>\? AND id<\?)\)$`)
+
+// notesAccessOK returns the plan steps on the notes table that read them through
+// a scan, through a condition on created_at, or (for a count) past the covering
+// indexes; none for a plan that reads only what it should. On SQLite: no
+// `SCAN k`/`SCAN notes` and no step that names created_at; each search of a
+// count a covering index or a range of the id alone, and each search of the notes
+// query bounded by the id. On Postgres: no `Seq Scan on notes`, and no Index
+// Cond, Filter or Recheck Cond of a read of notes that names created_at; each
+// read index-only or an Index Cond on the id. A count is any kind but "notes".
+func notesAccessOK(leg, kind string, plan []string) []string {
+	count := kind != "notes"
 	var bad []string
 	for i, line := range plan {
 		l := strings.TrimSpace(line)
@@ -169,9 +179,13 @@ func notesAccessOK(leg string, plan []string) []string {
 			if !strings.Contains(l, " k ") && !strings.Contains(l, " notes ") && !strings.HasSuffix(l, " k") && !strings.HasSuffix(l, " notes") {
 				continue
 			}
-			covered := strings.Contains(l, "COVERING INDEX") || strings.Contains(l, "(id>?") || strings.Contains(l, "(id=?") ||
-				strings.Contains(l, "AND id>?") || strings.Contains(l, "AND id>=?")
-			if strings.HasPrefix(l, "SCAN") || !covered || strings.Contains(l, "created_at") && !strings.Contains(l, "COVERING INDEX") {
+			covering := strings.Contains(l, "COVERING INDEX")
+			ok := covering || sqliteIDRange.MatchString(l)
+			if !count {
+				ok = ok || strings.Contains(l, "(id>?") || strings.Contains(l, "(id=?") ||
+					strings.Contains(l, "AND id>?") || strings.Contains(l, "AND id>=?")
+			}
+			if strings.HasPrefix(l, "SCAN") || strings.Contains(l, "created_at") || !ok {
 				bad = append(bad, line)
 			}
 			continue
@@ -179,12 +193,26 @@ func notesAccessOK(leg string, plan []string) []string {
 		if !strings.Contains(l, " on notes") {
 			continue
 		}
+		var conds []string
+		for _, next := range plan[i+1:] {
+			n := strings.TrimSpace(next)
+			if strings.HasPrefix(n, "->") || strings.HasPrefix(n, "InitPlan") || strings.HasPrefix(n, "SubPlan") {
+				break
+			}
+			conds = append(conds, n)
+		}
 		ok := strings.Contains(l, "Index Only Scan")
 		if strings.Contains(l, "Index Scan using") {
-			for _, next := range plan[i+1 : min(i+3, len(plan))] {
-				if strings.Contains(next, "Index Cond:") && (strings.Contains(next, "(id >") || strings.Contains(next, "(id =")) {
+			for _, c := range conds {
+				if strings.HasPrefix(c, "Index Cond:") && (strings.Contains(c, "(id >") || strings.Contains(c, "(id =")) {
 					ok = true
 				}
+			}
+		}
+		for _, c := range conds {
+			if strings.Contains(c, "created_at") {
+				ok = false
+				bad = append(bad, c)
 			}
 		}
 		if !ok {
@@ -282,7 +310,12 @@ func TestTheWholeConcernReadOfAWindowPlansWithoutAScanOfTheNotes(t *testing.T) {
 				if kind == "window" {
 					continue
 				}
-				for _, line := range notesAccessOK(leg, plan) {
+				// The notes of this board were written in id order, so the window is
+				// an id range and no statement past the two probes filters on created_at.
+				if where := strings.Index(st.SQL, " WHERE "); kind != "from-first" && where >= 0 && strings.Contains(st.SQL[where:], "created_at") {
+					t.Errorf("%s window, %s read filters notes on created_at:\n%s", window, kind, st.SQL)
+				}
+				for _, line := range notesAccessOK(leg, kind, plan) {
 					t.Errorf("%s window, %s read reads notes through %q:\n%s\n%s", window, kind, line, st.SQL, strings.Join(plan, "\n"))
 				}
 			}
