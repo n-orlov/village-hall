@@ -193,6 +193,21 @@ attempts (2 queue waits over 30 min)", or "no infrastructure attempt") to
 covers the wait only: the unit's own bound starts with its node. The build page carries a per-unit timing table
 (`ci-results/distributed/timing.md`).
 
+### Stage results of a failing unit
+
+A unit that fails the build also draws the stage it runs in red (FAILURE) in the
+stage view: `catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')` marks the
+nearest enclosing stage. Lint, Web UI, Suite, E2E, Image, Allure smoke and the three
+full Mutation units run in a stage of their own that `unitBranch` opens around
+`unitMarkingStage`, which holds that `catchError`; Quality and the report's
+`ci/flakygate.sh` step have their own `catchError`. A unit run straight in a
+declarative stage (Stability runs in Stability, Mutation diff and Mutation gate in
+Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
+no stage of its own: a stage nested in the declarative one took the mark and left the
+declarative stage green, so Perf's failure in build 463 drew every stage green.
+`ci/repocheck` `TestFailingUnitsMarkTheirStage` names each of these units and fails when
+the marking is gone from any one of them.
+
 ### Unit runs: `ci/unitrun.sh`
 
 The Suite and E2E units and the three full mutation units run their command

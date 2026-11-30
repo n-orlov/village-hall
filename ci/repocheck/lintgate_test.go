@@ -62,7 +62,7 @@ func lintUnitProblems(jf string) []string {
 	if !strings.Contains(core, "units << [name: 'Lint', minutes: 30, cpus: 2, body: { sh(returnStatus: true, script: 'ci/run.sh ci/lint.sh') }]") {
 		problems = append(problems, "the Lint unit does not run ci/run.sh ci/lint.sh")
 	}
-	if !strings.Contains(jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n        try {") || !strings.Contains(functionBody(jf, "def unitBranch(Map u) {"), "runUnit(u)") {
+	if !strings.Contains(jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    try {") || !strings.Contains(functionBody(jf, "def unitMarkingStage(Map u) {"), "runUnit(u)") {
 		problems = append(problems, "a red unit does not fail the build")
 	}
 	return problems
@@ -77,7 +77,7 @@ func TestLintUnitRunsGolangciLintBeforeLaterPhases(t *testing.T) {
 		"Lint declared after Suite":      replaceOnce(t, replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"), "units << [name: 'Suite'", "units << [name: 'Lint', minutes: 30, cpus: 2, body: { sh(returnStatus: true, script: 'ci/run.sh ci/lint.sh') }]\n          units << [name: 'Suite'"),
 		"a Lint unit that runs nothing":  replaceOnce(t, jf, "script: 'ci/run.sh ci/lint.sh'", "script: 'true'"),
 		"a Lint unit with another limit": replaceOnce(t, jf, "units << [name: 'Lint', minutes: 30, cpus: 2,", "units << [name: 'Lint', minutes: 60, cpus: 2,"),
-		"a red unit that cannot fail":    replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n        try {", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n        try {"),
+		"a red unit that cannot fail":    replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    try {", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    try {"),
 	})
 
 	lintSh := shellLines(readRepoFile(t, "ci", "lint.sh"))

@@ -81,7 +81,7 @@ func webBuildOnceProblems(jf string) []string {
 	if !strings.Contains(mutation, "name: 'Mutation diff', minutes: 45,\n                         needs: ['web-dist'],") {
 		problems = append(problems, "Mutation diff does not unstash web-dist")
 	}
-	branch := functionBody(jf, "def unitBranch(Map u) {")
+	branch := functionBody(jf, "def unitMarkingStage(Map u) {")
 	if !strings.Contains(branch, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }") ||
 		!strings.Contains(branch, "if (results[u.after] != 'pass') {") {
 		problems = append(problems, "unitBranch does not hold a unit back until the unit it runs after passed")

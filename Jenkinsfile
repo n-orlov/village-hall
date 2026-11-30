@@ -780,10 +780,11 @@ def runFullMutation(Map plan) {
                 def dirs = selected.collect { 'ci-results/mutation-units/' + it.dir } + (plan == null ? [] : ['ci-results/mutation-ref'])
                 sh(returnStatus: true, script: 'ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))
               }]
-  stage(gate.name) {
-    catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-      runUnit(gate)
-    }
+  // No stage of its own: it runs inside the declarative Mutation stage, and its
+  // catchError marks that stage red (a stage nested in it would take the mark
+  // and leave the Mutation stage green).
+  catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+    runUnit(gate)
   }
 }
 
@@ -792,23 +793,32 @@ def runFullMutation(Map plan) {
 def unitBranch(Map u) {
   return {
     stage(u.name) {
-      catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-        try {
-          if (u.after) {
-            // A unit that needs another's stash waits for it without holding an
-            // executor, and does not run when that unit left no build to use.
-            waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }
-            if (results[u.after] != 'pass') {
-              results[u.name] = 'fail'
-              error("${u.name}: not run, the ${u.after} unit it needs did not pass")
-            }
-          }
-          runUnit(u)
-        } finally {
-          if (u.signal) {
-            signals[u.signal] = true
-          }
+      unitMarkingStage(u)
+    }
+  }
+}
+
+// A unit that marks the stage it runs in FAILURE when it fails. A unit run
+// straight inside a declarative stage (Stability runs, Perf) uses this and no
+// stage of its own: catchError's stageResult marks the nearest enclosing stage,
+// so a stage opened inside the declarative one takes the mark and the
+// declarative stage the stage view shows stays green (build 463's Perf).
+def unitMarkingStage(Map u) {
+  catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+    try {
+      if (u.after) {
+        // A unit that needs another's stash waits for it without holding an
+        // executor, and does not run when that unit left no build to use.
+        waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }
+        if (results[u.after] != 'pass') {
+          results[u.name] = 'fail'
+          error("${u.name}: not run, the ${u.after} unit it needs did not pass")
         }
+      }
+      runUnit(u)
+    } finally {
+      if (u.signal) {
+        signals[u.signal] = true
       }
     }
   }
@@ -1065,7 +1075,7 @@ pipeline {
                          echo(failed ? "stability: run ${failed.join(', ')} failed" : 'stability: all three runs passed')
                          return failed ? 1 : 0
                        }]
-              unitBranch(u).call()
+              unitMarkingStage(u)
               env.STABILITY_RESULT = results['Stability runs'] == 'pass' ? 'passing' : 'failing'
             }
           }
@@ -1104,10 +1114,9 @@ pipeline {
                            sh(returnStatus: true, script: "BOARD_MUTATION_DIFF=${mutationBase} " + tune +
                                                           ' ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all')
                          }]
-                stage(u.name) {
-                  catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                    runUnit(u)
-                  }
+                // The declarative Mutation stage is its stage: a red unit marks it.
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                  runUnit(u)
                 }
               }
             }
@@ -1148,7 +1157,7 @@ ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "
 ci/run.sh go run ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
 exit $rc
 ''') }]
-          unitBranch(perf).call()
+          unitMarkingStage(perf)
         }
       }
     }
