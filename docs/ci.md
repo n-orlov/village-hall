@@ -206,7 +206,14 @@ Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and 
 no stage of its own: a stage nested in the declarative one took the mark and left the
 declarative stage green, so Perf's failure in build 463 drew every stage green.
 `ci/repocheck` `TestFailingUnitsMarkTheirStage` names each of these units and fails when
-the marking is gone from any one of them.
+the marking is gone from any one of them. It walks the `Jenkinsfile`'s block structure
+(strings and comments skipped) and follows the code that runs: every `catchError` marks
+its stage FAILURE, every `runUnit` call sits directly inside such a `catchError`, the
+branch maps `parallel` runs are written only through `unitBranch` (and Core's Quality
+branch), and the direct units call `unitMarkingStage` with no stage or block of their
+own inside the declarative stage. A single unit routed past the mark (its branch
+replaced after the registration, or picked out by name in `unitBranch` or the helper)
+fails it by that unit's name.
 
 ### Unit runs: `ci/unitrun.sh`
 
