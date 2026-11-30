@@ -3,7 +3,6 @@ package notes
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -198,40 +197,52 @@ func (s Store) taskIDs(ctx context.Context, refs []string) ([]string, error) {
 	return ids, nil
 }
 
+// WindowSQL reads the id of the first note created at or after a bound and how
+// many notes were, and FromFirstSQL how many notes have an id at or after a given
+// one. They are the two reads notBefore makes, with `?` parameters. Migration
+// 00018 (notes(created_at, id)) makes the first a range of the notes of the
+// window, and the second is a range of the primary key from the window's first
+// id up: neither reads the notes below the window.
+const (
+	WindowSQL    = `SELECT MIN(id), COUNT(*) FROM notes WHERE created_at >= ?`
+	FromFirstSQL = `SELECT COUNT(*) FROM notes WHERE id >= ?`
+)
+
 // notBefore adds the condition that a note was created at or after t: none for
 // the zero time. The covering indexes of a concern count (migration 00011) hold
 // the id and not created_at, so a condition on created_at makes the count read
-// the notes table. The condition is therefore on the id, after the newest note
-// created before t (found walking the ids down from the end, which reads the
-// notes of the window and one more; none when every note is at or after t), when
-// that is exact: when a note created at or after t has an id below that note's,
-// as notes written out of id order are, the id would drop it, so the condition
-// is the creation time itself.
+// the notes table. The condition is therefore on the id, from the first note
+// created at or after t, when that is exact: when every note with an id at or
+// after that one was created at or after t (as many notes are as the window
+// holds), the two sets are the same. A note created before t with an id above
+// the window's first, as notes written out of id order are, would pass the id
+// and not the window, so the condition is then the creation time itself, as it
+// is for a window that holds no note.
 func (s Store) notBefore(ctx context.Context, f *filter, t time.Time) error {
 	if t.IsZero() {
 		return nil
 	}
 	bound := store.EncodeBound(t)
-	var id string
-	err := s.Store.ReaderFor(ctx).QueryRowContext(ctx,
-		s.Store.Dialect().Rebind(`SELECT id FROM notes WHERE created_at < ? ORDER BY id DESC LIMIT 1`), bound).Scan(&id)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return nil
-	case err != nil:
+	var first sql.NullString
+	var window int
+	err := s.Store.ReaderFor(ctx).QueryRowContext(ctx, s.Store.Dialect().Rebind(WindowSQL), bound).Scan(&first, &window)
+	if err != nil {
 		return fmt.Errorf("find the first note of the window: %w", err)
 	}
-	var early int
-	err = s.Store.ReaderFor(ctx).QueryRowContext(ctx,
-		s.Store.Dialect().Rebind(`SELECT COUNT(*) FROM (SELECT 1 FROM notes WHERE id < ? AND created_at >= ? LIMIT 1) e`), id, bound).Scan(&early)
-	if err != nil {
-		return fmt.Errorf("find the notes of the window below its first id: %w", err)
-	}
-	if early > 0 {
+	if !first.Valid {
 		f.add(`k.created_at >= ?`, bound)
 		return nil
 	}
-	f.add(`k.id > ?`, id)
+	var fromFirst int
+	err = s.Store.ReaderFor(ctx).QueryRowContext(ctx, s.Store.Dialect().Rebind(FromFirstSQL), first.String).Scan(&fromFirst)
+	if err != nil {
+		return fmt.Errorf("count the notes from the first of the window: %w", err)
+	}
+	if fromFirst != window {
+		f.add(`k.created_at >= ?`, bound)
+		return nil
+	}
+	f.add(`k.id >= ?`, first.String)
 	return nil
 }
 

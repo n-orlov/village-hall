@@ -266,3 +266,26 @@ func TestNotBeforeDropsOldNotesAndAnExplicitNoBoundKeepsThemAll(t *testing.T) {
 		t.Errorf("After the old note with a bound = %s, %v; want the note of the window", noteRefs(got), err)
 	}
 }
+
+// When every note is older than the bound the window is empty and nothing is
+// read, whether the notes are in id order or not.
+func TestNotBeforeLaterThanEveryNoteReadsNone(t *testing.T) {
+	e := newEnv(t)
+	a := e.postAs(t, bob, New{Summary: "first"})
+	b := e.postAs(t, bob, New{Summary: "second"})
+	from := e.Clock.now.Add(time.Hour)
+	for _, backdated := range []bool{false, true} {
+		if backdated {
+			e.backdate(t, a, from.Add(-2*time.Hour))
+			e.backdate(t, b, from.Add(-time.Hour))
+		}
+		got, more, err := e.S.Concerning(ctx, Concern{Handle: me.Handle, NotBefore: from}, 20)
+		if err != nil || len(got) != 0 || more != 0 {
+			t.Errorf("Concerning NotBefore past every note (backdated %v) = %s, %d more, %v; want none", backdated, noteRefs(got), more, err)
+		}
+		got, more, err = e.S.After(ctx, "", from, 20)
+		if err != nil || len(got) != 0 || more != 0 {
+			t.Errorf("After NotBefore past every note (backdated %v) = %s, %d more, %v; want none", backdated, noteRefs(got), more, err)
+		}
+	}
+}
