@@ -27,14 +27,16 @@ async function startLease(api: APIRequestContext, task: string, intent: string, 
   return started.lease.ref;
 }
 
-// The Now panel is folded to its summary on the phone; it is always open from 768 px.
+// The Now panel is folded to its summary on the phone; it is always open from 768 px. The Tasks view, and so the toggle, only
+// draws once the shell's notices read has settled, so the toggle is opened again until the body is on show, inside the same
+// 10 s the plain expects had, instead of deciding from one snapshot taken before it exists.
 async function openNow(page: Page) {
   const toggle = page.getByTestId('now-toggle');
-  if (await toggle.isVisible()) {
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  }
-  await expect(page.getByTestId('now-body')).toBeVisible();
+  await expect(async () => {
+    if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+    await expect(page.getByTestId('now-body')).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 10_000 });
+  if (await toggle.isVisible()) await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 }
 
 for (const vp of viewports) {
@@ -134,3 +136,20 @@ for (const vp of viewports) {
     });
   });
 }
+
+test.describe('openNow at the phone', () => {
+  test.use({ viewport: viewports[0].size });
+
+  test('openNow opens a phone Now panel whose toggle draws late', async ({ page }) => {
+    // The notices read answers 3 s late, so the Tasks view, with its Now panel and toggle, is not drawn for the first 3 s.
+    await page.route('**/api/v1/now**', async (route) => {
+      if (new URL(route.request().url()).pathname !== '/api/v1/now' || route.request().method() !== 'GET') return route.fallback();
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      await route.fallback();
+    });
+    await page.goto('/#/tasks');
+    await openNow(page);
+    await expect(page.getByTestId('now-toggle')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByTestId('now-body')).toBeVisible();
+  });
+});
