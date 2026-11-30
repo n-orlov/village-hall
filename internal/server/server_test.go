@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/n-orlov/village-hall/internal/auth"
+	"github.com/n-orlov/village-hall/internal/testport"
 	"github.com/n-orlov/village-hall/internal/webui"
 )
 
@@ -37,12 +38,11 @@ func authed(path string) *http.Request {
 
 func TestServeListensOnConfiguredAddressAndStopsOnCancel(t *testing.T) {
 	t.Parallel()
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	addr, release, err := testport.Reserve()
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := probe.Addr().String()
-	_ = probe.Close()
+	defer release()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

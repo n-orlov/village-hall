@@ -100,6 +100,10 @@ the host daemon, not a child of it:
   port another running server of the test binary holds, and the harness counts
   its server started only when that server logs `listening` on that address: a
   bare connection could reach another scenario's server, whose keys answer 401.
+  `internal/testport` is the same draw for Go unit tests that start a server: its
+  `Reserve` returns a free loopback address below the kernel's ephemeral range
+  (the `internal/server` Serve test takes its address from it), where a
+  `127.0.0.1:0` port could be taken by an outgoing connection before the bind.
 
 `ci/suite.sh` runs the `features/` pass once per leg of `BOARD_CI_DB_LEGS`
 (default `sqlite postgres`; SQLite is always first and keeps the file names it
