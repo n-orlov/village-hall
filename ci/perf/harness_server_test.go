@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,16 +19,6 @@ import (
 
 // repoRoot is the checkout: go test runs in ci/perf.
 const repoRoot = "../.."
-
-// freeAddr is a loopback address nothing listens on right now.
-func freeAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String(), nil
-}
 
 // vhEnv is the whole environment of a vh process: nothing of the caller's VH_ or
 // BOARD_ settings leaks in.
@@ -59,21 +48,24 @@ type server struct {
 	base string
 	log  *bytes.Buffer
 	done chan error
+	// release hands the reserved listen port back once the server has stopped.
+	release func()
 }
 
 // startServer starts `vh serve` on the database at dbPath and returns it with the
 // time from the exec until GET /healthz first answered 200.
 func startServer(bin, dbPath, home string) (*server, time.Duration, error) {
-	addr, err := freeAddr()
+	addr, release, err := freeAddr()
 	if err != nil {
 		return nil, 0, err
 	}
-	s := &server{base: "http://" + addr, log: &bytes.Buffer{}, done: make(chan error, 1)}
+	s := &server{base: "http://" + addr, log: &bytes.Buffer{}, done: make(chan error, 1), release: release}
 	s.cmd = exec.Command(bin, "serve")
 	s.cmd.Env = vhEnv(home, "VH_DB_URL=sqlite://"+dbPath, "VH_LISTEN="+addr)
 	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
 	begin := time.Now()
 	if err := s.cmd.Start(); err != nil {
+		release()
 		return nil, 0, err
 	}
 	go func() { s.done <- s.cmd.Wait() }()
@@ -125,6 +117,7 @@ func (s *server) rssBytes() (float64, error) {
 // stop ends the server with SIGTERM and waits for it, killing it only when it
 // does not leave within 10 s. It signals only the process this harness started.
 func (s *server) stop() {
+	defer s.release()
 	_ = s.cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case err := <-s.done:
