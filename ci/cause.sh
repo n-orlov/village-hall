@@ -30,7 +30,9 @@
 #           failing test the lists do not name, and the outcome is
 #           fail:<status>, not fail:timeout. A list names a test only by its
 #           exact name (under the same classname when both carry one), never by
-#           a title that contains or is contained in it; the aggregate
+#           a title that contains or is contained in it, and both names
+#           compare with their XML references decoded (an apostrophe gotestsum
+#           wrote as &#39; is the apostrophe ci/legcompare prints); the aggregate
 #           TestFeatures is named by a divergence of its own package. The Suite
 #           unit with a divergence and no failing test named at all is one too.
 #           A unit that also names an unlisted failing test (a scenario red on
@@ -99,6 +101,41 @@ if [ -f "$dir/distributed/timing.md" ]; then
             } else sub(/ #1$/, "", t)
             return norm(t)
         }
+        # A name as its writer named it: the five XML entities and every
+        # character reference, decimal or hex, decoded in one pass left to
+        # right. The encoding/xml of Go (gotestsum, Godog) writes an
+        # apostrophe as &#39; and a double quote as &#34;; ci/unitrun.sh
+        # decodes them and ci/legcompare and ci/junitflaky read them decoded,
+        # and both sides go through here again so a name compares alike
+        # however a record escaped it. A character above ASCII becomes a
+        # space: norm() makes every such character a word break anyway.
+        function hexval(h,   i, v) {
+            v = 0; h = tolower(h)
+            for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1
+            return v
+        }
+        function unesc(s,   out, ent, n, c) {
+            out = ""
+            while (match(s, /&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-z]+);/)) {
+                out = out substr(s, 1, RSTART - 1)
+                ent = substr(s, RSTART + 1, RLENGTH - 2)
+                c = substr(s, RSTART, RLENGTH)
+                s = substr(s, RSTART + RLENGTH)
+                if (ent == "amp") c = "&"
+                else if (ent == "lt") c = "<"
+                else if (ent == "gt") c = ">"
+                else if (ent == "quot") c = "\""
+                else if (ent == "apos") c = "\047"
+                else if (ent ~ /^#/) {
+                    if (ent ~ /^#[xX]/) n = hexval(substr(ent, 3))
+                    else n = substr(ent, 2) + 0
+                    if (n > 0 && n < 128) c = sprintf("%c", n)
+                    else if (n >= 128 && n <= 1114111) c = " "
+                }
+                out = out c
+            }
+            return out s
+        }
         function slug(s) {
             s = tolower(s); gsub(/[^a-z0-9]+/, "-", s); gsub(/^-|-$/, "", s)
             return s
@@ -109,7 +146,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
         # both records carry one. The aggregate TestFeatures is named by any
         # divergence of its own package.
         function listed(t,   c, k, i) {
-            c = ""
+            t = unesc(t); c = ""
             if (index(t, " :: ")) {
                 c = substr(t, 1, index(t, " :: ") - 1)
                 t = substr(t, index(t, " :: ") + 4)
@@ -149,7 +186,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
         BEGIN {
             m = split(lists, raw, "\n")
             for (i = 1; i <= m; i++) {
-                t = raw[i]; c = ""; d = 0
+                t = unesc(raw[i]); c = ""; d = 0
                 if (t ~ /^DIVERGENT /) {
                     # "DIVERGENT <classname> <name>: leg=outcome ..." (ci/legcompare)
                     d = 1

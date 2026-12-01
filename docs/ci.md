@@ -242,7 +242,9 @@ mutation report the command wrote before it failed or was cut stays in
 N min`, or `failed with exit status N`), then every failing test read from the
 results directory's `junit-*.xml`, one line each, grouped by file (the test's
 classname and name: spec file and title for Playwright and Vitest, package and
-test for Go, feature file and scenario for Godog). `unitSh` echoes it to the
+test for Go, feature file and scenario for Godog), as its writer named it:
+the five XML entities and every decimal or hex character reference are decoded
+once (Go's `encoding/xml` writes an apostrophe as `&#39;`). `unitSh` echoes it to the
 console and appends its first lines to the build description. A pass writes no
 summary. `ci/repocheck/unitrun_test.go` runs the script against a stub command
 that writes a failing junit case and finished reports and is killed by a short
@@ -366,7 +368,7 @@ already write and tried in this order:
 | --- | --- |
 | `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and the timing records below do not explain it |
 | `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check) |
-| `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. A Suite or E2E unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too) and its outcome is `fail:<status>`. A list names a test only by its exact name (words compared, gotestsum's `TestFeatures/<scenario>` and Godog's `<scenario>` alike), never by a title that contains or is contained in it, and under the same classname when both carry one; the aggregate `TestFeatures` is named by a divergence of its own package. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
+| `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. A Suite or E2E unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too) and its outcome is `fail:<status>`. A list names a test only by its exact name (words compared, gotestsum's `TestFeatures/<scenario>` and Godog's `<scenario>` alike), never by a title that contains or is contained in it, and under the same classname when both carry one, with both names' XML references decoded (gotestsum's `&#39;` is `ci/legcompare`'s apostrophe); the aggregate `TestFeatures` is named by a divergence of its own package. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
 | `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*` |
 
 An overrun under untrusted or unknown load, a failure of the gates

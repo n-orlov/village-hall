@@ -79,19 +79,57 @@ fi
 # A <testcase> that holds a <failure> or an <error> fails; one with only
 # <skipped>, or a self-closing one, does not. The file is read as one line,
 # split at each <testcase>, so attribute order and line breaks do not matter.
+# An attribute's references are decoded in one pass, left to right: the five
+# named entities and every character reference, decimal or hex (Go's
+# encoding/xml, which gotestsum and Godog write with, gives an apostrophe as
+# &#39; and a double quote as &#34;), so a test is named here as its writer
+# named it, as ci/legcompare and ci/junitflaky name it too. A reference to a
+# character outside Unicode, or an unknown entity, is left as it stands. The
+# awk runs in the C locale so a character above ASCII is written as its UTF-8
+# bytes.
 failing_tests() {
     tr '\n\r' '  ' <"$1" |
         sed 's/<testcase[ >]/\
 &/g; s/<\/testsuite>/\
 /g' |
-        awk '
+        LC_ALL=C awk '
+            function hexval(h,   i, v) {
+                v = 0; h = tolower(h)
+                for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1
+                return v
+            }
+            function utf8(n) {
+                if (n < 128) return sprintf("%c", n)
+                if (n < 2048) return sprintf("%c%c", 192 + int(n / 64), 128 + n % 64)
+                if (n < 65536) return sprintf("%c%c%c", 224 + int(n / 4096), 128 + int(n / 64) % 64, 128 + n % 64)
+                return sprintf("%c%c%c%c", 240 + int(n / 262144), 128 + int(n / 4096) % 64, 128 + int(n / 64) % 64, 128 + n % 64)
+            }
+            function unesc(s,   out, ent, n, c) {
+                out = ""
+                while (match(s, /&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-z]+);/)) {
+                    out = out substr(s, 1, RSTART - 1)
+                    ent = substr(s, RSTART + 1, RLENGTH - 2)
+                    c = substr(s, RSTART, RLENGTH)
+                    s = substr(s, RSTART + RLENGTH)
+                    if (ent == "amp") c = "&"
+                    else if (ent == "lt") c = "<"
+                    else if (ent == "gt") c = ">"
+                    else if (ent == "quot") c = "\""
+                    else if (ent == "apos") c = "\047"
+                    else if (ent ~ /^#/) {
+                        if (ent ~ /^#[xX]/) n = hexval(substr(ent, 3))
+                        else n = substr(ent, 2) + 0
+                        if (n > 0 && n <= 1114111 && (n < 55296 || n > 57343)) c = utf8(n)
+                    }
+                    out = out c
+                }
+                return out s
+            }
             function attr(tag, key,   m, s) {
                 s = tag
                 if (match(s, "[ ]" key "=\"[^\"]*\"") == 0) return ""
                 m = substr(s, RSTART + length(key) + 3, RLENGTH - length(key) - 4)
-                gsub(/&quot;/, "\"", m); gsub(/&apos;/, "\047", m)
-                gsub(/&lt;/, "<", m); gsub(/&gt;/, ">", m); gsub(/&amp;/, "\\&", m)
-                return m
+                return unesc(m)
             }
             /^<testcase[ >]/ {
                 if ($0 !~ /<failure[ >\/]/ && $0 !~ /<error[ >\/]/) next
