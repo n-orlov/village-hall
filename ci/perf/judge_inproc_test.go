@@ -138,3 +138,79 @@ func TestRunJudgeUsageAndInputErrors(t *testing.T) {
 		t.Fatalf("a corrupt perf.json: rc %d\n%s", rc, out.String())
 	}
 }
+
+// judgeEdited writes a passing perf.json, lets edit change the report (as a
+// harness that dropped a measurement would), runs RunJudge under the given load
+// and returns the status, the output and the report the judge wrote back.
+func judgeEdited(t *testing.T, load1 string, edit func(r *Report)) (int, string, Report) {
+	t.Helper()
+	dir := t.TempDir()
+	writePerfJSON(t, dir, passing())
+	r := readReport(t, dir)
+	edit(&r)
+	if err := r.WriteJSON(filepath.Join(dir, "perf.json")); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	rc := RunJudge([]string{"-dir", dir, "-load", writeRows(t, dir, load1)}, &out, &errb)
+	return rc, out.String(), readReport(t, dir)
+}
+
+func dropCheck(metric string) func(r *Report) {
+	return func(r *Report) {
+		kept := r.Checks[:0]
+		for _, c := range r.Checks {
+			if c.Metric != metric {
+				kept = append(kept, c)
+			}
+		}
+		r.Checks = kept
+		delete(r.Metrics, metric)
+	}
+}
+
+// A required gate that is absent from a report that otherwise passes fails the
+// unit, with a missing-gate line, whatever the load: the absent check is not a
+// breach that load could excuse, and it must not become an advisory.
+func TestAReportMissingARequiredGateFailsInEveryLoadCase(t *testing.T) {
+	for _, g := range Gates {
+		for _, load1 := range []string{"6", "13"} {
+			rc, out, r := judgeEdited(t, load1, dropCheck(g.Metric))
+			if rc == 0 || r.Passed {
+				t.Errorf("%s at load1 %s: rc %d passed %v\n%s", g.Metric, load1, rc, r.Passed, out)
+			}
+			if !strings.Contains(out, "FAIL missing gate "+g.Name) || !strings.Contains(out, "not measured") {
+				t.Errorf("%s at load1 %s: no missing-gate diagnostic\n%s", g.Metric, load1, out)
+			}
+			if r.TimingBreach {
+				t.Errorf("%s at load1 %s: a missing gate is not a timing breach", g.Metric, load1)
+			}
+			for _, c := range r.Checks {
+				if c.Advisory {
+					t.Errorf("%s at load1 %s: %s became advisory", g.Metric, load1, c.Name)
+				}
+			}
+		}
+	}
+}
+
+func TestAReportWithNoChecksFailsEvenWhenItClaimsPassed(t *testing.T) {
+	rc, out, r := judgeEdited(t, "6", func(r *Report) { r.Checks = nil; r.Passed = true })
+	if rc == 0 || r.Passed || strings.Count(out, "FAIL missing gate") != len(Gates) {
+		t.Fatalf("rc %d passed %v\n%s", rc, r.Passed, out)
+	}
+}
+
+func TestACheckThatPassedWithoutAMeasurementIsNotMeasured(t *testing.T) {
+	// The check says measured=false but pass=true; and, separately, the check
+	// says measured but the metric is gone from the metrics.
+	for name, edit := range map[string]func(r *Report){
+		"unmeasured pass": func(r *Report) { r.Checks[0].Measured = false; r.Checks[0].Pass = true },
+		"no metric":       func(r *Report) { delete(r.Metrics, r.Checks[0].Metric) },
+	} {
+		rc, out, r := judgeEdited(t, "13", edit)
+		if rc == 0 || r.Passed || !strings.Contains(out, "was not measured") || r.Checks[0].Pass || r.Checks[0].Advisory {
+			t.Errorf("%s: rc %d passed %v\n%s", name, rc, r.Passed, out)
+		}
+	}
+}

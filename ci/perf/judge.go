@@ -139,6 +139,9 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	loadLine(w, c, load, loadErr)
 	passed := loadErr == nil
 	budget, other := false, false
+	if !requiredGatesPresent(w, r) {
+		passed, other = false, true
+	}
 	for i := range r.Checks {
 		switch judgeCheck(w, &r.Checks[i], c, load) {
 		case verdictHard:
@@ -152,6 +155,35 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	r.Passed = passed
 	r.TimingBreach = budget && !other
 	return passed
+}
+
+// requiredGatesPresent checks the report against Gates, SPEC 14's list, not
+// against its own checks: a required gate with no check, or whose check says it
+// passed with no measurement behind it (not Measured, or its metric absent from
+// Metrics), is a gate that was not measured. It fails in every load case, as a
+// hard failure, whatever Passed and the other checks say. It rewrites such a
+// check as not measured and not passed, and returns false when any gate was missing.
+func requiredGatesPresent(w io.Writer, r *Report) bool {
+	ok := true
+	for _, g := range Gates {
+		found := false
+		for i := range r.Checks {
+			ck := &r.Checks[i]
+			if ck.Metric != g.Metric {
+				continue
+			}
+			found = true
+			if _, has := r.Metrics[g.Metric]; ck.Pass && (!ck.Measured || !has) {
+				ck.Measured, ck.Pass = false, false
+				ck.Detail = fmt.Sprintf("%s was not measured (the report claimed a pass with no measurement)", g.Metric)
+			}
+		}
+		if !found {
+			ok = false
+			_, _ = fmt.Fprintf(w, "FAIL missing gate %s: %s has no check in the report, so it was not measured (a required gate stays hard under every load case)\n", g.Name, g.Metric)
+		}
+	}
+	return ok
 }
 
 // loadLine states the load case, once, and for an unknown load says the unit fails.

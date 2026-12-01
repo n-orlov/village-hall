@@ -529,7 +529,8 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     *untrusted* (some row over 12) a breach prints an `advisory: ... max load1 <n>` line
     and the unit passes; *unknown* (no samples file, or no rows) the unit fails with the
     `load: unknown (max load1 unavailable, no samples, ceiling 12)` line. Idle RSS stays
-    hard in every case, and a gate that was not measured fails in every case. The judge
+    hard in every case, and a gate that was not measured fails in every case, including a
+    required gate that has no check in `perf.json` at all (`FAIL missing gate ...`). The judge
     writes `load_case` and `max_load1` (null when unknown) into `perf.json`, marks each
     advisory check, and sets `passed` to its verdict; `ci-results/perf.json` is archived
     with the build. `ci/perf/judge_test.go` drives the verdict through
