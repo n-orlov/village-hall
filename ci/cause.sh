@@ -45,9 +45,12 @@
 #           Godog's outline rows #2, #3), under the same classname when both
 #           carry one, never by a title that contains or is contained in it;
 #           the records are read as plain text, so a backslash in a title is a
-#           backslash (awk gets them through its environment, never -v); both names
-#           compare with their XML references decoded (an apostrophe gotestsum
-#           wrote as &#39; is the apostrophe ci/legcompare prints); the aggregate
+#           backslash (awk gets them through its environment, never -v), and
+#           nothing in them is decoded again: ci/legcompare and ci/unitrun.sh
+#           already decoded each JUnit name's XML references exactly once (an
+#           apostrophe gotestsum wrote as &#39; is the apostrophe in both), so
+#           a title that spells out "&#39;" is another scenario than one with
+#           the apostrophe; the aggregate
 #           TestFeatures is named by a divergence of its own package. The Suite
 #           unit with a divergence and no failing test named at all is one too.
 #           A unit that also names an unlisted failing test (a scenario red on
@@ -153,46 +156,12 @@ if [ -f "$dir/distributed/timing.md" ]; then
             for (i = 1; i <= na; i++) for (j = 1; j <= nb; j++) if (xa[i] == xb[j]) return 1
             return 0
         }
-        # A name as its writer named it: the five XML entities and every
-        # character reference, decimal or hex, decoded in one pass left to
-        # right. The encoding/xml of Go (gotestsum, Godog) writes an
-        # apostrophe as &#39; and a double quote as &#34;; ci/unitrun.sh
-        # decodes them and ci/legcompare and ci/junitflaky read them decoded,
-        # and both sides go through here again so a name compares alike
-        # however a record escaped it. A character above ASCII is written as
-        # its UTF-8 bytes, as ci/unitrun.sh writes it.
-        function hexval(h,   i, v) {
-            v = 0; h = tolower(h)
-            for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1
-            return v
-        }
-        function utf8(n) {
-            if (n < 128) return sprintf("%c", n)
-            if (n < 2048) return sprintf("%c%c", 192 + int(n / 64), 128 + n % 64)
-            if (n < 65536) return sprintf("%c%c%c", 224 + int(n / 4096), 128 + int(n / 64) % 64, 128 + n % 64)
-            return sprintf("%c%c%c%c", 240 + int(n / 262144), 128 + int(n / 4096) % 64, 128 + int(n / 64) % 64, 128 + n % 64)
-        }
-        function unesc(s,   out, ent, n, c) {
-            out = ""
-            while (match(s, /&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-z]+);/)) {
-                out = out substr(s, 1, RSTART - 1)
-                ent = substr(s, RSTART + 1, RLENGTH - 2)
-                c = substr(s, RSTART, RLENGTH)
-                s = substr(s, RSTART + RLENGTH)
-                if (ent == "amp") c = "&"
-                else if (ent == "lt") c = "<"
-                else if (ent == "gt") c = ">"
-                else if (ent == "quot") c = "\""
-                else if (ent == "apos") c = "\047"
-                else if (ent ~ /^#/) {
-                    if (ent ~ /^#[xX]/) n = hexval(substr(ent, 3))
-                    else n = substr(ent, 2) + 0
-                    if (n > 0 && n <= 1114111 && (n < 55296 || n > 57343)) c = utf8(n)
-                }
-                out = out c
-            }
-            return out s
-        }
+        # The records already hold each name as its writer named it, decoded
+        # exactly once: ci/legcompare reads JUnit with encoding/xml and
+        # ci/unitrun.sh decodes every XML reference of an attribute in one
+        # pass. So a name is never decoded here again: a title that spells
+        # out a reference ("&#39;", "&amp;") is that text, another scenario
+        # than the one with the character it would stand for.
         function slug(s) {
             s = tolower(s); gsub(/[^a-z0-9]+/, "-", s); gsub(/^-|-$/, "", s)
             return s
@@ -203,7 +172,6 @@ if [ -f "$dir/distributed/timing.md" ]; then
         # in it, and the same classname when both records carry one. The
         # aggregate TestFeatures is named by any divergence of its own package.
         function listed(t) {
-            t = unesc(t)
             split_class(t)
             if (listed_as(scls, sname)) return 1
             # " :: " may be part of a Godog title that has no classname.
@@ -260,7 +228,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
             esc[7] = "a"; esc[8] = "b"; esc[12] = "f"; esc[10] = "n"; esc[13] = "r"; esc[9] = "t"; esc[11] = "v"
             m = split(ENVIRON["CAUSE_LISTS"], raw, "\n")
             for (i = 1; i <= m; i++) {
-                t = unesc(raw[i]); c = ""; d = 0
+                t = raw[i]; c = ""; d = 0
                 if (t ~ /^DIVERGENT /) {
                     # "DIVERGENT <classname> <name>: leg=outcome ..." (ci/legcompare)
                     d = 1
@@ -281,7 +249,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 if (!d && c != "") {
                     # " :: " may be part of a Godog title that has no classname.
                     nlists++
-                    lcls[nlists] = ""; lkey[nlists] = forms(unesc(raw[i])); ldiv[nlists] = 0
+                    lcls[nlists] = ""; lkey[nlists] = forms(raw[i]); ldiv[nlists] = 0
                 }
             }
         }
