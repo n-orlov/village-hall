@@ -126,6 +126,14 @@ func runTool(t *testing.T, dir string, name string, args ...string) (int, string
 // directory with ci/flakygate.sh's exit status on it.
 func suiteRecords(t *testing.T, scenarios []scenario) (string, int) {
 	t.Helper()
+	return suiteRecordsAs(t, scenarios, nil)
+}
+
+// suiteRecordsAs is suiteRecords where Godog's JUnit names a scenario by
+// godogTitle[title] when it has an entry there (an outline row numbered by
+// Godog while gotestsum numbers it its own way), else by the title.
+func suiteRecordsAs(t *testing.T, scenarios []scenario, godogTitle map[string]string) (string, int) {
+	t.Helper()
 	dir := t.TempDir()
 	abs := func(p string) string {
 		a, err := filepath.Abs(p)
@@ -148,7 +156,11 @@ func suiteRecords(t *testing.T, scenarios []scenario) (string, int) {
 	leg("junit-features-postgres-gotestsum.xml", func(s scenario) bool { return s.postgr })
 	var godog []jCase // Godog's JUnit names a scenario by its title, no classname
 	for _, s := range scenarios {
-		godog = append(godog, jCase{Name: s.title, Failure: failed(s.sqlite || s.postgr)})
+		name := s.title
+		if g, ok := godogTitle[s.title]; ok {
+			name = g
+		}
+		godog = append(godog, jCase{Name: name, Failure: failed(s.sqlite || s.postgr)})
 	}
 	writeJUnit(t, filepath.Join(dir, "junit-features.xml"), jSuite{Name: "board", Cases: godog})
 

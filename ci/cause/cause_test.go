@@ -186,7 +186,7 @@ func TestCauseTimingBoundaries(t *testing.T) {
 }
 
 // divergent is a leg-divergence.txt as ci/legcompare writes it.
-const divergent = "DIVERGENT board/features TestFeatures/a_booked_slot_clashes: sqlite=green postgres=red\n"
+const divergent = "DIVERGENT board/features TestFeatures/A_booked_slot_clashes: sqlite=green postgres=red\n"
 
 // suiteFailure is the unit-failure-suite.txt ci/unitrun.sh writes for a Suite
 // unit whose command failed, naming the failing tests as given.
@@ -217,7 +217,7 @@ func TestCauseFlakygateConsequences(t *testing.T) {
 		"suite failed on a leg divergence, summary names the scenario": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"leg-divergence.txt":     divergent,
-			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/a_booked_slot_clashes"),
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/A_booked_slot_clashes"),
 		}, "flaky"},
 		"suite failed on a leg divergence, no summary": {map[string]string{
 			"distributed/timing.md": failed("Suite", "fail:1"),
@@ -248,17 +248,17 @@ func TestCauseFlakygateConsequences(t *testing.T) {
 		"divergence beside an unlisted failing test": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"leg-divergence.txt":     divergent,
-			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/a_booked_slot_clashes", "web :: renders the header"),
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/A_booked_slot_clashes", "web :: renders the header"),
 		}, "test"},
 		"divergence beside a truncated failure list": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"leg-divergence.txt":     divergent,
-			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/a_booked_slot_clashes") + "  ... and 40 more in the junit files\n",
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/A_booked_slot_clashes") + "  ... and 40 more in the junit files\n",
 		}, "test"},
 		"divergence, suite cut by its bound": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:timeout"),
 			"leg-divergence.txt":     divergent,
-			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/a_booked_slot_clashes"),
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/A_booked_slot_clashes"),
 		}, "test"},
 		"divergence beside another unit's own failure": {map[string]string{
 			"distributed/timing.md": failed("Web UI", "fail:1"),

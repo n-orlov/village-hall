@@ -39,8 +39,13 @@
 #           (unit-failure-<unit>.txt, which ci/unitrun.sh writes) names no
 #           failing test the lists do not name, and the outcome is
 #           fail:<status>, not fail:timeout. A list names a test only by its
-#           exact name (under the same classname when both carry one), never by
-#           a title that contains or is contained in it, and both names
+#           exact name, byte for byte (a-b, a b, a.b and A b are four scenarios; a
+#           Godog title is rewritten the way Go names a subtest, a space an
+#           underscore, before it meets gotestsum's name, and #01, #02 meet
+#           Godog's outline rows #2, #3), under the same classname when both
+#           carry one, never by a title that contains or is contained in it;
+#           the records are read as plain text, so a backslash in a title is a
+#           backslash (awk gets them through its environment, never -v); both names
 #           compare with their XML references decoded (an apostrophe gotestsum
 #           wrote as &#39; is the apostrophe ci/legcompare prints); the aggregate
 #           TestFeatures is named by a divergence of its own package. The Suite
@@ -96,28 +101,57 @@ fi
 # | unit | result | attempt | node | queue (min) | run (min) | outcome |
 units=
 if [ -f "$dir/distributed/timing.md" ]; then
-    units=$(awk -F'|' -v quality="$quality" -v perf="$perf" -v dir="$dir" -v lists="$lists" -v diverged="$diverged" '
+    units=$(CAUSE_DIR="$dir" CAUSE_LISTS="$lists" LC_ALL=C awk -F'|' -v quality="$quality" -v perf="$perf" -v diverged="$diverged" '
         function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-        # Words only, one space between and around them, so a Godog scenario
-        # name, a gotestsum subtest and a list line compare alike.
-        function norm(s) {
-            s = tolower(s); gsub(/[^a-z0-9]+/, " ", s)
-            return " " trim(s) " "
-        }
-        # The name a scenario goes by whichever record names it: gotestsum
-        # calls it TestFeatures/<scenario> and numbers a repeated name #01,
-        # #02, ... after an unnumbered first; Godog calls it <scenario> and
-        # numbers the rows of an outline #1, #2, .... Both become the
-        # unnumbered first row and #2, #3, ... after it.
-        function key(t,   n) {
-            if (substr(t, 1, 13) == "TestFeatures/") {
-                t = substr(t, 14)
-                if (match(t, /#[0-9]+$/)) {
-                    n = substr(t, RSTART + 1) + 1
-                    t = substr(t, 1, RSTART - 1) " #" n
+        # A name as the Go testing package writes a subtest name: a space
+        # of any kind becomes an underscore and a control character is escaped as
+        # strconv.Quote would (\n, \t, \x01). Built a character at a time:
+        # no replacement string is ever read for its escapes, so a backslash
+        # in a scenario title stays the one backslash it is.
+        function gofy(s,   out, i, ch, o) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                ch = substr(s, i, 1); o = ord[ch]
+                if (ch == " " || o >= 9 && o <= 13) out = out "_"
+                else if (o == 194 && (substr(s, i + 1, 1) == "\205" || substr(s, i + 1, 1) == "\240")) {
+                    out = out "_"; i++
                 }
-            } else sub(/ #1$/, "", t)
-            return norm(t)
+                else if (o == 225 && substr(s, i, 3) == "\341\232\200") { out = out "_"; i += 2 }
+                else if (o == 226 && (substr(s, i, 3) ~ /^\342\200[\200-\212\250\251\257]$/ || substr(s, i, 3) == "\342\201\237")) { out = out "_"; i += 2 }
+                else if (o == 227 && substr(s, i, 3) == "\343\200\200") { out = out "_"; i += 2 }
+                else if (o > 0 && o < 32 || o == 127) {
+                    if (o in esc) out = out "\\" esc[o]
+                    else out = out sprintf("\\x%02x", o)
+                } else out = out ch
+            }
+            return out
+        }
+        # The names a record gives one scenario, as the Go testing package
+        # would name it, one per line. gotestsum calls it TestFeatures/<name>
+        # (the name already rewritten by Go) and numbers a repeated name #01,
+        # #02, ... after an unnumbered first; Godog calls it <title> and
+        # numbers the rows of an outline #1, #2, .... So a gotestsum name is
+        # its own spelling (and, for a name ending #NN, also the first row
+        # that the NN-th repeat stands for), and a Godog title is rewritten
+        # the Go way, its "#k" row suffix becoming the Go repeat #(k-1), the
+        # first row being the unnumbered one. Nothing else is folded: the
+        # spelling is compared exactly, byte for byte, so "a-b", "a b" and
+        # "a.b" stay three scenarios and so do "A" and "a".
+        function forms(t,   k, base) {
+            if (substr(t, 1, 13) == "TestFeatures/") return substr(t, 14)
+            if (match(t, / #[0-9]+$/)) {
+                k = substr(t, RSTART + 2) + 0
+                base = gofy(substr(t, 1, RSTART - 1))
+                if (k == 1) return base "\n" gofy(t)
+                if (k > 1) return base sprintf("#%02d", k - 1) "\n" gofy(t)
+            }
+            return gofy(t)
+        }
+        # Whether two newline-separated sets of names share one.
+        function share(a, b,   i, j, na, nb, xa, xb) {
+            na = split(a, xa, "\n"); nb = split(b, xb, "\n")
+            for (i = 1; i <= na; i++) for (j = 1; j <= nb; j++) if (xa[i] == xb[j]) return 1
+            return 0
         }
         # A name as its writer named it: the five XML entities and every
         # character reference, decimal or hex, decoded in one pass left to
@@ -125,12 +159,18 @@ if [ -f "$dir/distributed/timing.md" ]; then
         # apostrophe as &#39; and a double quote as &#34;; ci/unitrun.sh
         # decodes them and ci/legcompare and ci/junitflaky read them decoded,
         # and both sides go through here again so a name compares alike
-        # however a record escaped it. A character above ASCII becomes a
-        # space: norm() makes every such character a word break anyway.
+        # however a record escaped it. A character above ASCII is written as
+        # its UTF-8 bytes, as ci/unitrun.sh writes it.
         function hexval(h,   i, v) {
             v = 0; h = tolower(h)
             for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1
             return v
+        }
+        function utf8(n) {
+            if (n < 128) return sprintf("%c", n)
+            if (n < 2048) return sprintf("%c%c", 192 + int(n / 64), 128 + n % 64)
+            if (n < 65536) return sprintf("%c%c%c", 224 + int(n / 4096), 128 + int(n / 64) % 64, 128 + n % 64)
+            return sprintf("%c%c%c%c", 240 + int(n / 262144), 128 + int(n / 4096) % 64, 128 + int(n / 64) % 64, 128 + n % 64)
         }
         function unesc(s,   out, ent, n, c) {
             out = ""
@@ -147,8 +187,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 else if (ent ~ /^#/) {
                     if (ent ~ /^#[xX]/) n = hexval(substr(ent, 3))
                     else n = substr(ent, 2) + 0
-                    if (n > 0 && n < 128) c = sprintf("%c", n)
-                    else if (n >= 128 && n <= 1114111) c = " "
+                    if (n > 0 && n <= 1114111 && (n < 55296 || n > 57343)) c = utf8(n)
                 }
                 out = out c
             }
@@ -159,26 +198,38 @@ if [ -f "$dir/distributed/timing.md" ]; then
             return s
         }
         # Whether the failing test "classname :: name" (or a bare Godog name)
-        # is the very test a list line names: the same name, never one that
-        # merely contains or is contained in it, and the same classname when
-        # both records carry one. The aggregate TestFeatures is named by any
-        # divergence of its own package.
-        function listed(t,   c, k, i) {
-            t = unesc(t); c = ""
-            if (index(t, " :: ")) {
-                c = substr(t, 1, index(t, " :: ") - 1)
-                t = substr(t, index(t, " :: ") + 4)
-            }
+        # is the very test a list line names: the same scenario under the
+        # names forms() gives, never one that merely contains or is contained
+        # in it, and the same classname when both records carry one. The
+        # aggregate TestFeatures is named by any divergence of its own package.
+        function listed(t) {
+            t = unesc(t)
+            split_class(t)
+            if (listed_as(scls, sname)) return 1
+            # " :: " may be part of a Godog title that has no classname.
+            return scls != "" && listed_as("", t)
+        }
+        function listed_as(c, t,   k, i) {
             if (t == "TestFeatures") {
                 for (i = 1; i <= nlists; i++) if (ldiv[i] && lcls[i] == c) return 1
                 return 0
             }
-            k = key(t)
-            if (k == "  ") return 0
+            if (t == "") return 0
+            k = forms(t)
             for (i = 1; i <= nlists; i++) {
-                if (lkey[i] == k && (c == "" || lcls[i] == "" || lcls[i] == c)) return 1
+                if (share(lkey[i], k) && (c == "" || lcls[i] == "" || lcls[i] == c)) return 1
             }
             return 0
+        }
+        # "classname :: name" into scls and sname; a text with no " :: "
+        # after a classname (which never holds a space) is all name.
+        function split_class(t,   i) {
+            scls = ""; sname = t
+            i = index(t, " :: ")
+            if (i > 1 && index(substr(t, 1, i - 1), " ") == 0) {
+                scls = substr(t, 1, i - 1)
+                sname = substr(t, i + 4)
+            }
         }
         # Whether unit u failed only because of the flaky or leg-divergence
         # list: its summary names no failing test the lists leave out.
@@ -202,27 +253,36 @@ if [ -f "$dir/distributed/timing.md" ]; then
             return ok
         }
         BEGIN {
-            m = split(lists, raw, "\n")
+            dir = ENVIRON["CAUSE_DIR"]
+            for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i
+            ord[sprintf("%c", 127)] = 127
+            for (i = 128; i < 256; i++) ord[sprintf("%c", i)] = i
+            esc[7] = "a"; esc[8] = "b"; esc[12] = "f"; esc[10] = "n"; esc[13] = "r"; esc[9] = "t"; esc[11] = "v"
+            m = split(ENVIRON["CAUSE_LISTS"], raw, "\n")
             for (i = 1; i <= m; i++) {
                 t = unesc(raw[i]); c = ""; d = 0
                 if (t ~ /^DIVERGENT /) {
                     # "DIVERGENT <classname> <name>: leg=outcome ..." (ci/legcompare)
                     d = 1
-                    sub(/^DIVERGENT /, "", t)
+                    t = substr(t, 11)
                     sub(/: [A-Za-z0-9_-]+=[a-z]+( [A-Za-z0-9_-]+=[a-z]+)*$/, "", t)
                     if (index(t, " ")) {
                         c = substr(t, 1, index(t, " ") - 1)
                         t = substr(t, index(t, " ") + 1)
                     }
-                } else if (index(t, " :: ")) {
+                } else {
                     # a flaky list line, "classname :: name" or a bare name
-                    c = substr(t, 1, index(t, " :: ") - 1)
-                    t = substr(t, index(t, " :: ") + 4)
+                    split_class(t)
+                    c = scls; t = sname
                 }
-                t = trim(t)
-                if (norm(t) == "  ") continue
+                if (t == "") continue
                 nlists++
-                lcls[nlists] = trim(c); lkey[nlists] = key(t); ldiv[nlists] = d
+                lcls[nlists] = c; lkey[nlists] = forms(t); ldiv[nlists] = d
+                if (!d && c != "") {
+                    # " :: " may be part of a Godog title that has no classname.
+                    nlists++
+                    lcls[nlists] = ""; lkey[nlists] = forms(unesc(raw[i])); ldiv[nlists] = 0
+                }
             }
         }
         /^\|/ && NF >= 9 {
