@@ -1159,7 +1159,10 @@ at, type, actor, principal, origin?, initiative?, task?, ref_id?, summary, data}
 `actor` the handle of the actor it was written as, `principal` the authenticated principal, `origin` the handle of the
 operator behind the write (§3.1, §4.6; omitted when none), `initiative` a slug, `task`
 a ref (`<slug>-<seq>`), `ref_id` the id of the object it is about, `summary` the one line of §4.6; the optional keys are
-omitted when the event has none. Filters combine with AND: `initiative` (slug or ULID) and `task` (ref or ULID)
+omitted when the event has none. `data` is the type's payload (§4.6). A `task_moved` item (a task moved in its initiative's backlog, §4.3) names the task
+and its initiative, and its `data` is `{ref, position, anchor?, renumbered?}`: `ref` the task's ref, `position` one of `top`, `bottom`,
+`before`, `after`, `anchor` the anchor task's ref (only for `before` and `after`), and `renumbered` `true` only when the move renumbered
+the initiative's ranks (absent otherwise); `type=task_moved` keeps only the moves. Filters combine with AND: `initiative` (slug or ULID) and `task` (ref or ULID)
 keep the events that name them, `type` (repeatable, OR among the values) keeps those types, `actor` one handle, and
 `since` the events after an event given as its ULID or `E<n>` ref (either letter case), from an RFC 3339 time on
 (`at >= since`), or after the caller's `events` cursor (`since=cursor`, §6.7: with no cursor set it reads from the
