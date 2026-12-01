@@ -393,6 +393,19 @@ Transitions (`internal/tasks`: `Done`, `Reopen`, `Close`), each in one transacti
 | `done → open`, `closed → open` | `task_reopened` | clears `resolution`, `done_at`, `done_by`, `closed_at`, `closed_by` |
 | `open → closed`, `done → closed` | `task_closed`, `data.resolution` | sets `resolution`, `closed_at`, `closed_by` (a done task keeps `done_at`, `done_by`); ends every live lease on the task |
 
+**Move** (`internal/tasks`: `Move`, R1). It moves an `open` task within its initiative's backlog: `top`, `bottom`, `before <ref>` or `after <ref>`
+(`tasks.Move{Position, Anchor}`), over **all** tasks of the initiative (open, done and closed alike), using the arithmetic of `internal/tasks/rank.go`
+(`top` is the smallest other rank minus 1024, `bottom` the largest plus 1024, `before` and `after` the integer midpoint between the anchor and its neighbour on that side,
+the anchor's rank minus or plus 1024 when it has none). It runs in one transaction that reads the initiative's ranks (on Postgres under a lock on the initiative row),
+renumbers the whole initiative to `1024, 2048, ...` in its current order first when the gap at the destination is less than 2 (a tie included), sets the task's `backlog_rank`
+and `updated_at` (the renumbered neighbours' `updated_at` stays), and appends one `task_moved` event on the task whose `data` is
+`{ref, position, anchor?, renumbered?}`: `position` is `top`, `bottom`, `before` or `after`, `anchor` the anchor's ref (only for `before` and `after`), `renumbered` `true`
+only when the initiative was renumbered, else absent; the summary is `task <ref> moved to the top` (`bottom`) or `task <ref> moved before <anchor>` (`after`). A move that leaves the order unchanged
+(the task alone, already first for `top`, already last for `bottom`, already just before or after the anchor) writes no row, no event and no actor and returns the task as it is.
+Refusals are typed and change nothing: a position that does not fit its anchor (none of the four, or an anchor with `top` or `bottom`, or none with `before` or `after`),
+an anchor equal to the task and an anchor in another initiative (its `next` says re-filing is not supported) are `InvalidError` (`ErrInvalid`); an unknown task or anchor is `ErrNotFound`;
+a task of a closed initiative is `ErrInitiativeClosed` (checked first); a task that is not `open` is `ConflictError` (`ErrConflict`, naming its status).
+
 Every transition sets `updated_at` and writes `data.ref` and `data.from` (the status it left). The resolution is
 one of `completed`, `dropped`, `superseded`, `duplicate` (`domain.ValidateResolution`): a missing or unknown one is
 `ErrInvalid` and nothing is read or written. Every other transition (done on done, done on closed, reopen on open,
@@ -588,13 +601,14 @@ The task timeline and the global change log. Append-only; never updated or delet
 Event types (closed set in v1, extended by migration):
 
 `initiative_created`, `initiative_updated`, `initiative_closed`, `initiative_reopened`,
-`task_created`, `task_updated`, `task_done`, `task_reopened`, `task_closed`,
+`task_created`, `task_updated`, `task_done`, `task_reopened`, `task_closed`, `task_moved`,
 `dep_added`, `dep_removed`,
 `lease_started`, `lease_renewed`, `lease_ended`, `lease_expired`, `lease_acked`,
 `ask_raised`, `ask_answered`, `ask_withdrawn`, `ask_polling` (§7.2),
 `check_recorded` (watch), `milestone` (an actor marks a notable point), `note_posted`, `catchup` (§6.5, §8.4).
 `key_created` and `key_revoked` record an API key being made or revoked over HTTP (§3.3); they have no
 `initiative_id` or `task_id`.
+`task_moved` records a task moving in its initiative's backlog (§4.3): it carries the task and its initiative, and its `data` is `{ref, position, anchor?, renumbered?}` with `position` one of `top`, `bottom`, `before`, `after`, `anchor` the anchor task's ref and `renumbered` `true` only when the move renumbered the initiative's ranks.
 
 **Short ref and summary.** An event's sequence number `n` (the table's auto-incrementing key) is its short ref `E<n>`
 (`domain.FormatEventRef`; read back by `domain.ParseEventRef` with `E` in either case and a positive `n`). `summary`
@@ -1375,7 +1389,7 @@ principal may use them. The server answers 503 problem documents when it runs wi
   `milestone on aa-2: <summary>`.
 - **`GET /api/v1/tasks/{ref}/events`** lists the events whose task is `ref`, oldest first, so a task that was created,
   edited, marked done, reopened and closed reads `task_created`, `task_updated`, `task_done`, `task_reopened`,
-  `task_closed`. Events of other tasks and of the initiative itself are not in it. See §6.2 for the item and the paging.
+  `task_closed`. A move that changes the order reads `task_moved`, whose `data` is `{ref, position, anchor?, renumbered?}` (§4.3, §4.6). Events of other tasks and of the initiative itself are not in it. See §6.2 for the item and the paging.
 - **The task document** (all of the above answer it, `TaskDetail`): `{id, ref, initiative, seq, backlog_rank, title, description, kind,
   status, resolution?, planned_start?, planned_end?, cadence_seconds?, next_check_at?, external_refs, tags, created_by,
   created_at, updated_at, done_at?, done_by?, closed_at?, closed_by?, active, blocked, overdue, deps, blocking,
