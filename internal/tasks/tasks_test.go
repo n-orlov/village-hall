@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -510,5 +511,61 @@ func TestDoneInRefusesWhatDoneRefuses(t *testing.T) {
 	}
 	if _, err := s.DoneIn(ctx, tx, who, "key:x", "aa-9", DoneOptions{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an unknown task: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestNewTaskRankIsSeqTimes1024(t *testing.T) {
+	s := newStore(t)
+	initiative(t, s, "aa")
+	for i := 1; i <= 3; i++ {
+		got := mk(t, s, "aa", fmt.Sprintf("task %d", i))
+		if want := int64(i) * 1024; got.BacklogRank != want {
+			t.Fatalf("task %d: backlog_rank %d, want %d", i, got.BacklogRank, want)
+		}
+	}
+}
+
+func TestCreateAfterTwoBottomMovesLandsLast(t *testing.T) {
+	s := newStore(t)
+	backlog(t, s, "aa", 3)
+	for _, ref := range []string{"aa-1", "aa-2"} {
+		if _, err := s.Move(ctx, mover, "key:mv", ref, Move{Position: PositionBottom}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// aa-3 stays 3072, aa-1 moved to 4096 and aa-2 to 5120: seq*1024 of the new
+	// task (4096) would tie with aa-1 and sit above aa-3 but below aa-2.
+	moved := ranks(t, s, "aa-2")[0]
+	got := mk(t, s, "aa", "after the moves")
+	if got.BacklogRank <= moved {
+		t.Fatalf("new task rank %d, want it strictly above aa-2's %d", got.BacklogRank, moved)
+	}
+	if want := moved + 1024; got.BacklogRank != want {
+		t.Fatalf("new task rank %d, want %d (largest rank plus 1024)", got.BacklogRank, want)
+	}
+	if o := order(t, s); o[len(o)-1] != "aa-4" {
+		t.Fatalf("order %v, want aa-4 last", o)
+	}
+}
+
+func TestCreateRanksOnlyAgainstItsOwnInitiative(t *testing.T) {
+	s := newStore(t)
+	backlog(t, s, "aa", 3)
+	if _, err := s.Move(ctx, mover, "key:mv", "aa-1", Move{Position: PositionBottom}); err != nil {
+		t.Fatal(err)
+	}
+	initiative(t, s, "bb")
+	if got := mk(t, s, "bb", "first"); got.BacklogRank != 1024 {
+		t.Fatalf("first task of another initiative has rank %d, want 1024", got.BacklogRank)
+	}
+}
+
+func TestCreateAboveANegativeTopRankStillTakesSeqTimes1024(t *testing.T) {
+	s := newStore(t)
+	backlog(t, s, "aa", 2)
+	setRank(t, s, "aa-1", -9000)
+	setRank(t, s, "aa-2", -8000)
+	if got := mk(t, s, "aa", "third"); got.BacklogRank != 3072 {
+		t.Fatalf("rank %d, want 3072 (seq*1024 is the larger)", got.BacklogRank)
 	}
 }

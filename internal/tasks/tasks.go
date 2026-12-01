@@ -152,6 +152,16 @@ func (s Store) now() time.Time {
 var taskColumns = []string{"id", "initiative_id", "seq", "title", "description", "kind", "planned_start", "planned_end",
 	"cadence_seconds", "next_check_at", "external_refs", "created_by", "created_at", "updated_at", "backlog_rank"}
 
+// insertTaskSQL writes a task whose backlog_rank is worked out inside the INSERT
+// itself, with no separate read: the larger of seq*1024 and the initiative's
+// largest rank plus 1024, so a new task is always last in its initiative even
+// after tasks were moved below the ones created later (SPEC 4.3). The last two
+// parameters are the seq and the initiative's id.
+var insertTaskSQL = "INSERT INTO tasks (" + strings.Join(taskColumns, ", ") + ") VALUES (" +
+	strings.Repeat("?, ", len(taskColumns)-1) +
+	fmt.Sprintf("(SELECT MAX(r) FROM (SELECT CAST(? AS BIGINT) * %[1]d AS r UNION ALL "+
+		"SELECT COALESCE(MAX(backlog_rank), 0) + %[1]d FROM tasks WHERE initiative_id = ?) AS ranks))", backlogRankStep)
+
 // blockedSQL is the derived blocked of the task t: it has a dependency whose
 // blocker is not closed, or an open ask that is blocking (SPEC 4.3). The bare
 // k.blocking is a boolean in both dialects.
@@ -356,9 +366,9 @@ func (s Store) insert(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 		return err
 	}
 	at := store.EncodeTime(now)
-	_, err = tx.ExecContext(ctx, d.Rebind(d.Insert("tasks", taskColumns)),
+	_, err = tx.ExecContext(ctx, d.Rebind(insertTaskSQL),
 		id, ini.ID, seq, in.Title, in.Description, in.Kind, optionalTime(in.PlannedStart), optionalTime(in.PlannedEnd),
-		optionalInt(in.CadenceSeconds), optionalTime(in.NextCheckAt), refs, actorID, at, at, int64(seq)*backlogRankStep)
+		optionalInt(in.CadenceSeconds), optionalTime(in.NextCheckAt), refs, actorID, at, at, int64(seq), ini.ID)
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
 	}
