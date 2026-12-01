@@ -170,7 +170,7 @@ func TestMigrateCreatesThePhase0Tables(t *testing.T) {
 		"sessions": {"id_hash", "email", "csrf_token", "created_at", "last_seen_at", "expires_at"},
 		"tasks": {"n", "id", "initiative_id", "seq", "title", "description", "kind", "status", "resolution",
 			"planned_start", "planned_end", "cadence_seconds", "next_check_at", "external_refs",
-			"created_by", "created_at", "updated_at", "done_at", "done_by", "closed_at", "closed_by"},
+			"created_by", "created_at", "updated_at", "done_at", "done_by", "closed_at", "closed_by", "backlog_rank"},
 		"task_deps": {"task_id", "blocked_by_task_id"},
 		"task_tags": {"task_id", "tag"},
 		"notes": {"n", "id", "actor_id", "summary", "body", "task_id", "initiative_id", "resource", "mentions",
