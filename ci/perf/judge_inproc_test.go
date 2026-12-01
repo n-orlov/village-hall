@@ -97,7 +97,7 @@ func TestRunJudgePassesACleanTrustedRun(t *testing.T) {
 
 func TestRunJudgeFailsALatencyBreachUnderTrustedLoadAndRecordsIt(t *testing.T) {
 	rc, out, r := judgeIn(t, breach(MetricNowP99Millis, 100000), "6")
-	if rc != 1 || r.Passed || !r.TimingBreach || !strings.Contains(out, "under trusted load") || !strings.Contains(out, "perf: FAIL (load case trusted)") {
+	if rc != ExitBudget || r.Passed || !r.TimingBreach || !strings.Contains(out, "under trusted load") || !strings.Contains(out, "perf: FAIL (load case trusted)") {
 		t.Fatalf("rc %d, report passed %v timing %v\n%s", rc, r.Passed, r.TimingBreach, out)
 	}
 }

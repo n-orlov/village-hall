@@ -19,7 +19,7 @@ func pkgtimeProblems(jf string) []string {
 	if end := strings.Index(quality, "parallel branches"); end >= 0 {
 		quality = quality[:end]
 	}
-	call := `go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}`
+	call := `ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}`
 	i := strings.Index(quality, call)
 	if i < 0 {
 		return append(problems, "Quality never runs ci/pkgtime over $BOARD_CI_OUT/junit-go.xml and a budgets file")
@@ -57,7 +57,7 @@ func pkgtimeProblems(jf string) []string {
 func TestQualityRunsThePackageTimeBudgetAfterTheGates(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, pkgtimeProblems, map[string]string{
-		"no check": replaceOnce(t, jf, "go run ./ci/pkgtime -junit", "true -junit"),
+		"no check": replaceOnce(t, jf, "ci/goexec.sh ./ci/pkgtime -junit", "true -junit"),
 		"other junit": replaceOnce(t, jf, `-junit \"\$BOARD_CI_OUT/junit-go.xml\"`,
 			`-junit \"\$BOARD_CI_OUT/junit-features.xml\"`),
 		"other budgets":                  replaceOnce(t, jf, "-budgets ${budgetsFile} -load", "-budgets /dev/null -load"),
@@ -71,5 +71,8 @@ func TestQualityRunsThePackageTimeBudgetAfterTheGates(t *testing.T) {
 			"gates"),
 		"status not read": replaceOnce(t, jf, "int budgets = sh(returnStatus: true, script: ",
 			"int budgets = sh(script: "),
+		// go run makes pkgtime's budget status (3) a 1, so ci/cause.sh would
+		// never see the Quality unit's fail:3.
+		"pkgtime through go run": replaceOnce(t, jf, "ci/run.sh ci/goexec.sh ./ci/pkgtime -junit", "ci/run.sh go run ./ci/pkgtime -junit"),
 	})
 }

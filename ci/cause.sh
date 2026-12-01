@@ -14,19 +14,23 @@
 #           fail:timeout, except a failure the timing records explain and a
 #           failure ci/flakygate.sh's lists explain (below).
 #   timing  a pkgtime or perf budget gate failed under trusted load and that
-#           verdict explains the unit's recorded failure: the Quality unit's
-#           last attempt ended fail:1 (pkgtime's own status), quality-gates-rc.txt
-#           (written beside the gates' own results) is 0 and pkgtime.txt holds a
-#           "FAIL ... under trusted load" line and no other FAIL line (a missing
-#           testsuite or an unknown load is no budget verdict); or the Perf
-#           unit's last attempt ended fail:1 (the judge's status), perf-harness-rc.txt
-#           is 0 (the harness itself finished) and perf.json says
-#           "timing_breach": true (ci/perf/judge: the run failed under trusted
-#           load on measured latency or throughput breaches alone; a gate with
-#           no measurement or a breached idle RSS is a test cause). A budget
-#           record beside an attempt timeout (fail:timeout), another exit
-#           status or a harness or gates failure does not explain the unit: it
-#           stays a test cause.
+#           verdict is the unit's recorded failure: the unit's last attempt
+#           ended fail:3, the status ci/pkgtime and ci/perf/judge exit with
+#           for a failure on the trusted budget verdict alone and for nothing
+#           else (any other failure of theirs, a write error among them, is 1;
+#           the Jenkinsfile runs them through ci/goexec.sh, which keeps the
+#           status go run would make 1). For the Quality unit,
+#           quality-gates-rc.txt (written beside the gates' own results) is 0
+#           and pkgtime.txt holds a "FAIL ... under trusted load" line and no
+#           other FAIL line (a missing testsuite or an unknown load is no
+#           budget verdict); for the Perf unit, perf-harness-rc.txt is 0 (the
+#           harness itself finished) and perf.json says "timing_breach": true
+#           (ci/perf/judge: the run failed under trusted load on measured
+#           latency or throughput breaches alone; a gate with no measurement
+#           or a breached idle RSS is a test cause). A budget record beside an
+#           attempt timeout (fail:timeout), another exit status (the gate's
+#           fail:1 among them) or a harness or gates failure does not explain
+#           the unit: it stays a test cause.
 #   flaky   ci/flakygate.sh fires: a flaky-*.txt or leg-divergence.txt with a
 #           line in it. A unit whose command failed because of that very list is
 #           not a test cause: ci/suite.sh fails the Suite unit when the database
@@ -59,8 +63,8 @@ dir=$1
 # when nothing else in the unit failed: the gate (or the harness) that ran
 # beside it finished with status 0, the gate's own output holds no failure that
 # is not a trusted budget verdict, and the unit ended on exactly the gate's
-# status (the awk below checks that: fail:1, never fail:timeout or another
-# status).
+# budget status (the awk below checks that: fail:3, never fail:1, fail:timeout
+# or another status).
 quality=0
 if [ -f "$dir/pkgtime.txt" ] && grep -q '^FAIL .*under trusted load' "$dir/pkgtime.txt" &&
     ! grep '^FAIL ' "$dir/pkgtime.txt" | grep -qv 'under trusted load' &&
@@ -234,7 +238,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 u = order[i]
                 if (result[u] != "fail") continue
                 if (last[u] ~ /^fail/) {
-                    if (last[u] == "fail:1" && ((u == "Quality" && quality) || (u == "Perf" && perf))) slow = 1
+                    if (last[u] == "fail:3" && ((u == "Quality" && quality) || (u == "Perf" && perf))) slow = 1
                     else if (!consequence(u)) test = 1
                 } else if (infras[u] >= 3) infra = 1
             }

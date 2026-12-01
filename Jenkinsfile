@@ -1001,9 +1001,12 @@ pipeline {
                            // or no row the load is unknown and the check fails. The -race budget is
                            // advisory in every case (operator ruling: the detector's slowdown is not the
                            // package's); -race only names it in the advisory line. A missing testsuite fails.
+                           // ci/goexec.sh (go build, then run) keeps pkgtime's own status, which go run
+                           // would make 1: 3 is a failure on the trusted budget verdict alone, the unit's
+                           // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
                            String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
                            String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
-                           int budgets = sh(returnStatus: true, script: "ci/run.sh go run ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}")
+                           int budgets = sh(returnStatus: true, script: "ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}")
                            gates != 0 ? gates : budgets
                          }])
                 env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
@@ -1149,13 +1152,18 @@ pipeline {
           // it could not take; the judge applies the trusted/untrusted/unknown
           // load cases to the latency and throughput gates (idle RSS stays hard)
           // and writes the case and the maximum load1 into perf.json. A failed
-          // harness fails the unit whatever the judge says.
+          // harness fails the unit whatever the judge says. ci/goexec.sh (go
+          // build, then run) keeps the judge's own status, which go run would
+          // make 1: 3 is a failure on the trusted budget verdict alone, written
+          // into perf.json first, the unit's fail:3 that ci/cause.sh reads as a
+          // timing cause (with the harness's recorded status at 0); any other failure,
+          // perf.json that cannot be written back among them, is 1.
           def perf = [name: 'Perf', minutes: 30,
                       body: { sh(returnStatus: true, script: '''
 rc=0
 ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?
 echo "$rc" > "$BOARD_CI_OUT/perf-harness-rc.txt"
-ci/run.sh go run ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
+ci/run.sh ci/goexec.sh ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
 exit $rc
 ''') }]
           unitMarkingStage(perf)

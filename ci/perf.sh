@@ -13,7 +13,7 @@
 # check:
 #
 #   ci/run.sh ci/perf.sh [dir]
-#   ci/run.sh go run ./ci/perf/judge -dir <dir> -load <load-samples-perf.txt>
+#   ci/run.sh ci/goexec.sh ./ci/perf/judge -dir <dir> -load <load-samples-perf.txt>
 #   ci/run.sh env VH_PERF_EVENTS=30000 VH_PERF_NOTES=1500 VH_PERF_IDLE_SECONDS=2 \
 #       VH_PERF_REQUESTS=300 VH_PERF_LOAD_SECONDS=5 VH_PERF_SSE_CLIENTS=50 \
 #       VH_PERF_CLI_RUNS=10 ci/perf.sh /tmp/perf-smoke

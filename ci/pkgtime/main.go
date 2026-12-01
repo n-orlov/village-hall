@@ -30,10 +30,15 @@
 // The -race budgets (budgets-race.json, the -race builds) are advisory in every
 // case, by operator ruling: the detector's slowdown is not the package's. An
 // overrun there is reported on an "advisory: over race budget" line and never
-// fails. Exit status: 0 pass, 1 a failure, 2 a usage or input error.
+// fails. Exit status: 0 pass, 3 a failure on the trusted budget verdict alone
+// (plain budget overruns under trusted load, and no missing testsuite and no
+// unknown load), 1 any other failure, 2 a usage or input error. ci/cause.sh
+// reads 3 from the Quality unit's outcome (fail:3) as a timing cause, so the
+// Jenkinsfile runs the tool through ci/goexec.sh (go run would make it 1).
 //
 // Every line it prints is also written to pkgtime.txt beside the junit file:
-// ci/cause reads a "FAIL ... under trusted load" line there as a timing cause.
+// ci/cause.sh reads a "FAIL ... under trusted load" line there, beside the
+// unit's fail:3, as a timing cause.
 package main
 
 import (
@@ -132,8 +137,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer closeRecord()
 	verdict, loadErr := readLoad(o.load)
 	loadLine(stdout, verdict, loadErr)
-	if !report(stdout, o.junit, limits, times, verdict, o.race) || loadErr != nil {
+	return status(report(stdout, o.junit, limits, times, verdict, o.race), loadErr)
+}
+
+// exitBudget is the status of a run that failed on the trusted budget verdict
+// alone, the one ci/cause.sh reads as a timing cause.
+const exitBudget = 3
+
+// status is the exit status of a run whose packages came to f and whose load
+// read failed with loadErr (nil: the load is known).
+func status(f failures, loadErr error) int {
+	switch {
+	case loadErr != nil || f.other:
 		return 1
+	case f.budget:
+		return exitBudget
 	}
 	return 0
 }
@@ -202,23 +220,30 @@ func load1Field(line string) (float64, bool) {
 	return 0, false
 }
 
-// report prints one line per budgeted package, in path order, and says whether
-// every one passed. A missing testsuite never passes. An overrun fails only for
-// a plain budget under trusted load; under untrusted load (or unknown, which
-// fails on its own) and under -race it is an advisory line.
-func report(stdout io.Writer, junit string, limits map[string]float64, times []suite, v loadVerdict, race bool) bool {
+// failures are the kinds of failure a run's packages came to: budget, a plain
+// budget overrun under trusted load; other, a package with no testsuite.
+type failures struct{ budget, other bool }
+
+// report prints one line per budgeted package, in path order, and says which
+// kinds of failure they came to. A missing testsuite never passes. An overrun
+// fails only for a plain budget under trusted load; under untrusted load (or
+// unknown, which fails on its own) and under -race it is an advisory line.
+func report(stdout io.Writer, junit string, limits map[string]float64, times []suite, v loadVerdict, race bool) failures {
 	pkgs := make([]string, 0, len(limits))
 	for p := range limits {
 		pkgs = append(pkgs, p)
 	}
 	sort.Strings(pkgs)
-	allOK := true
+	var f failures
 	for _, p := range pkgs {
-		if !pkgLine(stdout, junit, p, limits[p], times, v, race) {
-			allOK = false
+		switch pkgLine(stdout, junit, p, limits[p], times, v, race) {
+		case outOverTrusted:
+			f.budget = true
+		case outMissing:
+			f.other = true
 		}
 	}
-	return allOK
+	return f
 }
 
 // outcome is what one package's test time comes to.
@@ -248,20 +273,20 @@ func classify(took, limit float64, ok, race bool, v loadVerdict) outcome {
 	return outOverAdvisory
 }
 
-// pkgLine prints the line of package p and says whether it passed.
-func pkgLine(stdout io.Writer, junit, p string, limit float64, times []suite, v loadVerdict, race bool) bool {
+// pkgLine prints the line of package p and returns its outcome (outMissing and
+// outOverTrusted fail).
+func pkgLine(stdout io.Writer, junit, p string, limit float64, times []suite, v loadVerdict, race bool) outcome {
 	took, ok := lookup(times, p)
 	kind := "budget"
 	if race {
 		kind = "race budget"
 	}
-	switch classify(took, limit, ok, race, v) {
+	out := classify(took, limit, ok, race, v)
+	switch out {
 	case outMissing:
 		_, _ = fmt.Fprintf(stdout, "FAIL %s: no testsuite in %s, so its test time is unknown (budget %g s)\n", p, junit, limit)
-		return false
 	case outOverTrusted:
 		_, _ = fmt.Fprintf(stdout, "FAIL %s: %g s of test time, over its budget of %g s under trusted load (max load1 %g)\n", p, took, limit, v.max)
-		return false
 	case outOverLoaded:
 		_, _ = fmt.Fprintf(stdout, "advisory: over %s under load %g: %s took %g s of test time, over its budget of %g s (not a failure, the node was oversubscribed)\n", kind, v.max, p, took, limit)
 	case outOverAdvisory:
@@ -269,7 +294,7 @@ func pkgLine(stdout io.Writer, junit, p string, limit float64, times []suite, v 
 	default:
 		_, _ = fmt.Fprintf(stdout, "ok   %s: %g s of test time, within its budget of %g s\n", p, took, limit)
 	}
-	return true
+	return out
 }
 
 func readBudgets(path string) (map[string]float64, error) {

@@ -378,3 +378,59 @@ func TestTheJudgeRecordsTimingBreachInPerfJSON(t *testing.T) {
 		t.Fatal("perf.json records timing_breach true for an advisory (untrusted) breach")
 	}
 }
+
+// The judge's exit status says why it failed: 3 for the trusted budget verdict
+// alone (ci/cause.sh's timing cause reads it from the Perf unit's fail:3), 1 for
+// every other failure.
+func TestTheJudgeExitsThreeOnTheTrustedBudgetVerdictAlone(t *testing.T) {
+	rssAndP99 := breach(MetricIdleRSSBytes, 1e12)
+	rssAndP99[MetricNowP99Millis] = 25
+	unmeasured := breach(MetricNowP99Millis, 25)
+	delete(unmeasured, MetricSSEFailed)
+	cases := map[string]struct {
+		metrics map[string]float64
+		want    int
+	}{
+		"latency breach":                                   {breach(MetricNowP99Millis, 25), ExitBudget},
+		"throughput breach":                                {breach(MetricLoadErrors, 4), ExitBudget},
+		"idle rss breach":                                  {breach(MetricIdleRSSBytes, 1e12), 1},
+		"latency breach beside idle rss":                   {rssAndP99, 1},
+		"latency breach beside a gate with no measurement": {unmeasured, 1},
+		"clean run":                                        {passing(), 0},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if rc, out, _ := rows12(t, c.metrics); rc != c.want {
+				t.Fatalf("exit %d, want %d:\n%s", rc, c.want, out)
+			}
+		})
+	}
+	t.Run("latency breach, unknown load", func(t *testing.T) {
+		dir := t.TempDir()
+		writePerfJSON(t, dir, breach(MetricNowP99Millis, 25))
+		if rc, out := runJudgeCmd(t, dir, filepath.Join(dir, "gone.txt")); rc != 1 {
+			t.Fatalf("exit %d, want 1:\n%s", rc, out)
+		}
+	})
+}
+
+// A judge that cannot write perf.json back exits 1 even when the run failed on
+// the budget verdict alone: its failure is the write error. The file it read
+// (an earlier judge's, "timing_breach": true) is left as it was.
+func TestTheJudgeExitsOneWhenPerfJSONCannotBeWritten(t *testing.T) {
+	rc, out, dir := rows12(t, breach(MetricNowP99Millis, 25))
+	if rc != ExitBudget {
+		t.Fatalf("first judge: exit %d, want %d:\n%s", rc, ExitBudget, out)
+	}
+	path := filepath.Join(dir, "perf.json")
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	rc, out = runJudgeCmd(t, dir, filepath.Join(dir, "load-samples-perf.txt"))
+	if rc != 1 || !strings.Contains(out, "FAIL perf.json:") {
+		t.Fatalf("judge over a read-only perf.json: exit %d, want 1 and the write error:\n%s", rc, out)
+	}
+	if r := readReport(t, dir); !r.TimingBreach {
+		t.Fatal("the read-only perf.json lost its timing_breach record")
+	}
+}

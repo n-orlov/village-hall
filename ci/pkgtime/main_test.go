@@ -95,6 +95,22 @@ func twoPackages(t *testing.T, seconds float64) (junit, budgets string) {
 	return junit, budgets
 }
 
+// overAndMissing is a junit with internal/server at 41 s and no internal/store
+// testsuite, and a budgets file holding both at 40 s.
+func overAndMissing(t *testing.T) (junit, budgets string) {
+	t.Helper()
+	dir := t.TempDir()
+	junit = filepath.Join(dir, "over-missing.xml")
+	budgets = filepath.Join(dir, "budgets.json")
+	if err := os.WriteFile(junit, []byte(`<testsuites><testsuite name="github.com/n-orlov/village-hall/internal/server" time="41"/></testsuites>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(budgets, []byte(`{"internal/server": 40, "internal/store": 40}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return junit, budgets
+}
+
 func TestLoadCases(t *testing.T) {
 	type tc struct {
 		name     string
@@ -109,7 +125,9 @@ func TestLoadCases(t *testing.T) {
 		return func(t *testing.T) (string, string) { return fixture(t, "j.xml", seconds), budgets }
 	}
 	for _, c := range []tc{
-		{name: "a trusted, one package over its plain budget", junit: one(41, "budgets.json"), load: trusted, code: 1,
+		// 3: the run failed on the trusted budget verdict alone (ci/cause.sh's
+		// timing cause reads it from the Quality unit's fail:3).
+		{name: "a trusted, one package over its plain budget", junit: one(41, "budgets.json"), load: trusted, code: 3,
 			contains: []string{"load: trusted (max load1 12 over 3 samples", "FAIL internal/server: 41 s of test time, over its budget of 40 s under trusted load (max load1 12)"},
 			absent:   []string{"advisory"}},
 		{name: "b untrusted, two packages over budget", junit: func(t *testing.T) (string, string) { return twoPackages(t, 41) },
@@ -125,6 +143,14 @@ func TestLoadCases(t *testing.T) {
 		{name: "e samples file with no rows", junit: one(1, "budgets.json"), load: func(t *testing.T) string { return samples(t) }, code: 1,
 			contains: []string{"load: unknown (max load1 unavailable, no samples, ceiling 12)", "FAIL load unknown: ", "has no rows"},
 			absent:   []string{"load: trusted", "load: untrusted"}},
+		{name: "g trusted, two packages over budget", junit: func(t *testing.T) (string, string) { return twoPackages(t, 41) }, load: trusted, code: 3,
+			contains: []string{"FAIL internal/server: 41 s", "FAIL internal/store: 41 s"}},
+		// A trusted overrun beside a failure that is no budget verdict: 1, so the
+		// unit's fail:1 is a test cause whatever pkgtime.txt kept of its lines.
+		{name: "h trusted overrun beside a package with no testsuite", junit: overAndMissing, load: trusted, code: 1,
+			contains: []string{"FAIL internal/server: 41 s of test time, over its budget of 40 s under trusted load", "FAIL internal/store: no testsuite"}},
+		{name: "i overrun with no samples file", junit: one(41, "budgets.json"), load: func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone.txt") }, code: 1,
+			contains: []string{"FAIL load unknown: no samples file", "advisory: over budget: internal/server took 41 s"}},
 		{name: "f race overrun under trusted load", junit: one(111, "budgets-race.json"), load: trusted, race: true, code: 0,
 			contains: []string{"load: trusted (max load1 12 over 3 samples", "advisory: over race budget: internal/server took 111 s"}, absent: []string{"FAIL"}},
 	} {
@@ -301,7 +327,7 @@ func TestTheRunsLinesAreRecordedBesideTheJunit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != 1 || string(rec) != out || !strings.Contains(string(rec), "under trusted load") {
+	if code != 3 || string(rec) != out || !strings.Contains(string(rec), "under trusted load") {
 		t.Fatalf("code %d, record %q, stdout %q", code, rec, out)
 	}
 }

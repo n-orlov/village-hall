@@ -348,7 +348,7 @@ func perfJudgeProblems(jf string) []string {
 	if strings.Contains(sampler[2], "judge") {
 		problems = append(problems, "the judge is inside the sampled command")
 	}
-	judge := regexp.MustCompile(`(?m)^ci/run\.sh go run \./ci/perf/judge -dir "\$BOARD_CI_OUT" -load "\$BOARD_CI_OUT/([^"/]+\.txt)"`).FindStringSubmatchIndex(perf)
+	judge := regexp.MustCompile(`(?m)^ci/run\.sh ci/goexec\.sh \./ci/perf/judge -dir "\$BOARD_CI_OUT" -load "\$BOARD_CI_OUT/([^"/]+\.txt)"`).FindStringSubmatchIndex(perf)
 	if judge == nil {
 		return append(problems, "the Perf unit does not run ci/perf/judge on $BOARD_CI_OUT with -load")
 	}
@@ -358,7 +358,7 @@ func perfJudgeProblems(jf string) []string {
 	if at := strings.Index(perf, sampler[0]); at < 0 || judge[0] < at+len(sampler[0]) {
 		problems = append(problems, "the judge does not run after the sampler's line")
 	}
-	if strings.Count(perf, "go run ./ci/perf/judge") != 1 {
+	if strings.Count(perf, "ci/goexec.sh ./ci/perf/judge") != 1 {
 		problems = append(problems, "the Perf unit does not run the judge once")
 	}
 	return problems
@@ -367,12 +367,15 @@ func perfJudgeProblems(jf string) []string {
 func TestPerfUnitJudgesAfterTheSampler(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, perfJudgeProblems, map[string]string{
-		"no judge": replaceOnce(t, jf, "ci/run.sh go run ./ci/perf/judge", "ci/run.sh true"),
+		"no judge": replaceOnce(t, jf, "ci/run.sh ci/goexec.sh ./ci/perf/judge", "ci/run.sh true"),
 		"the judge inside the sampled command": replaceOnce(t, jf,
-			"-- ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" || rc=$?\necho \"$rc\" > \"$BOARD_CI_OUT/perf-harness-rc.txt\"\nci/run.sh go run ./ci/perf/judge",
-			"-- sh -c 'ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" && ci/run.sh go run ./ci/perf/judge"),
-		"the judge before the sampler":      replaceOnce(t, jf, "rc=0\nci/loadsample.sh", "rc=0\nci/run.sh go run ./ci/perf/judge -dir \"$BOARD_CI_OUT\" -load \"$BOARD_CI_OUT/load-samples-perf.txt\"\nci/loadsample.sh"),
+			"-- ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" || rc=$?\necho \"$rc\" > \"$BOARD_CI_OUT/perf-harness-rc.txt\"\nci/run.sh ci/goexec.sh ./ci/perf/judge",
+			"-- sh -c 'ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" && ci/run.sh ci/goexec.sh ./ci/perf/judge"),
+		"the judge before the sampler":      replaceOnce(t, jf, "rc=0\nci/loadsample.sh", "rc=0\nci/run.sh ci/goexec.sh ./ci/perf/judge -dir \"$BOARD_CI_OUT\" -load \"$BOARD_CI_OUT/load-samples-perf.txt\"\nci/loadsample.sh"),
 		"the judge on another samples file": replaceOnce(t, jf, "-load \"$BOARD_CI_OUT/load-samples-perf.txt\" ||", "-load \"$BOARD_CI_OUT/load-samples.txt\" ||"),
+		// go run makes the judge's budget status (3) a 1, so ci/cause.sh
+		// would never see the unit's fail:3.
+		"the judge through go run": replaceOnce(t, jf, "ci/run.sh ci/goexec.sh ./ci/perf/judge", "ci/run.sh go run ./ci/perf/judge"),
 	})
 }
 
