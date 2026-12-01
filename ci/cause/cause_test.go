@@ -231,10 +231,14 @@ func TestCauseFlakygateConsequences(t *testing.T) {
 		// Further cases of the same rule.
 		// Godog's JUnit testcase carries no classname, so ci/unitrun.sh names
 		// it by the scenario alone.
+		// Godog writes its JUnit on the SQLite leg, naming the scenario by
+		// its title; gotestsum names the same run's subtest.
 		"godog name of the scenario, not the subtest's": {map[string]string{
-			"distributed/timing.md":  failed("Suite", "fail:1"),
-			"leg-divergence.txt":     divergent,
-			"unit-failure-suite.txt": suiteFailure("A booked slot clashes"),
+			"distributed/timing.md": failed("Suite", "fail:1"),
+			"leg-divergence.txt":    "DIVERGENT board/features TestFeatures/A_booked_slot_clashes: sqlite=red postgres=green\n",
+			"unit-failure-suite.txt": "unit Suite: failed with exit status 1 after 20 min 0 s\nfailing tests: 2\n" +
+				"  junit-features-gotestsum.xml: board/features :: TestFeatures/A_booked_slot_clashes\n" +
+				"  junit-features.xml: A booked slot clashes\n",
 		}, "flaky"},
 		"e2e failed on a flaky playwright test it names": {map[string]string{
 			"distributed/timing.md": failed("E2E", "fail:1"),

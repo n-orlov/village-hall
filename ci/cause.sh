@@ -39,18 +39,31 @@
 #           (unit-failure-<unit>.txt, which ci/unitrun.sh writes) names no
 #           failing test the lists do not name, and the outcome is
 #           fail:<status>, not fail:timeout. A list names a test only by its
-#           exact name, byte for byte (a-b, a b, a.b and A b are four scenarios; a
-#           Godog title is rewritten the way Go names a subtest, a space an
-#           underscore, before it meets gotestsum's name, and #01, #02 meet
-#           Godog's outline rows #2, #3), under the same classname when both
-#           carry one, never by a title that contains or is contained in it;
-#           the records are read as plain text, so a backslash in a title is a
-#           backslash (awk gets them through its environment, never -v), and
-#           nothing in them is decoded again: ci/legcompare and ci/unitrun.sh
-#           already decoded each JUnit name's XML references exactly once (an
-#           apostrophe gotestsum wrote as &#39; is the apostrophe in both), so
-#           a title that spells out "&#39;" is another scenario than one with
-#           the apostrophe; the aggregate
+#           exact name, byte for byte (a-b, a b, a.b and A b are four
+#           scenarios), under the same classname when both carry one, never
+#           by a name that contains or is contained in it. The records are read
+#           as plain text, so a backslash in a title is a backslash (awk gets
+#           them through its environment, never -v), and nothing in them is
+#           decoded again: ci/legcompare and ci/unitrun.sh already decoded each
+#           JUnit name's XML references exactly once (an apostrophe gotestsum
+#           wrote as &#39; is the apostrophe in both), so a title that spells
+#           out "&#39;" is another scenario than one with the apostrophe. A
+#           failing scenario in Godog's own JUnit (junit-features.xml and
+#           junit-features-<suite>.xml, written on the SQLite leg, a title
+#           with no classname, " #k" after it when its feature repeats it) is
+#           listed when it pairs with a divergent TestFeatures subtest red on
+#           the SQLite leg that no other failing Godog scenario takes, and
+#           that Go could have named it: the title (or the title before its
+#           " #k") rewritten the way Go names a subtest, a space an underscore
+#           and a control character escaped, alone or followed by the #01,
+#           #02, ... Go gives a name already taken anywhere in TestFeatures.
+#           Go numbers those in the order the scenarios start, so neither
+#           number is read from the other: "review allocation" after a
+#           "review_allocation" is review_allocation#01, and the row Godog
+#           calls "publish draft #2" after a "publish_draft" is
+#           publish_draft#02. gotestsum's record of the same run names each
+#           of those subtests by its exact name, red on both legs or not; the
+#           aggregate
 #           TestFeatures is named by a divergence of its own package. The Suite
 #           unit with a divergence and no failing test named at all is one too.
 #           A unit that also names an unlisted failing test (a scenario red on
@@ -129,32 +142,49 @@ if [ -f "$dir/distributed/timing.md" ]; then
             }
             return out
         }
-        # The names a record gives one scenario, as the Go testing package
-        # would name it, one per line. gotestsum calls it TestFeatures/<name>
-        # (the name already rewritten by Go) and numbers a repeated name #01,
-        # #02, ... after an unnumbered first; Godog calls it <title> and
-        # numbers the rows of an outline #1, #2, .... So a gotestsum name is
-        # its own spelling (and, for a name ending #NN, also the first row
-        # that the NN-th repeat stands for), and a Godog title is rewritten
-        # the Go way, its "#k" row suffix becoming the Go repeat #(k-1), the
-        # first row being the unnumbered one. Nothing else is folded: the
-        # spelling is compared exactly, byte for byte, so "a-b", "a b" and
-        # "a.b" stay three scenarios and so do "A" and "a".
-        function forms(t,   k, base) {
-            if (substr(t, 1, 13) == "TestFeatures/") return substr(t, 14)
-            if (match(t, / #[0-9]+$/)) {
-                k = substr(t, RSTART + 2) + 0
-                base = gofy(substr(t, 1, RSTART - 1))
-                if (k == 1) return base "\n" gofy(t)
-                if (k > 1) return base sprintf("#%02d", k - 1) "\n" gofy(t)
-            }
-            return gofy(t)
+        # Whether the Go subtest name n is what Go makes of a title whose
+        # rewrite is b: b itself, or b with the "#01", "#02", ... Go appends
+        # (once or more) to a name already taken in the run.
+        function goname_of(n, b) {
+            if (n == b) return 1
+            return substr(n, 1, length(b)) == b && substr(n, length(b) + 1) ~ /^(#[0-9][0-9]+)+$/
         }
-        # Whether two newline-separated sets of names share one.
-        function share(a, b,   i, j, na, nb, xa, xb) {
-            na = split(a, xa, "\n"); nb = split(b, xb, "\n")
-            for (i = 1; i <= na; i++) for (j = 1; j <= nb; j++) if (xa[i] == xb[j]) return 1
+        # Whether the failing Godog scenario g (its JUnit name: the title, a
+        # " #k" after it when the feature holds that title k times) can be the
+        # TestFeatures subtest Go named n. Go numbers a repeated name across
+        # the whole run in the order the scenarios started, so the #NN says
+        # nothing about the Godog #k; only the title, rewritten the Go way, is
+        # compared, byte for byte.
+        function could_be(g, n) {
+            if (goname_of(n, gofy(g))) return 1
+            if (match(g, / #[0-9]+$/)) return goname_of(n, gofy(substr(g, 1, RSTART - 1)))
             return 0
+        }
+        # Kuhn augmenting path: whether the Godog scenario gi can take a
+        # partner of its own among the divergent subtests.
+        function pair(gi,   p) {
+            for (p = 1; p <= npart; p++) {
+                if (fit[gi, p] && !seen[p]) {
+                    seen[p] = 1
+                    if (!(p in owner) || pair(owner[p])) { owner[p] = gi; return 1 }
+                }
+            }
+            return 0
+        }
+        # Whether the failing Godog scenarios gname[1..ng] are each a distinct
+        # subtest a divergence names red on the SQLite leg (the one leg
+        # ci/suite.sh has Godog write its JUnit on). the gotestsum record of the
+        # same run names each of them too, by its exact Go name, and is
+        # checked against the lists on its own; this check keeps one listed
+        # subtest from standing for two Godog scenarios.
+        function godog_paired(   i, p) {
+            split("", owner)
+            for (i = 1; i <= ng; i++) for (p = 1; p <= npart; p++) fit[i, p] = could_be(gname[i], part[p])
+            for (i = 1; i <= ng; i++) {
+                split("", seen)
+                if (!pair(i)) return 0
+            }
+            return 1
         }
         # The records already hold each name as its writer named it, decoded
         # exactly once: ci/legcompare reads JUnit with encoding/xml and
@@ -166,26 +196,25 @@ if [ -f "$dir/distributed/timing.md" ]; then
             s = tolower(s); gsub(/[^a-z0-9]+/, "-", s); gsub(/^-|-$/, "", s)
             return s
         }
-        # Whether the failing test "classname :: name" (or a bare Godog name)
-        # is the very test a list line names: the same scenario under the
-        # names forms() gives, never one that merely contains or is contained
-        # in it, and the same classname when both records carry one. The
-        # aggregate TestFeatures is named by any divergence of its own package.
+        # Whether the failing test "classname :: name" is the very test a list
+        # line names: the same name, byte for byte, never one that merely
+        # contains or is contained in it, and the same classname when both
+        # records carry one. The aggregate TestFeatures is named by any
+        # divergence of its own package.
         function listed(t) {
             split_class(t)
             if (listed_as(scls, sname)) return 1
-            # " :: " may be part of a Godog title that has no classname.
+            # " :: " may be part of a name that has no classname.
             return scls != "" && listed_as("", t)
         }
-        function listed_as(c, t,   k, i) {
+        function listed_as(c, t,   i) {
             if (t == "TestFeatures") {
                 for (i = 1; i <= nlists; i++) if (ldiv[i] && lcls[i] == c) return 1
                 return 0
             }
             if (t == "") return 0
-            k = forms(t)
             for (i = 1; i <= nlists; i++) {
-                if (share(lkey[i], k) && (c == "" || lcls[i] == "" || lcls[i] == c)) return 1
+                if (lname[i] == t && (c == "" || lcls[i] == "" || lcls[i] == c)) return 1
             }
             return 0
         }
@@ -199,25 +228,38 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 sname = substr(t, i + 4)
             }
         }
+        # Whether a summary line comes from one of the JUnit files Godog writes
+        # (junit-features.xml, junit-features-<suite>.xml): Godog names a
+        # scenario by its title alone, with no classname, so the whole text is
+        # the title. the files of gotestsum end -gotestsum.xml, and the aborted-pass
+        # marker is no scenario.
+        function godog_file(f) {
+            return f ~ /^junit-features(-[A-Za-z0-9_]+)?\.xml$/ && f !~ /-gotestsum\.xml$/ && f != "junit-features-aborted.xml"
+        }
         # Whether unit u failed only because of the flaky or leg-divergence
         # list: its summary names no failing test the lists leave out.
-        function consequence(u,   f, line, t, ok, named) {
+        function consequence(u,   f, line, t, file, ok, named) {
             if (nlists == 0) return 0
             if (last[u] !~ /^fail:[0-9]+$/) return 0
             f = dir "/unit-failure-" slug(u) ".txt"
-            ok = 1
+            ok = 1; ng = 0
             while ((getline line < f) > 0) {
                 if (line ~ /^  \.\.\. and /) ok = 0
                 else if (line ~ /^  [^ ]+: /) {
+                    file = substr(line, 3); file = substr(file, 1, index(file, ": ") - 1)
                     t = line; sub(/^  [^ ]+: /, "", t)
                     named++
-                    if (!listed(t)) ok = 0
+                    if (godog_file(file)) {
+                        # A flaky list of Godog names names it as written.
+                        if (!listed_as("", t)) gname[++ng] = t
+                    } else if (!listed(t)) ok = 0
                 }
             }
             close(f)
             # No failing test named (no summary, or none read from the junit
             # files): the divergence alone explains the Suite unit, nothing else.
             if (named == 0) return u == "Suite" && diverged
+            if (ok && ng > 0) ok = godog_paired()
             return ok
         }
         BEGIN {
@@ -228,16 +270,22 @@ if [ -f "$dir/distributed/timing.md" ]; then
             esc[7] = "a"; esc[8] = "b"; esc[12] = "f"; esc[10] = "n"; esc[13] = "r"; esc[9] = "t"; esc[11] = "v"
             m = split(ENVIRON["CAUSE_LISTS"], raw, "\n")
             for (i = 1; i <= m; i++) {
-                t = raw[i]; c = ""; d = 0
+                t = raw[i]; c = ""; d = 0; legs = ""
                 if (t ~ /^DIVERGENT /) {
                     # "DIVERGENT <classname> <name>: leg=outcome ..." (ci/legcompare)
                     d = 1
                     t = substr(t, 11)
-                    sub(/: [A-Za-z0-9_-]+=[a-z]+( [A-Za-z0-9_-]+=[a-z]+)*$/, "", t)
+                    if (match(t, /: [A-Za-z0-9_-]+=[a-z]+( [A-Za-z0-9_-]+=[a-z]+)*$/)) {
+                        legs = " " substr(t, RSTART + 2) " "
+                        t = substr(t, 1, RSTART - 1)
+                    }
                     if (index(t, " ")) {
                         c = substr(t, 1, index(t, " ") - 1)
                         t = substr(t, index(t, " ") + 1)
                     }
+                    # A subtest red on the SQLite leg: the Godog record of that
+                    # leg names it by its title (godog_paired).
+                    if (substr(t, 1, 13) == "TestFeatures/" && index(legs, " sqlite=red ")) part[++npart] = substr(t, 14)
                 } else {
                     # a flaky list line, "classname :: name" or a bare name
                     split_class(t)
@@ -245,11 +293,11 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 }
                 if (t == "") continue
                 nlists++
-                lcls[nlists] = c; lkey[nlists] = forms(t); ldiv[nlists] = d
+                lcls[nlists] = c; lname[nlists] = t; ldiv[nlists] = d
                 if (!d && c != "") {
-                    # " :: " may be part of a Godog title that has no classname.
+                    # " :: " may be part of a name that has no classname.
                     nlists++
-                    lcls[nlists] = ""; lkey[nlists] = forms(raw[i]); ldiv[nlists] = 0
+                    lcls[nlists] = ""; lname[nlists] = raw[i]; ldiv[nlists] = 0
                 }
             }
         }

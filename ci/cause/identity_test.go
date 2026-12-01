@@ -1,13 +1,31 @@
 package cause
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-// causeOf runs ci/cause.sh on a Suite unit's records and returns its line.
+// suiteCauseOf runs ci/cause.sh on a Suite unit's records and returns its
+// line. It makes the records twice, the second time with the legs swapped, so
+// a scenario red on one leg alone is red on SQLite once, where Godog's own
+// JUnit names it too; the cause must be the same both ways.
 func suiteCauseOf(t *testing.T, scenarios []scenario, godogTitle map[string]string) string {
+	t.Helper()
+	out := suiteCauseOnce(t, scenarios, godogTitle)
+	swapped := make([]scenario, len(scenarios))
+	for i, s := range scenarios {
+		swapped[i] = scenario{title: s.title, sqlite: s.postgr, postgr: s.sqlite}
+	}
+	if other := suiteCauseOnce(t, swapped, godogTitle); other != out {
+		return fmt.Sprintf("%q with the legs as given, %q with them swapped", out, other)
+	}
+	return out
+}
+
+// suiteCauseOnce runs ci/cause.sh on one set of a Suite unit's records.
+func suiteCauseOnce(t *testing.T, scenarios []scenario, godogTitle map[string]string) string {
 	t.Helper()
 	dir, gate := suiteRecordsAs(t, scenarios, godogTitle)
 	if gate != 1 {

@@ -121,27 +121,15 @@ func runTool(t *testing.T, dir string, name string, args ...string) (int, string
 	return 0, ""
 }
 
-// suiteRecords writes what a Suite unit that failed on these scenarios leaves
-// in its results directory, through the CI tools themselves, and returns that
-// directory with ci/flakygate.sh's exit status on it.
-func suiteRecords(t *testing.T, scenarios []scenario) (string, int) {
-	t.Helper()
-	return suiteRecordsAs(t, scenarios, nil)
-}
-
-// suiteRecordsAs is suiteRecords where Godog's JUnit names a scenario by
-// godogTitle[title] when it has an entry there (an outline row numbered by
-// Godog while gotestsum numbers it its own way), else by the title.
+// suiteRecordsAs writes what a Suite unit that failed on these scenarios
+// leaves in its results directory, through the CI tools themselves, and
+// returns that directory with ci/flakygate.sh's exit status on it. Godog's
+// JUnit names a scenario by godogTitle[title] when it has an entry there (an
+// outline row numbered by Godog while gotestsum numbers it its own way), else
+// by the title.
 func suiteRecordsAs(t *testing.T, scenarios []scenario, godogTitle map[string]string) (string, int) {
 	t.Helper()
 	dir := t.TempDir()
-	abs := func(p string) string {
-		a, err := filepath.Abs(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a
-	}
 	leg := func(file string, red func(scenario) bool) {
 		agg := false
 		var cases []jCase
@@ -154,16 +142,34 @@ func suiteRecordsAs(t *testing.T, scenarios []scenario, godogTitle map[string]st
 	}
 	leg("junit-features-gotestsum.xml", func(s scenario) bool { return s.sqlite })
 	leg("junit-features-postgres-gotestsum.xml", func(s scenario) bool { return s.postgr })
-	var godog []jCase // Godog's JUnit names a scenario by its title, no classname
+	// Godog's JUnit names a scenario by its title, no classname. ci/suite.sh
+	// has Godog write it on the SQLite leg alone, so it holds that leg's
+	// outcomes.
+	var godog []jCase
 	for _, s := range scenarios {
 		name := s.title
 		if g, ok := godogTitle[s.title]; ok {
 			name = g
 		}
-		godog = append(godog, jCase{Name: name, Failure: failed(s.sqlite || s.postgr)})
+		godog = append(godog, jCase{Name: name, Failure: failed(s.sqlite)})
 	}
 	writeJUnit(t, filepath.Join(dir, "junit-features.xml"), jSuite{Name: "board", Cases: godog})
+	return dir, gateRecords(t, dir)
+}
 
+// gateRecords runs the CI tools a failed Suite unit runs after its features
+// pass, on the JUnit files in dir: ci/legcompare on the two legs' gotestsum
+// files into leg-divergence.txt, ci/unitrun.sh's failure summary, the unit's
+// timing row and ci/flakygate.sh, whose exit status it returns.
+func gateRecords(t *testing.T, dir string) int {
+	t.Helper()
+	abs := func(p string) string {
+		a, err := filepath.Abs(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
 	rc, divergence := runTool(t, dir, legcompare(t),
 		"sqlite="+filepath.Join(dir, "junit-features-gotestsum.xml"),
 		"postgres="+filepath.Join(dir, "junit-features-postgres-gotestsum.xml"))
@@ -176,7 +182,7 @@ func suiteRecordsAs(t *testing.T, scenarios []scenario, godogTitle map[string]st
 	}
 	write(t, dir, "distributed/timing.md", timingHead+row("Suite", "fail", 1, "fail:1")+row("Lint", "pass", 1, "pass"))
 	gate, _ := runTool(t, dir, "sh", abs("../flakygate.sh"), dir)
-	return dir, gate
+	return gate
 }
 
 // TestCauseFlakygateEscapedTitles: a divergent scenario whose title holds a
@@ -206,18 +212,8 @@ func TestCauseFlakygateEscapedTitles(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			dir, gate := suiteRecords(t, c.scenarios)
-			if gate != 1 {
-				t.Fatalf("ci/flakygate.sh: exit %d, want 1 on a leg divergence", gate)
-			}
-			rc, out, errb := runScript(t, dir)
-			if rc != 0 || errb != "" {
-				t.Fatalf("ci/cause.sh: exit %d, stderr %q", rc, errb)
-			}
-			if out != "cause: "+c.want+"\n" {
-				summary, _ := os.ReadFile(filepath.Join(dir, "unit-failure-suite.txt"))
-				divergence, _ := os.ReadFile(filepath.Join(dir, "leg-divergence.txt"))
-				t.Fatalf("ci/cause.sh printed %q, want cause: %s\nleg-divergence.txt:\n%s\nunit-failure-suite.txt:\n%s", out, c.want, divergence, summary)
+			if got := suiteCauseOf(t, c.scenarios, nil); got != "cause: "+c.want+"\n" {
+				t.Fatalf("ci/cause.sh printed %q, want cause: %s", got, c.want)
 			}
 		})
 	}
