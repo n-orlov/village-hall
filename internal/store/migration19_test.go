@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -12,7 +13,8 @@ import (
 // TestMigration00019TaskBacklogRank: version 18 has no tasks.backlog_rank,
 // migrating to 19 adds it with every existing task at seq * 1024, and rolling
 // back to 18 drops it with the other task columns intact. It runs on every
-// database leg.
+// database leg. The largest seq is the largest a 32-bit seq column holds, so the
+// backfill must multiply in 64 bits (its rank is past 2^31) on both dialects.
 func TestMigration00019TaskBacklogRank(t *testing.T) {
 	ctx := context.Background()
 	eachLeg(t, func(t *testing.T, leg string) {
@@ -48,7 +50,7 @@ func TestMigration00019TaskBacklogRank(t *testing.T) {
 		}
 		exec(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES (?, ?, 'agent', 1, 1)`, "A1", "a@h")
 		exec(`INSERT INTO initiatives (id, slug, title, created_by, created_at) VALUES (?, 'aa', 'I', 'A1', 1)`, "I1")
-		for _, seq := range []int{1, 2, 5} {
+		for _, seq := range []int64{1, 2, math.MaxInt32} {
 			exec(`INSERT INTO tasks (id, initiative_id, seq, title, created_by, created_at, updated_at) VALUES (?, 'I1', ?, ?, 'A1', 1, 1)`,
 				fmt.Sprintf("T%d", seq), seq, "title")
 		}

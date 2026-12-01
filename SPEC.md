@@ -368,7 +368,7 @@ left as it was. Its Down restores the index after turning every `operator` row b
 | id | ulid | |
 | initiative_id | fk | |
 | seq | int | per-initiative counter → `ref`; unique per initiative (`UNIQUE (initiative_id, seq)`), starts at 1 and is taken from `initiatives.next_task_seq` in the creating transaction, so it is never reused |
-| backlog_rank | bigint, not null | where the task stands in its initiative's hand-ordered backlog, lowest first (migration `00019_task_backlog_rank`, one common DDL for SQLite and Postgres, schema v19). The migration backfills every existing task to `seq * 1024` (creation order, with room between neighbours) and its Down drops the index and then the column. The creating INSERT writes `seq * 1024` too. Indexed by `tasks(initiative_id, backlog_rank)` |
+| backlog_rank | bigint, not null | where the task stands in its initiative's hand-ordered backlog, lowest first (migration `00019_task_backlog_rank`, one common DDL for SQLite and Postgres, schema v19). The migration backfills every existing task to `seq * 1024` (creation order, with room between neighbours), multiplying in 64 bits (`CAST(seq AS BIGINT) * 1024`) so the rank of every seq a 32-bit `seq` holds fits, on Postgres too, and its Down drops the index and then the column. The creating INSERT writes `seq * 1024` too. Indexed by `tasks(initiative_id, backlog_rank)` |
 | title | text | |
 | description | text | Markdown |
 | kind | `work` \| `watch` | |
