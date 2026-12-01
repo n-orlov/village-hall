@@ -133,28 +133,13 @@ func load1Field(line string) (float64, bool) {
 // checks (one per gate), each advisory check, the verdict and whether the failure
 // is a trusted-load budget breach alone (TimingBreach, the record ci/cause.sh reads).
 func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
-	c := load.Case()
-	if loadErr != nil {
-		c = CaseUnknown
-	}
-	r.LoadCase = c
-	r.MaxLoad1 = nil
-	if loadErr == nil {
-		m := load.Max
-		r.MaxLoad1 = &m
-	}
+	c := markLoad(r, load, loadErr)
 	loadLine(w, c, load, loadErr)
 	passed := loadErr == nil
 	budget, other := false, false
 	checks := make([]ReportCheck, 0, len(Gates))
 	for _, g := range Gates {
-		ck, missing := gateCheck(g, r)
-		v := verdictHard
-		if missing != "" {
-			_, _ = fmt.Fprintf(w, "FAIL missing gate %s: %s, so it was not measured (a required gate stays hard under every load case)\n", g.Name, missing)
-		} else {
-			v = judgeCheck(w, &ck, c, load)
-		}
+		ck, v := judgeGate(w, g, r, c, load)
 		switch v {
 		case verdictHard:
 			passed, other = false, true
@@ -169,6 +154,32 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	r.Passed = passed
 	r.TimingBreach = budget && !other
 	return passed
+}
+
+// markLoad records the load case and the maximum load1 on the report (no maximum
+// when the load is unknown) and returns the case.
+func markLoad(r *Report, load Load, loadErr error) string {
+	c := load.Case()
+	r.MaxLoad1 = nil
+	if loadErr != nil {
+		c = CaseUnknown
+	} else {
+		m := load.Max
+		r.MaxLoad1 = &m
+	}
+	r.LoadCase = c
+	return c
+}
+
+// judgeGate rebuilds gate g's check and judges it, writing the line that says
+// what it found. A gate with no measurement is a hard failure, whatever the load.
+func judgeGate(w io.Writer, g Gate, r *Report, c string, load Load) (ReportCheck, checkVerdict) {
+	ck, missing := gateCheck(g, r)
+	if missing == "" {
+		return ck, judgeCheck(w, &ck, c, load)
+	}
+	_, _ = fmt.Fprintf(w, "FAIL missing gate %s: %s, so it was not measured (a required gate stays hard under every load case)\n", g.Name, missing)
+	return ck, verdictHard
 }
 
 // gateCheck rebuilds gate g's check from the report's metrics. When the gate's
@@ -188,27 +199,49 @@ func gateCheck(g Gate, r *Report) (ReportCheck, string) {
 
 // missingReason says why gate g has no measurement in the report, or "" when it has one.
 func missingReason(g Gate, r *Report) string {
-	claimed, unmeasured := false, false
-	for _, ck := range r.Checks {
-		if ck.Metric == g.Metric {
-			claimed = true
-			unmeasured = unmeasured || !ck.Measured
-		}
+	if why := metricProblem(g, r); why != "" {
+		return why
 	}
-	v, has := r.Metrics[g.Metric]
+	claimed, unmeasured := checkClaim(g, r.Checks)
 	switch {
-	case r.nullMetrics[g.Metric]:
-		return g.Metric + " is null in the report's metrics"
-	case !has:
-		return g.Metric + " is absent from the report's metrics"
-	case v < 0 || math.IsNaN(v) || math.IsInf(v, 0):
-		return fmt.Sprintf("%s is %s in the report's metrics, which no measurement can be", g.Metric, fmtNumber(v))
 	case !claimed:
 		return g.Metric + " has no check in the report"
 	case unmeasured:
 		return g.Metric + "'s check in the report says it was not measured"
 	}
 	return ""
+}
+
+// metricProblem says why gate g's metric is not a measurement (null, absent or
+// not a possible reading), or "" when it is one.
+func metricProblem(g Gate, r *Report) string {
+	v, has := r.Metrics[g.Metric]
+	switch {
+	case r.nullMetrics[g.Metric]:
+		return g.Metric + " is null in the report's metrics"
+	case !has:
+		return g.Metric + " is absent from the report's metrics"
+	case impossibleReading(v):
+		return fmt.Sprintf("%s is %s in the report's metrics, which no measurement can be", g.Metric, fmtNumber(v))
+	}
+	return ""
+}
+
+// impossibleReading is a value no measurement can be: negative, NaN or infinite.
+func impossibleReading(v float64) bool {
+	return v < 0 || math.IsNaN(v) || math.IsInf(v, 0)
+}
+
+// checkClaim says whether the report holds a check for g's metric and whether any
+// such check says the metric was not measured.
+func checkClaim(g Gate, checks []ReportCheck) (claimed, unmeasured bool) {
+	for _, ck := range checks {
+		if ck.Metric == g.Metric {
+			claimed = true
+			unmeasured = unmeasured || !ck.Measured
+		}
+	}
+	return claimed, unmeasured
 }
 
 // decodeReport reads perf.json. encoding/json stores a null metric as 0, which
@@ -322,13 +355,18 @@ func RunJudge(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "FAIL perf.json: %v\n", err)
 		return 1
 	}
-	if !ok {
-		_, _ = fmt.Fprintf(stdout, "perf: FAIL (load case %s)\n", r.LoadCase)
-		if r.TimingBreach {
-			return ExitBudget
-		}
-		return 1
+	return verdictStatus(stdout, &r, ok)
+}
+
+// verdictStatus writes the verdict line and returns the judge's exit status for it.
+func verdictStatus(w io.Writer, r *Report, ok bool) int {
+	if ok {
+		_, _ = fmt.Fprintf(w, "perf: pass (load case %s)\n", r.LoadCase)
+		return 0
 	}
-	_, _ = fmt.Fprintf(stdout, "perf: pass (load case %s)\n", r.LoadCase)
-	return 0
+	_, _ = fmt.Fprintf(w, "perf: FAIL (load case %s)\n", r.LoadCase)
+	if r.TimingBreach {
+		return ExitBudget
+	}
+	return 1
 }
