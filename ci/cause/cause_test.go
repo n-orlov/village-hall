@@ -184,6 +184,110 @@ func TestCauseTimingBoundaries(t *testing.T) {
 	}
 }
 
+// divergent is a leg-divergence.txt as ci/legcompare writes it.
+const divergent = "DIVERGENT board/features TestFeatures/a_booked_slot_clashes: sqlite=green postgres=red\n"
+
+// suiteFailure is the unit-failure-suite.txt ci/unitrun.sh writes for a Suite
+// unit whose command failed, naming the failing tests as given.
+func suiteFailure(tests ...string) string {
+	out := "unit Suite: failed with exit status 1 after 20 min 0 s\n"
+	if len(tests) == 0 {
+		return out + "failing tests: none named (junit-*.xml files read: 3)\n"
+	}
+	out += "failing tests: " + strconv.Itoa(len(tests)) + "\n"
+	for _, t := range tests {
+		out += "  junit-features-postgres-gotestsum.xml: " + t + "\n"
+	}
+	return out
+}
+
+// TestCauseFlakygateConsequences: a build failed by ci/flakygate.sh's lists is
+// flaky even though the Suite (or E2E) unit's own command failed because of the
+// same list; a failure the lists do not name stays a test cause.
+func TestCauseFlakygateConsequences(t *testing.T) {
+	failed := func(unit, outcome string) string {
+		return timingHead + row(unit, "fail", 1, outcome) + row("Lint", "pass", 1, "pass")
+	}
+	cases := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		// The finding's own case: the Suite and report stages' records.
+		"suite failed on a leg divergence, summary names the scenario": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:1"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/a_booked_slot_clashes"),
+		}, "flaky"},
+		"suite failed on a leg divergence, no summary": {map[string]string{
+			"distributed/timing.md": failed("Suite", "fail:1"),
+			"leg-divergence.txt":    divergent,
+		}, "flaky"},
+		"suite failed on a leg divergence, no failing test named": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:1"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure(),
+		}, "flaky"},
+		// Further cases of the same rule.
+		"godog name of the scenario, not the subtest's": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:1"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("Booking :: A booked slot clashes"),
+		}, "flaky"},
+		"e2e failed on a flaky playwright test it names": {map[string]string{
+			"distributed/timing.md": failed("E2E", "fail:1"),
+			"flaky-playwright.txt":  "tasks.spec.ts :: a task can be reopened\n",
+			"unit-failure-e2e.txt":  suiteFailure("tasks.spec.ts :: a task can be reopened"),
+		}, "flaky"},
+		"flaky list and a failed unit with no divergence, no summary": {map[string]string{
+			"distributed/timing.md": failed("E2E", "fail:1"),
+			"flaky-go.txt":          "TestSomething\n",
+		}, "test"},
+		"divergence beside an unlisted failing test": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:1"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/a_booked_slot_clashes", "web :: renders the header"),
+		}, "test"},
+		"divergence beside a truncated failure list": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:1"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/a_booked_slot_clashes") + "  ... and 40 more in the junit files\n",
+		}, "test"},
+		"divergence, suite cut by its bound": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:timeout"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/a_booked_slot_clashes"),
+		}, "test"},
+		"divergence beside another unit's own failure": {map[string]string{
+			"distributed/timing.md": failed("Web UI", "fail:1"),
+			"leg-divergence.txt":    divergent,
+		}, "test"},
+		"divergence, another unit named an unlisted test": {map[string]string{
+			"distributed/timing.md":   failed("Web UI", "fail:1"),
+			"leg-divergence.txt":      divergent,
+			"unit-failure-web-ui.txt": suiteFailure("web :: renders the header"),
+		}, "test"},
+		"flaky list, suite failed with nothing named": {map[string]string{
+			"distributed/timing.md":  failed("Suite", "fail:1"),
+			"flaky-go.txt":           "TestSomething\n",
+			"unit-failure-suite.txt": suiteFailure(),
+		}, "test"},
+		"divergence with a suite failure and a trusted-load timing failure": {map[string]string{
+			"distributed/timing.md":  timingHead + row("Suite", "fail", 1, "fail:1") + row("Quality", "fail", 1, "fail:1"),
+			"pkgtime.txt":            trustedFail,
+			"quality-gates-rc.txt":   "0\n",
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures"),
+		}, "timing"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := derive(t, c.files); got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestTheScriptPrintsOneCauseLine(t *testing.T) {
 	dir := t.TempDir()
 	for name, text := range fixtures["infra"] {
