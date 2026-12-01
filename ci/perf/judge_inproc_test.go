@@ -2,6 +2,8 @@ package perf
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +213,178 @@ func TestACheckThatPassedWithoutAMeasurementIsNotMeasured(t *testing.T) {
 		rc, out, r := judgeEdited(t, "13", edit)
 		if rc == 0 || r.Passed || !strings.Contains(out, "was not measured") || r.Checks[0].Pass || r.Checks[0].Advisory {
 			t.Errorf("%s: rc %d passed %v\n%s", name, rc, r.Passed, out)
+		}
+	}
+}
+
+// judgeRaw writes a passing perf.json, lets edit change it as plain JSON (so it
+// can hold what a Report cannot, such as a null metric), runs RunJudge under the
+// given load and returns the status, the output and the report the judge wrote back.
+func judgeRaw(t *testing.T, load1 string, edit func(doc map[string]any)) (int, string, Report) {
+	t.Helper()
+	dir := t.TempDir()
+	writePerfJSON(t, dir, passing())
+	path := filepath.Join(dir, "perf.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	edit(doc)
+	if b, err = json.Marshal(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	rc := RunJudge([]string{"-dir", dir, "-load", writeRows(t, dir, load1)}, &out, &errb)
+	return rc, out.String(), readReport(t, dir)
+}
+
+// The loads a missing gate is judged under: trusted, untrusted and far over the ceiling.
+var missingGateLoads = []string{"4.25", "13", "18.75"}
+
+// requireMissingGate checks the verdict on a report missing gate g's measurement:
+// exit 1 (a hard failure, not 0 and not the timing status 3), passed false, the
+// missing-gate line, the gate's check not passed and not advisory, no timing breach.
+func requireMissingGate(t *testing.T, what string, g Gate, load1 string, rc int, out string, r Report) {
+	t.Helper()
+	if rc != 1 || r.Passed || r.TimingBreach {
+		t.Errorf("%s, %s at load1 %s: rc %d passed %v timing %v, want 1/false/false\n%s", what, g.Metric, load1, rc, r.Passed, r.TimingBreach, out)
+	}
+	if !strings.Contains(out, "FAIL missing gate "+g.Name+": ") || !strings.Contains(out, "not measured") {
+		t.Errorf("%s, %s at load1 %s: no missing-gate diagnostic\n%s", what, g.Metric, load1, out)
+	}
+	n := 0
+	for _, c := range r.Checks {
+		if c.Advisory {
+			t.Errorf("%s, %s at load1 %s: %s became advisory", what, g.Metric, load1, c.Name)
+		}
+		if c.Metric == g.Metric {
+			n++
+			if c.Pass || c.Measured {
+				t.Errorf("%s, %s at load1 %s: its check was written back as %+v", what, g.Metric, load1, c)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%s, %s at load1 %s: %d checks for the gate, want 1", what, g.Metric, load1, n)
+	}
+}
+
+// The review's first probe: the metric is gone but its check still says measured
+// and failed. That is a missing measurement, not a breach the load can excuse
+// (it passed as advisory at 18.75) or a timing failure (it exited 3 at 4.25).
+func TestAMeasuredFailingCheckWithItsMetricGoneIsAMissingGate(t *testing.T) {
+	for _, g := range Gates {
+		for _, load1 := range missingGateLoads {
+			rc, out, r := judgeEdited(t, load1, func(r *Report) {
+				delete(r.Metrics, g.Metric)
+				for i := range r.Checks {
+					if r.Checks[i].Metric == g.Metric {
+						r.Checks[i].Measured, r.Checks[i].Pass = true, false
+					}
+				}
+			})
+			requireMissingGate(t, "metric removed, check measured and failed", g, load1, rc, out, r)
+		}
+	}
+}
+
+// The review's second probe: a null metric. encoding/json would read it as 0,
+// which passes every gate; the judge fails it as missing and does not write a 0 back.
+func TestANullMetricIsAMissingGate(t *testing.T) {
+	for _, g := range Gates {
+		for _, load1 := range missingGateLoads {
+			rc, out, r := judgeRaw(t, load1, func(doc map[string]any) { doc["metrics"].(map[string]any)[g.Metric] = nil })
+			requireMissingGate(t, "null metric", g, load1, rc, out, r)
+			if !strings.Contains(out, g.Metric+" is null") {
+				t.Errorf("%s at load1 %s: the diagnostic does not say the metric is null\n%s", g.Metric, load1, out)
+			}
+			if _, ok := r.Metrics[g.Metric]; ok {
+				t.Errorf("%s at load1 %s: the judge wrote a value back for a null metric: %v", g.Metric, load1, r.Metrics[g.Metric])
+			}
+		}
+	}
+}
+
+// A case the review did not list: the metric holds a passing number but the
+// report's own check says the gate was not measured. The two disagree, so the
+// gate has no measurement the judge can stand on.
+func TestACheckSayingNotMeasuredBesideAMetricIsAMissingGate(t *testing.T) {
+	for _, g := range Gates {
+		for _, load1 := range missingGateLoads {
+			rc, out, r := judgeEdited(t, load1, func(r *Report) {
+				for i := range r.Checks {
+					if r.Checks[i].Metric == g.Metric {
+						r.Checks[i].Measured, r.Checks[i].Pass = false, false
+					}
+				}
+			})
+			requireMissingGate(t, "check not measured beside a metric", g, load1, rc, out, r)
+		}
+	}
+}
+
+// Another case the review did not list: a negative number is no measurement of
+// any gate (bytes, milliseconds, requests, clients), and would pass every limit.
+func TestANegativeMetricIsAMissingGate(t *testing.T) {
+	for _, g := range Gates {
+		for _, load1 := range missingGateLoads {
+			rc, out, r := judgeRaw(t, load1, func(doc map[string]any) { doc["metrics"].(map[string]any)[g.Metric] = -1 })
+			requireMissingGate(t, "negative metric", g, load1, rc, out, r)
+		}
+	}
+}
+
+// Another: the whole metrics object is null, under a report that claims passed
+// with every check passing. Each gate fails as missing.
+func TestANullMetricsObjectFailsEveryGateAsMissing(t *testing.T) {
+	for _, load1 := range missingGateLoads {
+		rc, out, r := judgeRaw(t, load1, func(doc map[string]any) { doc["metrics"] = nil; doc["passed"] = true })
+		if rc != 1 || r.Passed || strings.Count(out, "FAIL missing gate") != len(Gates) {
+			t.Errorf("load1 %s: rc %d passed %v\n%s", load1, rc, r.Passed, out)
+		}
+	}
+}
+
+// The judge's limits are SPEC 14's, not the report's: a check that raised its own
+// limit and claims a pass over SPEC's limit still fails, and a report's extra
+// check naming no gate is not judged.
+func TestTheJudgeRebuildsChecksFromTheGatesNotTheReportsClaims(t *testing.T) {
+	rc, out, r := judgeEdited(t, "6", func(r *Report) {
+		r.Metrics[MetricIdleRSSBytes] = 50e6
+		for i := range r.Checks {
+			if r.Checks[i].Metric == MetricIdleRSSBytes {
+				r.Checks[i].Limit, r.Checks[i].Value, r.Checks[i].Pass = 1e12, 50e6, true
+			}
+		}
+		r.Checks = append(r.Checks, ReportCheck{Metric: "made_up", Name: "made up", Measured: true, Pass: false})
+		r.Passed = true
+	})
+	if rc != 1 || r.Passed || !strings.Contains(out, "FAIL resource idle RSS") || len(r.Checks) != len(Gates) {
+		t.Fatalf("rc %d passed %v, %d checks\n%s", rc, r.Passed, len(r.Checks), out)
+	}
+	for _, c := range r.Checks {
+		if c.Metric == MetricIdleRSSBytes && (c.Limit != 40e6 || c.Pass) {
+			t.Fatalf("idle RSS check written back as %+v", c)
+		}
+	}
+}
+
+// The in-process Judge, given a metric no JSON can hold (NaN, infinity), fails
+// that gate as missing too.
+func TestJudgeFailsANonFiniteMetricAsMissing(t *testing.T) {
+	for _, v := range []float64{math.NaN(), math.Inf(1)} {
+		r := NewReport(DefaultConfig(), passing(), t0, t0)
+		r.Metrics[MetricSSEMaxMillis] = v
+		var out bytes.Buffer
+		if Judge(&out, &r, Load{Max: 13, Rows: 2}, nil) || !strings.Contains(out.String(), "FAIL missing gate slowest SSE client") {
+			t.Errorf("%v: passed, or no missing-gate line\n%s", v, out.String())
 		}
 	}
 }

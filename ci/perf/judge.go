@@ -1,11 +1,13 @@
 package perf
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -117,14 +119,19 @@ func load1Field(line string) (float64, bool) {
 	return 0, false
 }
 
-// Judge applies the load case to a report's checks and writes the lines saying
-// what it found to w. A gate that was not measured and a breached resource gate
-// (idle RSS) fail in every case; a breached latency or throughput gate fails
-// under trusted load and is an advisory line under untrusted load; under unknown
-// load the run fails whatever the gates say. It returns whether the run passed
-// and marks the report: its case, the maximum load1, each advisory check, the
-// verdict and whether the failure is a trusted-load budget breach alone
-// (TimingBreach, the record ci/cause.sh reads).
+// Judge applies the load case to a report and writes the lines saying what it
+// found to w. It judges SPEC 14's gates (Gates), not the report's own checks: each
+// gate's check is rebuilt from the report's metrics against the gate's own limit,
+// so a check's claimed pass, value, limit or measured flag decides nothing. A
+// required gate whose measurement is missing (no check for it, a check saying it
+// was not measured, its metric absent, null or negative) is a missing gate: a hard
+// failure in every load case, never an advisory and never a timing breach. A
+// breached resource gate (idle RSS) fails in every case; a breached latency or
+// throughput gate fails under trusted load and is an advisory line under untrusted
+// load; under unknown load the run fails whatever the gates say. It returns
+// whether the run passed and marks the report: its case, the maximum load1, its
+// checks (one per gate), each advisory check, the verdict and whether the failure
+// is a trusted-load budget breach alone (TimingBreach, the record ci/cause.sh reads).
 func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	c := load.Case()
 	if loadErr != nil {
@@ -139,11 +146,16 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 	loadLine(w, c, load, loadErr)
 	passed := loadErr == nil
 	budget, other := false, false
-	if !requiredGatesPresent(w, r) {
-		passed, other = false, true
-	}
-	for i := range r.Checks {
-		switch judgeCheck(w, &r.Checks[i], c, load) {
+	checks := make([]ReportCheck, 0, len(Gates))
+	for _, g := range Gates {
+		ck, missing := gateCheck(g, r)
+		v := verdictHard
+		if missing != "" {
+			_, _ = fmt.Fprintf(w, "FAIL missing gate %s: %s, so it was not measured (a required gate stays hard under every load case)\n", g.Name, missing)
+		} else {
+			v = judgeCheck(w, &ck, c, load)
+		}
+		switch v {
 		case verdictHard:
 			passed, other = false, true
 		case verdictBudget:
@@ -151,39 +163,76 @@ func Judge(w io.Writer, r *Report, load Load, loadErr error) bool {
 		case verdictLoadless:
 			passed = false
 		}
+		checks = append(checks, ck)
 	}
+	r.Checks = checks
 	r.Passed = passed
 	r.TimingBreach = budget && !other
 	return passed
 }
 
-// requiredGatesPresent checks the report against Gates, SPEC 14's list, not
-// against its own checks: a required gate with no check, or whose check says it
-// passed with no measurement behind it (not Measured, or its metric absent from
-// Metrics), is a gate that was not measured. It fails in every load case, as a
-// hard failure, whatever Passed and the other checks say. It rewrites such a
-// check as not measured and not passed, and returns false when any gate was missing.
-func requiredGatesPresent(w io.Writer, r *Report) bool {
-	ok := true
-	for _, g := range Gates {
-		found := false
-		for i := range r.Checks {
-			ck := &r.Checks[i]
-			if ck.Metric != g.Metric {
-				continue
-			}
-			found = true
-			if _, has := r.Metrics[g.Metric]; ck.Pass && (!ck.Measured || !has) {
-				ck.Measured, ck.Pass = false, false
-				ck.Detail = fmt.Sprintf("%s was not measured (the report claimed a pass with no measurement)", g.Metric)
-			}
-		}
-		if !found {
-			ok = false
-			_, _ = fmt.Fprintf(w, "FAIL missing gate %s: %s has no check in the report, so it was not measured (a required gate stays hard under every load case)\n", g.Name, g.Metric)
+// gateCheck rebuilds gate g's check from the report's metrics. When the gate's
+// measurement is missing it returns the check as not measured and not passed, and
+// says why it is missing; otherwise it returns the check judged against g.Max.
+func gateCheck(g Gate, r *Report) (ReportCheck, string) {
+	missing := missingReason(g, r)
+	var ck Check
+	if missing == "" {
+		ck = judge(g, r.Metrics)
+	} else {
+		ck = Check{Gate: g, Detail: fmt.Sprintf("%s was not measured: %s", g.Metric, missing)}
+	}
+	return ReportCheck{Target: g.Target, Name: g.Name, Metric: g.Metric, Unit: g.Unit, Limit: g.Max,
+		Measured: ck.Measured, Value: ck.Value, Pass: ck.Pass, Detail: ck.Detail}, missing
+}
+
+// missingReason says why gate g has no measurement in the report, or "" when it has one.
+func missingReason(g Gate, r *Report) string {
+	claimed, unmeasured := false, false
+	for _, ck := range r.Checks {
+		if ck.Metric == g.Metric {
+			claimed = true
+			unmeasured = unmeasured || !ck.Measured
 		}
 	}
-	return ok
+	v, has := r.Metrics[g.Metric]
+	switch {
+	case r.nullMetrics[g.Metric]:
+		return g.Metric + " is null in the report's metrics"
+	case !has:
+		return g.Metric + " is absent from the report's metrics"
+	case v < 0 || math.IsNaN(v) || math.IsInf(v, 0):
+		return fmt.Sprintf("%s is %s in the report's metrics, which no measurement can be", g.Metric, fmtNumber(v))
+	case !claimed:
+		return g.Metric + " has no check in the report"
+	case unmeasured:
+		return g.Metric + "'s check in the report says it was not measured"
+	}
+	return ""
+}
+
+// decodeReport reads perf.json. encoding/json stores a null metric as 0, which
+// would pass every gate whose limit is 0 or more, so it records the metrics that
+// are null (Judge fails their gates as missing) and drops them from Metrics.
+func decodeReport(data []byte) (Report, error) {
+	var r Report
+	if err := json.Unmarshal(data, &r); err != nil {
+		return r, err
+	}
+	var raw struct {
+		Metrics map[string]json.RawMessage `json:"metrics"`
+	}
+	_ = json.Unmarshal(data, &raw) // it cannot fail where the Report decode above succeeded
+	for k, v := range raw.Metrics {
+		if string(bytes.TrimSpace(v)) == "null" {
+			if r.nullMetrics == nil {
+				r.nullMetrics = map[string]bool{}
+			}
+			r.nullMetrics[k] = true
+			delete(r.Metrics, k)
+		}
+	}
+	return r, nil
 }
 
 // loadLine states the load case, once, and for an unknown load says the unit fails.
@@ -201,12 +250,13 @@ type checkVerdict int
 
 const (
 	verdictPass     checkVerdict = iota // the check passed, or is an advisory line
-	verdictHard                         // not measured, or a resource gate breached: fails in every case
+	verdictHard                         // a missing gate, or a resource gate breached: fails in every case
 	verdictBudget                       // a latency or throughput breach under trusted load
 	verdictLoadless                     // a breach under an unknown load
 )
 
-// judgeCheck applies load case c to one check, marking it advisory or not and
+// judgeCheck applies load case c to one measured check (gateCheck has already
+// failed the gates without a measurement), marking it advisory or not and
 // writing the line that says what it found.
 func judgeCheck(w io.Writer, ck *ReportCheck, c string, load Load) checkVerdict {
 	ck.Advisory = false
@@ -214,9 +264,6 @@ func judgeCheck(w io.Writer, ck *ReportCheck, c string, load Load) checkVerdict 
 	switch {
 	case ck.Pass:
 		return verdictPass
-	case !ck.Measured:
-		_, _ = fmt.Fprintf(w, "FAIL %s %s: %s\n", kind, ck.Name, ck.Detail)
-		return verdictHard
 	case kind == KindResource:
 		_, _ = fmt.Fprintf(w, "FAIL %s %s: %s (a resource gate stays hard under every load case)\n", kind, ck.Name, ck.Detail)
 		return verdictHard
@@ -264,8 +311,8 @@ func RunJudge(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "FAIL no perf.json: %v, so no gate was measured\n", err)
 		return 1
 	}
-	var r Report
-	if err := json.Unmarshal(data, &r); err != nil {
+	r, err := decodeReport(data)
+	if err != nil {
 		_, _ = fmt.Fprintf(stdout, "FAIL %s is not a perf report: %v\n", path, err)
 		return 1
 	}

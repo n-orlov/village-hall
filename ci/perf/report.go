@@ -29,6 +29,9 @@ type Report struct {
 	// RSS. ci/cause.sh reads it, without Go or Docker, to tell a timing cause from
 	// a test cause.
 	TimingBreach bool `json:"timing_breach"`
+	// nullMetrics names the metrics perf.json holds as null (decodeReport): the
+	// judge fails their gates as missing rather than read them as 0.
+	nullMetrics map[string]bool
 }
 
 // ReportCheck is one gate's line of the report.
@@ -124,5 +127,5 @@ func writeFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	return os.WriteFile(path, data, 0o600) //nolint:gosec // G703: path is the harness's results path or the judge's own -dir argument plus perf.json
 }
