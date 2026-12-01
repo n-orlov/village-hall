@@ -2408,6 +2408,9 @@ type Task struct {
 	// Active It has a live lease.
 	Active bool `json:"active"`
 
+	// BacklogRank Where the task stands in its initiative's hand-ordered backlog, lowest first. A task that existed before the field was added has `seq` times 1024.
+	BacklogRank int64 `json:"backlog_rank"`
+
 	// Blocked It has an open dependency, one whose blocking task is not closed.
 	Blocked bool `json:"blocked"`
 
@@ -2561,6 +2564,9 @@ type TaskDetail struct {
 	// Attention Why the task needs a person, in the order stranded, asking, done. Empty when it needs nothing, and always empty for a closed task.
 	Attention []TaskAttention `json:"attention"`
 
+	// BacklogRank Where the task stands in its initiative's hand-ordered backlog, lowest first. A task that existed before the field was added has `seq` times 1024.
+	BacklogRank int64 `json:"backlog_rank"`
+
 	// Blocked It has an open dependency, one whose blocking task is not closed.
 	Blocked bool `json:"blocked"`
 
@@ -2684,6 +2690,9 @@ type TaskListItem struct {
 
 	// Attention Why the task needs a person, in the order stranded, asking, done. Empty when it needs nothing, and always empty for a closed task.
 	Attention []TaskAttention `json:"attention"`
+
+	// BacklogRank Where the task stands in its initiative's hand-ordered backlog, lowest first. A task that existed before the field was added has `seq` times 1024.
+	BacklogRank int64 `json:"backlog_rank"`
 
 	// Blocked It has an open dependency, one whose blocking task is not closed.
 	Blocked bool `json:"blocked"`

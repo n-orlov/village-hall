@@ -86,16 +86,18 @@ func (e CycleError) Is(target error) bool { return target == ErrConflict }
 // Task is one tasks row. Ref is `<initiative slug>-<seq>`; Initiative is the
 // slug. The people are actor handles.
 type Task struct {
-	ID             string
-	Ref            string
-	Initiative     string
-	InitiativeID   string
-	Seq            int
-	Title          string
-	Description    string
-	Kind           string
-	Status         string
-	Resolution     string
+	ID           string
+	Ref          string
+	Initiative   string
+	InitiativeID string
+	Seq          int
+	Title        string
+	Description  string
+	Kind         string
+	Status       string
+	Resolution   string
+	// BacklogRank orders the task within its initiative's backlog, lowest first.
+	BacklogRank    int64
 	PlannedStart   *time.Time
 	PlannedEnd     *time.Time
 	CadenceSeconds *int64

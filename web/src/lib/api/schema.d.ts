@@ -1384,6 +1384,11 @@ export interface components {
             initiative: string;
             /** @description The number within the initiative, from 1. */
             seq: number;
+            /**
+             * Format: int64
+             * @description Where the task stands in its initiative's hand-ordered backlog, lowest first. A task that existed before the field was added has `seq` times 1024.
+             */
+            backlog_rank: number;
             title: string;
             /** @description Markdown. Empty when none was given. */
             description: string;

@@ -3410,8 +3410,8 @@ components:
     Task:
       type: object
       description: A task. `active`, `blocked` and `overdue` are derived. `tags` are the task's own tags.
-      required: [id, ref, initiative, seq, title, description, kind, status, external_refs, tags, tag_marks, created_by,
-                 created_at, updated_at, active, blocked, overdue]
+      required: [id, ref, initiative, seq, backlog_rank, title, description, kind, status, external_refs, tags, tag_marks,
+                 created_by, created_at, updated_at, active, blocked, overdue]
       properties:
         id:
           type: string
@@ -3426,6 +3426,12 @@ components:
         seq:
           type: integer
           description: The number within the initiative, from 1.
+        backlog_rank:
+          type: integer
+          format: int64
+          description: >-
+            Where the task stands in its initiative's hand-ordered backlog, lowest first. A task that existed before
+            the field was added has `seq` times 1024.
         title:
           type: string
         description:

@@ -155,7 +155,7 @@ func resolution(s string) *TaskDetailResolution {
 // active while it has a live lease.
 func apiTaskDetail(t tasks.Task, links tasks.Links, live []leases.Lease, open []Ask) TaskDetail {
 	out := TaskDetail{
-		Id: t.ID, Ref: t.Ref, Initiative: t.Initiative, Seq: t.Seq, Title: t.Title, Description: t.Description,
+		Id: t.ID, Ref: t.Ref, Initiative: t.Initiative, Seq: t.Seq, BacklogRank: t.BacklogRank, Title: t.Title, Description: t.Description,
 		Kind: TaskDetailKind(t.Kind), Status: TaskDetailStatus(t.Status), Resolution: resolution(t.Resolution),
 		PlannedStart: t.PlannedStart, PlannedEnd: t.PlannedEnd, CadenceSeconds: t.CadenceSeconds, NextCheckAt: t.NextCheckAt,
 		ExternalRefs: apiExternalRefs(t.ExternalRefs), Tags: nonNil(t.Tags), TagMarks: apiTagMarks(t.TagMarks),

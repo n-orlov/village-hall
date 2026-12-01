@@ -39,7 +39,7 @@ func taskQuery(p ListTasksParams, needing []string) tasks.Query {
 
 func apiTaskListItem(t tasks.Task, live []leases.Lease) TaskListItem {
 	out := TaskListItem{
-		Id: t.ID, Ref: t.Ref, Initiative: t.Initiative, Seq: t.Seq, Title: t.Title, Description: t.Description,
+		Id: t.ID, Ref: t.Ref, Initiative: t.Initiative, Seq: t.Seq, BacklogRank: t.BacklogRank, Title: t.Title, Description: t.Description,
 		Kind: TaskListItemKind(t.Kind), Status: TaskListItemStatus(t.Status),
 		PlannedStart: t.PlannedStart, PlannedEnd: t.PlannedEnd, CadenceSeconds: t.CadenceSeconds, NextCheckAt: t.NextCheckAt,
 		ExternalRefs: apiExternalRefs(t.ExternalRefs), Tags: nonNil(t.Tags), TagMarks: apiTagMarks(t.TagMarks),

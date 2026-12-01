@@ -80,8 +80,8 @@ func TestMigration00017LeaseNotice(t *testing.T) {
 		if err := s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if v, err := s.SchemaVersion(ctx); err != nil || v != 18 {
-			t.Fatalf("latest version = %d, %v; want 18", v, err)
+		if v, err := s.SchemaVersion(ctx); err != nil || v != 19 {
+			t.Fatalf("latest version = %d, %v; want 19", v, err)
 		}
 	})
 }

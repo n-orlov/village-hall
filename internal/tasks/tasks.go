@@ -150,7 +150,7 @@ func (s Store) now() time.Time {
 }
 
 var taskColumns = []string{"id", "initiative_id", "seq", "title", "description", "kind", "planned_start", "planned_end",
-	"cadence_seconds", "next_check_at", "external_refs", "created_by", "created_at", "updated_at"}
+	"cadence_seconds", "next_check_at", "external_refs", "created_by", "created_at", "updated_at", "backlog_rank"}
 
 // blockedSQL is the derived blocked of the task t: it has a dependency whose
 // blocker is not closed, or an open ask that is blocking (SPEC 4.3). The bare
@@ -159,8 +159,12 @@ const blockedSQL = `EXISTS (SELECT 1 FROM task_deps td JOIN tasks b ON b.id = td
 		WHERE td.task_id = t.id AND b.status <> 'closed')
 	OR EXISTS (SELECT 1 FROM asks k WHERE k.task_id = t.id AND k.state = 'open' AND k.blocking)`
 
+// backlogRankStep is the gap between the backlog ranks of neighbouring tasks: a
+// task's first rank is its seq times this.
+const backlogRankStep = 1024
+
 const selectTask = `SELECT t.id, i.slug, t.initiative_id, t.seq, t.title, t.description, t.kind, t.status, t.resolution,
-	t.planned_start, t.planned_end, t.cadence_seconds, t.next_check_at, t.external_refs,
+	t.backlog_rank, t.planned_start, t.planned_end, t.cadence_seconds, t.next_check_at, t.external_refs,
 	c.handle, t.created_at, t.updated_at, t.done_at, d.handle, t.closed_at, cl.handle,
 	(` + blockedSQL + `)
 	FROM tasks t JOIN initiatives i ON i.id = t.initiative_id JOIN actors c ON c.id = t.created_by
@@ -179,7 +183,7 @@ func scan(r rowScanner) (Task, error) {
 		refs                         string
 	)
 	err := r.Scan(&t.ID, &t.Initiative, &t.InitiativeID, &t.Seq, &t.Title, &t.Description, &t.Kind, &t.Status, &resolution,
-		&start, &end, &cadence, &next, &refs, &t.CreatedBy, &created, &updated, &done, &doneBy, &closed, &closedBy, &t.Blocked)
+		&t.BacklogRank, &start, &end, &cadence, &next, &refs, &t.CreatedBy, &created, &updated, &done, &doneBy, &closed, &closedBy, &t.Blocked)
 	if err != nil {
 		return Task{}, err
 	}
@@ -354,7 +358,7 @@ func (s Store) insert(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	at := store.EncodeTime(now)
 	_, err = tx.ExecContext(ctx, d.Rebind(d.Insert("tasks", taskColumns)),
 		id, ini.ID, seq, in.Title, in.Description, in.Kind, optionalTime(in.PlannedStart), optionalTime(in.PlannedEnd),
-		optionalInt(in.CadenceSeconds), optionalTime(in.NextCheckAt), refs, actorID, at, at)
+		optionalInt(in.CadenceSeconds), optionalTime(in.NextCheckAt), refs, actorID, at, at, int64(seq)*backlogRankStep)
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
 	}

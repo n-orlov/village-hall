@@ -671,6 +671,7 @@ func registerSteps(sc *godog.ScenarioContext, h *harness) {
 	registerCLIAskSteps(sc, h)
 	registerPhase2UpgradeSteps(sc, h)
 	registerServeUpgradeSteps(sc, h)
+	registerTaskBacklogRankUpgradeSteps(sc, h)
 	registerInitiativeInboxSteps(sc, h)
 	registerNotificationSteps(sc, h)
 	registerHelpAgentSteps(sc, h)

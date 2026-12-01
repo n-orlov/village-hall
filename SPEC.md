@@ -368,6 +368,7 @@ left as it was. Its Down restores the index after turning every `operator` row b
 | id | ulid | |
 | initiative_id | fk | |
 | seq | int | per-initiative counter → `ref`; unique per initiative (`UNIQUE (initiative_id, seq)`), starts at 1 and is taken from `initiatives.next_task_seq` in the creating transaction, so it is never reused |
+| backlog_rank | bigint, not null | where the task stands in its initiative's hand-ordered backlog, lowest first (migration `00019_task_backlog_rank`, one common DDL for SQLite and Postgres, schema v19). The migration backfills every existing task to `seq * 1024` (creation order, with room between neighbours) and its Down drops the index and then the column. The creating INSERT writes `seq * 1024` too. Indexed by `tasks(initiative_id, backlog_rank)` |
 | title | text | |
 | description | text | Markdown |
 | kind | `work` \| `watch` | |
@@ -728,7 +729,7 @@ and is indexed on `expires_at` for that sweep.
 Phase 0 creates `actors`, `initiatives`, `initiative_tags`, `events`, `api_keys` and `sessions`; Phase 1 adds
 `tasks` and `task_deps` (migration `00003_tasks`, which also adds `initiatives.next_task_seq`) and `leases` and
 `lease_resources` (migration `00004_leases`, §4.4); Phase 2 adds `asks` (`00005_asks`, §4.5) and `notes` and
-`cursors` (`00006_notes`, §4.7, §4.8), `00007_ask_ended_at` adds `asks.ended_at` and `00008_ask_end_commit` adds `asks.end_commit_ns`; Phase 3 adds `notifications` (`00009_notifications`, §4.11); Phase 4 adds `idempotency_keys` (`00010_idempotency`, §4.12) and `00011_notes_concern_indexes` (indexes only, §4.10); Phase 5 drops the one-operator index (`00012_many_operators`, §4.1) and adds key owner and origin (`00013_key_owner_and_origin`, above) and a task's own tags (`00014_task_tags`, §4.3), an index of a task's leases by state (`00015_lease_task_state_index`, §4.4), and the indexes the hot reads need (`00016_hot_read_indexes`, §4.10), and the notice flag of a lease (`00017_lease_notice`, §4.4), and the index of the notes by creation time (`00018_notes_created_at_index`, §4.10). The other tables of this section arrive with the phases that use them. Migrations are additive and forward-only, and rows written before
+`cursors` (`00006_notes`, §4.7, §4.8), `00007_ask_ended_at` adds `asks.ended_at` and `00008_ask_end_commit` adds `asks.end_commit_ns`; Phase 3 adds `notifications` (`00009_notifications`, §4.11); Phase 4 adds `idempotency_keys` (`00010_idempotency`, §4.12) and `00011_notes_concern_indexes` (indexes only, §4.10); Phase 5 drops the one-operator index (`00012_many_operators`, §4.1) and adds key owner and origin (`00013_key_owner_and_origin`, above) and a task's own tags (`00014_task_tags`, §4.3), an index of a task's leases by state (`00015_lease_task_state_index`, §4.4), and the indexes the hot reads need (`00016_hot_read_indexes`, §4.10), and the notice flag of a lease (`00017_lease_notice`, §4.4), and the index of the notes by creation time (`00018_notes_created_at_index`, §4.10), and the backlog rank of a task with its index (`00019_task_backlog_rank`, §4.3). The other tables of this section arrive with the phases that use them. Migrations are additive and forward-only, and rows written before
 an upgrade survive it. `events.task_id` is a plain nullable column with no foreign key. The indexes `events(task_id, id)` and `events(initiative_id, id)` exist, as does
 `initiative_tags(tag)`.
 
@@ -747,6 +748,7 @@ an upgrade survive it. `events.task_id` is a plain nullable column with no forei
 - `lease_resources(resource)`: conflicts.
 - `asks(state, created_at)`: open asks.
 - `tasks(status, initiative_id)`, `tasks(kind, next_check_at)`, `tasks(closed_at)`: attention and archive.
+- `tasks(initiative_id, backlog_rank)` (`00019_task_backlog_rank`, §4.3): the backlog order of one initiative.
 - `initiative_tags(tag)`.
 - `00016_hot_read_indexes` (schema v16, indexes only, the same DDL on SQLite and Postgres, each dropped by its Down) adds the
   indexes the hot reads plan on, so none scans `events` or `tasks` or sorts in a temporary B-tree:
@@ -1374,7 +1376,7 @@ principal may use them. The server answers 503 problem documents when it runs wi
 - **`GET /api/v1/tasks/{ref}/events`** lists the events whose task is `ref`, oldest first, so a task that was created,
   edited, marked done, reopened and closed reads `task_created`, `task_updated`, `task_done`, `task_reopened`,
   `task_closed`. Events of other tasks and of the initiative itself are not in it. See §6.2 for the item and the paging.
-- **The task document** (all of the above answer it, `TaskDetail`): `{id, ref, initiative, seq, title, description, kind,
+- **The task document** (all of the above answer it, `TaskDetail`): `{id, ref, initiative, seq, backlog_rank, title, description, kind,
   status, resolution?, planned_start?, planned_end?, cadence_seconds?, next_check_at?, external_refs, tags, created_by,
   created_at, updated_at, done_at?, done_by?, closed_at?, closed_by?, active, blocked, overdue, deps, blocking,
   live_leases, open_asks, attention, stranded_lease?}`. `initiative` is the slug, `ref` is `<slug>-<seq>` and the people are actor handles. Absent optional
@@ -4323,6 +4325,8 @@ The config has three projects. Playwright never shares a worker between projects
 Every Core unit runs under a CPU cap so the build's 1-minute load stays at or below 12 on `int21h-ws` (12 hardware threads): the `cpus:` of its entry in the `Jenkinsfile` (Lint 2, Web UI 2, Suite 4, E2E 3, Image 1, Allure smoke 1, Quality 4; the four largest sum to 11) is exported as `BOARD_CI_CPUS`, which `ci/run.sh` passes as `docker run --cpus` and `ci/image-build.sh` as the BuildKit container's `cpu-quota` and, on both of its `docker buildx build` calls, as the Dockerfile's `GOMAXPROCS` build arg (a BuildKit step cgroup hides the quota from Go, and the two cross-compiles otherwise ran 28 runnable compile threads; Image holds one CPU, because at two the two cross-compiles still ran about 8 compile threads beside Suite's and E2E's first compiles and one load row passed 12); empty or unset is no cap. It replaces the uncapped Go builds that ran the load to 22-30 in a build's first minutes (`ci/repocheck/cpucap_test.go`).
 The Playwright worker count is set in one place: `E2E_WORKERS` in the `Jenkinsfile` (2; at most 3 on `int21h-ws`, no shard), exported as `BOARD_E2E_WORKERS`, checked by `ci/suite.sh` (a whole number from 1 to 3, else exit 2) and handed to Playwright as `E2E_WORKERS`, which `e2e/playwright.config.ts` reads for `workers` (it holds no number of its own; a run with none uses one worker), and `ci/suitecheck` pins that single source, the limit of 3, and fails on a count of 4 or a config that hard-codes one. It is 2 because the E2E unit alone at one worker held a 1-minute load of 1.3 to 2.7 on `int21h-ws` (about 2 per worker; main #291), while its last stretch at one worker ran 7 to 11 (main #288 and #291), so a third worker would not keep to the ceiling of 12; the start-up burst, when Suite, Image and E2E begin together, peaked at 17.2 (#288) and 23.5 (#291) at one worker whatever the count, and the load check (task 020) and the sweep judge the ceiling on the push build of the chosen count.
 Each Playwright worker starts a board server of its own before its first test (`e2e/fixtures.ts`, worker-scoped fixtures over `e2e/worker-server.ts`): its own port (`freePort` draws it from outside the kernel's ephemeral range, checks it free and claims it so no other worker draws it, because a `listen(0)` port is free only until its probe closes and an outgoing connection can take it before `e2e/serve.sh` binds it; `e2e/worker-port.spec.ts` asserts the drawn port lies outside `/proc/sys/net/ipv4/ip_local_port_range`), work directory, SQLite store and API key, so what one worker's specs seed is never seen by another's, and `e2e/store.ts` writes to the calling worker's store. Every `e2e/*.spec.ts` takes `test` from `fixtures.ts`, never from `@playwright/test` (`ci/suitecheck` fails otherwise), and `e2e/worker-isolation.spec.ts`, in a project of its own that every other project depends on, asserts that a task seeded through one worker's API is absent from the other's.
+
+`features/task_backlog_rank_upgrade.feature` starts from a database written at schema version 18 holding aa-1, aa-2 and aa-3, runs `vh admin migrate`, serves it, and requires `GET /api/v1/tasks` to answer `backlog_rank` 1024, 2048 and 3072 (`@empty-database`, both legs).
 
 Headline scenarios that define the product (must exist from the first iteration):
 
