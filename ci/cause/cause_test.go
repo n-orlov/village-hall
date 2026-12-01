@@ -228,10 +228,12 @@ func TestCauseFlakygateConsequences(t *testing.T) {
 			"unit-failure-suite.txt": suiteFailure(),
 		}, "flaky"},
 		// Further cases of the same rule.
+		// Godog's JUnit testcase carries no classname, so ci/unitrun.sh names
+		// it by the scenario alone.
 		"godog name of the scenario, not the subtest's": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"leg-divergence.txt":     divergent,
-			"unit-failure-suite.txt": suiteFailure("Booking :: A booked slot clashes"),
+			"unit-failure-suite.txt": suiteFailure("A booked slot clashes"),
 		}, "flaky"},
 		"e2e failed on a flaky playwright test it names": {map[string]string{
 			"distributed/timing.md": failed("E2E", "fail:1"),
@@ -304,5 +306,140 @@ func TestTheScriptPrintsOneCauseLine(t *testing.T) {
 	}
 	if rc, _, errb := runScript(t, dir, "stray"); rc != 2 || !strings.Contains(errb, "usage") {
 		t.Fatalf("a stray argument: rc %d, stderr %q", rc, errb)
+	}
+}
+
+// pkg is the features package as gotestsum and ci/legcompare name it.
+const pkg = "github.com/n-orlov/village-hall/features"
+
+// suiteSummary is the unit-failure-suite.txt ci/unitrun.sh writes for a Suite
+// unit whose command failed, from "<junit file>: <failing test>" lines in the
+// order it reads the files.
+func suiteSummary(lines ...string) string {
+	out := "unit Suite: failed with exit status 1 after 20 min 0 s\nfailing tests: " + strconv.Itoa(len(lines)) + "\n"
+	for _, l := range lines {
+		out += "  " + l + "\n"
+	}
+	return out
+}
+
+// TestCauseFlakygateNamesTheSameTest: a failing test is a consequence of
+// ci/flakygate.sh's lists only when a list names that very test. A name that
+// merely contains, or is contained in, a listed name is another test, and so is
+// the same name under another classname.
+func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
+	const (
+		finish    = "--json prints the response with the ended lease, the note and done" // cli_finish.feature:55
+		block     = "--json prints the response with the ended lease"                    // cli_block.feature:56
+		finishSub = "TestFeatures/--json_prints_the_response_with_the_ended_lease,_the_note_and_done"
+		blockSub  = "TestFeatures/--json_prints_the_response_with_the_ended_lease"
+	)
+	suite := timingHead + row("Suite", "fail", 1, "fail:1") + row("Lint", "pass", 1, "pass")
+	divergence := func(sub string) string {
+		return "DIVERGENT " + pkg + " " + sub + ": sqlite=red postgres=green\n"
+	}
+	cases := map[string]struct {
+		divergence, summary, want string
+	}{
+		// The divergence alone, as the Suite and report stages record it: Godog's
+		// own JUnit, gotestsum's view of the leg, and the aggregate.
+		"divergence only": {divergence(finishSub), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: TestFeatures",
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-features.xml: "+finish,
+		), "flaky"},
+		// The finding's case: the shorter cli_block scenario red on both legs.
+		"an unlisted scenario whose title prefixes the divergent one": {divergence(finishSub), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: TestFeatures",
+			"junit-features-gotestsum.xml: "+pkg+" :: "+blockSub,
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-features-postgres-gotestsum.xml: "+pkg+" :: TestFeatures",
+			"junit-features-postgres-gotestsum.xml: "+pkg+" :: "+blockSub,
+			"junit-features.xml: "+block,
+			"junit-features.xml: "+finish,
+		), "test"},
+		// The same rule the other way round: the divergent scenario is the
+		// shorter one, and the longer scenario failing on both legs contains it.
+		"an unlisted scenario whose title contains the divergent one": {divergence(blockSub), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: "+blockSub,
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-features-postgres-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-features.xml: "+finish,
+		), "test"},
+		"gotestsum alone names a scenario that contains the divergent one": {divergence(blockSub), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: "+blockSub,
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-features-postgres-gotestsum.xml: "+pkg+" :: "+finishSub,
+		), "test"},
+		"only godog names the unlisted scenario": {divergence(finishSub), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-features.xml: "+block,
+			"junit-features.xml: "+finish,
+		), "test"},
+		// An aborted pass's marker is no scenario the divergence names.
+		"the aborted-pass marker beside a divergence": {divergence(finishSub), suiteSummary(
+			"junit-features-aborted.xml: features :: TestFeatures",
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+		), "test"},
+		"a go test of the same name in another package": {divergence(finishSub), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
+			"junit-go.xml: github.com/n-orlov/village-hall/internal/cli :: "+finishSub,
+		), "test"},
+		// Outline rows: gotestsum numbers the second row #01, Godog #2.
+		"the divergent outline row": {divergence("TestFeatures/a_bad_field_is_400#01"), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: TestFeatures/a_bad_field_is_400#01",
+			"junit-features.xml: a bad field is 400 #2",
+		), "flaky"},
+		"another row of the divergent outline": {divergence("TestFeatures/a_bad_field_is_400#01"), suiteSummary(
+			"junit-features-gotestsum.xml: "+pkg+" :: TestFeatures/a_bad_field_is_400#01",
+			"junit-features.xml: a bad field is 400 #2",
+			"junit-features.xml: a bad field is 400 #1",
+		), "test"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := derive(t, map[string]string{
+				"distributed/timing.md":  suite,
+				"leg-divergence.txt":     c.divergence,
+				"unit-failure-suite.txt": c.summary,
+			})
+			if got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+	// A flaky test is the same test only under the same classname.
+	for name, c := range map[string]struct{ failing, want string }{
+		"same spec file":    {"tasks.spec.ts :: a task can be reopened", "flaky"},
+		"another spec file": {"archive.spec.ts :: a task can be reopened", "test"},
+		"a longer title":    {"tasks.spec.ts :: a task can be reopened twice", "test"},
+	} {
+		t.Run("flaky list, "+name, func(t *testing.T) {
+			got := derive(t, map[string]string{
+				"distributed/timing.md": timingHead + row("E2E", "fail", 1, "fail:1"),
+				"flaky-playwright.txt":  "tasks.spec.ts :: a task can be reopened\n",
+				"unit-failure-e2e.txt":  "unit E2E: failed with exit status 1 after 9 min 0 s\nfailing tests: 1\n  junit-playwright.xml: " + c.failing + "\n",
+			})
+			if got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+	// A list line with no classname names that test in any file, and still
+	// only that test: a longer title that contains it is another one.
+	for name, c := range map[string]struct{ failing, want string }{
+		"bare line, the same title": {"tasks.spec.ts :: a task can be reopened", "flaky"},
+		"bare line, a longer title": {"tasks.spec.ts :: a task can be reopened twice", "test"},
+	} {
+		t.Run("flaky list, "+name, func(t *testing.T) {
+			got := derive(t, map[string]string{
+				"distributed/timing.md": timingHead + row("E2E", "fail", 1, "fail:1"),
+				"flaky-playwright.txt":  "a task can be reopened\n",
+				"unit-failure-e2e.txt":  "unit E2E: failed with exit status 1 after 9 min 0 s\nfailing tests: 1\n  junit-playwright.xml: " + c.failing + "\n",
+			})
+			if got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
 	}
 }

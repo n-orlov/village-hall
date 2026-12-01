@@ -27,11 +27,14 @@
 #           legs disagree, so its row ends fail:<status> beside the list. Such a
 #           failure is a consequence when the unit's own summary
 #           (unit-failure-<unit>.txt, which ci/unitrun.sh writes) names no
-#           failing test the lists do not name (the aggregate TestFeatures and
-#           the red leg's scenario are named by the divergence), and the outcome
-#           is fail:<status>, not fail:timeout. The Suite unit with a divergence
-#           and no failing test named at all is one too. A unit that also names
-#           an unlisted failing test, or ran out its bound, is a test cause.
+#           failing test the lists do not name, and the outcome is
+#           fail:<status>, not fail:timeout. A list names a test only by its
+#           exact name (under the same classname when both carry one), never by
+#           a title that contains or is contained in it; the aggregate
+#           TestFeatures is named by a divergence of its own package. The Suite
+#           unit with a divergence and no failing test named at all is one too.
+#           A unit that also names an unlisted failing test (a scenario red on
+#           both legs among them), or ran out its bound, is a test cause.
 #   infra   a unit ended "fail" with three attempts whose outcome is infra:*.
 #
 # Exit 0: a cause or none. Exit 2: a usage error.
@@ -81,20 +84,44 @@ if [ -f "$dir/distributed/timing.md" ]; then
             s = tolower(s); gsub(/[^a-z0-9]+/, " ", s)
             return " " trim(s) " "
         }
+        # The name a scenario goes by whichever record names it: gotestsum
+        # calls it TestFeatures/<scenario> and numbers a repeated name #01,
+        # #02, ... after an unnumbered first; Godog calls it <scenario> and
+        # numbers the rows of an outline #1, #2, .... Both become the
+        # unnumbered first row and #2, #3, ... after it.
+        function key(t,   n) {
+            if (substr(t, 1, 13) == "TestFeatures/") {
+                t = substr(t, 14)
+                if (match(t, /#[0-9]+$/)) {
+                    n = substr(t, RSTART + 1) + 1
+                    t = substr(t, 1, RSTART - 1) " #" n
+                }
+            } else sub(/ #1$/, "", t)
+            return norm(t)
+        }
         function slug(s) {
             s = tolower(s); gsub(/[^a-z0-9]+/, "-", s); gsub(/^-|-$/, "", s)
             return s
         }
-        # Whether the failing test "classname :: name" is named by one of the
-        # lists (the aggregate TestFeatures is named by any divergence).
-        function listed(t,   i, k) {
-            # Godog names a scenario by its feature and its name, gotestsum by
-            # package and subtest: the name itself is the common part.
-            if (index(t, " :: ")) t = substr(t, index(t, " :: ") + 4)
-            k = norm(t)
+        # Whether the failing test "classname :: name" (or a bare Godog name)
+        # is the very test a list line names: the same name, never one that
+        # merely contains or is contained in it, and the same classname when
+        # both records carry one. The aggregate TestFeatures is named by any
+        # divergence of its own package.
+        function listed(t,   c, k, i) {
+            c = ""
+            if (index(t, " :: ")) {
+                c = substr(t, 1, index(t, " :: ") - 1)
+                t = substr(t, index(t, " :: ") + 4)
+            }
+            if (t == "TestFeatures") {
+                for (i = 1; i <= nlists; i++) if (ldiv[i] && lcls[i] == c) return 1
+                return 0
+            }
+            k = key(t)
             if (k == "  ") return 0
             for (i = 1; i <= nlists; i++) {
-                if (index(listlines[i], k) || index(k, listlines[i])) return 1
+                if (lkey[i] == k && (c == "" || lcls[i] == "" || lcls[i] == c)) return 1
             }
             return 0
         }
@@ -122,11 +149,25 @@ if [ -f "$dir/distributed/timing.md" ]; then
         BEGIN {
             m = split(lists, raw, "\n")
             for (i = 1; i <= m; i++) {
-                t = raw[i]
-                # a divergence line is "DIVERGENT <test>: leg=outcome ..."
-                sub(/^DIVERGENT /, "", t)
-                sub(/: [A-Za-z0-9_-]+=[a-z]+( [A-Za-z0-9_-]+=[a-z]+)*$/, "", t)
-                if (norm(t) != "  ") listlines[++nlists] = norm(t)
+                t = raw[i]; c = ""; d = 0
+                if (t ~ /^DIVERGENT /) {
+                    # "DIVERGENT <classname> <name>: leg=outcome ..." (ci/legcompare)
+                    d = 1
+                    sub(/^DIVERGENT /, "", t)
+                    sub(/: [A-Za-z0-9_-]+=[a-z]+( [A-Za-z0-9_-]+=[a-z]+)*$/, "", t)
+                    if (index(t, " ")) {
+                        c = substr(t, 1, index(t, " ") - 1)
+                        t = substr(t, index(t, " ") + 1)
+                    }
+                } else if (index(t, " :: ")) {
+                    # a flaky list line, "classname :: name" or a bare name
+                    c = substr(t, 1, index(t, " :: ") - 1)
+                    t = substr(t, index(t, " :: ") + 4)
+                }
+                t = trim(t)
+                if (norm(t) == "  ") continue
+                nlists++
+                lcls[nlists] = trim(c); lkey[nlists] = key(t); ldiv[nlists] = d
             }
         }
         /^\|/ && NF >= 9 {
