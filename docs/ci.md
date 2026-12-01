@@ -367,7 +367,7 @@ already write and tried in this order:
 | cause | the record |
 | --- | --- |
 | `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and the timing records below do not explain it |
-| `timing` | a pkgtime or perf budget gate failed under trusted load: the Quality unit failed, `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line; or the Perf unit failed and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check) |
+| `timing` | a pkgtime or perf budget gate failed under trusted load and that verdict explains the unit's recorded failure: the Quality unit's last attempt is `fail:1` (pkgtime's own status), `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line and no other `FAIL` line (a package with no testsuite and an unknown load are not budget verdicts); or the Perf unit's last attempt is `fail:1` (the judge's status), `ci-results/perf-harness-rc.txt` is `0` (the harness finished) and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check). A budget record beside an attempt timeout (`fail:timeout`), another exit status or a failing harness or gate is not that verdict: the unit stays a `test` cause |
 | `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. A Suite or E2E unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too) and its outcome is `fail:<status>`. A list names a test only by its exact name (words compared, gotestsum's `TestFeatures/<scenario>` and Godog's `<scenario>` alike), never by a title that contains or is contained in it, and under the same classname when both carry one, with both names' XML references decoded (gotestsum's `&#39;` is `ci/legcompare`'s apostrophe); the aggregate `TestFeatures` is named by a divergence of its own package. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
 | `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*` |
 
@@ -1021,7 +1021,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   the maximum load1 and `timing_breach` (failed under trusted load on latency or throughput
   breaches alone) in `perf.json`.
 - `ci/cause.sh`: derives one cause (`test`, `timing`, `flaky` or `infra`) for a failed build
-  from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf.json`
+  from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf-harness-rc.txt`, `perf.json`
   (its `timing_breach`) and the flaky lists, with a POSIX shell, `grep` and `awk` alone; the
   report step runs it on the agent, without Docker, and appends it to the build description.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It

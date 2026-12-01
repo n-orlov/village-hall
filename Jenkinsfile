@@ -1154,6 +1154,7 @@ pipeline {
                       body: { sh(returnStatus: true, script: '''
 rc=0
 ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?
+echo "$rc" > "$BOARD_CI_OUT/perf-harness-rc.txt"
 ci/run.sh go run ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
 exit $rc
 ''') }]

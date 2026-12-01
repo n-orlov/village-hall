@@ -369,7 +369,7 @@ func TestPerfUnitJudgesAfterTheSampler(t *testing.T) {
 	expectProblems(t, jf, perfJudgeProblems, map[string]string{
 		"no judge": replaceOnce(t, jf, "ci/run.sh go run ./ci/perf/judge", "ci/run.sh true"),
 		"the judge inside the sampled command": replaceOnce(t, jf,
-			"-- ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" || rc=$?\nci/run.sh go run ./ci/perf/judge",
+			"-- ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" || rc=$?\necho \"$rc\" > \"$BOARD_CI_OUT/perf-harness-rc.txt\"\nci/run.sh go run ./ci/perf/judge",
 			"-- sh -c 'ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" && ci/run.sh go run ./ci/perf/judge"),
 		"the judge before the sampler":      replaceOnce(t, jf, "rc=0\nci/loadsample.sh", "rc=0\nci/run.sh go run ./ci/perf/judge -dir \"$BOARD_CI_OUT\" -load \"$BOARD_CI_OUT/load-samples-perf.txt\"\nci/loadsample.sh"),
 		"the judge on another samples file": replaceOnce(t, jf, "-load \"$BOARD_CI_OUT/load-samples-perf.txt\" ||", "-load \"$BOARD_CI_OUT/load-samples.txt\" ||"),

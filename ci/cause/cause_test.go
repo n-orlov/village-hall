@@ -137,6 +137,7 @@ func TestCause(t *testing.T) {
 func perfFiles(timingBreach string) map[string]string {
 	return map[string]string{
 		"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:1"),
+		"perf-harness-rc.txt":   "0\n",
 		"perf.json": "{\n  \"passed\": false,\n  \"load_case\": \"trusted\",\n  \"max_load1\": 3,\n  \"timing_breach\": " +
 			timingBreach + "\n}\n",
 	}
@@ -167,7 +168,7 @@ func TestCauseTimingBoundaries(t *testing.T) {
 		"a passing quality unit is no cause": {with("distributed/timing.md", timingHead+row("Quality", "pass", 1, "pass")), ""},
 		"perf timing breach":                 {perfFiles("true"), "timing"},
 		"perf failure, no timing breach":     {perfFiles("false"), "test"},
-		"perf.json without the record":       {map[string]string{"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:1"), "perf.json": `{"passed": false}`}, "test"},
+		"perf.json without the record":       {map[string]string{"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:1"), "perf-harness-rc.txt": "0\n", "perf.json": `{"passed": false}`}, "test"},
 		"a perf timing breach, perf passed":  {map[string]string{"distributed/timing.md": timingHead + row("Perf", "pass", 1, "pass"), "perf.json": `{"timing_breach": true}`}, ""},
 		"a test beside a timing failure":     {with("distributed/timing.md", timingHead+row("Quality", "fail", 1, "fail:1")+row("Suite", "fail", 1, "fail:2")), "test"},
 		"two infra attempts are no cause":    {map[string]string{"distributed/timing.md": timingHead + row("E2E", "fail", 1, "infra:docker") + row("E2E", "fail", 2, "infra:docker")}, ""},
@@ -438,6 +439,67 @@ func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
 				"unit-failure-e2e.txt":  "unit E2E: failed with exit status 1 after 9 min 0 s\nfailing tests: 1\n  junit-playwright.xml: " + c.failing + "\n",
 			})
 			if got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestCauseBudgetRecordBesideAnIndependentFailure: a trusted budget record
+// explains a unit's failure only when the unit ended on the gate's own verdict.
+// Every fixture carries the trusted record (pkgtime's FAIL line with the gates
+// at 0, or perf.json's timing_breach with the harness at 0) and, beside it, a
+// failure the record cannot explain: an attempt timeout, another exit status, a
+// failing harness or a failure line of another kind in the gate's own output.
+func TestCauseBudgetRecordBesideAnIndependentFailure(t *testing.T) {
+	quality := func(outcome, pkgtime string) map[string]string {
+		return map[string]string{
+			"distributed/timing.md": timingHead + row("Quality", "fail", 1, outcome),
+			"pkgtime.txt":           pkgtime,
+			"quality-gates-rc.txt":  "0\n",
+		}
+	}
+	perf := func(outcome, harnessRC string) map[string]string {
+		f := perfFiles("true")
+		f["distributed/timing.md"] = timingHead + row("Perf", "fail", 1, outcome)
+		if harnessRC == "" {
+			delete(f, "perf-harness-rc.txt")
+		} else {
+			f["perf-harness-rc.txt"] = harnessRC
+		}
+		return f
+	}
+	cases := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		// The unit's attempt ran out its bound (fail:timeout).
+		"perf attempt timeout beside a timing breach":   {perf("fail:timeout", "0\n"), "test"},
+		"quality attempt timeout beside a trusted FAIL": {quality("fail:timeout", trustedFail), "test"},
+		"perf with the breach on the judge's status":    {perf("fail:1", "0\n"), "timing"},
+		"quality with the breach on pkgtime's status":   {quality("fail:1", trustedFail), "timing"},
+		// Another exit status than the gate's own 1: a command error.
+		"perf exit 2 beside a timing breach":         {perf("fail:2", "0\n"), "test"},
+		"quality exit 2 beside a trusted FAIL":       {quality("fail:2", trustedFail), "test"},
+		"quality killed (137) beside a trusted FAIL": {quality("fail:137", trustedFail), "test"},
+		// The harness itself failed (or left no record of its status).
+		"perf harness failed beside a timing breach": {perf("fail:1", "1\n"), "test"},
+		"perf without a harness record":              {perf("fail:1", ""), "test"},
+		// pkgtime's own output holds a failure that is no budget verdict.
+		"quality: a package with no testsuite as well": {quality("fail:1", trustedFail+
+			"FAIL internal/store: no testsuite in junit-go.xml, so its test time is unknown (budget 40 s)\n"), "test"},
+		"quality: load unknown as well": {quality("fail:1", trustedFail+
+			"FAIL load unknown: no rows, so whether an overrun is the package's or the node's cannot be judged\n"), "test"},
+		// An independent test failure in another unit stays the cause.
+		"timing breach, another unit's test failed": {func() map[string]string {
+			f := perf("fail:1", "0\n")
+			f["distributed/timing.md"] = timingHead + row("E2E", "fail", 1, "fail:1") + row("Perf", "fail", 1, "fail:1")
+			return f
+		}(), "test"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := derive(t, c.files); got != c.want {
 				t.Fatalf("derived cause %q, want %q", got, c.want)
 			}
 		})
