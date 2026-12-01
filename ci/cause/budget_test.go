@@ -296,3 +296,104 @@ func TestGoexecKeepsTheProgramsStatus(t *testing.T) {
 		t.Fatalf("no package named: exit %d, want 2", rc)
 	}
 }
+
+// TestAUsageOrInputErrorBesideABudgetRecordIsATestCause: each tool exits 2 for a
+// usage or input error, before it judges anything, and leaves the trusted budget
+// record of an earlier verdict in place. Status 2 is no budget verdict: the unit
+// is a test cause whatever the record beside it says.
+func TestAUsageOrInputErrorBesideABudgetRecordIsATestCause(t *testing.T) {
+	// trustedOverrun runs pkgtime on a trusted overrun (exit 3), so dir holds the
+	// trusted FAIL record, and returns the paths and that record.
+	trustedOverrun := func(t *testing.T, dir string) (junit, budgets, samples, rec string) {
+		t.Helper()
+		junit, budgets = qualityRecords(t, dir, false)
+		samples = trustedSamples(t, dir, "load-samples-suite.txt")
+		if rc, out := goexec(t, "../pkgtime", "-junit", junit, "-budgets", budgets, "-load", samples); rc != 3 {
+			t.Fatalf("pkgtime on a trusted overrun: exit %d, want 3:\n%s", rc, out)
+		}
+		rec = readFile(t, filepath.Join(dir, "pkgtime.txt"))
+		if !strings.Contains(rec, "under trusted load") {
+			t.Fatalf("pkgtime.txt holds no trusted FAIL line: %q", rec)
+		}
+		return junit, budgets, samples, rec
+	}
+	t.Run("pkgtime given a malformed junit", func(t *testing.T) {
+		dir := t.TempDir()
+		junit, budgets, samples, rec := trustedOverrun(t, dir)
+		write(t, dir, "junit-go.xml", `<testsuites><testsuite name="internal/server" time="41"`)
+		rc, out := goexec(t, "../pkgtime", "-junit", junit, "-budgets", budgets, "-load", samples)
+		if rc != 2 {
+			t.Fatalf("pkgtime on a malformed junit: exit %d, want 2:\n%s", rc, out)
+		}
+		if got := readFile(t, filepath.Join(dir, "pkgtime.txt")); got != rec {
+			t.Fatalf("pkgtime.txt changed to %q, want the trusted record kept", got)
+		}
+		if got := qualityUnit(t, dir, rc); got != "test" {
+			t.Fatalf("pkgtime exit 2 beside a trusted FAIL record: cause %q, want test", got)
+		}
+	})
+	t.Run("pkgtime given a budgets file that is gone", func(t *testing.T) {
+		dir := t.TempDir()
+		junit, _, samples, _ := trustedOverrun(t, dir)
+		rc, out := goexec(t, "../pkgtime", "-junit", junit, "-budgets", filepath.Join(dir, "gone.json"), "-load", samples)
+		if rc != 2 {
+			t.Fatalf("pkgtime with no budgets file: exit %d, want 2:\n%s", rc, out)
+		}
+		if got := qualityUnit(t, dir, rc); got != "test" {
+			t.Fatalf("pkgtime exit 2 beside a trusted FAIL record: cause %q, want test", got)
+		}
+	})
+	t.Run("the judge given a flag it does not know", func(t *testing.T) {
+		dir := t.TempDir()
+		harnessPerf(t, dir, map[string]float64{perf.MetricNowP99Millis: 25})
+		samples := trustedSamples(t, dir, "load-samples-perf.txt")
+		if rc, out := goexec(t, "../perf/judge", "-dir", dir, "-load", samples); rc != 3 {
+			t.Fatalf("judge on a trusted latency breach: exit %d, want 3:\n%s", rc, out)
+		}
+		path := filepath.Join(dir, "perf.json")
+		before := readFile(t, path)
+		rc, out := goexec(t, "../perf/judge", "-dir", dir, "-load", samples, "-unknown-flag")
+		if rc != 2 {
+			t.Fatalf("judge with an unknown flag: exit %d, want 2:\n%s", rc, out)
+		}
+		if after := readFile(t, path); after != before || !strings.Contains(after, `"timing_breach": true`) {
+			t.Fatalf("perf.json changed or lost its record:\n%s", after)
+		}
+		if got := perfUnit(t, dir, rc); got != "test" {
+			t.Fatalf("judge exit 2 beside a timing_breach record: cause %q, want test", got)
+		}
+	})
+}
+
+// TestTheDocsStateTheStatusPkgtimeExitsWith: docs/ci.md and SPEC.md give the
+// exit status of pkgtime's trusted overrun and unknown-load lines; ci/cause.sh's
+// timing cause reads that status, so the number they state is the one the tool
+// exits with here.
+func TestTheDocsStateTheStatusPkgtimeExitsWith(t *testing.T) {
+	dir := t.TempDir()
+	junit, budgets := qualityRecords(t, dir, false)
+	trusted, out := goexec(t, "../pkgtime", "-junit", junit, "-budgets", budgets, "-load", trustedSamples(t, dir, "load-samples-suite.txt"))
+	if !strings.Contains(out, "under trusted load") {
+		t.Fatalf("pkgtime printed no trusted FAIL line:\n%s", out)
+	}
+	unknown, out := goexec(t, "../pkgtime", "-junit", junit, "-budgets", budgets, "-load", filepath.Join(dir, "gone.txt"))
+	if !strings.Contains(out, "FAIL load unknown:") {
+		t.Fatalf("pkgtime printed no unknown-load FAIL line:\n%s", out)
+	}
+	for _, doc := range []string{"../../docs/ci.md", "../../SPEC.md"} {
+		// Prose wraps lines; compare with runs of white space made single spaces.
+		text := strings.Join(strings.Fields(readFile(t, doc)), " ")
+		for line, rc := range map[string]int{
+			"(`FAIL <package>: ... under trusted load`, exit ": trusted,
+			"(`FAIL load unknown: ...` naming why, exit ":      unknown,
+		} {
+			n := strings.Count(text, line)
+			if n == 0 {
+				t.Errorf("%s does not state the status of %s...", doc, line)
+			}
+			if want := line + strconv.Itoa(rc) + ")"; strings.Count(text, want) != n {
+				t.Errorf("%s: %s... states a status other than %d, the one pkgtime exits with", doc, line, rc)
+			}
+		}
+	}
+}

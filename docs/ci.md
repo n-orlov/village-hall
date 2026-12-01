@@ -367,7 +367,7 @@ already write and tried in this order:
 | cause | the record |
 | --- | --- |
 | `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and the timing records below do not explain it |
-| `timing` | a pkgtime or perf budget gate failed under trusted load and that verdict explains the unit's recorded failure: the Quality unit's last attempt is `fail:3` (pkgtime's own status for trusted overruns alone; any other pkgtime failure is `1`), `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line and no other `FAIL` line (a package with no testsuite and an unknown load are not budget verdicts); or the Perf unit's last attempt is `fail:3` (the judge's status for the trusted budget verdict alone, returned after it wrote `perf.json` back; any other judge failure, a `perf.json` it cannot write back among them, is `1`), `ci-results/perf-harness-rc.txt` is `0` (the harness finished) and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check). Both tools run through `ci/goexec.sh`, which builds the package and exits with the program's own status (`go run` would make `3` a `1`). A budget record beside an attempt timeout (`fail:timeout`), another exit status (the tool's own `1` among them) or a failing harness or gate is not that verdict: the unit stays a `test` cause |
+| `timing` | a pkgtime or perf budget gate failed under trusted load and that verdict explains the unit's recorded failure: the Quality unit's last attempt is `fail:3` (pkgtime's own status for trusted overruns alone; a missing testsuite or an unknown load is `1`, and a usage or input error, a JUnit or budgets file it cannot read or parse among them, is `2`), `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line and no other `FAIL` line (a package with no testsuite and an unknown load are not budget verdicts); or the Perf unit's last attempt is `fail:3` (the judge's status for the trusted budget verdict alone, returned after it wrote `perf.json` back; any other judge failure, a `perf.json` it cannot read or write back among them, is `1`, and a usage error is `2`), `ci-results/perf-harness-rc.txt` is `0` (the harness finished) and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check). Both tools run through `ci/goexec.sh`, which builds the package and exits with the program's own status (`go run` would make `3` a `1`). A budget record beside an attempt timeout (`fail:timeout`), another exit status (the tool's own `1` or `2` among them) or a failing harness or gate is not that verdict: the unit stays a `test` cause |
 | `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. A Suite or E2E unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too) and its outcome is `fail:<status>`. A list names a test only by its exact name (words compared, gotestsum's `TestFeatures/<scenario>` and Godog's `<scenario>` alike), never by a title that contains or is contained in it, and under the same classname when both carry one, with both names' XML references decoded (gotestsum's `&#39;` is `ci/legcompare`'s apostrophe); the aggregate `TestFeatures` is named by a divergence of its own package. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
 | `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*` |
 
@@ -381,7 +381,11 @@ fails without the timing branch) and boundary cases (the perf ones included).
 `ci/cause/budget_test.go` runs the real judge and pkgtime through `ci/goexec.sh`
 and feeds their status and records to the script: a judge that cannot write
 `perf.json` back (read-only, or its size cut short by `ulimit -f`) exits 1 beside
-a `"timing_breach": true` record and is a `test` cause.
+a `"timing_breach": true` record and is a `test` cause, and a usage or input error
+(pkgtime given a malformed JUnit or no budgets file, the judge given a flag it does
+not know) exits 2 beside the trusted record an earlier verdict left and is a `test`
+cause too. It also checks that this page and SPEC §15.4 state the status pkgtime
+exits with for its trusted overrun and unknown-load lines.
 `ci/perf/judge_test.go` covers `timing_breach`; `ci/repocheck/cause_test.go`
 pins that the report node checks out the source before it calls the script,
 through no CI image or Docker, for a failed build, after the timing table.
@@ -850,9 +854,11 @@ missing input names the input in the report.
 
 After `ci/quality.sh`, the Quality unit runs `ci/run.sh ci/goexec.sh ./ci/pkgtime -junit
 ci-results/junit-go.xml -budgets ci/pkgtime/budgets.json -load ci-results/load-samples-suite.txt`,
-and either failing fails the unit. pkgtime exits 3 when it failed on plain budget overruns
-under trusted load alone and 1 for any other failure (`ci/goexec.sh` keeps that status,
-which `go run` would make 1). `ci/pkgtime` measures each package in `ci/pkgtime/budgets.json` against the test
+and either failing fails the unit. pkgtime exits 0 when it passes, 3 when it failed on plain budget overruns
+under trusted load alone, 1 when a package has no testsuite or the load is unknown (beside
+an overrun or not), and 2 for a usage or input error (a flag it does not know, a JUnit or
+budgets file it cannot read or parse); `ci/goexec.sh` keeps that status, which `go run`
+would make 1. `ci/pkgtime` measures each package in `ci/pkgtime/budgets.json` against the test
 time (`<testsuite time>`) the Suite unit's Go junit records for it: `internal/server`
 at 40 s (raised once, by operator ruling, because the CI node is shared and its load adds about 30%). A package missing from the
 junit fails the unit. A `-race` build (nightly, EXTENDED) is held to
@@ -866,7 +872,7 @@ prints one `load:` line naming the case and the maximum load1 of the rows, again
 ceiling of 12, and the case is one of three:
 
 - **trusted** (no row's load1 over 12): a package over its plain budget fails the check
-  (`FAIL <package>: ... under trusted load`, exit 1), because the node was not
+  (`FAIL <package>: ... under trusted load`, exit 3), because the node was not
   oversubscribed and the time is the package's;
 - **untrusted** (some row over 12): each package over its budget prints an
   `advisory: over budget under load <max load1>` line and the check passes, because the time
@@ -1019,14 +1025,17 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   ci-results/load-samples-suite.txt`): it fails under trusted load (no row's load1 over 12),
   reports an advisory line under untrusted load, and fails when the load is unknown (no samples
   file or no rows). The `-race` budget is advisory in every case. It also fails when the
-  package has no testsuite there (Quality runs it after `ci/quality.sh`).
+  package has no testsuite there (Quality runs it after `ci/quality.sh`). It exits 3 for
+  trusted overruns alone, 1 for a missing testsuite or an unknown load, and 2 for a usage
+  or input error.
 - `ci/perf/judge`: decides the Perf unit's exit status after the unit's sampler has exited,
   from `perf.json` and `ci-results/load-samples-perf.txt`: the latency and throughput gates
   fail under trusted load, are an advisory line under untrusted load and fail when the load is
   unknown; idle RSS and a gate that was not measured fail in every case. It records the case,
   the maximum load1 and `timing_breach` (failed under trusted load on latency or throughput
   breaches alone) in `perf.json`, and exits 3 for that failure alone once `perf.json` is
-  written back, 1 for any other failure.
+  written back, 1 for any other failure (a `perf.json` it cannot read or write back among
+  them) and 2 for a usage error (a flag it does not know, an argument).
 - `ci/goexec.sh <package> [args]`: `go run` that keeps the program's exit status (it builds
   the package into a temporary directory and runs it); the Jenkinsfile runs `ci/pkgtime` and
   `ci/perf/judge` through it, so their status 3 reaches the unit's outcome.

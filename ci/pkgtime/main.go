@@ -19,7 +19,7 @@
 // three, against the ceiling of 12:
 //
 //   - trusted: no row's load1 is over 12. A package over its plain budget fails
-//     (exit 1): the node was not oversubscribed, so the time is the package's.
+//     (exit 3): the node was not oversubscribed, so the time is the package's.
 //   - untrusted: some row's load1 is over 12. A package over its budget is
 //     reported on an "advisory: over budget under load <max load1>" line and
 //     does not fail: the time is the node's.
