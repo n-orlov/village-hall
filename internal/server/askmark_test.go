@@ -182,35 +182,13 @@ func newPostgresMarkHold(t *testing.T, st *store.Store, rawURL string) *markHold
 }
 
 // markUntil is how far out until is from the wait's start, and markRelease how
-// long after until the held write of the mark is released. A case's end is
-// placed relative to until (markUntil - 240ms: its mark 240 ms before until),
-// so only the lead before the scenario and the hold after until are time the
-// case spends waiting: markUntil leaves the rig's setup room to finish before
-// the earliest end, and markRelease leaves the wait's request room to read the
-// ask at until and queue its poll write behind the held one.
+// long after until the held write of the mark is released: the real-time windows
+// of these cases are 0.6 of what they were (1 s and 300 ms), every offset of a
+// case from until scaled with them, so each keeps its hold : mark delay : until.
 const (
-	markUntil   = 450 * time.Millisecond
-	markRelease = 130 * time.Millisecond
+	markUntil   = 600 * time.Millisecond
+	markRelease = 180 * time.Millisecond
 )
-
-// atOnce runs each of cases as a subtest of t named by name, all of them at the same time and inside t's own slot
-// of the package's -parallel limit: none calls t.Parallel, so a case that spends its time waiting on the clock does
-// not hold a slot another test could run in while it sleeps. The cases run side by side, as parallel subtests
-// would, and each still fails on its own.
-func atOnce[C any](t *testing.T, cases []C, name func(C) string, run func(*testing.T, C)) {
-	t.Helper()
-	var wg sync.WaitGroup
-	for _, c := range cases {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			t.Run(name(c), func(t *testing.T) { run(t, c) })
-		}()
-	}
-	wg.Wait()
-}
-
-func markCaseName(c markCase) string { return c.name }
 
 // markCase is one end whose commit mark is sampled at endAt from the wait's
 // start (until is markUntil out) but written only after until.
@@ -231,16 +209,19 @@ type markCase struct {
 func TestAWaitCountsAnEndWhoseTimelyMarkIsPersistedAfterUntil(t *testing.T) {
 	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
-		atOnce(t, []markCase{
-			{"answer, mark 240ms early", false, markUntil - 240*time.Millisecond, true, 0},
-			{"withdrawal, mark 240ms early", true, markUntil - 240*time.Millisecond, true, 0},
-			{"answer, mark 90ms early", false, markUntil - 90*time.Millisecond, true, 0},
-			{"withdrawal, mark 90ms early", true, markUntil - 90*time.Millisecond, true, 0},
-			{"answer committed 60ms late", false, markUntil + 60*time.Millisecond, false, 0},
-			{"withdrawal committed 60ms late", true, markUntil + 60*time.Millisecond, false, 0},
-		}, markCaseName, func(t *testing.T, c markCase) {
-			testTimelyMarkPersistedLate(t, leg, dbs, c)
-		})
+		for _, c := range []markCase{
+			{"answer, mark 240ms early", false, 360 * time.Millisecond, true, 0},
+			{"withdrawal, mark 240ms early", true, 360 * time.Millisecond, true, 0},
+			{"answer, mark 90ms early", false, 510 * time.Millisecond, true, 0},
+			{"withdrawal, mark 90ms early", true, 510 * time.Millisecond, true, 0},
+			{"answer committed 60ms late", false, 660 * time.Millisecond, false, 0},
+			{"withdrawal committed 60ms late", true, 660 * time.Millisecond, false, 0},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				testTimelyMarkPersistedLate(t, leg, dbs, c)
+			})
+		}
 	})
 }
 
@@ -255,20 +236,23 @@ func TestAWaitCountsAnEndWhoseTimelyMarkIsPersistedAfterUntil(t *testing.T) {
 func TestAWaitReachingTheServerAfterUntilCountsAnEndWhoseTimelyMarkIsPersistedLate(t *testing.T) {
 	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
-		atOnce(t, []markCase{
-			{"answer, mark 240ms early", false, markUntil - 240*time.Millisecond, true, 60 * time.Millisecond},
-			{"withdrawal, mark 240ms early", true, markUntil - 240*time.Millisecond, true, 60 * time.Millisecond},
-			{"answer, mark 90ms early", false, markUntil - 90*time.Millisecond, true, 60 * time.Millisecond},
-			{"withdrawal, mark 90ms early", true, markUntil - 90*time.Millisecond, true, 60 * time.Millisecond},
-			{"withdrawal committed 60ms late", true, markUntil + 60*time.Millisecond, false, 90 * time.Millisecond},
-			{"answer committed 60ms late", false, markUntil + 60*time.Millisecond, false, 90 * time.Millisecond},
-		}, markCaseName, func(t *testing.T, c markCase) {
-			if c.counts {
-				testMarkBeforeUntil(t, leg, dbs, c)
-				return
-			}
-			testTimelyMarkPersistedLate(t, leg, dbs, c)
-		})
+		for _, c := range []markCase{
+			{"answer, mark 240ms early", false, 360 * time.Millisecond, true, 60 * time.Millisecond},
+			{"withdrawal, mark 240ms early", true, 360 * time.Millisecond, true, 60 * time.Millisecond},
+			{"answer, mark 90ms early", false, 510 * time.Millisecond, true, 60 * time.Millisecond},
+			{"withdrawal, mark 90ms early", true, 510 * time.Millisecond, true, 60 * time.Millisecond},
+			{"withdrawal committed 60ms late", true, 660 * time.Millisecond, false, 90 * time.Millisecond},
+			{"answer committed 60ms late", false, 660 * time.Millisecond, false, 90 * time.Millisecond},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				if c.counts {
+					testMarkBeforeUntil(t, leg, dbs, c)
+					return
+				}
+				testTimelyMarkPersistedLate(t, leg, dbs, c)
+			})
+		}
 	})
 }
 

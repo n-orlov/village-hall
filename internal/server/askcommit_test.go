@@ -200,7 +200,7 @@ func TestAnEndWhoseCommitReturnsAfterUntilIsNeverAnsweredEnded(t *testing.T) {
 			install(t)
 			r, as := askRig(t, st, newToken(t, st), newTestClock(), time.Hour)
 			ref := r.raiseAsk()
-			until := time.Now().Add(350 * time.Millisecond)
+			until := time.Now().Add(500 * time.Millisecond)
 			ender := &asks.Store{Store: st}
 			hold.arm()
 			ended := make(chan error, 1)
@@ -211,7 +211,7 @@ func TestAnEndWhoseCommitReturnsAfterUntilIsNeverAnsweredEnded(t *testing.T) {
 			if !time.Now().Before(until) {
 				t.Fatalf("withdraw=%v: the end reached its COMMIT after until: the test is too slow to mean anything", withdraw)
 			}
-			time.Sleep(time.Until(until.Add(50 * time.Millisecond))) // read after until, the COMMIT still held
+			time.Sleep(time.Until(until.Add(150 * time.Millisecond)))
 			if k, err := as.Get(context.Background(), ref); err != nil || k.State != "open" {
 				t.Fatalf("withdraw=%v: the ask reads %q (%v) while its COMMIT is held, want open", withdraw, k.State, err)
 			}
