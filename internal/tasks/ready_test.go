@@ -9,7 +9,7 @@ import (
 	"github.com/n-orlov/village-hall/internal/store"
 )
 
-// readyEnv is a store with one task, aa-1, the subject of a readiness case, and writers for the rows that decide it.
+// readyEnv is a store of one leg (the readiness cases run on SQLite and Postgres) with one task, aa-1, the subject of a readiness case, and writers for the rows that decide it.
 type readyEnv struct {
 	t       *testing.T
 	s       Store
@@ -18,9 +18,9 @@ type readyEnv struct {
 	rows    int
 }
 
-func newReadyEnv(t *testing.T) *readyEnv {
+func newReadyEnv(t *testing.T, leg string) *readyEnv {
 	t.Helper()
-	s := newStore(t)
+	s := newStoreOn(t, leg)
 	initiative(t, s, "aa")
 	e := &readyEnv{t: t, s: s, subject: mk(t, s, "aa", "subject")}
 	if err := s.Store.Reader().QueryRowContext(ctx, `SELECT id FROM actors LIMIT 1`).Scan(&e.actor); err != nil {
@@ -58,12 +58,8 @@ func (e *readyEnv) lease(state string, started, expires time.Duration, acked boo
 func (e *readyEnv) ask(blocking bool, state string) {
 	e.t.Helper()
 	e.rows++
-	flag := 0
-	if blocking {
-		flag = 1
-	}
 	e.exec(`INSERT INTO asks (id, task_id, actor_id, question, blocking, state, created_at) VALUES (?, ?, ?, 'which?', ?, ?, ?)`,
-		fmt.Sprintf("ask-%02d", e.rows), e.subject.ID, e.actor, flag, state, at(0))
+		fmt.Sprintf("ask-%02d", e.rows), e.subject.ID, e.actor, blocking, state, at(0))
 }
 
 // blocker adds a task the subject waits for, moved to the status given.
@@ -173,11 +169,13 @@ func TestReadyCases(t *testing.T) {
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e := newReadyEnv(t)
-			c.setup(e)
-			if got := e.verdict(); got != c.ready {
-				t.Errorf("ready = %v, want %v", got, c.ready)
-			}
+			eachLeg(t, func(t *testing.T, leg string) {
+				e := newReadyEnv(t, leg)
+				c.setup(e)
+				if got := e.verdict(); got != c.ready {
+					t.Errorf("ready = %v, want %v", got, c.ready)
+				}
+			})
 		})
 	}
 }
@@ -207,18 +205,24 @@ func TestReadyKeepsOnlyOpenWorkTasks(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			e := newReadyEnv(t)
-			c.setup(t, e)
-			if e.verdict() {
-				t.Error("ready, want not ready")
-			}
+			eachLeg(t, func(t *testing.T, leg string) {
+				e := newReadyEnv(t, leg)
+				c.setup(t, e)
+				if e.verdict() {
+					t.Error("ready, want not ready")
+				}
+			})
 		})
 	}
 }
 
 // The list and the count read the one condition, so a query that also narrows by initiative or text agrees too.
 func TestReadyCountAgreesWithTheListAcrossTheTasksOfAnInitiative(t *testing.T) {
-	e := newReadyEnv(t)
+	eachLeg(t, readyCountAgreesWithTheList)
+}
+
+func readyCountAgreesWithTheList(t *testing.T, leg string) {
+	e := newReadyEnv(t, leg)
 	e.lease("live", -time.Hour, 24*time.Hour, false)
 	free := mk(t, e.s, "aa", "free")
 	q := Query{Ready: yes(), Initiatives: []string{"aa"}}

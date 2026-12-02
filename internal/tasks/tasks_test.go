@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/n-orlov/village-hall/internal/audit"
 	"github.com/n-orlov/village-hall/internal/domain"
 	"github.com/n-orlov/village-hall/internal/initiatives"
-	"github.com/n-orlov/village-hall/internal/store"
 )
 
 var (
@@ -27,16 +25,7 @@ var (
 // second per call, so ids sort in creation order.
 func newStore(t *testing.T) Store {
 	t.Helper()
-	st, err := store.Open("sqlite://" + filepath.Join(t.TempDir(), "b.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	n := 0
-	return Store{Store: st, Now: func() time.Time { n++; return t0.Add(time.Duration(n) * time.Second) }}
+	return newStoreOn(t, "sqlite")
 }
 
 func initiative(t *testing.T, s Store, slug string) initiatives.Initiative {
