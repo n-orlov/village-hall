@@ -305,4 +305,3 @@ func TestTwoMovesOfDifferentInitiativesSharingAnActorDoNotDeadlock(t *testing.T)
 		t.Errorf("%d task_moved events, want 2", got)
 	}
 }
-
