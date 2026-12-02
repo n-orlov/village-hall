@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/n-orlov/village-hall/internal/asks"
 	"github.com/n-orlov/village-hall/internal/attention"
@@ -190,9 +191,45 @@ func (o taskOps) openAsks(ctx context.Context, t tasks.Task) ([]Ask, error) {
 	return out, nil
 }
 
-// detail reads what the document of t carries beyond the row.
+// instant is the one instant a request judges its task documents at: the
+// tasks store's clock, read once.
+func (o taskOps) instant() time.Time {
+	if o.tasks.Now != nil {
+		return o.tasks.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// at is o with the clock of every store it reads stopped at now. The row's ready
+// and overdue, the live leases behind active, and the stranded reason of the
+// attention are then all judged against the lease state at that one instant
+// (SPEC 5.3, 6.4), however long the reads take: a lease whose deadline passes
+// while a document is being read is live in all of them or expired in all of
+// them, never live in one and expired in another.
+func (o taskOps) at(now time.Time) taskOps {
+	clock := func() time.Time { return now }
+	t, l := *o.tasks, *o.leases
+	t.Now, l.Now = clock, clock
+	o.tasks, o.leases = &t, &l
+	if o.asks != nil {
+		a := *o.asks
+		a.Now = clock
+		o.asks = &a
+	}
+	if o.reasons != nil {
+		r := *o.reasons
+		r.Now = clock
+		o.reasons = &r
+	}
+	return o
+}
+
+// detail is the document of t as it stands now: the row read again, with what
+// the document carries beyond it, all at one instant (at). A write answers with
+// it, so the ready of the row it wrote, judged at the write's own instant, is
+// never paired with the leases and attention of a later one.
 func (o taskOps) detail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
-	return o.detailWith(ctx, t, o.derived, o.leases.LiveOf)
+	return o.pinned(ctx, t, taskOps.document)
 }
 
 // quietDetail is detail for an answer that must not write: the live leases are
@@ -200,6 +237,28 @@ func (o taskOps) detail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
 // (the sweeper or the next read that expires leases does that), so answering
 // leaves every task, lease, event and actor row as it was.
 func (o taskOps) quietDetail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
+	return o.pinned(ctx, t, taskOps.quietDocument)
+}
+
+// pinned reads the row of t again and builds its document with doc, every read
+// at the one instant of at.
+func (o taskOps) pinned(ctx context.Context, t tasks.Task, doc func(taskOps, context.Context, tasks.Task) (TaskDetail, error)) (TaskDetail, error) {
+	p := o.at(o.instant())
+	cur, err := p.tasks.Get(ctx, t.ID)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	return doc(p, ctx, cur)
+}
+
+// document reads what the document of the row t carries beyond it, expiring the
+// leases that ran out.
+func (o taskOps) document(ctx context.Context, t tasks.Task) (TaskDetail, error) {
+	return o.detailWith(ctx, t, o.derived, o.leases.LiveOf)
+}
+
+// quietDocument is document without the expiry, so it writes nothing.
+func (o taskOps) quietDocument(ctx context.Context, t tasks.Task) (TaskDetail, error) {
 	return o.detailWith(ctx, t, o.derivedAsStored, func(ctx context.Context, id string) ([]leases.Lease, error) {
 		byTask, err := o.leases.LiveFor(ctx, []string{id})
 		return append([]leases.Lease{}, byTask[id]...), err
@@ -320,11 +379,12 @@ func (o taskOps) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 	if r, off := o.ready(); off {
 		return r, nil
 	}
-	got, err := o.tasks.Get(ctx, req.Ref)
+	p := o.at(o.instant())
+	got, err := p.tasks.Get(ctx, req.Ref)
 	if err != nil {
 		return taskResult[GetTaskResponseObject](err, "there is no task ")
 	}
-	doc, err := o.detail(ctx, got)
+	doc, err := p.document(ctx, got)
 	if err != nil {
 		return nil, err
 	}

@@ -81,6 +81,7 @@ func (o taskOps) ListTasks(ctx context.Context, req ListTasksRequestObject) (Lis
 	if r, off := o.ready(); off {
 		return r, nil
 	}
+	o = o.at(o.instant())
 	if r, bad := badSort(req.Params.Sort); bad {
 		return r, nil
 	}
@@ -142,6 +143,7 @@ func (o taskOps) CountTasks(ctx context.Context, req CountTasksRequestObject) (C
 	if r, off := o.ready(); off {
 		return r, nil
 	}
+	o = o.at(o.instant())
 	p := req.Params
 	reasons, err := o.expiredAndDerived(ctx, orEmpty(p.Initiative))
 	if err != nil {
