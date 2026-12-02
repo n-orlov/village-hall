@@ -177,9 +177,14 @@ Feature: Moving a task within its initiative's backlog over HTTP
     And the counts of tasks, dependencies, events and actors are unchanged
 
   Scenario: an unknown task is 404 and changes nothing
-    Given I note the counts of tasks, dependencies, events and actors
+    Given no task "aa-9" exists
+    And I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of every task
     When I move the task "aa-9" with body "{'top':true}" as actor "mover@laptop"
     Then the response status is 404
+    And no task "aa-9" exists
+    And the backlog_rank and updated_at of every task are unchanged
+    And exactly 0 task_moved events exist for the task "aa-9"
     And the counts of tasks, dependencies, events and actors are unchanged
     And the actor "mover@laptop" has no row in actors
 
