@@ -89,7 +89,9 @@ func TestAKeyedTaskDocumentIsOfOneStateWhenAnAskIsRewrittenToTheSameDelimitedTex
 				write(fmt.Sprintf("dry-%d", i))
 				all := b.rec.All()
 				from, _ := documentWindow(all)
-				asksRead := func(s storetest.Statement) bool { return s.Kind == storetest.Query && !inputsStatement(s) && strings.Contains(s.SQL, "FROM asks k") }
+				asksRead := func(s storetest.Statement) bool {
+					return s.Kind == storetest.Query && !inputsStatement(s) && strings.Contains(s.SQL, "FROM asks k")
+				}
 				var positions int
 				for _, s := range all[from:] {
 					if asksRead(s) {
