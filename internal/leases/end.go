@@ -123,21 +123,23 @@ func (s Store) Ack(ctx context.Context, actor audit.Actor, principal, ref string
 	var out Lease
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if _, err = s.expireDue(ctx, tx, s.now()); err != nil {
+		now := s.now()
+		if _, err = s.expireDue(ctx, tx, now); err != nil {
 			return err
 		}
-		out, err = s.ack(ctx, tx, actor, principal, ref)
+		out, err = s.ack(ctx, tx, actor, principal, ref, now)
 		return err
 	})
 	return out, err
 }
 
-func (s Store) ack(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal, ref string) (Lease, error) {
+// ack acknowledges ref at now, the instant the due leases were expired at, so a
+// lease read as expired is marked so and the acknowledgement can take effect.
+func (s Store) ack(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal, ref string, now time.Time) (Lease, error) {
 	cur, err := s.find(ctx, tx, ref)
 	if err != nil {
 		return Lease{}, err
 	}
-	now := s.now()
 	if !cur.Expired(now) {
 		return Lease{}, ConflictError{Msg: "cannot acknowledge lease " + cur.Ref + ": it is " + stateAt(cur, now),
 			Next: "Only an expired lease can be acknowledged."}
@@ -149,17 +151,31 @@ func (s Store) ack(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal
 	if err != nil {
 		return Lease{}, err
 	}
-	if err := s.writeAck(ctx, tx, actorID, principal, cur, now, map[string]any{"ref": cur.Ref, "task": cur.Task}); err != nil {
+	// A writer that acknowledged between the read and the write wins: the write
+	// then changes nothing and the answer is the lease as that writer left it.
+	if _, err := s.writeAck(ctx, tx, actorID, principal, cur, now, map[string]any{"ref": cur.Ref, "task": cur.Task}); err != nil {
 		return Lease{}, err
 	}
 	return s.find(ctx, tx, cur.ID)
 }
 
-// writeAck sets acked_at and acked_by on the expired lease cur and appends its
-// lease_acked event with data. The caller has read cur expired and unacknowledged.
-func (s Store) writeAck(ctx context.Context, tx *sql.Tx, actorID, principal string, cur Lease, now time.Time, data map[string]any) error {
-	if _, err := tx.ExecContext(ctx, s.Store.Dialect().Rebind(`UPDATE leases SET acked_at = ?, acked_by = ? WHERE id = ?`), store.EncodeTime(now), actorID, cur.ID); err != nil {
-		return fmt.Errorf("acknowledge lease: %w", err)
+// writeAck acknowledges the expired lease cur with one statement that takes
+// effect only on a row that is still expired and unacknowledged, so a writer
+// that acknowledged since cur was read (a manual acknowledgement, or a task or
+// initiative close) keeps its acked_at and acked_by. Only the writer whose
+// statement changed the row appends the lease_acked event with data, and
+// writeAck reports whether that was this call.
+func (s Store) writeAck(ctx context.Context, tx *sql.Tx, actorID, principal string, cur Lease, now time.Time, data map[string]any) (bool, error) {
+	res, err := tx.ExecContext(ctx, s.Store.Dialect().Rebind(`UPDATE leases SET acked_at = ?, acked_by = ? WHERE id = ? AND state = 'expired' AND acked_at IS NULL`), store.EncodeTime(now), actorID, cur.ID)
+	if err != nil {
+		return false, fmt.Errorf("acknowledge lease: %w", err)
 	}
-	return s.appendFor(ctx, tx, actorID, principal, cur, now, EventAcked, "acknowledged", data)
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("acknowledge lease: %w", err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	return true, s.appendFor(ctx, tx, actorID, principal, cur, now, EventAcked, "acknowledged", data)
 }

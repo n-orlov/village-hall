@@ -14,7 +14,9 @@ import (
 // that is closed leaves no unacknowledged lease behind. It first expires the
 // leases that are due, so one that ran out a moment ago is acknowledged too.
 // It touches no other task's lease and no lease that is already acknowledged,
-// and returns how many it acknowledged.
+// including one a concurrent writer acknowledged after the read: that lease
+// keeps its acknowledger and time, gets no second event, and is not counted.
+// It returns how many it acknowledged.
 func (s Store) AckExpiredOnTaskIn(ctx context.Context, tx *sql.Tx, actorID, principal, taskID string, now time.Time) (int, error) {
 	if _, err := s.expireDue(ctx, tx, now); err != nil {
 		return 0, err
@@ -27,11 +29,16 @@ func (s Store) AckExpiredOnTaskIn(ctx context.Context, tx *sql.Tx, actorID, prin
 	if err != nil {
 		return 0, err
 	}
+	acked := 0
 	for _, l := range expired {
 		data := map[string]any{"ref": l.Ref, "task": l.Task, "on_close": true}
-		if err := s.writeAck(ctx, tx, actorID, principal, l, now, data); err != nil {
+		won, err := s.writeAck(ctx, tx, actorID, principal, l, now, data)
+		if err != nil {
 			return 0, err
 		}
+		if won {
+			acked++
+		}
 	}
-	return len(expired), nil
+	return acked, nil
 }
