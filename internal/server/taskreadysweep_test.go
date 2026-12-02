@@ -256,7 +256,7 @@ func TestATaskDocumentIsReadOnOneLeaseStateWhenTheSweeperCommitsMidRequestOnEver
 // TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion: inside a unit of work, a read during
 // which the lease of aa-1 changes is discarded and read again, until a read leaves it as it found it; its answer is
 // only ever such a read. When the lease changes during every one of settleReads reads (or more than that) settled
-// fails with errLeasesUnsettled and answers no document: exhaustion is never answered with the last read. Outside a
+// fails with errTaskUnsettled and answers no document: exhaustion is never answered with the last read. Outside a
 // unit the read runs once, whatever changes, since its snapshot reads one state; and an error of the read is
 // settled's.
 func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion(t *testing.T) {
@@ -294,8 +294,8 @@ func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion(t
 			case c.answers && (err != nil || doc.Title != fmt.Sprint(c.wantReads)):
 				t.Errorf("a unit whose lease changes during %d reads answered %q (%v), want read %d, the first that held still",
 					c.changes, doc.Title, err, c.wantReads)
-			case !c.answers && (!errors.Is(err, errLeasesUnsettled) || doc.Title != ""):
-				t.Errorf("a unit whose lease changes during %d reads answered %q (%v), want no document and errLeasesUnsettled",
+			case !c.answers && (!errors.Is(err, errTaskUnsettled) || doc.Title != ""):
+				t.Errorf("a unit whose lease changes during %d reads answered %q (%v), want no document and errTaskUnsettled",
 					c.changes, doc.Title, err)
 			}
 			if reads != c.wantReads {

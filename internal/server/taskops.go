@@ -282,30 +282,34 @@ func (o taskOps) pinned(ctx context.Context, t tasks.Task, doc func(taskOps, con
 // settleReads bounds how many times settled reads a document.
 const settleReads = 4
 
-// errLeasesUnsettled is what settled answers when the leases of the task changed
-// during every one of its settleReads reads: no read of the document is a read of
-// one lease state, so none is answered. The request fails as a whole (503, see
+// errTaskUnsettled is what settled answers when the leases of the task, or any other
+// input of its readiness (its status, its dependencies and dependents, its asks),
+// changed during every one of its settleReads reads: no read of the document is a
+// read of one state, so none is answered. The request fails as a whole (503, see
 // responseFailed), a unit of work rolls back with it and releases its key, and the
 // same request sent again reads the document anew.
-var errLeasesUnsettled = errors.New("the leases of the task kept changing while its document was read")
+var errTaskUnsettled = errors.New("the task or its readiness inputs kept changing while its document was read")
 
-// settled is read inside a unit of work, read again until the leases of the
-// task whose id is id are in the same state after it as before it
-// (leases.Store.StateOf). A unit is not a snapshot: on Postgres each of its
-// statements sees the latest commit, so a lease another writer (the sweeper)
-// expires between two statements of read would leave the document judging that
-// lease in two states; read again, it judges the state that writer left. A unit
-// takes no lock for this, so it never waits on the sweeper while the sweeper
-// waits on it. A read during which they changed is discarded, whatever it
-// found: only a read that left them as it found them is answered, and when none
-// of settleReads reads does, settled fails with errLeasesUnsettled and answers no
-// document. Outside a unit read runs once: its snapshot already reads one state.
+// settled is read inside a unit of work, read again until the inputs of the
+// task whose id is id are in the same state after it as before it (inputsOf):
+// its leases (leases.Store.StateOf) and everything else its readiness, attention
+// and links are judged by (tasks.Store.InputsOf: its status, its dependencies
+// and dependents, its asks). A unit is not a snapshot: on Postgres each of its
+// statements sees the latest commit, so an input another writer changes between
+// two statements of read (the sweeper expiring a lease, a person answering an
+// ask or closing a blocker) would leave the document judging that input in two
+// states; read again, it judges the state that writer left. A unit takes no lock
+// for this, so it never waits on the sweeper while the sweeper waits on it. A
+// read during which they changed is discarded, whatever it found: only a read
+// that left them as it found them is answered, and when none of settleReads
+// reads does, settled fails with errTaskUnsettled and answers no document.
+// Outside a unit read runs once: its snapshot already reads one state.
 func (o taskOps) settled(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, error) {
 	if !o.tasks.Store.InUnit(ctx) {
 		return read(ctx)
 	}
 	for range settleReads {
-		before, err := o.leases.StateOf(ctx, id)
+		before, err := o.inputsOf(ctx, id)
 		if err != nil {
 			return TaskDetail{}, err
 		}
@@ -313,7 +317,7 @@ func (o taskOps) settled(ctx context.Context, id string, read func(context.Conte
 		if err != nil {
 			return TaskDetail{}, err
 		}
-		after, err := o.leases.StateOf(ctx, id)
+		after, err := o.inputsOf(ctx, id)
 		if err != nil {
 			return TaskDetail{}, err
 		}
@@ -321,7 +325,21 @@ func (o taskOps) settled(ctx context.Context, id string, read func(context.Conte
 			return doc, nil
 		}
 	}
-	return TaskDetail{}, errLeasesUnsettled
+	return TaskDetail{}, errTaskUnsettled
+}
+
+// inputsOf is the stored state of everything a document of the task whose id is
+// id is judged by, as one comparable string: its leases, then the rest.
+func (o taskOps) inputsOf(ctx context.Context, id string) (string, error) {
+	held, err := o.leases.StateOf(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	rest, err := o.tasks.InputsOf(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return held + "|" + rest, nil
 }
 
 // document reads what the document of the row t carries beyond it, expiring the
