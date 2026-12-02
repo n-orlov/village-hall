@@ -132,6 +132,12 @@ func (s Store) planFor(ctx context.Context, tx *sql.Tx, ref string, m Move) (mov
 // task's row while it waits for the initiative would wait on a move that holds
 // the initiative and waits for that task's row. The task is read unlocked only
 // to learn its initiative.
+//
+// This is one rule for every task write on Postgres: the initiative's row first
+// (a create's number, a move, a close), then the task rows, then the actor row
+// (audit.UpsertActor), which the events reference and every write shares, and a
+// write never takes a row of an earlier kind while it holds one of a later kind.
+// That order has no cycle, whichever writes overlap.
 func (s Store) lockForMove(ctx context.Context, tx *sql.Tx, ref string) (Task, error) {
 	first, err := s.find(ctx, tx, ref)
 	if err != nil {
@@ -144,14 +150,11 @@ func (s Store) lockForMove(ctx context.Context, tx *sql.Tx, ref string) (Task, e
 }
 
 // apply writes a planned move that changes the order: the renumber when it asks
-// for one, the task's rank and updated_at, and the task_moved event.
+// for one, the task's rank and updated_at, then the actor and the task_moved
+// event. The actor row comes after every task row, as in every task write.
 func (s Store) apply(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, p movePlan, position string) error {
 	now := s.now()
 	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
-	if err != nil {
-		return err
-	}
 	if p.plan.Renumber {
 		if err := s.writeRanks(ctx, tx, p.cur.InitiativeID, Renumbered(p.order)); err != nil {
 			return err
@@ -160,6 +163,11 @@ func (s Store) apply(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET backlog_rank = ?, updated_at = ? WHERE id = ?`),
 		p.plan.Rank, store.EncodeTime(now), p.cur.ID); err != nil {
 		return fmt.Errorf("move task: %w", err)
+	}
+	// The actor row is taken last, after every task row (see lockForMove).
+	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
+	if err != nil {
+		return err
 	}
 	return audit.AppendAs(ctx, tx, d, actorID, now, movedEvent(principal, p.cur, p.anchor, position, p.plan.Renumber))
 }

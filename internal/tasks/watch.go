@@ -37,7 +37,7 @@ func (s Store) Check(ctx context.Context, actor audit.Actor, principal, ref, sum
 }
 
 func (s Store) checkInTx(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal, ref, summary string, nextCheck *time.Time) (Task, error) {
-	cur, err := s.find(ctx, tx, ref)
+	cur, err := s.lockNoKey(ctx, tx, ref)
 	if err != nil {
 		return Task{}, err
 	}
@@ -70,14 +70,14 @@ func checkable(t Task) error {
 // writeCheck moves next_check_at of cur to next and appends the check event.
 func (s Store) writeCheck(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, cur Task, summary string, next, now time.Time) error {
 	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET next_check_at = ?, updated_at = ? WHERE id = ?`),
+	_, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET next_check_at = ?, updated_at = ? WHERE id = ?`),
 		store.EncodeTime(next), store.EncodeTime(now), cur.ID)
 	if err != nil {
 		return fmt.Errorf("record check: %w", err)
+	}
+	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
+	if err != nil {
+		return err
 	}
 	return audit.AppendAs(ctx, tx, d, actorID, now, audit.Event{
 		Principal: principal, Type: EventCheck, InitiativeID: cur.InitiativeID, TaskID: cur.ID, RefID: cur.ID,

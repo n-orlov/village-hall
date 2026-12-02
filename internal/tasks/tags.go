@@ -280,7 +280,7 @@ func (s Store) changeTag(ctx context.Context, actor audit.Actor, principal, ref,
 }
 
 func (s Store) tagChange(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal, ref, tag, change string) (Task, error) {
-	cur, err := s.lock(ctx, tx, ref)
+	cur, err := s.lockNoKey(ctx, tx, ref)
 	if err != nil {
 		return Task{}, err
 	}

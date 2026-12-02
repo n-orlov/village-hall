@@ -248,19 +248,15 @@ func (s Store) find(ctx context.Context, q queryer, ref string) (Task, error) {
 	return s.read(ctx, q, ref, "")
 }
 
-// lock is find that, on Postgres, also locks the task row until the transaction
-// ends. A transition reads the status and the live leases under it, so a lease
-// start (which takes the same lock) cannot commit between that read and the
-// status change, and no done or closed task holds a live lease.
-func (s Store) lock(ctx context.Context, tx queryer, ref string) (Task, error) {
-	return s.read(ctx, tx, ref, s.Store.Dialect().LockRow("t"))
-}
-
-// lockNoKey is lock for a transaction that changes no key of the task row (a
-// move writes only backlog_rank and updated_at): it excludes every other
-// transaction that locks the row, so it still serializes with transitions and
-// lease starts, but not the foreign-key share lock another transaction takes on
-// the row by inserting an event or a dependency that references it.
+// lockNoKey is find that, on Postgres, also locks the task row until the
+// transaction ends, for a transaction that changes no key of the row (a move, a
+// patch, a tag, a check or a transition writes no id, initiative or seq). A
+// transition reads the status and the live leases under it, so a lease start
+// (which takes the same lock) cannot commit between that read and the status
+// change, and no done or closed task holds a live lease. It excludes every other
+// transaction that locks the row, but not the foreign-key share lock another
+// transaction takes on the row by inserting an event or a dependency that
+// references it.
 func (s Store) lockNoKey(ctx context.Context, tx queryer, ref string) (Task, error) {
 	return s.read(ctx, tx, ref, s.Store.Dialect().LockRowNoKey("t"))
 }
@@ -386,11 +382,11 @@ func (s Store) nextSeq(ctx context.Context, tx *sql.Tx, ini initiatives.Initiati
 // insert writes the row and the event of a new task in tx.
 func (s Store) insert(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal, id string, ini initiatives.Initiative, now time.Time, in New) error {
 	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
+	seq, err := s.nextSeq(ctx, tx, ini)
 	if err != nil {
 		return err
 	}
-	seq, err := s.nextSeq(ctx, tx, ini)
+	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
 	if err != nil {
 		return err
 	}
@@ -465,7 +461,7 @@ func (s Store) Patch(ctx context.Context, actor audit.Actor, principal, ref stri
 }
 
 func (s Store) patch(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal, ref string, p Patch) (Task, error) {
-	cur, err := s.find(ctx, tx, ref)
+	cur, err := s.lockNoKey(ctx, tx, ref)
 	if err != nil {
 		return Task{}, err
 	}
@@ -514,16 +510,16 @@ func (s Store) update(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	if err != nil {
 		return err
 	}
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
-	if err != nil {
-		return err
-	}
 	_, err = tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET title = ?, description = ?, planned_start = ?, planned_end = ?,
 		cadence_seconds = ?, next_check_at = ?, external_refs = ?, updated_at = ? WHERE id = ?`),
 		next.Title, next.Description, optionalTime(next.PlannedStart), optionalTime(next.PlannedEnd),
 		optionalInt(next.Cadence), optionalTime(next.NextChk), refs, store.EncodeTime(now), cur.ID)
 	if err != nil {
 		return fmt.Errorf("update task: %w", err)
+	}
+	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
+	if err != nil {
+		return err
 	}
 	return audit.AppendAs(ctx, tx, d, actorID, now, audit.Event{
 		Principal: principal, Type: EventUpdated, InitiativeID: cur.InitiativeID, TaskID: cur.ID, RefID: cur.ID,

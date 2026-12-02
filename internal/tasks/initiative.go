@@ -42,6 +42,9 @@ func (s Store) closeInitiative(ctx context.Context, tx *sql.Tx, actor audit.Acto
 	if err != nil {
 		return "", err
 	}
+	if err := s.lockOpenWork(ctx, tx, cur.ID); err != nil {
+		return "", err
+	}
 	now := s.now()
 	d := s.Store.Dialect()
 	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
@@ -111,4 +114,30 @@ func stillOpen(slug string, left []string) error {
 		Msg:  "cannot close initiative " + slug + ": " + strconv.Itoa(len(left)) + " of its tasks are not closed",
 		Next: "Close those tasks first, or send {\"force\": true} to close them as dropped along with the initiative.",
 	}
+}
+
+// lockOpenWork takes the initiative's row and then every task of it that is not
+// closed, in task order and without the right to change a key, before the
+// close upserts its actor. A task write holds the task's row and then takes the
+// actor's, and a move holds the initiative and then its tasks and then the actor,
+// so a close that took the actor first would wait for a row a write holds while
+// that write waits for the actor (see lockForMove).
+func (s Store) lockOpenWork(ctx context.Context, tx *sql.Tx, initiativeID string) error {
+	d := s.Store.Dialect()
+	var one int
+	if err := tx.QueryRowContext(ctx, d.Rebind(`SELECT 1 FROM initiatives i WHERE i.id = ?`+d.LockRowNoKey("i")), initiativeID).Scan(&one); err != nil {
+		return fmt.Errorf("lock initiative: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, d.Rebind(`SELECT t.id FROM tasks t WHERE t.initiative_id = ? AND t.status <> 'closed' ORDER BY t.seq`+d.LockRowNoKey("t")), initiativeID)
+	if err != nil {
+		return fmt.Errorf("lock tasks: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("lock tasks: %w", err)
+		}
+	}
+	return rows.Err()
 }
