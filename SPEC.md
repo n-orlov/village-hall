@@ -1366,7 +1366,7 @@ principal may use them. The server answers 503 problem documents when it runs wi
 - **`POST /api/v1/tasks/{ref}/move`** moves an open task within its initiative's hand-ordered backlog (§4.3, §4.6) and answers
   **200** with the task document after the move, so with its new `backlog_rank`. The body is optional in the schema (`TaskMove`)
   but a move needs **exactly one** of `top` (`true`), `bottom` (`true`), `before` (a task ref or ULID) and `after` (a task ref or
-  ULID): `top` and `bottom` count only when `true`, so `{"top": false}`, `{}`, no body and a body naming two of them are **400**
+  ULID): a field counts when it is present, whatever its value, so a body supplying two or more of them is **400** even when one is `false` (`{"top": false, "after": "aa-1"}`), and the single `top` or `bottom` supplied must be `true`, so `{"top": false}`, `{}` and no body are **400** too
   with a `next` that lists the four. The anchor of `before` and `after` must be another task of the same initiative (every
   task of it counts, open, done or closed); the task itself or a task of another initiative is **400**, and an unknown task or
   anchor is **404**. A task that is not open, and a task of a closed initiative, is **409**. The move runs in one

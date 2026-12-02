@@ -418,30 +418,42 @@ func (o taskOps) CloseTask(ctx context.Context, req CloseTaskRequestObject) (Clo
 const nextMoveBody = "Send exactly one of {\"top\": true}, {\"bottom\": true}, {\"before\": \"<ref>\"} or {\"after\": \"<ref>\"}."
 
 // moveOf reads the position a move body names. The second answer is the 400
-// when the body names none, or more than one: top and bottom count only when
-// true, before and after only when sent.
+// when the body supplies none, or more than one, of top, bottom, before and
+// after: a field counts when it is present, whatever its value, and the single
+// top or bottom a body supplies must be true.
 func moveOf(b *TaskMove) (tasks.Move, *problemResponse) {
-	var named []tasks.Move
+	var supplied []tasks.Move
 	if b != nil {
-		for _, c := range []struct {
-			on  bool
-			mov tasks.Move
-		}{
-			{ptrOr(b.Top, false), tasks.Move{Position: tasks.PositionTop}},
-			{ptrOr(b.Bottom, false), tasks.Move{Position: tasks.PositionBottom}},
-			{b.Before != nil, tasks.Move{Position: tasks.PositionBefore, Anchor: ptrOr(b.Before, "")}},
-			{b.After != nil, tasks.Move{Position: tasks.PositionAfter, Anchor: ptrOr(b.After, "")}},
-		} {
-			if c.on {
-				named = append(named, c.mov)
-			}
+		if b.Top != nil {
+			supplied = append(supplied, tasks.Move{Position: tasks.PositionTop})
+		}
+		if b.Bottom != nil {
+			supplied = append(supplied, tasks.Move{Position: tasks.PositionBottom})
+		}
+		if b.Before != nil {
+			supplied = append(supplied, tasks.Move{Position: tasks.PositionBefore, Anchor: *b.Before})
+		}
+		if b.After != nil {
+			supplied = append(supplied, tasks.Move{Position: tasks.PositionAfter, Anchor: *b.After})
 		}
 	}
-	if len(named) != 1 {
+	if len(supplied) != 1 || !flagTrue(b, supplied[0].Position) {
 		r := failure(http.StatusBadRequest, "a move needs exactly one of top, bottom, before and after").withNext(nextMoveBody)
 		return tasks.Move{}, &r
 	}
-	return named[0], nil
+	return supplied[0], nil
+}
+
+// flagTrue reports whether the position a body supplied is acceptable as
+// sent: top and bottom must be true, before and after carry a ref instead.
+func flagTrue(b *TaskMove, position string) bool {
+	switch position {
+	case tasks.PositionTop:
+		return ptrOr(b.Top, false)
+	case tasks.PositionBottom:
+		return ptrOr(b.Bottom, false)
+	}
+	return true
 }
 
 // MoveTask moves an open task within its initiative's backlog.

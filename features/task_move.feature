@@ -165,6 +165,12 @@ Feature: Moving a task within its initiative's backlog over HTTP
     Examples:
       | body                             | next           |
       | {'top':false}                    | exactly one of |
+      | {'bottom':false}                 | exactly one of |
+      | {'top':false,'after':'aa-1'}     | exactly one of |
+      | {'bottom':false,'before':'aa-3'} | exactly one of |
+      | {'top':false,'bottom':false}     | exactly one of |
+      | {'top':true,'bottom':false}      | exactly one of |
+      | {'top':true,'after':'aa-1'}      | exactly one of |
       | {'top':true,'bottom':true}       | exactly one of |
       | {'before':'aa-3','after':'aa-1'} | exactly one of |
       | {'before':'aa-2'}                | another task   |

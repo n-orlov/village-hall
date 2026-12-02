@@ -30,7 +30,6 @@ func TestMoveOfReadsExactlyOnePosition(t *testing.T) {
 		{"bottom", &TaskMove{Bottom: &yes}, tasks.Move{Position: tasks.PositionBottom}},
 		{"before", &TaskMove{Before: &ref}, tasks.Move{Position: tasks.PositionBefore, Anchor: "aa-3"}},
 		{"after", &TaskMove{After: &ref}, tasks.Move{Position: tasks.PositionAfter, Anchor: "aa-3"}},
-		{"a false flag beside a position", &TaskMove{Top: &no, After: &ref}, tasks.Move{Position: tasks.PositionAfter, Anchor: "aa-3"}},
 	}
 	for _, c := range valid {
 		got, refusal := moveOf(c.body)
@@ -39,12 +38,18 @@ func TestMoveOfReadsExactlyOnePosition(t *testing.T) {
 		}
 	}
 	invalid := map[string]*TaskMove{
-		"no body":            nil,
-		"empty body":         {},
-		"a false flag alone": {Top: &no},
-		"top and bottom":     {Top: &yes, Bottom: &yes},
-		"top and before":     {Top: &yes, Before: &ref},
-		"before and after":   {Before: &ref, After: &other},
+		"no body":                          nil,
+		"empty body":                       {},
+		"a false flag alone":               {Top: &no},
+		"a false bottom alone":             {Bottom: &no},
+		"a false top beside after":         {Top: &no, After: &ref},
+		"a false bottom beside before":     {Bottom: &no, Before: &ref},
+		"two false flags":                  {Top: &no, Bottom: &no},
+		"true top, false bottom":           {Top: &yes, Bottom: &no},
+		"after and a false top and bottom": {After: &ref, Top: &no, Bottom: &no},
+		"top and bottom":                   {Top: &yes, Bottom: &yes},
+		"top and before":                   {Top: &yes, Before: &ref},
+		"before and after":                 {Before: &ref, After: &other},
 	}
 	for name, body := range invalid {
 		_, refusal := moveOf(body)
@@ -87,6 +92,10 @@ func TestMoveRouteAnswersEachRefusalWithItsStatusAndANextOnTheBadRequests(t *tes
 		{"a malformed body", "aa-2", `{"top":`, http.StatusBadRequest, ""},
 		{"no field", "aa-2", `{}`, http.StatusBadRequest, "exactly one of"},
 		{"two fields", "aa-2", `{"top":true,"bottom":true}`, http.StatusBadRequest, "exactly one of"},
+		{"a false top beside after", "aa-2", `{"top":false,"after":"aa-1"}`, http.StatusBadRequest, "exactly one of"},
+		{"a false bottom beside before", "aa-2", `{"bottom":false,"before":"aa-1"}`, http.StatusBadRequest, "exactly one of"},
+		{"two false flags", "aa-2", `{"top":false,"bottom":false}`, http.StatusBadRequest, "exactly one of"},
+		{"a false bottom alone", "aa-2", `{"bottom":false}`, http.StatusBadRequest, "exactly one of"},
 		{"an anchor in another initiative", "aa-2", `{"before":"bb-1"}`, http.StatusBadRequest, "re-filing"},
 		{"an anchor equal to the task", "aa-2", `{"after":"aa-2"}`, http.StatusBadRequest, "another task"},
 		{"an unknown task", "aa-9", `{"top":true}`, http.StatusNotFound, "GET /api/v1/tasks"},
