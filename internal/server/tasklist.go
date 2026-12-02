@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/n-orlov/village-hall/internal/attention"
@@ -60,6 +61,15 @@ func apiTaskListItem(t tasks.Task, live []leases.Lease) TaskListItem {
 	return out
 }
 
+// badSort is the 400 for a sort that was sent with a text other than id or rank, the empty text `sort=` included:
+// only a sort left out is the default. bad is false for id, rank and a sort left out.
+func badSort(sort *ListTasksParamsSort) (r problemResponse, bad bool) {
+	if sort == nil || sort.Valid() {
+		return problemResponse{}, false
+	}
+	return failure(http.StatusBadRequest, fmt.Sprintf("sort %q is not a task order", string(*sort))).withNext("Send sort id or rank, or leave it out for id."), true
+}
+
 const nextTaskCursor = "Leave out 'after' to start at the first page, or send the next_after of the previous page."
 
 // ListTasks lists a page of tasks with their live leases. It expires the leases
@@ -69,6 +79,9 @@ const nextTaskCursor = "Leave out 'after' to start at the first page, or send th
 // scopes the derivation to those initiatives.
 func (o taskOps) ListTasks(ctx context.Context, req ListTasksRequestObject) (ListTasksResponseObject, error) {
 	if r, off := o.ready(); off {
+		return r, nil
+	}
+	if r, bad := badSort(req.Params.Sort); bad {
 		return r, nil
 	}
 	reasons, err := o.expiredAndDerived(ctx, orEmpty(req.Params.Initiative))

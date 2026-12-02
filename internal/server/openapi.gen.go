@@ -3335,7 +3335,7 @@ type ListTasksParams struct {
 	// Limit The page size, 1 to 1000. Default 100.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 
-	// Sort `id` (the default, creation order) or `rank`: the tasks ordered by their initiative's creation order, then `backlog_rank`, then id. Any other value is 400. `after` continues from that task's position in the order asked for.
+	// Sort `id` (the default, creation order) or `rank`: the tasks ordered by their initiative's creation order, then `backlog_rank`, then id. Any other value, the empty text `sort=` included, is 400. `after` continues from that task's position in the order asked for.
 	Sort *ListTasksParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
 
 	// After A task ULID or ref, in either letter case. The page starts after it, in the order `sort` gives.

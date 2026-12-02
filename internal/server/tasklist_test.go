@@ -18,6 +18,24 @@ func TestListTasksAnswers503WithoutAStore(t *testing.T) {
 	}
 }
 
+func TestBadSortRefusesEverySentTextButIdAndRankTheEmptyOneIncluded(t *testing.T) {
+	t.Parallel()
+	if _, bad := badSort(nil); bad {
+		t.Error("a sort left out is bad, want the default")
+	}
+	for _, ok := range []ListTasksParamsSort{Id, Rank} {
+		if _, bad := badSort(&ok); bad {
+			t.Errorf("sort %q is bad, want it taken", ok)
+		}
+	}
+	for _, text := range []ListTasksParamsSort{"", "title", "RANK", " rank"} {
+		r, bad := badSort(&text)
+		if !bad || r.status != http.StatusBadRequest || r.next == "" {
+			t.Errorf("sort %q = %#v, %v, want a 400 problem with a next", text, r, bad)
+		}
+	}
+}
+
 func TestTaskQueryCarriesEveryParameter(t *testing.T) {
 	t.Parallel()
 	status, kind := ListTasksParamsStatus("closed"), ListTasksParamsKind("watch")

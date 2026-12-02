@@ -102,6 +102,15 @@ Feature: Listing tasks in backlog order with sort=rank
       | RANK     |
       | rank,id  |
 
+  Scenario: a sort sent with no text is 400, because only a sort left out is the default
+    When I list the tasks with "sort=" as actor "claude@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "leave it out"
+    When I list the tasks with "sort=&limit=1" as actor "claude@laptop"
+    Then the response status is 400
+    When I list the tasks with "limit=1" as actor "claude@laptop"
+    Then the response status is 200
+
   Scenario: sort=rank with an after that names no task is 400
     When I list the tasks with "sort=rank&after=aa-99" as actor "claude@laptop"
     Then the response status is 400
