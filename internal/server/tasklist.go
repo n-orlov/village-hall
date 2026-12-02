@@ -34,6 +34,9 @@ func taskQuery(p ListTasksParams, needing []string) tasks.Query {
 	if p.Kind != nil {
 		q.Kind = string(*p.Kind)
 	}
+	if p.Sort != nil {
+		q.Sort = string(*p.Sort)
+	}
 	return q
 }
 

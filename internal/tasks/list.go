@@ -22,10 +22,18 @@ const (
 	StatusAll       = "all"
 )
 
+// The orders of a list. The empty sort is SortID.
+const (
+	// SortID is creation order: the task id.
+	SortID = "id"
+	// SortRank is the backlog order: the initiative's creation order, then backlog_rank, then the task id.
+	SortRank = "rank"
+)
+
 // ErrBadCursor is an after value that names no task.
 var ErrBadCursor = errors.New("unknown cursor")
 
-// Query selects a page of tasks ordered by id.
+// Query selects a page of tasks ordered by id, or by SortRank when Sort says so.
 //
 // Refs are task refs: when there are any, a task is kept only when its ref is one of them, in either letter case (a ref
 // that names no task keeps nothing). Initiatives are slugs or ULIDs: a task is kept when it belongs to any of them.
@@ -36,7 +44,7 @@ var ErrBadCursor = errors.New("unknown cursor")
 // is not (false), nil for either; the caller derives AttentionRefs, the tasks that need a person. ClosedWithin is 7d, 30d,
 // 90d or an integer of days and needs a status of closed or all. Q is a text the
 // title or the description contains, in either letter case. After is the ULID or
-// ref of the last task of the previous page. Limit 0 is the default page size.
+// ref of the last task of the previous page: the page continues from that task's place in the order Sort gives. Limit 0 is the default page size.
 type Query struct {
 	Refs          []string
 	Initiatives   []string
@@ -53,6 +61,7 @@ type Query struct {
 	Q             string
 	After         string
 	Limit         int
+	Sort          string
 }
 
 // Page is one page of tasks. NextAfter is the ULID to send as After for the
@@ -71,7 +80,10 @@ func (s Store) List(ctx context.Context, q Query) (Page, error) {
 	if err != nil {
 		return Page{}, InvalidError{Msg: err.Error(), Next: "Send a limit between 1 and 1000, or leave it out for 100."}
 	}
-	f := &filter{now: s.now(), dialect: s.Store.Dialect()}
+	if err := checkSort(q.Sort); err != nil {
+		return Page{}, err
+	}
+	f := &filter{now: s.now(), dialect: s.Store.Dialect(), rank: q.Sort == SortRank}
 	if err := s.conditions(ctx, f, q); err != nil {
 		return Page{}, err
 	}
@@ -88,6 +100,14 @@ func (s Store) List(ctx context.Context, q Query) (Page, error) {
 		p.NextAfter = items[size-1].ID
 	}
 	return p, nil
+}
+
+// checkSort is ErrInvalid for a sort that is neither id nor rank, nil for those and for the empty default.
+func checkSort(sort string) error {
+	if sort == "" || sort == SortID || sort == SortRank {
+		return nil
+	}
+	return InvalidError{Msg: fmt.Sprintf("sort %q is not a task order", sort), Next: "Send sort id or rank, or leave it out for id."}
 }
 
 // Count returns how many tasks q selects, in one COUNT over the same conditions List reads, with the same errors
@@ -107,7 +127,7 @@ func (s Store) Count(ctx context.Context, q Query) (int, error) {
 	return n, nil
 }
 
-// matching returns the first limit tasks the filter and the text q select, in id order. A text search reads
+// matching returns the first limit tasks the filter and the text q select, in the order of the filter (id, or rank). A text search reads
 // in batches of limit rows: each batch is the filter, the looser SQL prefilter of q and `LIMIT limit`, and the
 // Go matcher then drops the rows the prefilter let through. A batch that ran full but kept fewer than limit
 // rows is followed by the next one, after the last id it read, so a loose prefilter never hides a match.
@@ -119,7 +139,7 @@ func (s Store) matching(ctx context.Context, f *filter, q string, limit int) ([]
 	conds, args := len(f.conds), len(f.args)
 	items := []Task{}
 	for {
-		query := selectTask + f.where() + ` ORDER BY t.id LIMIT ` + fmt.Sprint(limit)
+		query := selectTask + f.where() + f.order() + ` LIMIT ` + fmt.Sprint(limit)
 		got, scanned, last, err := s.rows(ctx, query, f.args, f.now, keep, limit-len(items))
 		if err != nil {
 			return nil, err
@@ -129,26 +149,26 @@ func (s Store) matching(ctx context.Context, f *filter, q string, limit int) ([]
 			return items, nil
 		}
 		f.conds, f.args = f.conds[:conds], f.args[:args]
-		f.add(`t.id > ?`, last)
+		f.after(last)
 	}
 }
 
 // rows runs a query of selectTask's columns and scans its rows in order, keeping
 // the tasks keep accepts until limit are kept. It also returns how many rows it read and the id of the last.
-func (s Store) rows(ctx context.Context, query string, args []any, now time.Time, keep func(Task) bool, limit int) ([]Task, int, string, error) {
+func (s Store) rows(ctx context.Context, query string, args []any, now time.Time, keep func(Task) bool, limit int) ([]Task, int, Task, error) {
 	rows, err := s.Store.ReaderFor(ctx).QueryContext(ctx, s.Store.Dialect().Rebind(query), args...)
 	if err != nil {
-		return nil, 0, "", fmt.Errorf("list tasks: %w", err)
+		return nil, 0, Task{}, fmt.Errorf("list tasks: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	items := []Task{}
-	scanned, last := 0, ""
+	scanned, last := 0, Task{}
 	for len(items) < limit && rows.Next() {
 		t, err := scan(rows)
 		if err != nil {
-			return nil, 0, "", fmt.Errorf("list tasks: %w", err)
+			return nil, 0, Task{}, fmt.Errorf("list tasks: %w", err)
 		}
-		scanned, last = scanned+1, t.ID
+		scanned, last = scanned+1, t
 		if !keep(t) {
 			continue
 		}
@@ -156,7 +176,7 @@ func (s Store) rows(ctx context.Context, query string, args []any, now time.Time
 		items = append(items, t)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, "", fmt.Errorf("list tasks: %w", err)
+		return nil, 0, Task{}, fmt.Errorf("list tasks: %w", err)
 	}
 	return items, scanned, last, nil
 }
@@ -169,6 +189,28 @@ type filter struct {
 	now   time.Time
 	// dialect writes the parts of a condition that differ between databases.
 	dialect store.Dialect
+	// rank orders the list by initiative, backlog_rank and id instead of by id.
+	rank bool
+}
+
+// order is the ORDER BY of the list.
+func (f *filter) order() string {
+	if f.rank {
+		return ` ORDER BY t.initiative_id, t.backlog_rank, t.id`
+	}
+	return ` ORDER BY t.id`
+}
+
+// after keeps the tasks that come after t in the order of the list. In id order that is the ids past t's; in rank
+// order it is the tasks of the same initiative with a higher rank, the ones at its rank with a higher id, and every
+// task of a later initiative (initiative ids are ULIDs, so they sort in creation order).
+func (f *filter) after(t Task) {
+	if !f.rank {
+		f.add(`t.id > ?`, t.ID)
+		return
+	}
+	f.add(`(t.initiative_id > ? OR (t.initiative_id = ? AND (t.backlog_rank > ? OR (t.backlog_rank = ? AND t.id > ?))))`,
+		t.InitiativeID, t.InitiativeID, t.BacklogRank, t.BacklogRank, t.ID)
 }
 
 func (f *filter) add(cond string, args ...any) {
@@ -356,9 +398,9 @@ func foldsToItself(r rune) bool {
 }
 
 // afterFilter adds the condition that keeps the tasks after the one ref names: a
-// task ref or ULID in either letter case. A ULID that names no task still pages
-// (ids are keys, so it starts after that id); any other text that names no task
-// is ErrBadCursor.
+// task ref or ULID in either letter case, in the order of the list. In id order a ULID that names no task still
+// pages (ids are keys, so it starts after that id); in rank order a position needs the task, so it is ErrBadCursor,
+// as is any other text that names no task.
 func (s Store) afterFilter(ctx context.Context, f *filter, ref string) error {
 	if ref == "" {
 		return nil
@@ -366,12 +408,12 @@ func (s Store) afterFilter(ctx context.Context, f *filter, ref string) error {
 	got, err := s.Get(ctx, ref)
 	switch {
 	case err == nil:
-		f.add(`t.id > ?`, got.ID)
+		f.after(got)
 		return nil
 	case !errors.Is(err, ErrNotFound):
 		return err
 	}
-	if id, ok := domain.KeysetULID(ref); ok {
+	if id, ok := domain.KeysetULID(ref); ok && !f.rank {
 		f.add(`t.id > ?`, id)
 		return nil
 	}

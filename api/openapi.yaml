@@ -555,7 +555,7 @@ paths:
       tags: [tasks]
       summary: List the tasks
       description: >-
-        A page of tasks ordered by id (creation order), each with its live leases. Filters combine.
+        A page of tasks ordered by id (creation order), or by `sort=rank` (initiative creation order, then `backlog_rank`, then id), each with its live leases. Filters combine.
         `ref` (a task ref) may repeat: a task is kept when its ref is any of those given, which is how a view reads the tags of the tasks it shows.
         `initiative` (slug or ULID) and `tag` may repeat: a task is kept when it is in any of the
         initiatives given (OR) and matches every tag given (AND); a task matches a tag when the tag is one of its own tags, one of its initiative's tags or a derived actor-kind tag (a kind among ralph, claude, pi, codex, deck of any holder of a lease on it, live or ended). A single value means what it always did. `status=closed` is the Archive list. `status` is `open`, `done`, `closed`,
@@ -567,7 +567,7 @@ paths:
         `closed_within` (`7d`, `30d`, `90d` or an integer of days) is for `status` `closed` or `all`: it keeps the
         tasks closed within that many days and, with `all`, the tasks that are not closed. `q` keeps the tasks whose
         title or description contains the text, ignoring letter case. `limit` is 1 to 1000, default 100. `after` is
-        the id or ref of the last task of the previous page; the response's `next_after` is the value to send, and is
+        the id or ref of the last task of the previous page, and continues from that task's place in the order `sort` gives; the response's `next_after` is the value to send, and is
         absent on the last page. Overdue leases are expired before the list is read, so a task whose lease ran out is
         not active. An initiative that names nothing is 404.
       security:
@@ -666,10 +666,17 @@ paths:
           description: The page size, 1 to 1000. Default 100.
           schema:
             type: integer
+        - name: sort
+          in: query
+          required: false
+          description: "`id` (the default, creation order) or `rank`: the tasks ordered by their initiative's creation order, then `backlog_rank`, then id. Any other value is 400. `after` continues from that task's position in the order asked for."
+          schema:
+            type: string
+            enum: [id, rank]
         - name: after
           in: query
           required: false
-          description: A task ULID or ref, in either letter case. The page starts after it.
+          description: A task ULID or ref, in either letter case. The page starts after it, in the order `sort` gives.
           schema:
             type: string
       responses:

@@ -955,6 +955,24 @@ func (e ListTasksParamsKind) Valid() bool {
 	}
 }
 
+// Defines values for ListTasksParamsSort.
+const (
+	Id   ListTasksParamsSort = "id"
+	Rank ListTasksParamsSort = "rank"
+)
+
+// Valid indicates whether the value is a known member of the ListTasksParamsSort enum.
+func (e ListTasksParamsSort) Valid() bool {
+	switch e {
+	case Id:
+		return true
+	case Rank:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CountTasksParamsStatus.
 const (
 	CountTasksParamsStatusAll       CountTasksParamsStatus = "all"
@@ -3317,7 +3335,10 @@ type ListTasksParams struct {
 	// Limit The page size, 1 to 1000. Default 100.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 
-	// After A task ULID or ref, in either letter case. The page starts after it.
+	// Sort `id` (the default, creation order) or `rank`: the tasks ordered by their initiative's creation order, then `backlog_rank`, then id. Any other value is 400. `after` continues from that task's position in the order asked for.
+	Sort *ListTasksParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
+
+	// After A task ULID or ref, in either letter case. The page starts after it, in the order `sort` gives.
 	After *string `form:"after,omitempty" json:"after,omitempty"`
 }
 
@@ -3326,6 +3347,9 @@ type ListTasksParamsStatus string
 
 // ListTasksParamsKind defines parameters for ListTasks.
 type ListTasksParamsKind string
+
+// ListTasksParamsSort defines parameters for ListTasks.
+type ListTasksParamsSort string
 
 // CreateTaskParams defines parameters for CreateTask.
 type CreateTaskParams struct {
@@ -5397,6 +5421,10 @@ func (siw *ServerInterfaceWrapper) ListTasks(w http.ResponseWriter, r *http.Requ
 	// ------------- Optional query parameter "limit" -------------
 
 	bind.check("limit", runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""}))
+
+	// ------------- Optional query parameter "sort" -------------
+
+	bind.check("sort", runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""}))
 
 	// ------------- Optional query parameter "after" -------------
 
