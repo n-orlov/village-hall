@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -320,16 +319,22 @@ func (o taskOps) settled(ctx context.Context, id string, read func(context.Conte
 }
 
 // settledOnce is one read of settled, and reports whether it is of one state: the
-// mark of its inputs (inputMark) is the same after it as before it, so no other
-// transaction wrote a table the document is built from between the two, and every
-// row it is built from is as it was. Equal inputs alone do not suffice: a change
-// another transaction makes and a third undoes between two statements of the read
-// (a dependency added, then removed) leaves the inputs as they were, and only the
-// count of writes sees it. The count alone does not either: a transaction that
-// wrote before the first count may commit during the read, and only the inputs see
-// that.
+// count of writes to its inputs (store.ForeignInputWrites) and the stored state of
+// every row it is built from (inputsOf) are the same after it as before it. The two
+// counts enclose every other read: before the document the count is read first and
+// the inputs second (countThenInputs), after it the inputs first and the count last
+// (inputsThenCount). So a write another transaction makes while any of the
+// document's reads or either read of the inputs runs is counted between the two
+// counts, and one made before the first count changes the inputs between their
+// two reads if it commits between them. Equal inputs alone do not suffice: a change
+// another transaction makes and a third undoes during the read (a dependency
+// added, then removed; an ask reopened, then answered again) leaves the inputs as
+// they were, and only the count sees it, which it does only because the undo,
+// wherever it lands, lands before the closing count. The count alone does not
+// either: a transaction that wrote before the first count may commit during the
+// read, and only the inputs see that.
 func (o taskOps) settledOnce(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, bool, error) {
-	before, err := o.inputMark(ctx, id)
+	before, err := o.countThenInputs(ctx, id)
 	if err != nil {
 		return TaskDetail{}, false, err
 	}
@@ -337,24 +342,41 @@ func (o taskOps) settledOnce(ctx context.Context, id string, read func(context.C
 	if err != nil {
 		return TaskDetail{}, false, err
 	}
-	after, err := o.inputMark(ctx, id)
+	after, err := o.inputsThenCount(ctx, id)
 	return doc, err == nil && after == before, err
 }
 
-// inputMark is how many statements other transactions have written to the tables
-// the document of the task whose id is id is built from (store.ForeignInputWrites),
-// read in a statement of its own, and then the stored state of every row it is
-// built from (inputsOf). Read before a read of the document, the count comes
+// inputMark is one reading of a document's inputs: how many statements other
+// transactions have written to the tables the document is built from
+// (store.ForeignInputWrites), and the stored state of every row it is built from
+// (inputsOf), each read in a statement of its own.
+type inputMark struct {
+	writes int64
+	inputs string
+}
+
+// countThenInputs is the inputMark read before a read of the document: the count
 // first, so every commit the read could see apart either wrote after it or changed
-// the inputs before their next read; read after, both come after the document's
-// last statement.
-func (o taskOps) inputMark(ctx context.Context, id string) (string, error) {
+// the inputs before their next read.
+func (o taskOps) countThenInputs(ctx context.Context, id string) (inputMark, error) {
 	writes, err := o.tasks.Store.ForeignInputWrites(ctx)
 	if err != nil {
-		return "", err
+		return inputMark{}, err
 	}
 	inputs, err := o.inputsOf(ctx, id)
-	return strconv.FormatInt(writes, 10) + " " + inputs, err
+	return inputMark{writes, inputs}, err
+}
+
+// inputsThenCount is the inputMark read after a read of the document: the count
+// last, so a write that lands at any point up to the closing read of the inputs,
+// an undo that restores them included, is counted.
+func (o taskOps) inputsThenCount(ctx context.Context, id string) (inputMark, error) {
+	inputs, err := o.inputsOf(ctx, id)
+	if err != nil {
+		return inputMark{}, err
+	}
+	writes, err := o.tasks.Store.ForeignInputWrites(ctx)
+	return inputMark{writes, inputs}, err
 }
 
 // readsOneState reports whether the reads made under ctx see one state of the
