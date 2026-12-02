@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -417,10 +419,50 @@ func (o taskOps) CloseTask(ctx context.Context, req CloseTaskRequestObject) (Clo
 
 const nextMoveBody = "Send exactly one of {\"top\": true}, {\"bottom\": true}, {\"before\": \"<ref>\"} or {\"after\": \"<ref>\"}."
 
+// UnmarshalJSON reads a move body so that a position field counts as supplied
+// whenever its key is present, null included: plain decoding turns
+// {"before": null} into a nil pointer, the same as an absent key, so a key sent
+// as null is read as the value no move accepts (false for top and bottom, the
+// empty ref for before and after), and moveOf refuses it alone or beside
+// another field (SPEC §6.4). Keys match the fields as encoding/json does,
+// whatever their case.
+func (m *TaskMove) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	type plain TaskMove
+	if err := json.Unmarshal(data, (*plain)(m)); err != nil {
+		return err
+	}
+	for key, value := range raw {
+		if string(bytes.TrimSpace(value)) == "null" {
+			m.markNull(key)
+		}
+	}
+	return nil
+}
+
+// markNull records the position field key names, sent as null, as supplied.
+func (m *TaskMove) markNull(key string) {
+	no, none := false, ""
+	switch {
+	case strings.EqualFold(key, "top"):
+		m.Top = &no
+	case strings.EqualFold(key, "bottom"):
+		m.Bottom = &no
+	case strings.EqualFold(key, "before"):
+		m.Before = &none
+	case strings.EqualFold(key, "after"):
+		m.After = &none
+	}
+}
+
 // moveOf reads the position a move body names. The second answer is the 400
 // when the body supplies none, or more than one, of top, bottom, before and
-// after: a field counts when it is present, whatever its value, and the single
-// top or bottom a body supplies must be true.
+// after: a field counts when it is present, whatever its value, null included,
+// and the single field a body supplies must be usable: top or bottom true,
+// before or after a ref.
 func moveOf(b *TaskMove) (tasks.Move, *problemResponse) {
 	var supplied []tasks.Move
 	if b != nil {
@@ -437,23 +479,23 @@ func moveOf(b *TaskMove) (tasks.Move, *problemResponse) {
 			supplied = append(supplied, tasks.Move{Position: tasks.PositionAfter, Anchor: *b.After})
 		}
 	}
-	if len(supplied) != 1 || !flagTrue(b, supplied[0].Position) {
+	if len(supplied) != 1 || !usable(b, supplied[0]) {
 		r := failure(http.StatusBadRequest, "a move needs exactly one of top, bottom, before and after").withNext(nextMoveBody)
 		return tasks.Move{}, &r
 	}
 	return supplied[0], nil
 }
 
-// flagTrue reports whether the position a body supplied is acceptable as
-// sent: top and bottom must be true, before and after carry a ref instead.
-func flagTrue(b *TaskMove, position string) bool {
-	switch position {
+// usable reports whether the one position a body supplied is acceptable as
+// sent: top and bottom must be true, before and after must carry a ref.
+func usable(b *TaskMove, m tasks.Move) bool {
+	switch m.Position {
 	case tasks.PositionTop:
 		return ptrOr(b.Top, false)
 	case tasks.PositionBottom:
 		return ptrOr(b.Bottom, false)
 	}
-	return true
+	return m.Anchor != ""
 }
 
 // MoveTask moves an open task within its initiative's backlog.

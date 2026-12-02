@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -50,6 +52,8 @@ func TestMoveOfReadsExactlyOnePosition(t *testing.T) {
 		"top and bottom":                   {Top: &yes, Bottom: &yes},
 		"top and before":                   {Top: &yes, Before: &ref},
 		"before and after":                 {Before: &ref, After: &other},
+		"an empty before alone":            {Before: new(string)},
+		"an empty after alone":             {After: new(string)},
 	}
 	for name, body := range invalid {
 		_, refusal := moveOf(body)
@@ -58,6 +62,36 @@ func TestMoveOfReadsExactlyOnePosition(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskMoveCountsAKeySentAsNullAsSupplied(t *testing.T) {
+	t.Parallel()
+	no, none := false, ""
+	for body, want := range map[string]TaskMove{
+		`{"top":true,"before":null}`:     {Top: ptrTo(true), Before: &none},
+		`{"bottom":true,"after":null}`:   {Bottom: ptrTo(true), After: &none},
+		`{"before":"aa-3","top":null}`:   {Top: &no, Before: ptrTo("aa-3")},
+		`{"after":"aa-3","bottom":null}`: {Bottom: &no, After: ptrTo("aa-3")},
+		`{"TOP":true,"After":null}`:      {Top: ptrTo(true), After: &none},
+		`{"top":null}`:                   {Top: &no},
+		`{"before": null }`:              {Before: &none},
+		`{"top":true,"other":null}`:      {Top: ptrTo(true)},
+		`{"top":true}`:                   {Top: ptrTo(true)},
+		`null`:                           {},
+	} {
+		var got TaskMove
+		if err := json.Unmarshal([]byte(body), &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s decodes to %+v, %v; want %+v", body, got, err, want)
+		}
+	}
+	for _, body := range []string{`{"top":`, `[]`, `{"top":"yes"}`} {
+		var got TaskMove
+		if err := json.Unmarshal([]byte(body), &got); err == nil {
+			t.Errorf("%s decodes without an error to %+v", body, got)
+		}
+	}
+}
+
+func ptrTo[T any](v T) *T { return &v }
 
 func TestMoveRouteMovesATaskAndCarriesTheTaskDocument(t *testing.T) {
 	t.Parallel()
@@ -96,6 +130,13 @@ func TestMoveRouteAnswersEachRefusalWithItsStatusAndANextOnTheBadRequests(t *tes
 		{"a false bottom beside before", "aa-2", `{"bottom":false,"before":"aa-1"}`, http.StatusBadRequest, "exactly one of"},
 		{"two false flags", "aa-2", `{"top":false,"bottom":false}`, http.StatusBadRequest, "exactly one of"},
 		{"a false bottom alone", "aa-2", `{"bottom":false}`, http.StatusBadRequest, "exactly one of"},
+		{"a true top beside a null before", "aa-2", `{"top":true,"before":null}`, http.StatusBadRequest, "exactly one of"},
+		{"a true bottom beside a null after", "aa-2", `{"bottom":true,"after":null}`, http.StatusBadRequest, "exactly one of"},
+		{"a before beside a null top", "aa-2", `{"before":"aa-1","top":null}`, http.StatusBadRequest, "exactly one of"},
+		{"an after beside a null bottom", "aa-2", `{"after":"aa-1","bottom":null}`, http.StatusBadRequest, "exactly one of"},
+		{"a null top alone", "aa-2", `{"top":null}`, http.StatusBadRequest, "exactly one of"},
+		{"a null before alone", "aa-2", `{"before":null}`, http.StatusBadRequest, "exactly one of"},
+		{"an empty after alone", "aa-2", `{"after":""}`, http.StatusBadRequest, "exactly one of"},
 		{"an anchor in another initiative", "aa-2", `{"before":"bb-1"}`, http.StatusBadRequest, "re-filing"},
 		{"an anchor equal to the task", "aa-2", `{"after":"aa-2"}`, http.StatusBadRequest, "another task"},
 		{"an unknown task", "aa-9", `{"top":true}`, http.StatusNotFound, "GET /api/v1/tasks"},

@@ -131,6 +131,28 @@ Feature: Moving a task within its initiative's backlog over HTTP
     And exactly 0 task_moved events exist for the task "aa-2"
     And the actor "mover@laptop" has no row in actors
 
+  Scenario Outline: a field sent as null still counts as supplied, so the move is 400 and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "<body>" as actor "mover@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "exactly one of"
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+    Examples:
+      | body                            |
+      | {'top':true,'before':null}      |
+      | {'bottom':true,'after':null}    |
+      | {'before':'aa-3','top':null}    |
+      | {'after':'aa-1','bottom':null}  |
+      | {'TOP':true,'After':null}       |
+      | {'top':null}                    |
+      | {'before':null}                 |
+      | {'after':''}                    |
+
   Scenario: an anchor in another initiative is 400, says re-filing is not supported and changes nothing
     Given I note the counts of tasks, dependencies, events and actors
     And I note the backlog_rank and updated_at of the task "aa-2"
