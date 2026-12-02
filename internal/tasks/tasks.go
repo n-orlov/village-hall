@@ -173,15 +173,25 @@ const blockedSQL = `EXISTS (SELECT 1 FROM task_deps td JOIN tasks b ON b.id = td
 // it is an open work task with no live lease that has not run out, no open ask (blocking or not), no stranded lease
 // and no dependency whose blocker is still open (a done or closed blocker is no obstacle). A task is stranded when
 // its newest lease, by started_at and then lease id, is expired with no acked_at, the rule of
-// attention.Store.Reasons (SPEC 5.3). The one argument is the instant (store.EncodeBound) a live lease must reach.
+// attention.Store.Reasons (SPEC 5.3). A lease whose deadline has passed counts as expired whether or not the expiry
+// was written yet (the effective state: live with expires_at before the instant is expired), so a stranded task is
+// never ready on a read that comes before the sweeper or the next expiring read. The two arguments are the instant
+// (store.EncodeBound) twice, which readyArgs supplies.
 const readySQL = `t.status = 'open' AND t.kind = 'work'
 	AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.task_id = t.id AND l.state = 'live' AND l.expires_at >= ?)
 	AND NOT EXISTS (SELECT 1 FROM asks k WHERE k.task_id = t.id AND k.state = 'open')
-	AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.task_id = t.id AND l.state = 'expired' AND l.acked_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM leases l WHERE l.task_id = t.id AND l.acked_at IS NULL
+		AND (l.state = 'expired' OR (l.state = 'live' AND l.expires_at < ?))
 		AND NOT EXISTS (SELECT 1 FROM leases later WHERE later.task_id = l.task_id
 			AND (later.started_at > l.started_at OR (later.started_at = l.started_at AND later.id > l.id))))
 	AND NOT EXISTS (SELECT 1 FROM task_deps td JOIN tasks b ON b.id = td.blocked_by_task_id
 		WHERE td.task_id = t.id AND b.status = 'open')`
+
+// readyArgs is the arguments of readySQL at the instant now.
+func readyArgs(now time.Time) []any {
+	at := store.EncodeBound(now)
+	return []any{at, at}
+}
 
 // backlogRankStep is the gap between the backlog ranks of neighbouring tasks: a
 // task's first rank is its seq times this.
@@ -255,7 +265,7 @@ func (s Store) read(ctx context.Context, q queryer, ref, lock string) (Task, err
 	if parsed.ID == "" {
 		where, args = ` WHERE i.slug = ? AND t.seq = ?`, []any{parsed.Slug, parsed.Seq}
 	}
-	t, err := scan(q.QueryRowContext(ctx, s.Store.Dialect().Rebind(selectTask+where+lock), append([]any{store.EncodeBound(s.now())}, args...)...))
+	t, err := scan(q.QueryRowContext(ctx, s.Store.Dialect().Rebind(selectTask+where+lock), append(readyArgs(s.now()), args...)...))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Task{}, fmt.Errorf("%w: %s", ErrNotFound, ref)

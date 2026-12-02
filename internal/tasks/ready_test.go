@@ -130,7 +130,26 @@ func TestReadyCases(t *testing.T) {
 		{"a closed blocker is ready", func(e *readyEnv) { e.blocker("closed") }, true},
 		{"an open blocker is not ready", func(e *readyEnv) { e.blocker("open") }, false},
 		{"an ended lease is ready", func(e *readyEnv) { e.lease("ended", -2*hour, -hour, false) }, true},
-		{"a live lease that has run out is not held by it", func(e *readyEnv) { e.lease("live", -2*hour, -hour, false) }, true},
+		// A live lease past its deadline is expired in effect, written or not (rewritten from "a live lease that has
+		// run out is not held by it", which asserted ready: it no longer holds the task, and it strands it).
+		{"a live lease that has run out is stranded in effect, so not ready", func(e *readyEnv) { e.lease("live", -2*hour, -hour, false) }, false},
+		{"a live lease that has run out and was acknowledged is ready", func(e *readyEnv) { e.lease("live", -2*hour, -hour, true) }, true},
+		{"a live lease that has run out, then a later ended lease, is ready", func(e *readyEnv) {
+			e.lease("live", -3*hour, -2*hour, false)
+			e.lease("ended", -hour, -30*time.Minute, false)
+		}, true},
+		{"a live lease that has run out, then a later live lease in time, is held", func(e *readyEnv) {
+			e.lease("live", -3*hour, -2*hour, false)
+			e.lease("live", -hour, 24*hour, false)
+		}, false},
+		{"a live lease that has run out, then a later one that ran out too, is not ready", func(e *readyEnv) {
+			e.lease("live", -3*hour, -2*hour, false)
+			e.lease("live", -2*hour, -hour, false)
+		}, false},
+		{"an older live lease that has run out behind a newer acknowledged expired one is ready", func(e *readyEnv) {
+			e.lease("live", -3*hour, -2*hour, false)
+			e.lease("expired", -2*hour, -hour, true)
+		}, true},
 		// The newest lease decides, by started_at and then by id, as attention.Store.Reasons does.
 		{"an expired lease followed by a later live lease is not ready", func(e *readyEnv) {
 			e.lease("expired", -3*hour, -2*hour, true)

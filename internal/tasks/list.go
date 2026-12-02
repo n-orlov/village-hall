@@ -140,7 +140,7 @@ func (s Store) matching(ctx context.Context, f *filter, q string, limit int) ([]
 	items := []Task{}
 	for {
 		query := selectTask + f.where() + f.order() + ` LIMIT ` + fmt.Sprint(limit)
-		got, scanned, last, err := s.rows(ctx, query, append([]any{store.EncodeBound(f.now)}, f.args...), f.now, keep, limit-len(items))
+		got, scanned, last, err := s.rows(ctx, query, append(readyArgs(f.now), f.args...), f.now, keep, limit-len(items))
 		if err != nil {
 			return nil, err
 		}
@@ -257,7 +257,7 @@ func (s Store) conditions(ctx context.Context, f *filter, q Query) error {
 	f.flag(q.Active, `EXISTS (SELECT 1 FROM leases l WHERE l.task_id = t.id AND l.state = 'live' AND l.expires_at >= ?)`, store.EncodeBound(f.now))
 	f.flag(q.Blocked, `(`+blockedSQL+`)`)
 	f.flag(q.Overdue, `(t.kind = 'watch' AND t.status <> 'closed' AND t.next_check_at IS NOT NULL AND t.next_check_at < ?)`, store.EncodeBound(f.now))
-	f.flag(q.Ready, `(`+readySQL+`)`, store.EncodeBound(f.now))
+	f.flag(q.Ready, `(`+readySQL+`)`, readyArgs(f.now)...)
 	f.refs(q.Attention, q.AttentionRefs)
 	return s.afterFilter(ctx, f, q.After)
 }

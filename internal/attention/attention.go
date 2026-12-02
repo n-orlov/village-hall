@@ -251,7 +251,7 @@ func (s Store) count4(ctx context.Context, q Query) (Counts, error) {
 	for _, p := range []struct {
 		into *int
 		sec  section
-	}{{&c.OpenAsks, asksSection(sc)}, {&c.DoneNotClosed, doneSection(sc)}, {&c.ExpiredLeases, expiredSection(sc)},
+	}{{&c.OpenAsks, asksSection(sc)}, {&c.DoneNotClosed, doneSection(sc)}, {&c.ExpiredLeases, expiredSection(sc, now)},
 		{&c.OverdueWatches, watchesSection(sc, now)}} {
 		if *p.into, err = s.count(ctx, p.sec); err != nil {
 			return Counts{}, err

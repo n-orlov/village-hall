@@ -98,7 +98,7 @@ func (s Store) derive(ctx context.Context, sc scope, now time.Time) (d Derivatio
 	if d.DoneNotClosed, err = s.doneNotClosed(ctx, sc); err != nil {
 		return Derivation{}, err
 	}
-	if d.ExpiredLeases, err = s.expiredLeases(ctx, sc); err != nil {
+	if d.ExpiredLeases, err = s.expiredLeases(ctx, sc, now); err != nil {
 		return Derivation{}, err
 	}
 	d.Tasks = reasonsOf(d)

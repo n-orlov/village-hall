@@ -153,8 +153,14 @@ func TestAMoveThatKeepsTheOrderWritesNothingEvenWithDueLeasesOnEveryLeg(t *testi
 				if live, ok := doc["live_leases"].([]any); !ok || len(live) != 0 {
 					t.Errorf("live_leases = %#v, want an empty list (the leases ran out)", doc["live_leases"])
 				}
-				if _, stranded := doc["stranded_lease"]; stranded != (c.ref == "aa-2") {
-					t.Errorf("stranded_lease present = %v for %s, want it only on aa-2", stranded, c.ref)
+				// a lease past its deadline is expired in effect, written or not: aa-1 and bb-1 (due, not marked) are
+				// stranded as aa-2 is (marked), and none of the three is ready, as the next ordinary read says
+				strandedRef := c.ref == "aa-1" || c.ref == "aa-2" || c.ref == "bb-1"
+				if _, stranded := doc["stranded_lease"]; stranded != strandedRef {
+					t.Errorf("stranded_lease present = %v for %s, want %v", stranded, c.ref, strandedRef)
+				}
+				if doc["ready"] != !strandedRef {
+					t.Errorf("ready = %v for %s, want %v", doc["ready"], c.ref, !strandedRef)
 				}
 				if after := dump(); after != before {
 					t.Errorf("the move wrote rows\nbefore:\n%s\nafter:\n%s", before, after)

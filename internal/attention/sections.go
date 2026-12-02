@@ -114,19 +114,24 @@ func (s Store) doneNotClosed(ctx context.Context, sc scope) ([]DoneTask, error) 
 
 // --- expired leases nobody acknowledged and nobody replaced, latest expiry first
 
-func expiredSection(sc scope) section {
+// expiredSection is the stranded leases at the instant now. A live lease whose
+// deadline is before now counts as expired whether or not the expiry was
+// written, the same effective state as readySQL in internal/tasks: after the
+// expiry (Reasons) none is left to count that way, and without it
+// (ReasonsAsStored) the answer still agrees with what the next read will say.
+func expiredSection(sc scope, now time.Time) section {
 	return scoped(sc, `t.initiative_id`,
 		`l.n, i.slug, t.seq, t.title, l.intent, l.renewed_at, l.expires_at, a.handle, a.way_back, l.notice`,
 		`leases l JOIN tasks t ON t.id = l.task_id JOIN initiatives i ON i.id = t.initiative_id
 		 JOIN actors a ON a.id = l.actor_id
-		 WHERE l.state = 'expired' AND l.acked_at IS NULL AND t.status <> 'closed'
+		 WHERE (l.state = 'expired' OR (l.state = 'live' AND l.expires_at < ?)) AND l.acked_at IS NULL AND t.status <> 'closed'
 		 AND NOT EXISTS (SELECT 1 FROM leases later WHERE later.task_id = l.task_id
 		     AND (later.started_at > l.started_at OR (later.started_at = l.started_at AND later.id > l.id)))`,
-		`l.expires_at DESC, l.n DESC`)
+		`l.expires_at DESC, l.n DESC`, store.EncodeBound(now))
 }
 
-func (s Store) expiredLeases(ctx context.Context, sc scope) ([]ExpiredLease, error) {
-	return collect(ctx, s, expiredSection(sc), func(r rowScanner) (ExpiredLease, error) {
+func (s Store) expiredLeases(ctx context.Context, sc scope, now time.Time) ([]ExpiredLease, error) {
+	return collect(ctx, s, expiredSection(sc, now), func(r rowScanner) (ExpiredLease, error) {
 		var (
 			l                ExpiredLease
 			n                int64

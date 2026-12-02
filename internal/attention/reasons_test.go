@@ -262,8 +262,11 @@ func TestTheNewestLeaseOnAStartedAtTieIsTheOneWithTheLargerID(t *testing.T) {
 }
 
 // ReasonsAsStored judges the same instant as Reasons but writes nothing: a lease
-// that ran out and is not marked expired is not stranded in it, and a lease
-// already marked expired is, and no row or event is written either way.
+// that ran out and is not marked expired is stranded in it all the same (the
+// effective state, which is what Reasons says once it has marked the lease), a
+// lease already marked expired is too, and no row or event is written either way.
+// (Rewritten from "an unmarked due lease is not stranded": the document of a task
+// must not be ready and unstranded for a lease the expiry has not reached yet.)
 func TestReasonsAsStoredWritesNothingAndLeavesADueLeaseUnmarked(t *testing.T) {
 	e := newEnv(t)
 	l := e.lease(t, me, "aa-1")
@@ -289,8 +292,8 @@ func TestReasonsAsStoredWritesNothingAndLeavesADueLeaseUnmarked(t *testing.T) {
 	if got, state := count(); got != events || state != "live" {
 		t.Errorf("ReasonsAsStored left %d events (was %d) and the lease %q, want nothing written", got, events, state)
 	}
-	if got := d.Of("aa-1"); got.Reasons != nil || d.Of("aa-2").Reasons == nil {
-		t.Errorf("reasons = aa-1 %v, aa-2 %v; want the unmarked lease not stranded and the ask kept", got.Reasons, d.Of("aa-2").Reasons)
+	if got := d.Of("aa-1"); !reflect.DeepEqual(got.Reasons, []Reason{ReasonStranded}) || got.Stranded == nil || got.Stranded.Lease != l.Ref || d.Of("aa-2").Reasons == nil {
+		t.Errorf("reasons = aa-1 %+v, aa-2 %v; want the unmarked due lease stranded and the ask kept", got, d.Of("aa-2").Reasons)
 	}
 	if _, err := e.A.ReasonsAsStored(ctx, Query{Initiatives: []string{"zz"}}); err == nil {
 		t.Error("an unknown initiative was accepted")
@@ -306,5 +309,8 @@ func TestReasonsAsStoredWritesNothingAndLeavesADueLeaseUnmarked(t *testing.T) {
 	}
 	if got := marked.Of("aa-1"); !reflect.DeepEqual(got.Reasons, []Reason{ReasonStranded}) {
 		t.Errorf("after the expiry ReasonsAsStored reasons = %v, want stranded", got.Reasons)
+	}
+	if !reflect.DeepEqual(marked.Of("aa-1"), d.Of("aa-1")) {
+		t.Errorf("marking the lease changed the answer: before %+v, after %+v", d.Of("aa-1"), marked.Of("aa-1"))
 	}
 }
