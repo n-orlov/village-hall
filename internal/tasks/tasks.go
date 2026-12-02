@@ -256,6 +256,15 @@ func (s Store) lock(ctx context.Context, tx queryer, ref string) (Task, error) {
 	return s.read(ctx, tx, ref, s.Store.Dialect().LockRow("t"))
 }
 
+// lockNoKey is lock for a transaction that changes no key of the task row (a
+// move writes only backlog_rank and updated_at): it excludes every other
+// transaction that locks the row, so it still serializes with transitions and
+// lease starts, but not the foreign-key share lock another transaction takes on
+// the row by inserting an event or a dependency that references it.
+func (s Store) lockNoKey(ctx context.Context, tx queryer, ref string) (Task, error) {
+	return s.read(ctx, tx, ref, s.Store.Dialect().LockRowNoKey("t"))
+}
+
 func (s Store) read(ctx context.Context, q queryer, ref, lock string) (Task, error) {
 	parsed, err := domain.ParseTaskRef(ref)
 	if err != nil {

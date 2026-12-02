@@ -62,6 +62,13 @@ type Dialect interface {
 	// same row waits, and then reads what the winner committed. SQLite has one
 	// writer at a time, so its writes are already serial.
 	LockRow(alias string) string
+	// LockRowNoKey is LockRow for a transaction that never changes a key of the
+	// row: on Postgres it is FOR NO KEY UPDATE, which excludes every other
+	// locker of the row (FOR UPDATE and FOR NO KEY UPDATE alike) but not the
+	// FOR KEY SHARE a foreign-key check of another transaction takes, so a
+	// transaction holding it does not wait on, nor is waited on by, the event or
+	// dependency insert that merely references the row.
+	LockRowNoKey(alias string) string
 	// EventWriters is a query whose rows name, one text column each, the
 	// transactions that currently hold the LockEventWrite lock, or "" when the
 	// database has no such writers.
@@ -329,5 +336,11 @@ func (Postgres) IsUniqueViolation(err error) bool {
 // LockRow implements Dialect: SQLite has one writer at a time.
 func (SQLite) LockRow(string) string { return "" }
 
+// LockRowNoKey implements Dialect: SQLite has one writer at a time.
+func (SQLite) LockRowNoKey(string) string { return "" }
+
 // LockRow implements Dialect.
 func (Postgres) LockRow(alias string) string { return " FOR UPDATE OF " + alias }
+
+// LockRowNoKey implements Dialect.
+func (Postgres) LockRowNoKey(alias string) string { return " FOR NO KEY UPDATE OF " + alias }

@@ -125,8 +125,9 @@ func (s Store) planFor(ctx context.Context, tx *sql.Tx, ref string, m Move) (mov
 	return movePlan{cur: cur, anchor: anchor, order: order, plan: plan}, nil
 }
 
-// lockForMove locks the initiative of the task ref names and then the task, and
-// returns the task as it is under both. The initiative is locked first: a move
+// lockForMove locks the initiative of the task ref names and then the task (both
+// without the right to change a key, see lockInitiative), and returns the task as
+// it is under both. The initiative is locked first: a move
 // that renumbers writes every task of its initiative, so a move holding one
 // task's row while it waits for the initiative would wait on a move that holds
 // the initiative and waits for that task's row. The task is read unlocked only
@@ -139,7 +140,7 @@ func (s Store) lockForMove(ctx context.Context, tx *sql.Tx, ref string) (Task, e
 	if err := s.lockInitiative(ctx, tx, first); err != nil {
 		return Task{}, err
 	}
-	return s.lock(ctx, tx, ref)
+	return s.lockNoKey(ctx, tx, ref)
 }
 
 // apply writes a planned move that changes the order: the renumber when it asks
@@ -166,10 +167,14 @@ func (s Store) apply(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 // lockInitiative refuses a task of a closed initiative, and on Postgres holds
 // the initiative's row until the transaction ends, so two moves in one
 // initiative do not read the same ranks. A move takes it before any task row
-// (see planFor), which keeps overlapping moves from waiting on each other.
+// (see planFor), which keeps overlapping moves from waiting on each other. It
+// takes the row without the right to change its key (FOR NO KEY UPDATE): the
+// events of every task write reference the initiative, and their foreign-key
+// check takes a key share of the row, which a plain FOR UPDATE would make wait
+// for the move while the move waits for the task row that write holds.
 func (s Store) lockInitiative(ctx context.Context, tx *sql.Tx, t Task) error {
 	var status string
-	err := tx.QueryRowContext(ctx, s.Store.Dialect().Rebind(`SELECT i.status FROM initiatives i WHERE i.id = ?`+s.Store.Dialect().LockRow("i")),
+	err := tx.QueryRowContext(ctx, s.Store.Dialect().Rebind(`SELECT i.status FROM initiatives i WHERE i.id = ?`+s.Store.Dialect().LockRowNoKey("i")),
 		t.InitiativeID).Scan(&status)
 	switch {
 	case err != nil:

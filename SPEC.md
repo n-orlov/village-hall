@@ -396,7 +396,7 @@ Transitions (`internal/tasks`: `Done`, `Reopen`, `Close`), each in one transacti
 **Move** (`internal/tasks`: `Move`, R1). It moves an `open` task within its initiative's backlog: `top`, `bottom`, `before <ref>` or `after <ref>`
 (`tasks.Move{Position, Anchor}`), over **all** tasks of the initiative (open, done and closed alike), using the arithmetic of `internal/tasks/rank.go`
 (`top` is the smallest other rank minus 1024, `bottom` the largest plus 1024, `before` and `after` the integer midpoint between the anchor and its neighbour on that side,
-the anchor's rank minus or plus 1024 when it has none). It runs in one transaction that reads the initiative's ranks (on Postgres under a lock on the initiative row),
+the anchor's rank minus or plus 1024 when it has none). It runs in one transaction that reads the initiative's ranks (on Postgres under `FOR NO KEY UPDATE` locks on the initiative row and then the task row, taken in that order: they exclude another move, a transition and a lease start, but not the key share that the initiative foreign key of another transaction's event takes, so a task write holding its task row and then inserting its event never waits on a move that renumbers the initiative, and both commit),
 renumbers the whole initiative to `1024, 2048, ...` in its current order first when the gap at the destination is less than 2 (a tie included), sets the task's `backlog_rank`
 and `updated_at` (the renumbered neighbours' `updated_at` stays), and appends one `task_moved` event on the task whose `data` is
 `{ref, position, anchor?, renumbered?}`: `position` is `top`, `bottom`, `before` or `after`, `anchor` the anchor's ref (only for `before` and `after`), `renumbered` `true`
