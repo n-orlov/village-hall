@@ -260,3 +260,51 @@ func TestTheNewestLeaseOnAStartedAtTieIsTheOneWithTheLargerID(t *testing.T) {
 		t.Errorf("with the stale lease's id smaller again, reasons = %v, want none", got.Reasons)
 	}
 }
+
+// ReasonsAsStored judges the same instant as Reasons but writes nothing: a lease
+// that ran out and is not marked expired is not stranded in it, and a lease
+// already marked expired is, and no row or event is written either way.
+func TestReasonsAsStoredWritesNothingAndLeavesADueLeaseUnmarked(t *testing.T) {
+	e := newEnv(t)
+	l := e.lease(t, me, "aa-1")
+	e.ask(t, me, asks.New{Task: "aa-2", Question: "q?", Blocking: true})
+	e.tick(2 * time.Minute)
+	count := func() (events int, state string) {
+		t.Helper()
+		db := e.A.Store.Reader()
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM events`).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRowContext(ctx, `SELECT state FROM leases WHERE n = 1`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return events, state
+	}
+	events, _ := count()
+
+	d, err := e.A.ReasonsAsStored(ctx, Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, state := count(); got != events || state != "live" {
+		t.Errorf("ReasonsAsStored left %d events (was %d) and the lease %q, want nothing written", got, events, state)
+	}
+	if got := d.Of("aa-1"); got.Reasons != nil || d.Of("aa-2").Reasons == nil {
+		t.Errorf("reasons = aa-1 %v, aa-2 %v; want the unmarked lease not stranded and the ask kept", got.Reasons, d.Of("aa-2").Reasons)
+	}
+	if _, err := e.A.ReasonsAsStored(ctx, Query{Initiatives: []string{"zz"}}); err == nil {
+		t.Error("an unknown initiative was accepted")
+	}
+
+	// once the leases are marked expired the stored read sees the stranded task
+	if got := e.reasons(t, Query{}).Of("aa-1"); !got.Has(ReasonStranded) || got.Stranded.Lease != l.Ref {
+		t.Fatalf("Reasons did not strand aa-1: %+v", got)
+	}
+	marked, err := e.A.ReasonsAsStored(ctx, Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := marked.Of("aa-1"); !reflect.DeepEqual(got.Reasons, []Reason{ReasonStranded}) {
+		t.Errorf("after the expiry ReasonsAsStored reasons = %v, want stranded", got.Reasons)
+	}
+}

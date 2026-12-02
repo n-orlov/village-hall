@@ -79,6 +79,18 @@ func (s Store) Reasons(ctx context.Context, q Query) (Derivation, error) {
 	return s.derive(ctx, sc, now)
 }
 
+// ReasonsAsStored is Reasons without the expiry: it writes nothing, so a lease
+// that ran out but has not been marked expired yet (the sweeper or the next
+// read that expires leases does that) is not stranded in it, and an answer
+// that must leave every row as it was can carry the derived fields.
+func (s Store) ReasonsAsStored(ctx context.Context, q Query) (Derivation, error) {
+	sc, err := s.scope(ctx, q)
+	if err != nil {
+		return Derivation{}, err
+	}
+	return s.derive(ctx, sc, s.now())
+}
+
 func (s Store) derive(ctx context.Context, sc scope, now time.Time) (d Derivation, err error) {
 	if d.OpenAsks, err = s.openAsks(ctx, sc, now); err != nil {
 		return Derivation{}, err

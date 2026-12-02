@@ -46,6 +46,15 @@ func (o taskOps) derived(ctx context.Context, initiatives ...string) (attention.
 	return o.reasons.Reasons(ctx, attention.Query{Initiatives: initiatives})
 }
 
+// derivedAsStored is derived without expiring the leases that ran out, so it
+// writes nothing.
+func (o taskOps) derivedAsStored(ctx context.Context, initiatives ...string) (attention.Derivation, error) {
+	if o.reasons == nil {
+		return attention.Derivation{}, nil
+	}
+	return o.reasons.ReasonsAsStored(ctx, attention.Query{Initiatives: initiatives})
+}
+
 // needing is the refs of every task of d, the tasks that need a person.
 func needing(d attention.Derivation) []string {
 	refs := make([]string, len(d.Tasks))

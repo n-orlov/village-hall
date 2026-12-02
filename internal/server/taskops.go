@@ -192,7 +192,25 @@ func (o taskOps) openAsks(ctx context.Context, t tasks.Task) ([]Ask, error) {
 
 // detail reads what the document of t carries beyond the row.
 func (o taskOps) detail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
-	reasons, err := o.derived(ctx, t.Initiative)
+	return o.detailWith(ctx, t, o.derived, o.leases.LiveOf)
+}
+
+// quietDetail is detail for an answer that must not write: the live leases are
+// those whose time has not run out, read without marking the due ones expired
+// (the sweeper or the next read that expires leases does that), so answering
+// leaves every task, lease, event and actor row as it was.
+func (o taskOps) quietDetail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
+	return o.detailWith(ctx, t, o.derivedAsStored, func(ctx context.Context, id string) ([]leases.Lease, error) {
+		byTask, err := o.leases.LiveFor(ctx, []string{id})
+		return append([]leases.Lease{}, byTask[id]...), err
+	})
+}
+
+// detailWith is detail reading the reasons with derive and the live leases of
+// the task with liveOf.
+func (o taskOps) detailWith(ctx context.Context, t tasks.Task, derive func(context.Context, ...string) (attention.Derivation, error),
+	liveOf func(context.Context, string) ([]leases.Lease, error)) (TaskDetail, error) {
+	reasons, err := derive(ctx, t.Initiative)
 	if err != nil {
 		return TaskDetail{}, err
 	}
@@ -200,7 +218,7 @@ func (o taskOps) detail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
 	if err != nil {
 		return TaskDetail{}, err
 	}
-	live, err := o.leases.LiveOf(ctx, t.ID)
+	live, err := liveOf(ctx, t.ID)
 	if err != nil {
 		return TaskDetail{}, err
 	}
@@ -367,10 +385,15 @@ func (o taskOps) PatchTask(ctx context.Context, req PatchTaskRequestObject) (Pat
 
 // transitioned answers a transition's result: the task document, or the problem.
 func transitioned[R any](ctx context.Context, o taskOps, got tasks.Task, err error, ok func(TaskDetail) R) (R, error) {
+	return answered(ctx, o.detail, got, err, ok)
+}
+
+// answered is transitioned reading the task document with read.
+func answered[R any](ctx context.Context, read func(context.Context, tasks.Task) (TaskDetail, error), got tasks.Task, err error, ok func(TaskDetail) R) (R, error) {
 	if err != nil {
 		return taskResult[R](err, "there is no task ")
 	}
-	doc, err := o.detail(ctx, got)
+	doc, err := read(ctx, got)
 	if err != nil {
 		var zero R
 		return zero, err
@@ -535,7 +558,7 @@ func (o taskOps) MoveTask(ctx context.Context, req MoveTaskRequestObject) (MoveT
 		return *refusal, nil
 	}
 	got, err := o.tasks.Move(ctx, who.AuditActor(), who.Principal, req.Ref, m)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) MoveTaskResponseObject { return MoveTask200JSONResponse(d) })
+	return answered(ctx, o.quietDetail, got, err, func(d TaskDetail) MoveTaskResponseObject { return MoveTask200JSONResponse(d) })
 }
 
 // AddTaskDep makes a task blocked by another, or leaves it as it is when it
