@@ -391,7 +391,7 @@ Transitions (`internal/tasks`: `Done`, `Reopen`, `Close`), each in one transacti
 |---|---|---|
 | `open → done` | `task_done` | sets `done_at`, `done_by`; ends the caller's live lease on the task, and refuses or (with force) ends other actors' (below) |
 | `done → open`, `closed → open` | `task_reopened` | clears `resolution`, `done_at`, `done_by`, `closed_at`, `closed_by` |
-| `open → closed`, `done → closed` | `task_closed`, `data.resolution` | sets `resolution`, `closed_at`, `closed_by` (a done task keeps `done_at`, `done_by`); ends every live lease on the task |
+| `open → closed`, `done → closed` | `task_closed`, `data.resolution` | sets `resolution`, `closed_at`, `closed_by` (a done task keeps `done_at`, `done_by`); ends every live lease on the task and acknowledges every expired lease on it that nobody has acknowledged (`acked_at` now, `acked_by` the closer, one `lease_acked` per lease, below) |
 
 **Move** (`internal/tasks`: `Move`, R1). It moves an `open` task within its initiative's backlog: `top`, `bottom`, `before <ref>` or `after <ref>`
 (`tasks.Move{Position, Anchor}`), over **all** tasks of the initiative (open, done and closed alike), using the arithmetic of `internal/tasks/rank.go`
@@ -423,6 +423,12 @@ transaction (a lease past its `expires_at` is expired first, with its `lease_exp
   the request's outcome is not used then.
 - `close` ends every live lease on the task the same way, the caller's own included: `ended_by` the caller and the outcome
   `ended: task closed by <handle>`.
+- `close` also **acknowledges the task's expired leases** (R3b, `AckExpiredOnTaskIn` in `internal/leases`, called by the close's lease rule after it ends the live ones): every
+  lease of this task in state `expired` with no `acked_at`, one that ran out just now included, gets `acked_at` the instant of the close and `acked_by` the closing actor, and one
+  `lease_acked` event (`data` `{ref, task, on_close: true}`, the closer's principal and actor) is appended per lease, in the close's transaction before the `task_closed`
+  event, which is unchanged. A lease that was already acknowledged keeps its `acked_at` and `acked_by` and gets no event, a lease of another task is never touched, and a task
+  with no expired lease writes no `lease_acked` event. The forced close of an initiative (§4.2) closes its tasks through the same rule, so each dropped task's expired leases are acknowledged
+  too. `done` acknowledges nothing: a done task keeps its expired leases unacknowledged until someone acknowledges them or the task is closed, and a refused close (409, 400) writes nothing.
 - Starting a lease on a `done` or a `closed` task is refused (§4.4), so no transition leaves a done or closed task with a live lease.
   The two sides are atomic against each other across concurrent callers and independent stores on one Postgres: a lease start (and renew)
   and a done or close (and an initiative close that drops its tasks) each lock the task row (`SELECT ... FOR UPDATE`) before they read the
@@ -519,7 +525,7 @@ is `L<n>`, `data.task` the task's ref). The rules, with the pure parts in `inter
 - **End** sets `ended_at` and `outcome` (at most 200 characters); `ended_by` is set, and `data.ended_by` written, only when
   the ending actor is not the holder (a forced done and a close record it on every lease they end, §4.3). A lease that is not live (ended or expired) is `ErrConflict`.
 - **Ack** of an expired lease sets `acked_at` and `acked_by` and writes `lease_acked`; a second ack changes nothing and writes no
-  event. A lease that has not expired is `ErrConflict`.
+  event. A lease that has not expired is `ErrConflict`. Closing the lease's task acknowledges it too (`AckExpiredOnTaskIn`, §4.3), with `data.on_close` `true` on the event.
 - **Expiry** (`ExpireDue`) reads the live leases with `expires_at < now` (locking them on a database that can: Postgres `FOR UPDATE`), marks them all expired with one conditional update (§5.1) and writes one
   `lease_expired` (principal `system:expiry`, actor the holder, `data.expired_at`, origin the holder's own) per lease, with the stranded alert of §4.11 for each that is the newest on its task. It runs a constant number of statements however many leases are due: the read, the update, one INSERT of the events and, when stranded alerts are on, one of the alerts, which runs even when no expired lease is the newest on its task (it then writes no row), each binding all its rows as a single JSON parameter (`store.InsertMany`), so no statement is added and no bound-parameter limit is reached however many rows there are. The update must touch exactly the leases the read listed; when another writer changed one in between, the transaction rolls back and a later call expires them. Every write above runs it first, inside the write's own transaction: the expiry commits only with a request that succeeds. A refused write (invalid, unknown, closed, gone or conflicting) rolls it back and changes no row of any table (lease, actor, event, the authenticating key's `last_used_at`, and the authenticating session's row, §3.2), even while unrelated live leases are past expiry; those are expired by the sweeper or by the next read (`ExpireDue`, `Current`, `List`, `LiveOf`, `CheckIn`), each writing exactly one `lease_expired`.
 - **Conflicts** (`domain.Conflicts`, §5.2): the live, unexpired leases of others sharing a resource, each with only the shared ones.
@@ -889,7 +895,8 @@ expired (§5.1):
   `asker_waiting` when any has its asker waiting) and `done` (it is done and not closed). A closed task has no reason, so its
   leftover asks and unacknowledged leases drop out of the view. Asks on no task stay in `open_asks` and carry no task reason.
   `overdue_watches` and `conflicts` are not task reasons and are derived as before. Acknowledging an expired lease stays
-  manual (§18).
+  manual (§18) except that **closing the task acknowledges its expired leases** (R3b, §4.3): the lease then leaves `expired_leases` and
+  the counts, and the `stranded` reason is gone, on the next read (a closed task has no reason in any case, and its leases are acknowledged, not left unacknowledged behind it).
 - Each section is newest relevant first: open asks by creation, done tasks by `done_at`, expired
   leases by expiry, overdue watches by `next_check_at` (the one most recently due first), conflicts
   by their newest lease; ties go to the later row (conflicts: the resource name).
@@ -4388,6 +4395,8 @@ Each Playwright worker starts a board server of its own before its first test (`
 
 `features/tasks_sort_rank.feature` covers `sort` on `GET /api/v1/tasks` (§6.4): no `sort` and `sort=id` in id order, `sort=rank` across two initiatives made in the opposite order of their slugs before and after moves, a task created after two bottom moves last in its initiative, a page size of 1 over ranks not in creation order (no task skipped or repeated), `after` continuing from a task's rank position in either letter case, rank paging through a text search, and the 400 for another `sort` (`title`, `RANK`, `rank,id`) and for an `after` that names no task (both legs).
 
+`features/close_acks_leases.feature` covers a task close acknowledging the task's expired leases (§4.3, §4.4, §5.3): close from open, close from done, the forced initiative close for the tasks it drops, an already acknowledged lease keeping its `acked_at` and `acked_by` with no new event, a task with no expired lease writing no `lease_acked` event, done leaving an expired lease unacknowledged, a refused close acknowledging nothing, and the Now expired-leases band, the attention counts and the stranded reason clearing on the next read (both legs).
+
 `features/tasks_ready.feature` covers the `ready` filter of `GET /api/v1/tasks` and `GET /api/v1/tasks/count` (§6.4), one scenario per readiness case (nothing holds the task up, a live lease, an expired lease nobody acknowledged, an acknowledged one, an expired lease followed by a later live lease and by a later ended one, an open blocking ask, an open non-blocking ask, an answered ask, an open, a done and a closed blocker, a watch task, a done task), the derived `ready` on the task document and on the list item (true for a ready task, false for a live lease, a watch task and an open blocker, true again once the blocker is done), `ready=false` as the complement among the open work tasks, `ready` with the other filters, the count equal to the length of the list for the same query, and the 400 with a `next` for a value other than `true` or `false` (`maybe`, `1x`, and on both routes `1`, `0`, `t`, `f`, `TRUE`, `False` and the empty text) (both legs).
 
 `features/cli_task_move.feature` covers `vh task move` (§8.3): `--top` and `--bottom`, `--before` and `--after` with the refs in either letter case, `--json`, no flag, two flags, the same flag twice (`--top --top`, `--before aa-1 --before aa-3`), `--before` with no value and `--before --top` exiting 2 with the usage line and changing nothing, an anchor of another initiative exiting 1 with the server's next, a done task exiting 6 with `→ vh task show` and an unknown task exiting 4 with `→ vh task ls`, and `vh task ls --ready` (§8.3) listing in rank order after a move, leaving out a task with a live lease and combining with `--tag`, the initiative, `--attention`, `--q` and `--kind`, on both database legs.
@@ -4594,4 +4603,4 @@ Each phase ends on a green `main` build with all gates still enforced.
 2. Should an initiative have an owner actor, or only tags?
 3. Retention: events and notes are kept forever in v1. Do we need an archive/compaction policy
    once the table is large?
-4. ~~Should expired-lease acknowledgement be automatic after N days?~~ Closed: no. Acknowledgement stays manual (§5.3): a stranded task stays flagged until someone acknowledges the lease or a later lease starts.
+4. ~~Should expired-lease acknowledgement be automatic after N days?~~ Closed: no. Acknowledgement stays manual (§5.3): a stranded task stays flagged until someone acknowledges the lease, a later lease starts or the task is closed (a close acknowledges its expired leases, R3b).

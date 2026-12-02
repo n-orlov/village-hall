@@ -96,13 +96,19 @@ func heldByOthers(live []leases.Lease, actorID string) []LeaseHeld {
 }
 
 // closeLeases ends every live lease on the task being closed, ended_by the
-// caller and outcome `ended: task closed by <handle>`.
+// caller and outcome `ended: task closed by <handle>`, then acknowledges every
+// expired lease nobody has acknowledged (acked_by the caller, one lease_acked
+// event each), so a closed task leaves none for the operator to look at.
 func closeLeases(ctx context.Context, s Store, tx *sql.Tx, c leaseCall) error {
 	live, err := s.leaseStore().LiveOnTaskIn(ctx, tx, c.task.ID, c.now)
 	if err != nil {
 		return err
 	}
-	return endAll(ctx, s, tx, c, live, "ended: task closed by "+c.actor.Handle, true)
+	if err := endAll(ctx, s, tx, c, live, "ended: task closed by "+c.actor.Handle, true); err != nil {
+		return err
+	}
+	_, err = s.leaseStore().AckExpiredOnTaskIn(ctx, tx, c.actorID, c.principal, c.task.ID, c.now)
+	return err
 }
 
 // leaseStore is the lease store of the same database and clock.

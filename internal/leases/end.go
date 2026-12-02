@@ -145,17 +145,21 @@ func (s Store) ack(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal
 	if cur.AckedAt != nil {
 		return cur, nil
 	}
-	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
+	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
 	if err != nil {
 		return Lease{}, err
 	}
-	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE leases SET acked_at = ?, acked_by = ? WHERE id = ?`), store.EncodeTime(now), actorID, cur.ID); err != nil {
-		return Lease{}, fmt.Errorf("acknowledge lease: %w", err)
-	}
-	data := map[string]any{"ref": cur.Ref, "task": cur.Task}
-	if err := s.appendFor(ctx, tx, actorID, principal, cur, now, EventAcked, "acknowledged", data); err != nil {
+	if err := s.writeAck(ctx, tx, actorID, principal, cur, now, map[string]any{"ref": cur.Ref, "task": cur.Task}); err != nil {
 		return Lease{}, err
 	}
 	return s.find(ctx, tx, cur.ID)
+}
+
+// writeAck sets acked_at and acked_by on the expired lease cur and appends its
+// lease_acked event with data. The caller has read cur expired and unacknowledged.
+func (s Store) writeAck(ctx context.Context, tx *sql.Tx, actorID, principal string, cur Lease, now time.Time, data map[string]any) error {
+	if _, err := tx.ExecContext(ctx, s.Store.Dialect().Rebind(`UPDATE leases SET acked_at = ?, acked_by = ? WHERE id = ?`), store.EncodeTime(now), actorID, cur.ID); err != nil {
+		return fmt.Errorf("acknowledge lease: %w", err)
+	}
+	return s.appendFor(ctx, tx, actorID, principal, cur, now, EventAcked, "acknowledged", data)
 }

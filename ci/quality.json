@@ -203,6 +203,7 @@
                 "watch.go"
             ],
             "internal/leases": [
+                "ackclose.go",
                 "end.go",
                 "expire.go",
                 "leases.go",

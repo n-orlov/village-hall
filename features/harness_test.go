@@ -89,8 +89,9 @@ func buildBoard(t *testing.T) string {
 
 // harness is one scenario's state.
 type harness struct {
-	binary string
-	leg    string
+	binary     string
+	leg        string
+	remembered map[string]string
 
 	exit   int
 	stdout string
@@ -664,6 +665,7 @@ func registerSteps(sc *godog.ScenarioContext, h *harness) {
 	registerTaskAPISteps(sc, h)
 	registerInitiativeEditSteps(sc, h)
 	registerInitiativeCloseSteps(sc, h)
+	registerCloseAckSteps(sc, h)
 	registerCLIInitiativeSteps(sc, h)
 	registerCLIOutputSteps(sc, h)
 	registerCLITaskSteps(sc, h)
