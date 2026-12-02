@@ -31,7 +31,7 @@ var ErrBadCursor = errors.New("unknown cursor")
 // that names no task keeps nothing). Initiatives are slugs or ULIDs: a task is kept when it belongs to any of them.
 // Tags are tags a task must match every one of: its own, its initiative's or a derived actor-kind tag. Status
 // is open, done, closed, not_closed (the default when empty) or all, and Kind
-// work or watch, empty for either. Active, Blocked and Overdue keep the tasks
+// work or watch, empty for either. Active, Blocked, Overdue and Ready (readySQL: an open work task nothing holds up) keep the tasks
 // whose derived state equals the value, nil for either. Attention keeps the tasks whose ref is in AttentionRefs (true) or
 // is not (false), nil for either; the caller derives AttentionRefs, the tasks that need a person. ClosedWithin is 7d, 30d,
 // 90d or an integer of days and needs a status of closed or all. Q is a text the
@@ -46,6 +46,7 @@ type Query struct {
 	Active        *bool
 	Blocked       *bool
 	Overdue       *bool
+	Ready         *bool
 	Attention     *bool
 	AttentionRefs []string
 	ClosedWithin  string
@@ -214,6 +215,7 @@ func (s Store) conditions(ctx context.Context, f *filter, q Query) error {
 	f.flag(q.Active, `EXISTS (SELECT 1 FROM leases l WHERE l.task_id = t.id AND l.state = 'live' AND l.expires_at >= ?)`, store.EncodeBound(f.now))
 	f.flag(q.Blocked, `(`+blockedSQL+`)`)
 	f.flag(q.Overdue, `(t.kind = 'watch' AND t.status <> 'closed' AND t.next_check_at IS NOT NULL AND t.next_check_at < ?)`, store.EncodeBound(f.now))
+	f.flag(q.Ready, `(`+readySQL+`)`, store.EncodeBound(f.now))
 	f.refs(q.Attention, q.AttentionRefs)
 	return s.afterFilter(ctx, f, q.After)
 }
