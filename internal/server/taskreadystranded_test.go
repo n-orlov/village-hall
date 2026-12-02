@@ -113,6 +113,7 @@ func TestATaskDocumentIsNeverReadyAndStrandedOnItsFirstReadOnEveryLeg(t *testing
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
+				t.Parallel() // each case has a board of its own
 				b := newReadyBoard(t, dbs)
 				c.arrange(b)
 				// the second task is due too in the case that started it: it is judged with the same rule
@@ -174,6 +175,7 @@ func TestTheAnswerOfAWriteReadsTheSameEffectiveLeaseStateOnEveryLeg(t *testing.T
 			{"patch", http.MethodPatch, "/api/v1/tasks/aa-1", `{"title":"renamed"}`},
 		} {
 			t.Run(c.name, func(t *testing.T) {
+				t.Parallel() // each case has a board of its own
 				b := newReadyBoard(t, dbs)
 				b.start("aa-1")
 				b.runOut(1)

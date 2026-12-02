@@ -46,10 +46,19 @@ func (c *crossingClock) arm(k int) {
 	c.left = k
 }
 
+// next disarms the clock and moves before on a second, so a lease started next is newer than every lease before it.
+func (c *crossingClock) next() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.left = -1
+	c.before = c.before.Add(time.Second)
+}
+
 // crossingBoard is a board with no sweeper whose every store reads one crossingClock: initiative aa with the one
 // task aa-1, holding one live lease started at before, whose deadline lies before after.
 type crossingBoard struct {
 	t     *testing.T
+	k     int // the position being read, which makes each patch a change
 	h     http.Handler
 	token string
 	clock *crossingClock
@@ -75,11 +84,17 @@ func newCrossingBoard(t *testing.T, dbs databases) crossingBoard {
 	b := crossingBoard{t: t, h: h, token: token, clock: c}
 	b.must(http.MethodPost, "/api/v1/initiatives", `{"slug":"aa","title":"aa"}`, http.StatusCreated)
 	b.must(http.MethodPost, "/api/v1/tasks", `{"initiative":"aa","title":"task 1"}`, http.StatusCreated)
+	b.lease()
+	return b
+}
+
+// lease starts a new live lease on aa-1 at before, newer than every lease before it (each of which has run out).
+func (b crossingBoard) lease() {
+	b.t.Helper()
 	lease := b.must(http.MethodPost, "/api/v1/leases", `{"task":"aa-1","intent":"work"}`, http.StatusCreated)
 	if !strings.Contains(lease, `"expires_at"`) {
-		t.Fatalf("lease = %s", lease)
+		b.t.Fatalf("lease = %s", lease)
 	}
-	return b
 }
 
 func (b crossingBoard) send(method, path, body string) *httptest.ResponseRecorder {
@@ -131,7 +146,8 @@ func sameLeaseState(t *testing.T, what string, doc map[string]any) bool {
 // last one. Whatever k is, the task document judges ready, active, live_leases and the stranded reason against one
 // effective lease state (SPEC 5.3, 6.4), on both database legs: the detail of the first GET (the finding's case),
 // the list item of the first GET of the list (the finding's case), and, of the same rule, the answer of a write
-// (PATCH), the answer of a move that must not write, and the ready filter of the list beside its own item.
+// (PATCH), the answer of a move that must not write, and the ready filter of the list beside its own item. Each read
+// keeps one board, and each position after the first starts a new lease, newer than the one the last left stranded.
 func TestATaskDocumentJudgesALeaseThatRunsOutDuringTheRequestInOneStateOnEveryLeg(t *testing.T) {
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		reads := []struct {
@@ -145,7 +161,7 @@ func TestATaskDocumentJudgesALeaseThatRunsOutDuringTheRequestInOneStateOnEveryLe
 				return onlyItem(b.t, b.must(http.MethodGet, "/api/v1/tasks?limit=100", "", http.StatusOK))
 			}},
 			{"answer of a patch", func(b crossingBoard) map[string]any {
-				return decodeBody(b.t, b.must(http.MethodPatch, "/api/v1/tasks/aa-1", `{"title":"renamed"}`, http.StatusOK))
+				return decodeBody(b.t, b.must(http.MethodPatch, "/api/v1/tasks/aa-1", fmt.Sprintf(`{"title":"renamed %d"}`, b.k), http.StatusOK))
 			}},
 			{"answer of a move that writes nothing", func(b crossingBoard) map[string]any {
 				return decodeBody(b.t, b.must(http.MethodPost, "/api/v1/tasks/aa-1/move", `{"top":true}`, http.StatusOK))
@@ -155,23 +171,33 @@ func TestATaskDocumentJudgesALeaseThatRunsOutDuringTheRequestInOneStateOnEveryLe
 			}},
 		}
 		for _, r := range reads {
-			for k := 0; k <= 8; k++ {
-				t.Run(fmt.Sprintf("%s/deadline crossed after %d reads of the clock", r.name, k), func(t *testing.T) {
-					b := newCrossingBoard(t, dbs)
-					b.clock.arm(k)
-					doc := r.read(b)
-					ranOut := sameLeaseState(t, r.name, doc)
-					// the next read is past the deadline whatever k was: the lease is stranded from then on
-					b.clock.arm(0)
-					again := decodeBody(t, b.must(http.MethodGet, "/api/v1/tasks/aa-1", "", http.StatusOK))
-					if !sameLeaseState(t, "the next GET", again) {
-						t.Errorf("the next GET, wholly past the deadline, did not judge the lease stranded: %v (first read ran out = %v)", again, ranOut)
-					}
-					if got := b.must(http.MethodGet, "/api/v1/tasks?ready=true&limit=100", "", http.StatusOK); strings.Contains(got, `"aa-1"`) {
-						t.Errorf("the ready list keeps the stranded aa-1: %s", got)
-					}
-				})
-			}
+			t.Run(r.name, func(t *testing.T) {
+				t.Parallel()
+				board := newCrossingBoard(t, dbs)
+				for k := 0; k <= 8; k++ {
+					t.Run(fmt.Sprintf("deadline crossed after %d reads of the clock", k), func(t *testing.T) {
+						b := board
+						b.t, b.k = t, k
+						if k > 0 {
+							// the last position left aa-1 stranded: a new lease, a second later, is its newest
+							b.clock.next()
+							b.lease()
+						}
+						b.clock.arm(k)
+						doc := r.read(b)
+						ranOut := sameLeaseState(t, r.name, doc)
+						// the next read is past the deadline whatever k was: the lease is stranded from then on
+						b.clock.arm(0)
+						again := decodeBody(t, b.must(http.MethodGet, "/api/v1/tasks/aa-1", "", http.StatusOK))
+						if !sameLeaseState(t, "the next GET", again) {
+							t.Errorf("the next GET, wholly past the deadline, did not judge the lease stranded: %v (first read ran out = %v)", again, ranOut)
+						}
+						if got := b.must(http.MethodGet, "/api/v1/tasks?ready=true&limit=100", "", http.StatusOK); strings.Contains(got, `"aa-1"`) {
+							t.Errorf("the ready list keeps the stranded aa-1: %s", got)
+						}
+					})
+				}
+			})
 		}
 	})
 }

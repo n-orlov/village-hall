@@ -140,6 +140,7 @@ func TestAMoveThatKeepsTheOrderWritesNothingEvenWithDueLeasesOnEveryLeg(t *testi
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
+				t.Parallel() // each case has a board of its own
 				s, dump := quietBoard(t, dbs, leg)
 				before := dump()
 				rec := s.send(http.MethodPost, "/api/v1/tasks/"+c.ref+"/move", c.body, "mover@laptop")
