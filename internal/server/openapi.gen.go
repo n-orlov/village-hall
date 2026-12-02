@@ -3299,6 +3299,9 @@ type ListTasksParams struct {
 	// Blocked `true` keeps tasks with an open dependency or an open blocking ask, `false` those without.
 	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
 
+	// Ready `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400.
+	Ready *bool `form:"ready,omitempty" json:"ready,omitempty"`
+
 	// Overdue `true` keeps overdue watch tasks, `false` the tasks that are not overdue.
 	Overdue *bool `form:"overdue,omitempty" json:"overdue,omitempty"`
 
@@ -3352,6 +3355,9 @@ type CountTasksParams struct {
 
 	// Blocked `true` keeps tasks with an open dependency or an open blocking ask, `false` those without.
 	Blocked *bool `form:"blocked,omitempty" json:"blocked,omitempty"`
+
+	// Ready `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400.
+	Ready *bool `form:"ready,omitempty" json:"ready,omitempty"`
 
 	// Overdue `true` keeps overdue watch tasks, `false` the tasks that are not overdue.
 	Overdue *bool `form:"overdue,omitempty" json:"overdue,omitempty"`
@@ -5368,6 +5374,10 @@ func (siw *ServerInterfaceWrapper) ListTasks(w http.ResponseWriter, r *http.Requ
 
 	bind.check("blocked", runtime.BindQueryParameterWithOptions("form", true, false, "blocked", r.URL.Query(), &params.Blocked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""}))
 
+	// ------------- Optional query parameter "ready" -------------
+
+	bind.check("ready", runtime.BindQueryParameterWithOptions("form", true, false, "ready", r.URL.Query(), &params.Ready, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""}))
+
 	// ------------- Optional query parameter "overdue" -------------
 
 	bind.check("overdue", runtime.BindQueryParameterWithOptions("form", true, false, "overdue", r.URL.Query(), &params.Overdue, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""}))
@@ -5486,6 +5496,10 @@ func (siw *ServerInterfaceWrapper) CountTasks(w http.ResponseWriter, r *http.Req
 	// ------------- Optional query parameter "blocked" -------------
 
 	bind.check("blocked", runtime.BindQueryParameterWithOptions("form", true, false, "blocked", r.URL.Query(), &params.Blocked, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""}))
+
+	// ------------- Optional query parameter "ready" -------------
+
+	bind.check("ready", runtime.BindQueryParameterWithOptions("form", true, false, "ready", r.URL.Query(), &params.Ready, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""}))
 
 	// ------------- Optional query parameter "overdue" -------------
 

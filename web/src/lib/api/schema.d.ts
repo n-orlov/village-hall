@@ -265,7 +265,7 @@ export interface paths {
         };
         /**
          * List the tasks
-         * @description A page of tasks ordered by id (creation order), each with its live leases. Filters combine. `ref` (a task ref) may repeat: a task is kept when its ref is any of those given, which is how a view reads the tags of the tasks it shows. `initiative` (slug or ULID) and `tag` may repeat: a task is kept when it is in any of the initiatives given (OR) and matches every tag given (AND); a task matches a tag when the tag is one of its own tags, one of its initiative's tags or a derived actor-kind tag (a kind among ralph, claude, pi, codex, deck of any holder of a lease on it, live or ended). A single value means what it always did. `status=closed` is the Archive list. `status` is `open`, `done`, `closed`, `not_closed` (the default) or `all`. `kind` is `work` or `watch`. `active` (has a live lease), `blocked` (has an open dependency or an open blocking ask) and `overdue` (a watch task past its `next_check_at`) are `true` or `false`. `attention` is `true` (keeps the tasks that need a person: a non-empty `attention` list) or `false` (those that do not); any other value is 400. `closed_within` (`7d`, `30d`, `90d` or an integer of days) is for `status` `closed` or `all`: it keeps the tasks closed within that many days and, with `all`, the tasks that are not closed. `q` keeps the tasks whose title or description contains the text, ignoring letter case. `limit` is 1 to 1000, default 100. `after` is the id or ref of the last task of the previous page; the response's `next_after` is the value to send, and is absent on the last page. Overdue leases are expired before the list is read, so a task whose lease ran out is not active. An initiative that names nothing is 404.
+         * @description A page of tasks ordered by id (creation order), each with its live leases. Filters combine. `ref` (a task ref) may repeat: a task is kept when its ref is any of those given, which is how a view reads the tags of the tasks it shows. `initiative` (slug or ULID) and `tag` may repeat: a task is kept when it is in any of the initiatives given (OR) and matches every tag given (AND); a task matches a tag when the tag is one of its own tags, one of its initiative's tags or a derived actor-kind tag (a kind among ralph, claude, pi, codex, deck of any holder of a lease on it, live or ended). A single value means what it always did. `status=closed` is the Archive list. `status` is `open`, `done`, `closed`, `not_closed` (the default) or `all`. `kind` is `work` or `watch`. `active` (has a live lease), `blocked` (has an open dependency or an open blocking ask) and `overdue` (a watch task past its `next_check_at`) are `true` or `false`. `attention` is `true` (keeps the tasks that need a person: a non-empty `attention` list) or `false` (those that do not); `ready` is `true` (keeps the tasks that are ready to be worked: open, kind `work`, with no live lease, no open ask, no stranded lease and no open dependency) or `false` (every task that is not); any other value is 400. `closed_within` (`7d`, `30d`, `90d` or an integer of days) is for `status` `closed` or `all`: it keeps the tasks closed within that many days and, with `all`, the tasks that are not closed. `q` keeps the tasks whose title or description contains the text, ignoring letter case. `limit` is 1 to 1000, default 100. `after` is the id or ref of the last task of the previous page; the response's `next_after` is the value to send, and is absent on the last page. Overdue leases are expired before the list is read, so a task whose lease ran out is not active. An initiative that names nothing is 404.
          */
         get: operations["listTasks"];
         put?: never;
@@ -3004,6 +3004,8 @@ export interface operations {
                 active?: boolean;
                 /** @description `true` keeps tasks with an open dependency or an open blocking ask, `false` those without. */
                 blocked?: boolean;
+                /** @description `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400. */
+                ready?: boolean;
                 /** @description `true` keeps overdue watch tasks, `false` the tasks that are not overdue. */
                 overdue?: boolean;
                 /** @description `true` keeps tasks whose `attention` list is not empty, `false` those whose list is empty. */
@@ -3088,6 +3090,8 @@ export interface operations {
                 active?: boolean;
                 /** @description `true` keeps tasks with an open dependency or an open blocking ask, `false` those without. */
                 blocked?: boolean;
+                /** @description `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400. */
+                ready?: boolean;
                 /** @description `true` keeps overdue watch tasks, `false` the tasks that are not overdue. */
                 overdue?: boolean;
                 /** @description `true` keeps tasks whose `attention` list is not empty, `false` those whose list is empty. */

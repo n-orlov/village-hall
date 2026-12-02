@@ -24,7 +24,7 @@ func orEmpty[T any](list *[]T) []T {
 // taskQuery is the store's query for the parameters of GET /api/v1/tasks.
 func taskQuery(p ListTasksParams, needing []string) tasks.Query {
 	q := tasks.Query{
-		Refs: orEmpty(p.Ref), Initiatives: orEmpty(p.Initiative), Tags: orEmpty(p.Tag), Active: p.Active, Blocked: p.Blocked, Overdue: p.Overdue,
+		Refs: orEmpty(p.Ref), Initiatives: orEmpty(p.Initiative), Tags: orEmpty(p.Tag), Active: p.Active, Blocked: p.Blocked, Overdue: p.Overdue, Ready: p.Ready,
 		Attention: p.Attention, AttentionRefs: needing,
 		ClosedWithin: text(p.ClosedWithin), Q: text(p.Q), After: text(p.After), Limit: pageLimit(p.Limit),
 	}
@@ -132,7 +132,7 @@ func (o taskOps) CountTasks(ctx context.Context, req CountTasksRequestObject) (C
 		return nil, err
 	}
 	q := taskQuery(ListTasksParams{
-		Ref: p.Ref, Initiative: p.Initiative, Tag: p.Tag, Active: p.Active, Blocked: p.Blocked, Overdue: p.Overdue,
+		Ref: p.Ref, Initiative: p.Initiative, Tag: p.Tag, Active: p.Active, Blocked: p.Blocked, Overdue: p.Overdue, Ready: p.Ready,
 		Attention: p.Attention, ClosedWithin: p.ClosedWithin,
 	}, needing(reasons))
 	if p.Status != nil {
