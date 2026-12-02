@@ -3473,9 +3473,9 @@ components:
             an ordinary lease.
     Task:
       type: object
-      description: A task. `active`, `blocked` and `overdue` are derived. `tags` are the task's own tags.
+      description: A task. `active`, `blocked`, `ready` and `overdue` are derived. `tags` are the task's own tags.
       required: [id, ref, initiative, seq, backlog_rank, title, description, kind, status, external_refs, tags, tag_marks,
-                 created_by, created_at, updated_at, active, blocked, overdue]
+                 created_by, created_at, updated_at, active, blocked, ready, overdue]
       properties:
         id:
           type: string
@@ -3568,6 +3568,11 @@ components:
         blocked:
           type: boolean
           description: It has an open dependency, one whose blocking task is not closed.
+        ready:
+          type: boolean
+          description: >-
+            It is ready to be worked: an open work task with no live lease, no open ask, no stranded lease and no open
+            dependency. A watch task is never ready. The same condition as the `ready` filter of the list.
         overdue:
           type: boolean
           description: A watch task, not closed, whose `next_check_at` is before now.

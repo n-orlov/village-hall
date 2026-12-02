@@ -49,7 +49,7 @@ func apiTaskListItem(t tasks.Task, live []leases.Lease) TaskListItem {
 		ExternalRefs: apiExternalRefs(t.ExternalRefs), Tags: nonNil(t.Tags), TagMarks: apiTagMarks(t.TagMarks),
 		CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 		DoneAt: t.DoneAt, DoneBy: optionalText(t.DoneBy), ClosedAt: t.ClosedAt, ClosedBy: optionalText(t.ClosedBy),
-		Active: len(live) > 0, Blocked: t.Blocked, Overdue: t.Overdue, LiveLeases: make([]Lease, len(live)),
+		Active: len(live) > 0, Blocked: t.Blocked, Ready: t.Ready, Overdue: t.Overdue, LiveLeases: make([]Lease, len(live)),
 	}
 	if t.Resolution != "" {
 		r := TaskListItemResolution(t.Resolution)

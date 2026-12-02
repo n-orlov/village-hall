@@ -16,6 +16,39 @@ Feature: The ready filter of the task list and count
     And I create a task in "aa" titled "free" as actor "claude@laptop"
     And I create a task in "bb" titled "blocker" as actor "claude@laptop"
 
+  Scenario: the task document and the list item say ready for a ready task
+    When I request the task "aa-1" as actor "operator@laptop"
+    Then the response path "ready" is "true"
+    When I list the tasks with "initiative=aa&sort=rank" as actor "operator@laptop"
+    Then the response path "items.0.ref" is "aa-1"
+    And the response path "items.0.ready" is "true"
+    And the response path "items.1.ready" is "true"
+
+  Scenario: the task document and the list item say not ready for a task with a live lease
+    Given I start a lease with body "{'task':'aa-1','intent':'work'}" as actor "claude@laptop"
+    When I request the task "aa-1" as actor "operator@laptop"
+    Then the response path "ready" is "false"
+    When I list the tasks with "initiative=aa&sort=rank" as actor "operator@laptop"
+    Then the response path "items.0.ref" is "aa-1"
+    And the response path "items.0.ready" is "false"
+    And the response path "items.1.ready" is "true"
+
+  Scenario: the task document and the list item say not ready for a watch task
+    Given I create a watch task in "aa" titled "watcher" with a cadence of 3600 seconds as actor "claude@laptop"
+    When I request the task "aa-3" as actor "operator@laptop"
+    Then the response path "ready" is "false"
+    When I list the tasks with "initiative=aa&q=watcher" as actor "operator@laptop"
+    Then the response path "items.0.ref" is "aa-3"
+    And the response path "items.0.ready" is "false"
+
+  Scenario: the ready of the document follows an open blocker and a done blocker
+    Given I make the task "aa-1" blocked by "bb-1" as actor "claude@laptop"
+    When I request the task "aa-1" as actor "operator@laptop"
+    Then the response path "ready" is "false"
+    Given I mark the task "bb-1" done as actor "claude@laptop"
+    When I request the task "aa-1" as actor "operator@laptop"
+    Then the response path "ready" is "true"
+
   Scenario: a task nothing holds up is ready
     When I list the tasks with "ready=true&initiative=aa" as actor "operator@laptop"
     Then the response status is 200

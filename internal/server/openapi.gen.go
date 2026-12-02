@@ -2421,7 +2421,7 @@ type TagMarkSource string
 // TagSources The sources each tag has on the tasks a filter keeps, keyed by tag.
 type TagSources map[string][]string
 
-// Task A task. `active`, `blocked` and `overdue` are derived. `tags` are the task's own tags.
+// Task A task. `active`, `blocked`, `ready` and `overdue` are derived. `tags` are the task's own tags.
 type Task struct {
 	// Active It has a live lease.
 	Active bool `json:"active"`
@@ -2461,6 +2461,9 @@ type Task struct {
 	Overdue      bool       `json:"overdue"`
 	PlannedEnd   *time.Time `json:"planned_end,omitempty"`
 	PlannedStart *time.Time `json:"planned_start,omitempty"`
+
+	// Ready It is ready to be worked: an open work task with no live lease, no open ask, no stranded lease and no open dependency. A watch task is never ready. The same condition as the `ready` filter of the list.
+	Ready bool `json:"ready"`
 
 	// Ref The short ref, `<initiative slug>-<seq>`.
 	//
@@ -2630,6 +2633,9 @@ type TaskDetail struct {
 	PlannedEnd   *time.Time `json:"planned_end,omitempty"`
 	PlannedStart *time.Time `json:"planned_start,omitempty"`
 
+	// Ready It is ready to be worked: an open work task with no live lease, no open ask, no stranded lease and no open dependency. A watch task is never ready. The same condition as the `ready` filter of the list.
+	Ready bool `json:"ready"`
+
 	// Ref The short ref, `<initiative slug>-<seq>`.
 	//
 	// Examples: phone-onboard-3
@@ -2747,6 +2753,9 @@ type TaskListItem struct {
 	Overdue      bool       `json:"overdue"`
 	PlannedEnd   *time.Time `json:"planned_end,omitempty"`
 	PlannedStart *time.Time `json:"planned_start,omitempty"`
+
+	// Ready It is ready to be worked: an open work task with no live lease, no open ask, no stranded lease and no open dependency. A watch task is never ready. The same condition as the `ready` filter of the list.
+	Ready bool `json:"ready"`
 
 	// Ref The short ref, `<initiative slug>-<seq>`.
 	//

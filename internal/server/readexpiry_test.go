@@ -139,6 +139,10 @@ func TestAnInitiativeFilterDerivesAttentionForThatInitiativeOnly(t *testing.T) {
 		sections, filtered := 0, 0
 		for _, st := range rec.All() {
 			sql := strings.Join(strings.Fields(st.SQL), " ")
+			// The task list read itself carries the ready condition, which also names expired leases: it is not a section read.
+			if strings.HasPrefix(sql, "SELECT t.id, i.slug,") {
+				continue
+			}
 			if strings.Contains(sql, "FROM asks k JOIN actors a") || strings.Contains(sql, "t.status = 'done'") && strings.Contains(sql, "ll.n") ||
 				strings.Contains(sql, "l.state = 'expired'") {
 				sections++

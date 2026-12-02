@@ -1391,7 +1391,7 @@ export interface components {
             /** @description True for a notice lease, a broadcast that every agent and view sees until it ends or expires; false for an ordinary lease. */
             notice: boolean;
         };
-        /** @description A task. `active`, `blocked` and `overdue` are derived. `tags` are the task's own tags. */
+        /** @description A task. `active`, `blocked`, `ready` and `overdue` are derived. `tags` are the task's own tags. */
         Task: {
             /** @description The task's ULID. */
             id: string;
@@ -1456,6 +1456,8 @@ export interface components {
             active: boolean;
             /** @description It has an open dependency, one whose blocking task is not closed. */
             blocked: boolean;
+            /** @description It is ready to be worked: an open work task with no live lease, no open ask, no stranded lease and no open dependency. A watch task is never ready. The same condition as the `ready` filter of the list. */
+            ready: boolean;
             /** @description A watch task, not closed, whose `next_check_at` is before now. */
             overdue: boolean;
         };

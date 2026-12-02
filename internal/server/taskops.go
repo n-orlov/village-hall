@@ -162,7 +162,7 @@ func apiTaskDetail(t tasks.Task, links tasks.Links, live []leases.Lease, open []
 		ExternalRefs: apiExternalRefs(t.ExternalRefs), Tags: nonNil(t.Tags), TagMarks: apiTagMarks(t.TagMarks),
 		CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt,
 		DoneAt: t.DoneAt, DoneBy: optionalText(t.DoneBy), ClosedAt: t.ClosedAt, ClosedBy: optionalText(t.ClosedBy),
-		Active: len(live) > 0, Blocked: t.Blocked, Overdue: t.Overdue,
+		Active: len(live) > 0, Blocked: t.Blocked, Ready: t.Ready, Overdue: t.Overdue,
 		Deps: apiLinks(links.Deps), Blocking: apiLinks(links.Blocking), LiveLeases: make([]Lease, len(live)), OpenAsks: open,
 	}
 	for i, l := range live {

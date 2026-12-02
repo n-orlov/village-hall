@@ -190,7 +190,7 @@ const backlogRankStep = 1024
 const selectTask = `SELECT t.id, i.slug, t.initiative_id, t.seq, t.title, t.description, t.kind, t.status, t.resolution,
 	t.backlog_rank, t.planned_start, t.planned_end, t.cadence_seconds, t.next_check_at, t.external_refs,
 	c.handle, t.created_at, t.updated_at, t.done_at, d.handle, t.closed_at, cl.handle,
-	(` + blockedSQL + `)
+	(` + blockedSQL + `), (` + readySQL + `)
 	FROM tasks t JOIN initiatives i ON i.id = t.initiative_id JOIN actors c ON c.id = t.created_by
 	LEFT JOIN actors d ON d.id = t.done_by LEFT JOIN actors cl ON cl.id = t.closed_by`
 
@@ -207,7 +207,7 @@ func scan(r rowScanner) (Task, error) {
 		refs                         string
 	)
 	err := r.Scan(&t.ID, &t.Initiative, &t.InitiativeID, &t.Seq, &t.Title, &t.Description, &t.Kind, &t.Status, &resolution,
-		&t.BacklogRank, &start, &end, &cadence, &next, &refs, &t.CreatedBy, &created, &updated, &done, &doneBy, &closed, &closedBy, &t.Blocked)
+		&t.BacklogRank, &start, &end, &cadence, &next, &refs, &t.CreatedBy, &created, &updated, &done, &doneBy, &closed, &closedBy, &t.Blocked, &t.Ready)
 	if err != nil {
 		return Task{}, err
 	}
@@ -255,7 +255,7 @@ func (s Store) read(ctx context.Context, q queryer, ref, lock string) (Task, err
 	if parsed.ID == "" {
 		where, args = ` WHERE i.slug = ? AND t.seq = ?`, []any{parsed.Slug, parsed.Seq}
 	}
-	t, err := scan(q.QueryRowContext(ctx, s.Store.Dialect().Rebind(selectTask+where+lock), args...))
+	t, err := scan(q.QueryRowContext(ctx, s.Store.Dialect().Rebind(selectTask+where+lock), append([]any{store.EncodeBound(s.now())}, args...)...))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Task{}, fmt.Errorf("%w: %s", ErrNotFound, ref)

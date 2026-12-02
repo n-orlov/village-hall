@@ -119,6 +119,9 @@ type Task struct {
 	// Blocked is derived: true while some task it is blocked by is not closed or
 	// it has an open blocking ask.
 	Blocked bool
+	// Ready is derived by readySQL when the task was read: an open work task with
+	// nothing that holds it up.
+	Ready bool
 	// Overdue is derived: a watch task, not closed, whose next_check_at is
 	// before the store's clock when the task was read.
 	Overdue bool

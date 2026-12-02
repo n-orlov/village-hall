@@ -140,7 +140,7 @@ func (s Store) matching(ctx context.Context, f *filter, q string, limit int) ([]
 	items := []Task{}
 	for {
 		query := selectTask + f.where() + f.order() + ` LIMIT ` + fmt.Sprint(limit)
-		got, scanned, last, err := s.rows(ctx, query, f.args, f.now, keep, limit-len(items))
+		got, scanned, last, err := s.rows(ctx, query, append([]any{store.EncodeBound(f.now)}, f.args...), f.now, keep, limit-len(items))
 		if err != nil {
 			return nil, err
 		}
