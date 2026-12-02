@@ -144,6 +144,7 @@
                 "loginops.go",
                 "keyops.go",
                 "logging.go",
+                "params.go",
                 "ui.go"
             ],
             "internal/cli": [
@@ -173,6 +174,7 @@
                 "start.go",
                 "taskattention.go",
                 "taskdeps.go",
+                "taskmove.go",
                 "tasks.go",
                 "tasktags.go",
                 "tasktransitions.go",
@@ -253,6 +255,7 @@
                     "idempotency.go",
                     "logging.go",
                     "login.go",
+                    "params.go",
                     "server.go",
                     "taskattention.go",
                     "tasklist.go",
@@ -277,6 +280,7 @@
                     "ping.go",
                     "start.go",
                     "taskdeps.go",
+                    "taskmove.go",
                     "tasktags.go",
                     "tree.go",
                     "update.go",
