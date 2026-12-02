@@ -111,3 +111,21 @@ Feature: Moving a task within its backlog and listing the ready ones from the co
     And stdout is a JSON array whose refs are "aa-4,bb-1"
     When I run the client 'vh task ls bb --ready --tag home --json' as actor "claude@laptop"
     Then stdout is a JSON array whose refs are "bb-1"
+
+  Scenario: ls --ready combines with --attention and the other filters instead of dropping them
+    When I run the client 'vh ask aa-2 "Which port?" --stop' as actor "claude@laptop"
+    And I run the client 'vh task ls aa --attention --json' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is a JSON array whose refs are "aa-2"
+    When I run the client 'vh task ls aa --ready --json' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is a JSON array whose refs are "aa-1,aa-3,aa-4"
+    When I run the client 'vh task ls aa --ready --attention' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is empty
+    When I run the client 'vh task ls --ready --q "Task 3" --json' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is a JSON array whose refs are "aa-3"
+    When I run the client 'vh task ls --ready --kind watch' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is empty

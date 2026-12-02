@@ -271,17 +271,23 @@ func TestUntilTimeAndShortTime(t *testing.T) {
 
 func TestTaskLsReadyAsksForReadyInRankOrder(t *testing.T) {
 	size := fmt.Sprint(listPageSize)
+	both := "aa-1  open  Task 1\naa-2  open  Task 2\n"
 	cases := []struct {
 		name string
 		args []string
 		want []string // the raw query of each request, in order
+		out  string   // the fake answers attention=true with no tasks, as the server does for ready=true too
 	}{
 		{"without --ready", []string{"task", "ls"},
-			[]string{"attention=true&limit=" + size, "attention=false&limit=" + size}},
+			[]string{"attention=true&limit=" + size, "attention=false&limit=" + size}, both},
 		{"with --ready", []string{"task", "ls", "--ready"},
-			[]string{"limit=" + size + "&ready=true&sort=rank"}},
+			[]string{"limit=" + size + "&ready=true&sort=rank"}, both},
 		{"with --ready and --tag", []string{"task", "ls", "aa", "--ready", "--tag", "home", "--tag", "work"},
-			[]string{"initiative=aa&limit=" + size + "&ready=true&sort=rank&tag=home&tag=work"}},
+			[]string{"initiative=aa&limit=" + size + "&ready=true&sort=rank&tag=home&tag=work"}, both},
+		{"with --ready and --attention", []string{"task", "ls", "--ready", "--attention"},
+			[]string{"attention=true&limit=" + size + "&ready=true&sort=rank"}, ""},
+		{"with --ready and every other filter", []string{"task", "ls", "aa", "--ready", "--status", "all", "--kind", "work", "--active", "--blocked", "--overdue", "--q", "x"},
+			[]string{"active=true&blocked=true&initiative=aa&kind=work&limit=" + size + "&overdue=true&q=x&ready=true&sort=rank&status=all"}, both},
 	}
 	for _, c := range cases {
 		f := taskPages(2)
@@ -292,7 +298,7 @@ func TestTaskLsReadyAsksForReadyInRankOrder(t *testing.T) {
 		for _, r := range f.requests {
 			got = append(got, r.URL.RawQuery)
 		}
-		if code != ExitOK || out != "aa-1  open  Task 1\naa-2  open  Task 2\n" || !slices.Equal(got, c.want) {
+		if code != ExitOK || out != c.out || !slices.Equal(got, c.want) {
 			t.Errorf("%s: got %d %q, queries %q, want %q", c.name, code, out, got, c.want)
 		}
 	}

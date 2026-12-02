@@ -376,10 +376,10 @@ func taskLs(args []string, stdout, stderr io.Writer, env Env) int {
 
 // orderedTasks is the tasks that need attention in the order of SPEC 8.3, then, unless
 // --attention was given, the rest in id order. With --ready it is one read in the
-// server's rank order, since a ready task is never one that needs attention.
+// server's rank order that keeps every other filter, --attention included.
 func (c *client) orderedTasks(ctx context.Context, f taskQuery) ([]json.RawMessage, error) {
 	if f.ready {
-		return c.allTasks(ctx, f)
+		return c.allTasks(ctx, f.readyQuery())
 	}
 	f.attention = "true"
 	items, err := c.allTasks(ctx, f)
@@ -392,6 +392,15 @@ func (c *client) orderedTasks(ctx context.Context, f taskQuery) ([]json.RawMessa
 	f.attention = "false"
 	rest, err := c.allTasks(ctx, f)
 	return append(items, rest...), err
+}
+
+// readyQuery is the --ready read: --attention, when given, is sent with it as
+// attention=true, so the two filters combine instead of one dropping the other.
+func (q taskQuery) readyQuery() taskQuery {
+	if q.only {
+		q.attention = "true"
+	}
+	return q
 }
 
 // allTasks follows next_after until the last page.
