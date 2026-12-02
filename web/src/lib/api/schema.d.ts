@@ -3004,7 +3004,7 @@ export interface operations {
                 active?: boolean;
                 /** @description `true` keeps tasks with an open dependency or an open blocking ask, `false` those without. */
                 blocked?: boolean;
-                /** @description `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400. */
+                /** @description `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Only the lower-case text `true` or `false`: any other text, `1`, `0`, `TRUE` and the empty text included, is 400. */
                 ready?: boolean;
                 /** @description `true` keeps overdue watch tasks, `false` the tasks that are not overdue. */
                 overdue?: boolean;
@@ -3090,7 +3090,7 @@ export interface operations {
                 active?: boolean;
                 /** @description `true` keeps tasks with an open dependency or an open blocking ask, `false` those without. */
                 blocked?: boolean;
-                /** @description `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400. */
+                /** @description `true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Only the lower-case text `true` or `false`: any other text, `1`, `0`, `TRUE` and the empty text included, is 400. */
                 ready?: boolean;
                 /** @description `true` keeps overdue watch tasks, `false` the tasks that are not overdue. */
                 overdue?: boolean;

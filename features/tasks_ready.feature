@@ -131,3 +131,21 @@ Feature: The ready filter of the task list and count
     When I count the tasks with "ready=1x" as actor "operator@laptop"
     Then the response status is 400
     And the response path "next" is present
+
+  Scenario Outline: the other spellings of a boolean are refused on both routes: <value>
+    When I list the tasks with "ready=<value>" as actor "operator@laptop"
+    Then the response status is 400
+    And the response path "next" is present
+    When I count the tasks with "ready=<value>" as actor "operator@laptop"
+    Then the response status is 400
+    And the response path "next" is present
+
+    Examples:
+      | value |
+      | 1     |
+      | 0     |
+      | t     |
+      | f     |
+      | TRUE  |
+      | False |
+      |       |

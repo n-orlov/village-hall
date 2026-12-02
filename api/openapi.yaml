@@ -633,7 +633,7 @@ paths:
         - name: ready
           in: query
           required: false
-          description: "`true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400."
+          description: "`true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Only the lower-case text `true` or `false`: any other text, `1`, `0`, `TRUE` and the empty text included, is 400."
           schema:
             type: boolean
         - name: overdue
@@ -802,7 +802,7 @@ paths:
         - name: ready
           in: query
           required: false
-          description: "`true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Any other value is 400."
+          description: "`true` keeps the ready tasks (an open work task nothing holds up: no live lease, no open ask, no stranded lease, no open dependency), `false` every task that is not ready. Only the lower-case text `true` or `false`: any other text, `1`, `0`, `TRUE` and the empty text included, is 400."
           schema:
             type: boolean
         - name: overdue
