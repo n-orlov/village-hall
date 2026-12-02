@@ -10,12 +10,12 @@ import (
 )
 
 // moveTarget reads the one place `vh task move` puts a task: the POST body and
-// the words that follow "moved" in the ok line (to top, to bottom, before aa-1). No flag, two flags or a flag
-// with an empty ref is not ok.
+// the words that follow "moved" in the ok line (to top, to bottom, before aa-1). No flag, two flags (the
+// same one twice too) or a flag whose ref is empty or is itself a flag (--before --top) is not ok.
 func moveTarget(p parsedArgs) (body map[string]any, place string, ok bool) {
 	var named []string
 	for _, name := range []string{"--top", "--bottom", "--before", "--after"} {
-		if p.has(name) {
+		for range p.count(name) {
 			named = append(named, name)
 		}
 	}
@@ -29,7 +29,7 @@ func moveTarget(p parsedArgs) (body map[string]any, place string, ok bool) {
 		return map[string]any{"bottom": true}, "to bottom", true
 	default:
 		anchor := last(p.values[name])
-		if anchor == "" {
+		if anchor == "" || strings.HasPrefix(anchor, "-") {
 			return nil, "", false
 		}
 		key := strings.TrimPrefix(name, "--")

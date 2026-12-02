@@ -44,7 +44,7 @@ Feature: Moving a task within its backlog from the command line
     And stdout is one JSON object whose "ref" is "aa-2"
     And the backlog order of "aa" is "aa-1,aa-3,aa-4,aa-2"
 
-  Scenario: no flag or two flags exits 2 with the usage line and changes nothing
+  Scenario: no flag, two flags, a flag twice or a flag as the ref exits 2 with the usage line and changes nothing
     When I run the client 'vh task move aa-2' as actor "claude@laptop"
     Then the exit code is 2
     And stdout is empty
@@ -56,6 +56,16 @@ Feature: Moving a task within its backlog from the command line
     Then the exit code is 2
     When I run the client 'vh task move aa-2 --before' as actor "claude@laptop"
     Then the exit code is 2
+    When I run the client 'vh task move aa-2 --top --top' as actor "claude@laptop"
+    Then the exit code is 2
+    And stdout is empty
+    And stderr is exactly one line containing "move <ref> --top|--bottom|--before <ref>|--after <ref>"
+    When I run the client 'vh task move aa-2 --before aa-1 --before aa-3' as actor "claude@laptop"
+    Then the exit code is 2
+    And stderr is exactly one line containing "move <ref> --top|--bottom|--before <ref>|--after <ref>"
+    When I run the client 'vh task move aa-2 --before --top' as actor "claude@laptop"
+    Then the exit code is 2
+    And stderr is exactly one line containing "move <ref> --top|--bottom|--before <ref>|--after <ref>"
     And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
     And exactly 0 task_moved event exists for the task "aa-2"
 

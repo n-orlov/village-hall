@@ -75,15 +75,19 @@ type parsedArgs struct {
 	pos    []string
 	values map[string][]string
 	set    map[string]bool
+	times  map[string]int
 }
 
 func (p parsedArgs) has(name string) bool { return p.set[name] }
+
+// count is how many times the flag name was given.
+func (p parsedArgs) count(name string) int { return p.times[name] }
 
 // parseArgs reads args against specs, flags and positionals in any order. A
 // flag the table does not name, or a value flag with no value, is not ok. After
 // a bare `--` everything is positional.
 func parseArgs(args []string, specs []flagSpec) (parsedArgs, bool) {
-	p := parsedArgs{values: map[string][]string{}, set: map[string]bool{}}
+	p := parsedArgs{values: map[string][]string{}, set: map[string]bool{}, times: map[string]int{}}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -110,6 +114,7 @@ func (p parsedArgs) flag(args []string, i int, specs []flagSpec) (int, bool) {
 		return i, false
 	}
 	p.set[name] = true
+	p.times[name]++
 	if !spec.Value {
 		return i, true
 	}

@@ -23,6 +23,13 @@ func TestMoveTargetReadsTheOnePlaceTheFlagsName(t *testing.T) {
 		{[]string{"aa-1", "--before", "aa-2", "--after", "aa-3"}, nil, "", false},
 		{[]string{"aa-1", "--top", "--before", "aa-2"}, nil, "", false},
 		{[]string{"aa-1", "--before="}, nil, "", false},
+		{[]string{"aa-1", "--top", "--top"}, nil, "", false},
+		{[]string{"aa-1", "--bottom", "--bottom"}, nil, "", false},
+		{[]string{"aa-1", "--before", "aa-2", "--before", "aa-3"}, nil, "", false},
+		{[]string{"aa-1", "--after", "aa-2", "--after", "aa-2"}, nil, "", false},
+		{[]string{"aa-1", "--before", "--top"}, nil, "", false},
+		{[]string{"aa-1", "--after", "--json"}, nil, "", false},
+		{[]string{"aa-1", "--before=--top"}, nil, "", false},
 	}
 	for _, c := range cases {
 		p, parsed := parseArgs(c.args, taskMoveFlags)
@@ -95,6 +102,9 @@ func TestTaskMoveUsageErrors(t *testing.T) {
 		{"task", "move", "aa-1", "--before", "aa-2", "--after", "aa-3"},
 		{"task", "move", "aa-1", "--before"}, {"task", "move", "aa-1", "--after"},
 		{"task", "move", "aa-1", "aa-2", "--top"}, {"task", "move", "aa-1", "--up"},
+		{"task", "move", "aa-1", "--top", "--top"},
+		{"task", "move", "aa-1", "--before", "aa-2", "--before", "aa-3"},
+		{"task", "move", "aa-1", "--before", "--top"}, {"task", "move", "aa-1", "--after", "--bottom"},
 	} {
 		f := answering(200, taskJSON(1))
 		srv := httptest.NewServer(f)
