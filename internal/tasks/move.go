@@ -103,11 +103,8 @@ func (s Store) move(ctx context.Context, tx *sql.Tx, actor audit.Actor, principa
 // planFor reads and checks everything a move needs and plans it, writing
 // nothing.
 func (s Store) planFor(ctx context.Context, tx *sql.Tx, ref string, m Move) (movePlan, error) {
-	cur, err := s.lock(ctx, tx, ref)
+	cur, err := s.lockForMove(ctx, tx, ref)
 	if err != nil {
-		return movePlan{}, err
-	}
-	if err := s.lockInitiative(ctx, tx, cur); err != nil {
 		return movePlan{}, err
 	}
 	if cur.Status != "open" {
@@ -126,6 +123,23 @@ func (s Store) planFor(ctx context.Context, tx *sql.Tx, ref string, m Move) (mov
 		return movePlan{}, fmt.Errorf("rank task: %w", err)
 	}
 	return movePlan{cur: cur, anchor: anchor, order: order, plan: plan}, nil
+}
+
+// lockForMove locks the initiative of the task ref names and then the task, and
+// returns the task as it is under both. The initiative is locked first: a move
+// that renumbers writes every task of its initiative, so a move holding one
+// task's row while it waits for the initiative would wait on a move that holds
+// the initiative and waits for that task's row. The task is read unlocked only
+// to learn its initiative.
+func (s Store) lockForMove(ctx context.Context, tx *sql.Tx, ref string) (Task, error) {
+	first, err := s.find(ctx, tx, ref)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := s.lockInitiative(ctx, tx, first); err != nil {
+		return Task{}, err
+	}
+	return s.lock(ctx, tx, ref)
 }
 
 // apply writes a planned move that changes the order: the renumber when it asks
@@ -151,7 +165,8 @@ func (s Store) apply(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 
 // lockInitiative refuses a task of a closed initiative, and on Postgres holds
 // the initiative's row until the transaction ends, so two moves in one
-// initiative do not read the same ranks.
+// initiative do not read the same ranks. A move takes it before any task row
+// (see planFor), which keeps overlapping moves from waiting on each other.
 func (s Store) lockInitiative(ctx context.Context, tx *sql.Tx, t Task) error {
 	var status string
 	err := tx.QueryRowContext(ctx, s.Store.Dialect().Rebind(`SELECT i.status FROM initiatives i WHERE i.id = ?`+s.Store.Dialect().LockRow("i")),
