@@ -292,9 +292,9 @@ var errTaskUnsettled = errors.New("the task or its readiness inputs kept changin
 
 // settled is read inside a unit of work, read again until the inputs of the
 // task whose id is id are in the same state after it as before it (inputsOf):
-// its leases (leases.Store.StateOf) and everything else its readiness, attention
-// and links are judged by (tasks.Store.InputsOf: its status, its dependencies
-// and dependents, its asks). A unit is not a snapshot: on Postgres each of its
+// its leases (leases.Store.StateOf) and every row its document is built from
+// (tasks.Store.InputsOf: every column of its own row, its asks and leases, and the
+// tasks linked to it, and the tags and holders behind its tag marks). A unit is not a snapshot: on Postgres each of its
 // statements sees the latest commit, so an input another writer changes between
 // two statements of read (the sweeper expiring a lease, a person answering an
 // ask or closing a blocker) would leave the document judging that input in two

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/n-orlov/village-hall/internal/store"
 	"github.com/n-orlov/village-hall/internal/store/storetest"
 )
 
@@ -69,12 +70,19 @@ func documentWindow(all []storetest.Statement) (from, to int) {
 	return from, n
 }
 
-// readiness is what a document of aa-1, a task with no lease, says about its non-lease readiness inputs.
+// readiness is what a document of aa-1, a task with no lease, says about the inputs of it that are no lease and
+// that two of its statements read apart: ready, its open asks (and whether any has its asker waiting), the asking
+// attention (and its asker_waiting flag), its dependency's status, and the initiative marks of its own tags and of
+// its dependency's.
 type readiness struct {
-	ready    bool
-	asks     int
-	asking   bool
-	depState string
+	ready         bool
+	asks          int
+	waiting       bool
+	asking        bool
+	askingWaiting bool
+	depState      string
+	marks         int
+	depMarks      int
 }
 
 func readinessOf(doc map[string]any) readiness {
@@ -82,25 +90,47 @@ func readinessOf(doc map[string]any) readiness {
 	r.ready, _ = doc["ready"].(bool)
 	asks, _ := doc["open_asks"].([]any)
 	r.asks = len(asks)
+	for _, k := range asks {
+		if m, _ := k.(map[string]any); m["asker_waiting"] == true {
+			r.waiting = true
+		}
+	}
 	att, _ := doc["attention"].([]any)
 	for _, a := range att {
 		if m, _ := a.(map[string]any); m["reason"] == "asking" {
-			r.asking = true
+			r.asking, r.askingWaiting = true, m["asker_waiting"] == true
 		}
 	}
+	r.marks = initiativeMarks(doc)
 	if deps, _ := doc["deps"].([]any); len(deps) == 1 {
-		r.depState, _ = deps[0].(map[string]any)["status"].(string)
+		dep, _ := deps[0].(map[string]any)
+		r.depState, _ = dep["status"].(string)
+		r.depMarks = initiativeMarks(dep)
 	}
 	return r
 }
 
+// initiativeMarks counts the tag marks of a task or a link whose source is its initiative.
+func initiativeMarks(doc map[string]any) int {
+	n := 0
+	marks, _ := doc["tag_marks"].([]any)
+	for _, m := range marks {
+		if mark, _ := m.(map[string]any); mark["source"] == "initiative" {
+			n++
+		}
+	}
+	return n
+}
+
 // TestAKeyedTaskDocumentIsBuiltOnOneStateOfItsReadinessInputsWhenAnotherTransactionCommitsMidRequest: on PostgreSQL,
 // where a unit of work is not a snapshot, another transaction changes an input of aa-1's readiness that is no lease
-// (an ask opened, an ask answered, its blocker closed, its dependency removed) before each statement of a keyed
-// milestone in turn, so between every two statements that build the document. Wherever it lands, the answer is
-// either entirely the state before the change or entirely the state after it: ready, open_asks, attention (the
-// asking reason) and deps agree with each other (SPEC 5.3), never the row's ready of one state beside the asks or
-// dependencies of the other. The same key sent again replays that very answer and writes nothing. Of the same
+// (an ask opened, its blocker closed, its dependency removed, its ask's poll mark set, its ask turned to the poll
+// mode, a tag put on its initiative) before each statement of a keyed milestone in turn, so between every two
+// statements that build the document. Wherever it lands, the answer is either entirely the state before the change
+// or entirely the state after it: ready, open_asks (with asker_waiting), attention (the asking reason with its
+// asker_waiting), deps and the initiative tag marks of the task and its dependency agree with each other (SPEC 5.3),
+// never the row's ready of one state beside the asks or dependencies of the other, nor an ask's asker waiting in
+// open_asks and not in attention. The same key sent again replays that very answer and writes nothing. Of the same
 // rule, the answer of a keyed move and of a keyed dependency (both in a unit) is judged the same way.
 func TestAKeyedTaskDocumentIsBuiltOnOneStateOfItsReadinessInputsWhenAnotherTransactionCommitsMidRequest(t *testing.T) {
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
@@ -125,6 +155,20 @@ func TestAKeyedTaskDocumentIsBuiltOnOneStateOfItsReadinessInputsWhenAnotherTrans
 			b.must(t, http.MethodPost, "/api/v1/tasks", `{"initiative":"aa","title":"task 2"}`, http.StatusCreated, "")
 			b.must(t, http.MethodPost, "/api/v1/tasks/aa-1/deps/aa-2", "", http.StatusOK, "")
 		}
+		// askOn opens a non-blocking ask on aa-1 in the mode given, its poll mark NULL or "seen" (now, so within the
+		// window in which a poll-mode ask has its asker waiting).
+		askOn := func(mode, polled string) func(*testing.T, sweepBoard) {
+			return func(t *testing.T, b sweepBoard) {
+				seen := "NULL"
+				if polled == "seen" {
+					seen = fmt.Sprint(store.EncodeTime(b.clock.Now()))
+				}
+				if err := b.sql(fmt.Sprintf(`INSERT INTO asks (id, task_id, actor_id, question, mode, blocking, state, created_at, poll_seen_at)
+					VALUES ('ask-polled', %s, %s, 'which?', '%s', FALSE, 'open', 1, %s)`, aa1, actor, mode, seen))(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		cases := []change{
 			{name: "an ask opened", setup: func(*testing.T, sweepBoard) {},
 				do: openAsk, undo: func(b sweepBoard, _ int) func(context.Context) error {
@@ -147,6 +191,30 @@ func TestAKeyedTaskDocumentIsBuiltOnOneStateOfItsReadinessInputsWhenAnotherTrans
 					return b.sql(`INSERT INTO task_deps (task_id, blocked_by_task_id) VALUES (` + aa1 + `, ` + aa2 + `)`)
 				},
 				before: readiness{depState: "open"}, after: readiness{ready: true}},
+			{name: "its ask's poll mark set", setup: askOn("poll", "NULL"),
+				do: func(b sweepBoard, _ int) func(context.Context) error {
+					return b.sql(fmt.Sprintf(`UPDATE asks SET poll_seen_at = %d WHERE task_id = %s`, store.EncodeTime(b.clock.Now()), aa1))
+				},
+				undo: func(b sweepBoard, _ int) func(context.Context) error {
+					return b.sql(`UPDATE asks SET poll_seen_at = NULL WHERE task_id = ` + aa1)
+				},
+				before: readiness{asks: 1, asking: true}, after: readiness{asks: 1, waiting: true, asking: true, askingWaiting: true}},
+			{name: "its ask turned to the poll mode", setup: askOn("stop", "seen"),
+				do: func(b sweepBoard, _ int) func(context.Context) error {
+					return b.sql(`UPDATE asks SET mode = 'poll' WHERE task_id = ` + aa1)
+				},
+				undo: func(b sweepBoard, _ int) func(context.Context) error {
+					return b.sql(`UPDATE asks SET mode = 'stop' WHERE task_id = ` + aa1)
+				},
+				before: readiness{asks: 1, asking: true}, after: readiness{asks: 1, waiting: true, asking: true, askingWaiting: true}},
+			{name: "a tag put on its initiative", setup: dependOn,
+				do: func(b sweepBoard, _ int) func(context.Context) error {
+					return b.sql(`INSERT INTO initiative_tags (initiative_id, tag) VALUES ((SELECT id FROM initiatives WHERE slug = 'aa'), 'home')`)
+				},
+				undo: func(b sweepBoard, _ int) func(context.Context) error {
+					return b.sql(`DELETE FROM initiative_tags`)
+				},
+				before: readiness{depState: "open"}, after: readiness{depState: "open", marks: 1, depMarks: 1}},
 		}
 		milestone := struct{ name, path, body string }{"milestone", "/api/v1/tasks/aa-1/milestones", `{"summary":"step"}`}
 		move := struct{ name, path, body string }{"move", "/api/v1/tasks/aa-1/move", `{"top":true}`}

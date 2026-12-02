@@ -1,12 +1,19 @@
 package tasks
 
-import "testing"
+import (
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
 
 // TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen: the stored state of a task's readiness inputs
 // (InputsOf, which the server reads before and after a task document to know it was built on one state) differs
-// after each change of an input the document judges ready, blocked and attention by: a dependency added, a
-// blocker closed, a dependent added, an ask opened and then answered, the task's own status, and equal reads
-// agree. It does not change for a row that is none of the task's: another task's ask or dependency.
+// after each change of a row the document is built from: a dependency added, a blocker closed, a dependent added,
+// an ask opened, poll-marked, put in another mode and then answered, a blocker's title, a tag on its dependent, on
+// itself and on its initiative, a lease on its dependent, a lease of its own and that lease's intent, its
+// description and its own status, and equal reads agree. It does not change for a row that is none of the task's:
+// another task's ask, poll mark, dependency or tag.
 func TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen(t *testing.T) {
 	e := newReadyEnv(t)
 	other := mk(t, e.s, "aa", "other")
@@ -43,6 +50,29 @@ func TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen(t *testing.T)
 			}
 		}},
 		{"an ask opened", func() { e.ask(false, "open") }},
+		{"the ask's poll mark set", func() { e.exec(`UPDATE asks SET poll_seen_at = ? WHERE task_id = ?`, at(time.Minute), e.subject.ID) }},
+		{"the ask's mode changed", func() { e.exec(`UPDATE asks SET mode = 'poll' WHERE task_id = ?`, e.subject.ID) }},
+		{"its blocker's title changed", func() { e.exec(`UPDATE tasks SET title = 'renamed' WHERE id = ?`, other.ID) }},
+		{"a tag on its dependent", func() {
+			if _, err := e.s.AddTag(ctx, who, "key:c", third.Ref, "infra"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a tag on itself", func() {
+			if _, err := e.s.AddTag(ctx, who, "key:c", e.subject.Ref, "infra"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a tag on its initiative", func() {
+			e.exec(`INSERT INTO initiative_tags (initiative_id, tag) VALUES (?, 'home')`, e.subject.InitiativeID)
+		}},
+		{"a lease taken on its dependent", func() {
+			e.exec(`INSERT INTO leases (id, task_id, actor_id, intent, ttl_seconds, started_at, renewed_at, expires_at, state)
+				VALUES ('lease-third', ?, ?, 'work', 3600, ?, ?, ?, 'live')`, third.ID, e.actor, at(0), at(0), at(time.Hour))
+		}},
+		{"a lease of its own", func() { e.lease("live", 0, time.Hour, false) }},
+		{"its lease's intent changed", func() { e.exec(`UPDATE leases SET intent = 'other work' WHERE task_id = ?`, e.subject.ID) }},
+		{"its description changed", func() { e.exec(`UPDATE tasks SET description = 'more' WHERE id = ?`, e.subject.ID) }},
 		{"the ask answered", func() { e.exec(`UPDATE asks SET state = 'answered' WHERE task_id = ?`, e.subject.ID) }},
 		{"the ask's blocking flag set", func() { e.exec(`UPDATE asks SET blocking = ? WHERE task_id = ?`, 1, e.subject.ID) }},
 		{"its dependent done", func() {
@@ -70,7 +100,36 @@ func TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen(t *testing.T)
 	if _, err := e.s.AddDep(ctx, who, "key:c", third.Ref, other.Ref); err != nil {
 		t.Fatal(err)
 	}
+	unrelated := mk(t, e.s, "aa", "unrelated")
+	if _, err := e.s.AddTag(ctx, who, "key:c", unrelated.Ref, "infra"); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE asks SET poll_seen_at = ? WHERE task_id = ?`, at(time.Minute), other.ID)
 	if got := read(); got != last {
-		t.Errorf("the ask and the dependency of other tasks changed the inputs: %q, was %q", got, last)
+		t.Errorf("the ask, dependency, tag and poll mark of other tasks changed the inputs: %q, was %q", got, last)
+	}
+}
+
+// TestInputsOfReadsEveryColumnOfTheTaskAskAndLeaseRows: the columns InputsOf reads of the task, its asks and its
+// leases are every column those tables have, so a column the schema gains is read too (or this fails), and no
+// column a task document is built from can be left out of the comparison by name.
+func TestInputsOfReadsEveryColumnOfTheTaskAskAndLeaseRows(t *testing.T) {
+	s := newStore(t)
+	for table, cols := range map[string][]string{"tasks": taskInputColumns, "asks": askInputColumns, "leases": leaseInputColumns} {
+		rows, err := s.Store.Reader().QueryContext(ctx, `SELECT * FROM `+table+` LIMIT 0`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		have, err := rows.Columns()
+		_ = rows.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Strings(have)
+		want := append([]string{}, cols...)
+		sort.Strings(want)
+		if strings.Join(have, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: InputsOf reads %v, the table has %v", table, want, have)
+		}
 	}
 }

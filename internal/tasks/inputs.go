@@ -6,39 +6,75 @@ import (
 	"strings"
 )
 
-// inputsSQL reads, in one statement, everything besides the task's leases that its
-// document judges ready, blocked and attention by (SPEC 5.3, 6.4): the task's own
-// row (status, kind, resolution, update time), every task it depends on and every
-// task that depends on it (status, update time), and each of its asks (state). The
-// four parts are rows of one result, so they are one state of the database even
-// where the statement runs inside a unit of work that is not a snapshot.
-const inputsSQL = `SELECT 'task', t.id, t.status || ' ' || t.kind || ' ' || COALESCE(t.resolution, ''),
-		CAST(t.updated_at AS TEXT) FROM tasks t WHERE t.id = ?
-	UNION ALL SELECT 'dep', o.id, o.status, CAST(o.updated_at AS TEXT)
-		FROM task_deps td JOIN tasks o ON o.id = td.blocked_by_task_id WHERE td.task_id = ?
-	UNION ALL SELECT 'blocking', o.id, o.status, CAST(o.updated_at AS TEXT)
-		FROM task_deps td JOIN tasks o ON o.id = td.task_id WHERE td.blocked_by_task_id = ?
-	UNION ALL SELECT 'ask', k.id, k.state, CAST(k.blocking AS TEXT) FROM asks k WHERE k.task_id = ?
-	ORDER BY 1, 2`
+// The columns of the rows a task document is built from, each table's every
+// column (a test holds the lists against the schema): a change to any of them is a change InputsOf sees, so
+// no column the document shows or judges by (an ask's poll_seen_at behind
+// asker_waiting, a lease's intent, a dependency's title) is left out by name.
+var (
+	taskInputColumns = []string{"n", "id", "initiative_id", "seq", "title", "description", "kind", "status", "resolution",
+		"planned_start", "planned_end", "cadence_seconds", "next_check_at", "external_refs", "created_by", "created_at",
+		"updated_at", "done_at", "done_by", "closed_at", "closed_by", "backlog_rank"}
+	askInputColumns = []string{"n", "id", "task_id", "initiative_id", "actor_id", "question", "details", "options", "mode",
+		"blocking", "state", "answer", "answered_by", "on_behalf_of", "channel", "created_at", "answered_at", "withdrawn_at",
+		"withdraw_reason", "poll_seen_at", "ended_at", "end_commit_ns"}
+	leaseInputColumns = []string{"n", "id", "task_id", "actor_id", "intent", "ttl_seconds", "started_at", "renewed_at",
+		"expires_at", "state", "ended_at", "ended_by", "outcome", "acked_at", "acked_by", "notice"}
+)
 
-// InputsOf is the stored state of the task whose id is taskID apart from its
-// leases (leases.Store.StateOf), as one comparable string: the task's own status,
-// its dependencies and dependents with theirs, and its asks with theirs, read in
-// one statement. Two equal InputsOf reads mean none of them changed between the
-// reads, so a document built between them judged one state of them.
+// rowText is the SQL text of every column of the row alias a, in order, as one
+// value: each column is 'v' and its text, or 'n' for NULL, so a NULL and an
+// empty string differ.
+func rowText(a string, cols []string) string {
+	parts := make([]string, len(cols))
+	for i, c := range cols {
+		parts[i] = fmt.Sprintf("COALESCE('v' || CAST(%s.%s AS TEXT), 'n')", a, c)
+	}
+	return strings.Join(parts, " || '|' || ")
+}
+
+// inputsSQL reads, in one statement, every row a document of the task (the
+// one parameter, bound once through the CTE) is built from besides what is
+// fixed once written (actor handles, initiative slugs): the task's own row, its
+// asks and its leases with every column; each task it depends on or that depends
+// on it (as a 'dep' or a 'blocking' row, so a dependency added, removed or
+// turned round is seen) with every column; the own tags of the task and those
+// tasks, their initiatives' tags, and the holder of every lease of the linked
+// tasks (their tag marks). The parts are rows of one result, so they are one
+// state of the database even where the statement runs inside a unit of work
+// that is not a snapshot.
+var inputsSQL = `WITH subject AS (SELECT id FROM tasks WHERE id = ?),
+	linked AS (SELECT 'dep' AS side, td.blocked_by_task_id AS id FROM task_deps td JOIN subject s ON td.task_id = s.id
+		UNION ALL SELECT 'blocking', td.task_id FROM task_deps td JOIN subject s ON td.blocked_by_task_id = s.id),
+	shown AS (SELECT id FROM subject UNION SELECT id FROM linked)
+	SELECT 'task', t.id, ` + rowText("t", taskInputColumns) + ` FROM tasks t JOIN subject s ON s.id = t.id
+	UNION ALL SELECT x.side, t.id, ` + rowText("t", taskInputColumns) + ` FROM linked x JOIN tasks t ON t.id = x.id
+	UNION ALL SELECT 'ask', k.id, ` + rowText("k", askInputColumns) + ` FROM asks k JOIN subject s ON s.id = k.task_id
+	UNION ALL SELECT 'lease', l.id, ` + rowText("l", leaseInputColumns) + ` FROM leases l JOIN subject s ON s.id = l.task_id
+	UNION ALL SELECT 'holder', l.id, l.task_id || ' ' || l.actor_id FROM leases l JOIN linked x ON x.id = l.task_id
+	UNION ALL SELECT 'tag', g.task_id, g.tag FROM task_tags g JOIN shown w ON w.id = g.task_id
+	UNION ALL SELECT 'initiative tag', t.id, it.tag FROM shown w JOIN tasks t ON t.id = w.id
+		JOIN initiative_tags it ON it.initiative_id = t.initiative_id
+	ORDER BY 1, 2, 3`
+
+// InputsOf is the stored state of every row a document of the task whose id is
+// taskID is built from, as one comparable string: the task's own row, its asks
+// and leases, the tasks it is linked to by a dependency either way, and the tags
+// and lease holders behind the tag marks, read in one statement (inputsSQL). Two
+// equal InputsOf reads mean none of those rows changed between the reads, so a
+// document built between them was built on one state of them.
 func (s Store) InputsOf(ctx context.Context, taskID string) (string, error) {
-	rows, err := s.Store.ReaderFor(ctx).QueryContext(ctx, s.Store.Dialect().Rebind(inputsSQL), taskID, taskID, taskID, taskID)
+	rows, err := s.Store.ReaderFor(ctx).QueryContext(ctx, s.Store.Dialect().Rebind(inputsSQL), taskID)
 	if err != nil {
-		return "", fmt.Errorf("read the readiness inputs of a task: %w", err)
+		return "", fmt.Errorf("read the inputs of a task document: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var b strings.Builder
 	for rows.Next() {
-		var kind, id, state, at string
-		if err := rows.Scan(&kind, &id, &state, &at); err != nil {
-			return "", fmt.Errorf("read the readiness inputs of a task: %w", err)
+		var kind, id, state string
+		if err := rows.Scan(&kind, &id, &state); err != nil {
+			return "", fmt.Errorf("read the inputs of a task document: %w", err)
 		}
-		fmt.Fprintf(&b, "%s %s %s %s;", kind, id, state, at)
+		fmt.Fprintf(&b, "%s %s %s;", kind, id, state)
 	}
 	return b.String(), rows.Err()
 }
