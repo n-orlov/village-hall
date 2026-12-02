@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/n-orlov/village-hall/internal/tasks"
@@ -66,5 +67,37 @@ func TestMoveRouteMovesATaskAndCarriesTheTaskDocument(t *testing.T) {
 	}
 	if rec := s.send(http.MethodPost, "/api/v1/tasks/aa-2/move", `{}`, "claude@host"); rec.Code != http.StatusBadRequest {
 		t.Errorf("move {} = %d %s, want 400", rec.Code, rec.Body)
+	}
+}
+
+func TestMoveRouteAnswersEachRefusalWithItsStatusAndANextOnTheBadRequests(t *testing.T) {
+	t.Parallel()
+	s := newKeyServer(t)
+	s.create("aa", "")
+	s.create("bb", "")
+	s.task(`{"initiative":"aa","title":"one"}`)
+	s.task(`{"initiative":"aa","title":"two"}`)
+	s.task(`{"initiative":"bb","title":"other"}`)
+	s.send(http.MethodPost, "/api/v1/tasks/aa-1/done", `{}`, "claude@host")
+	for _, c := range []struct {
+		name, path, body string
+		status           int
+		next             string
+	}{
+		{"a malformed body", "aa-2", `{"top":`, http.StatusBadRequest, ""},
+		{"no field", "aa-2", `{}`, http.StatusBadRequest, "exactly one of"},
+		{"two fields", "aa-2", `{"top":true,"bottom":true}`, http.StatusBadRequest, "exactly one of"},
+		{"an anchor in another initiative", "aa-2", `{"before":"bb-1"}`, http.StatusBadRequest, "re-filing"},
+		{"an anchor equal to the task", "aa-2", `{"after":"aa-2"}`, http.StatusBadRequest, "another task"},
+		{"an unknown task", "aa-9", `{"top":true}`, http.StatusNotFound, "GET /api/v1/tasks"},
+		{"an unknown anchor", "aa-2", `{"before":"aa-9"}`, http.StatusNotFound, "GET /api/v1/tasks"},
+		{"a done task", "aa-1", `{"top":true}`, http.StatusConflict, ""},
+	} {
+		rec := s.send(http.MethodPost, "/api/v1/tasks/"+c.path+"/move", c.body, "claude@host")
+		doc := decode(t, rec)
+		next, _ := doc["next"].(string)
+		if rec.Code != c.status || !strings.Contains(next, c.next) || (c.status == http.StatusBadRequest && c.next != "" && next == "") {
+			t.Errorf("%s: %d %v, want %d with a next containing %q", c.name, rec.Code, doc, c.status, c.next)
+		}
 	}
 }

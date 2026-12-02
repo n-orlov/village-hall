@@ -677,7 +677,7 @@ func TestAFailingOperationAnswersAProblemDocument(t *testing.T) {
 		"/api/v1/keys", "POST /api/v1/keys", "POST /api/v1/keys/workstation/revoke",
 		"/api/v1/initiatives", "POST /api/v1/initiatives", "/api/v1/initiatives/phone-onboard", "POST /api/v1/initiatives/phone-onboard/close", "POST /api/v1/initiatives/phone-onboard/reopen",
 		"POST /api/v1/tasks", "/api/v1/tasks", "/api/v1/tasks/aa-1", "PATCH /api/v1/tasks/aa-1",
-		"POST /api/v1/tasks/aa-1/done", "POST /api/v1/tasks/aa-1/reopen", "POST /api/v1/tasks/aa-1/close",
+		"POST /api/v1/tasks/aa-1/done", "POST /api/v1/tasks/aa-1/reopen", "POST /api/v1/tasks/aa-1/close", "POST /api/v1/tasks/aa-1/move",
 		"POST /api/v1/leases", "/api/v1/leases", "/api/v1/leases/L1", "POST /api/v1/leases/L1/renew", "POST /api/v1/leases/L1/end", "POST /api/v1/leases/L1/ack", "/api/v1/now",
 		"POST /api/v1/asks", "/api/v1/asks", "/api/v1/asks/A1", "POST /api/v1/asks/A1/answer", "POST /api/v1/asks/A1/withdraw",
 		"POST /api/v1/start", "POST /api/v1/finish", "POST /api/v1/ping", "POST /api/v1/catchup",
