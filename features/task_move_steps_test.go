@@ -27,6 +27,36 @@ func (h *harness) backlogRankIs(ctx context.Context, ref string, want int64) err
 	return nil
 }
 
+const stampQuery = `SELECT t.backlog_rank || '/' || t.updated_at FROM tasks t JOIN initiatives i ON i.id = t.initiative_id
+	WHERE i.slug || '-' || t.seq = ?`
+
+// noteStamp remembers the backlog_rank and updated_at of a task.
+func (h *harness) noteStamp(ctx context.Context, ref string) error {
+	got, err := h.scalar(ctx, stampQuery, ref)
+	if err != nil {
+		return fmt.Errorf("read the backlog_rank and updated_at of %s: %w", ref, err)
+	}
+	if h.api.stamps == nil {
+		h.api.stamps = map[string]string{}
+	}
+	h.api.stamps[ref] = got
+	return nil
+}
+
+// stampUnchanged requires the backlog_rank and updated_at of a task to be what
+// noteStamp saw.
+func (h *harness) stampUnchanged(ctx context.Context, ref string) error {
+	got, err := h.scalar(ctx, stampQuery, ref)
+	if err != nil {
+		return fmt.Errorf("read the backlog_rank and updated_at of %s: %w", ref, err)
+	}
+	want, noted := h.api.stamps[ref]
+	if !noted || got != want {
+		return fmt.Errorf("the backlog_rank/updated_at of %s is %s, was %q", ref, got, want)
+	}
+	return nil
+}
+
 // backlogOrderIs requires the refs of an initiative's tasks, lowest backlog_rank
 // first, to be the list given.
 func (h *harness) backlogOrderIs(ctx context.Context, slug, want string) error {
@@ -63,6 +93,8 @@ func registerTaskMoveSteps(sc *godog.ScenarioContext, h *harness) {
 		return h.moveTask(ctx, ref, "", actor)
 	})
 	sc.Step(`^the task "([^"]*)" has the stored backlog_rank (-?\d+)$`, h.backlogRankIs)
+	sc.Step(`^I note the backlog_rank and updated_at of the task "([^"]*)"$`, h.noteStamp)
+	sc.Step(`^the backlog_rank and updated_at of the task "([^"]*)" are unchanged$`, h.stampUnchanged)
 	sc.Step(`^the backlog order of "([^"]*)" is "([^"]*)"$`, h.backlogOrderIs)
 	sc.Step(`^the latest ([a-z_]+) event of "([^"]*)" has no data.([a-z_]+)$`, h.eventDataLacks)
 }

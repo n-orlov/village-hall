@@ -109,55 +109,127 @@ Feature: Moving a task within its initiative's backlog over HTTP
     And the task "aa-5" has a backlog_rank above every other task of "aa"
     And the backlog order of "aa" is "aa-3,aa-4,aa-1,aa-2,aa-5"
 
-  Scenario Outline: a move the body does not name is 400 and writes nothing
+  Scenario: a move naming no field is 400 and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "{}" as actor "mover@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "exactly one of"
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+  Scenario: a move naming two fields is 400 and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "{'top':true,'before':'aa-3'}" as actor "mover@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "exactly one of"
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+  Scenario: an anchor in another initiative is 400, says re-filing is not supported and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "{'before':'bb-1'}" as actor "mover@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "re-filing"
+    And the problem has a next field containing "is not supported"
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+  Scenario: an anchor equal to the task is 400 and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "{'after':'aa-2'}" as actor "mover@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "another task"
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+  Scenario Outline: other bodies that do not name one move are 400 and write nothing
     Given I note the counts of tasks, dependencies, events and actors
     When I move the task "aa-2" with body "<body>" as actor "mover@laptop"
     Then the response status is 400
+    And the problem has a next field containing "<next>"
     And the counts of tasks, dependencies, events and actors are unchanged
     And the actor "mover@laptop" has no row in actors
 
     Examples:
-      | body                             |
-      | {}                               |
-      | {'top':false}                    |
-      | {'top':true,'bottom':true}       |
-      | {'top':true,'before':'aa-3'}     |
-      | {'before':'aa-3','after':'aa-1'} |
-      | {'before':'aa-2'}                |
-      | {'after':'aa-2'}                 |
-      | {'before':'bb-1'}                |
+      | body                             | next           |
+      | {'top':false}                    | exactly one of |
+      | {'top':true,'bottom':true}       | exactly one of |
+      | {'before':'aa-3','after':'aa-1'} | exactly one of |
+      | {'before':'aa-2'}                | another task   |
 
   Scenario: a move without a body is 400
     Given I note the counts of tasks, dependencies, events and actors
     When I move the task "aa-2" without a body as actor "mover@laptop"
     Then the response status is 400
+    And the problem has a next field containing "exactly one of"
     And the counts of tasks, dependencies, events and actors are unchanged
 
-  Scenario Outline: an unknown task or anchor is 404 and writes nothing
+  Scenario: an unknown task is 404 and changes nothing
     Given I note the counts of tasks, dependencies, events and actors
-    When I move the task "<ref>" with body "<body>" as actor "mover@laptop"
+    When I move the task "aa-9" with body "{'top':true}" as actor "mover@laptop"
     Then the response status is 404
     And the counts of tasks, dependencies, events and actors are unchanged
     And the actor "mover@laptop" has no row in actors
 
-    Examples:
-      | ref  | body              |
-      | aa-9 | {'top':true}      |
-      | aa-2 | {'before':'aa-9'} |
-      | aa-2 | {'after':'zz-1'}  |
+  Scenario Outline: an unknown anchor is 404 and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "<body>" as actor "mover@laptop"
+    Then the response status is 404
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
 
-  Scenario: a done task is 409 and keeps its rank
+    Examples:
+      | body              |
+      | {'before':'aa-9'} |
+      | {'after':'zz-1'}  |
+
+  Scenario: a done task is 409 and changes nothing
     Given I mark the task "aa-2" done as actor "claude@laptop"
     And I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
     When I move the task "aa-2" with body "{'bottom':true}" as actor "mover@laptop"
     Then the response status is 409
-    And the counts of tasks, dependencies, events and actors are unchanged
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
     And the task "aa-2" has the stored backlog_rank 2048
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
 
-  Scenario: a task closed with its initiative is 409 and keeps its rank
-    Given I close the initiative "aa" with body "{'force':true}" as actor "op@laptop"
+  Scenario: a closed task is 409 and changes nothing
+    Given I close the task "aa-2" with body "{'resolution':'dropped'}" as actor "claude@laptop"
     And I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
     When I move the task "aa-2" with body "{'top':true}" as actor "mover@laptop"
     Then the response status is 409
-    And the counts of tasks, dependencies, events and actors are unchanged
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
     And the task "aa-2" has the stored backlog_rank 2048
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+  Scenario: a task of a closed initiative is 409 and changes nothing
+    Given I close the initiative "aa" with body "{'force':true}" as actor "op@laptop"
+    And I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "{'top':true}" as actor "mover@laptop"
+    Then the response status is 409
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the task "aa-2" has the stored backlog_rank 2048
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors

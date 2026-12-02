@@ -1368,7 +1368,13 @@ principal may use them. The server answers 503 problem documents when it runs wi
   `after`, `anchor` the ref of the anchor task and only for those two, `renumbered` `true` and only when it renumbered). A
   move that leaves the order as it is (the only task of its initiative, already first for `top`, already last for `bottom`,
   already just before the anchor for `before` or just after it for `after`) is **200** too and writes no row, no event and no
-  actor. A refused move changes nothing. Tests: `features/task_move.feature` (both legs), `internal/server/taskmove_test.go`.
+  actor. **The refusals**, from the `internal/tasks` typed errors (`InvalidError`, `ErrNotFound`, `ErrConflict`, `ErrClosed`,
+  `ErrInitiativeClosed`): **400** (with a `next`) for a body naming no field or two (the `next` lists the four) and for an anchor
+  that is the task itself (the `next` asks for another task of the initiative) or lives in another initiative (the `next` says
+  moving a task to another initiative, re-filing, is not supported); **404** for an unknown task and for an unknown anchor;
+  **409** for a done task, a closed task and a task of a closed initiative. A refused move changes nothing: the task's
+  `backlog_rank` and `updated_at`, the events and the actors stay as they were, and no actor row is added. Tests:
+  `features/task_move.feature` (both legs, one scenario per refusal), `internal/server/taskmove_test.go`.
 - **`POST /api/v1/tasks/{ref}/deps/{blockedByRef}`** makes `ref` blocked by `blockedByRef` (each a ref or ULID in either
   letter case; the two tasks may be in different initiatives) and answers **200** with the dependent task, whose `deps`
   and derived `blocked` now show it. In one transaction it upserts the actor and appends `dep_added` on the dependent
@@ -4361,7 +4367,7 @@ Each Playwright worker starts a board server of its own before its first test (`
 
 `features/task_rank.feature` covers where a new task stands: the first three tasks of a fresh initiative rank 1024, 2048 and 3072, a task created after others were ranked above its seq times 1024 lands last in its initiative (its `backlog_rank` exceeds that of every other task of the initiative), and the rank of another initiative's tasks is ignored (both legs). `TestNewTaskRankIsSeqTimes1024` and `TestCreateAfterTwoBottomMovesLandsLast` in `internal/tasks` hold the same rule through the move service.
 
-`features/task_move.feature` covers `POST /api/v1/tasks/{ref}/move` (§6.4): top, bottom, before and after with the `task_moved` event data, the renumber (ranks set adjacent by direct setup, `renumbered` true), the no-ops (already first for `top`, already last for `bottom`, already adjacent for `before` and `after`: 200, no row, event or actor), a task created after two bottom moves landing last in its initiative, and the 400, 404 and 409 refusals (both legs).
+`features/task_move.feature` covers `POST /api/v1/tasks/{ref}/move` (§6.4): top, bottom, before and after with the `task_moved` event data, the renumber (ranks set adjacent by direct setup, `renumbered` true), the no-ops (already first for `top`, already last for `bottom`, already adjacent for `before` and `after`: 200, no row, event or actor), a task created after two bottom moves landing last in its initiative, and the 400, 404 and 409 refusals, one scenario for each (no field, two fields, an anchor in another initiative whose `next` says re-filing is not supported, an anchor equal to the task, an unknown task, an unknown anchor, a done task, a closed task, a task of a closed initiative), each asserting the task's `backlog_rank` and `updated_at`, the event count and the actor rows unchanged (both legs).
 
 Headline scenarios that define the product (must exist from the first iteration):
 

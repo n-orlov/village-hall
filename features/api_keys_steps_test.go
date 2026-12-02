@@ -30,6 +30,8 @@ type apiState struct {
 	// counts is the tasks, events and actors count a scenario noted, and
 	// sentAt and answeredAt bracket the last task request.
 	counts string
+	// stamps is the backlog_rank and updated_at a scenario noted for each task ref.
+	stamps map[string]string
 	// startCounts is the tasks, leases and events count a scenario noted.
 	startCounts string
 	// stubBoard is the server a scenario started to answer POST /api/v1/start
