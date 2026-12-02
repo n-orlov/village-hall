@@ -67,6 +67,17 @@ func TestHelpAgentTextCoversTasksLeasesConflictsAndClosing(t *testing.T) {
 	}
 }
 
+func TestHelpAgentTextNamesTaskMoveAndReadyListing(t *testing.T) {
+	text := ProtocolText()
+	for _, want := range []string{
+		"`vh task ls --ready`", "backlog order", "`vh task move <ref> --top`", "--bottom", "--before <ref>", "--after <ref>",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the text does not mention %s", want)
+		}
+	}
+}
+
 func TestHelpAgentTextDescribesNotices(t *testing.T) {
 	text := ProtocolText()
 	for _, want := range []string{

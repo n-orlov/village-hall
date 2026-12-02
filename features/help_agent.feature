@@ -63,6 +63,15 @@ Feature: The agent protocol, vh help agent
     And the stdout text names the command 'vh catchup --all'
     And every board command and flag the stdout text names exists in the command tree
 
+  Scenario: the text names vh task move and vh task ls --ready, which exist in the command tree
+    When I run the client 'vh help agent' as actor "claude@laptop"
+    Then the exit code is 0
+    And the stdout text names the command 'vh task move <ref> --top'
+    And the stdout text names the command 'vh task ls --ready'
+    And the stdout text names the command 'vh task ls --q "<keywords>"'
+    And stdout has the line "  in backlog order; `vh task move <ref> --top` (or --bottom, --before <ref>, --after <ref>) reorders"
+    And every board command and flag the stdout text names exists in the command tree
+
   Scenario: reading the text records protocol_seen through the actors endpoint
     Then there is no actor row for "claude@laptop"
     When I run the client 'vh help agent --version' as actor "claude@laptop"

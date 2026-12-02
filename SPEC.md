@@ -2760,6 +2760,8 @@ lets drift. `vh help agent` prints a cheat sheet of about 50 lines, headed
   operator's instructions (§9); check with `vh whoami`; subagents use the parent's handle;
 - **start**: `vh start <task> "<intent>" --res …` (or `vh new`) once the task is
   understood; search before creating, never duplicate an open task;
+- **backlog**: `vh task ls --ready` lists the tasks that can start now, in backlog order, and
+  `vh task move <ref> --top` (or `--bottom`, `--before <ref>`, `--after <ref>`) reorders the backlog (§8.3);
 - **ping**: `vh ping` at each milestone and at least every half TTL; once per iteration in
   autonomous loops;
 - **shared-resource check**: `vh now --resources …` before any risky shared action
@@ -2887,12 +2889,16 @@ tells an agent *when* to check in, not only how. It adds six points, each someth
    tasks and resources, mentions, §6.5), and `vh catchup --all` shows every note; the agent acts on a note that touches a
    host or service it uses.
 
+The text also names `vh task ls --ready` and `vh task move <ref> --top` (with `--bottom`, `--before <ref>`, `--after <ref>`)
+in its START section, on the lines that hold the search commands, so the 55-line budget of 100 columns still holds and
+the version stays v7 (the golden file records the wording).
+
 The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an
 actor which read v6 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those
 actors until they run `vh help agent` again, and not for an actor at 7.
 
 `features/help_agent.feature` asserts the version line `vh protocol v7`, the version number 7, each of the commands and
-the tagging request in the printed text, the notices section, and a scenario for the six points by their command spans
+the tagging request in the printed text, the notices section, a scenario for the two backlog commands (`vh task move <ref> --top`, `vh task ls --ready`, each checked against the command tree), and a scenario for the six points by their command spans
 (each checked against the command tree); `internal/cli/helpagent_test.go` holds the same version, the six spans
 (`vh now`, `vh task ls --q `, `vh lease renew ` with `--ttl`, `vh block `, `paused:`, `--notice`, `vh catchup --all`),
 the 55-line budget and the golden file, and `internal/cli/start_test.go` the hint across the v6 to v7 bump (an actor at 6

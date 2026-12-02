@@ -8,8 +8,9 @@ IDENTITY
 
 START, PING, FINISH
   Every turn that will change something: `vh now` first; start the task again if its lease ended.
-  Search first, never duplicate an open task: `vh init ls`, `vh task ls <slug>` (one
-  initiative), `vh task ls --q "<keywords>"` (every initiative).
+  Search first, never duplicate an open task: `vh init ls`, `vh task ls <slug>` (one initiative),
+  `vh task ls --q "<keywords>"` (every initiative). `vh task ls --ready` lists what can start now
+  in backlog order; `vh task move <ref> --top` (or --bottom, --before <ref>, --after <ref>) reorders
   `vh start <task> "<intent>" --res host-a --ttl 2h` takes the task and prints your check-in.
   `vh new <slug> "<title>" --start "<intent>"` creates the task and starts it in one step.
   Tag each task you create by topic (`--tag t` on `vh new`, `vh task add`); skip initiative tags.
@@ -46,10 +47,9 @@ BLOCK: a question only a human can answer
 CATCHUP, NOTES, CLOSING AND EXIT CODES
   `vh catchup` at check-in and after long waits: answers and the notes that concern you
   (broadcasts, your leased tasks and resources, mentions); `vh catchup --all` shows every note.
-  Act on a note that touches a host or service you use.
-  `vh note "<summary>" --task <ref> --body -` (body on stdin); no --task: broadcast.
-  `vh note show N7` opens a body; `vh attention` lists what needs a human.
-  Agents mark tasks done and never close one unless asked: `vh task close <ref> --for operator`;
+  Act on a note that touches a host or service you use. `vh note "<summary>" --task <ref> --body -`
+  (body on stdin; no --task: broadcast). `vh note show N7` opens a body; `vh attention` lists what
+  needs a human. Agents mark done, never close unless asked: `vh task close <ref> --for operator`;
   `vh task done --force` only when the operator says so. A write prints one line starting "ok".
   An error is one line on stderr ending with the next action after an arrow: do it. Exit codes:
   0 ok, 1 error, 2 usage, 3 ask open, 4 not found, 5 key refused, 6 state conflict, 7 CONFLICT.
