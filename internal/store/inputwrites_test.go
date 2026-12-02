@@ -9,8 +9,7 @@ import (
 	"github.com/n-orlov/village-hall/internal/store"
 )
 
-// inputTables are the tables a task document is built from (tasks.Store.InputsOf reads exactly these, which
-// internal/tasks TestInputsOfReadsTheTablesWhoseWritesAreCounted holds), sorted.
+// inputTables are the tables a task document is built from (the tables migrations 00020 and 00021 put the write count on), sorted.
 var inputTables = []string{"actors", "asks", "initiative_tags", "lease_resources", "leases", "task_deps", "task_tags", "tasks"}
 
 // TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransaction: on Postgres, migration 00020 puts

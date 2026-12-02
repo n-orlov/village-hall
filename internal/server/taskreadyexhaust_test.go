@@ -10,6 +10,12 @@ import (
 	"github.com/n-orlov/village-hall/internal/store/storetest"
 )
 
+// leaseStateStatement reports whether s is the read of the lease state of a task (leases.Store.StateOf), which
+// settled issues before and after each read of the task document.
+func leaseStateStatement(s storetest.Statement) bool {
+	return s.Kind == storetest.Query && strings.Contains(s.SQL, "COALESCE(l.acked_at, 0)")
+}
+
 // count answers the one number the SQL selects.
 func (b sweepBoard) count(t *testing.T, sql string) int {
 	t.Helper()
@@ -21,14 +27,13 @@ func (b sweepBoard) count(t *testing.T, sql string) int {
 }
 
 // changeLeaseDuring runs do with the deadline of aa-1's lease moved, from a second connection that commits at once,
-// just before the settled read's closing read of the task's inputs (tasks.Store.InputsOf, which carries every column
-// of its leases) of each of the first n reads of the request: every one of
+// just before the settled read's closing StateOf statement of each of the first n reads of the request: every one of
 // those reads sees the lease change. It answers how many reads it changed the lease in.
 func (b sweepBoard) changeLeaseDuring(t *testing.T, n int, do func()) int {
 	t.Helper()
 	var states, changed atomic.Int32
 	b.rec.OnStatement(func(s storetest.Statement) {
-		if !inputsStatement(s) || states.Add(1)%2 != 0 || int(changed.Load()) >= n {
+		if !leaseStateStatement(s) || states.Add(1)%2 != 0 || int(changed.Load()) >= n {
 			return
 		}
 		changed.Add(1)

@@ -189,7 +189,6 @@
             ],
             "internal/tasks": [
                 "counts.go",
-                "inputs.go",
                 "leaseend.go",
                 "links.go",
                 "list.go",

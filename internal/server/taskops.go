@@ -282,102 +282,48 @@ func (o taskOps) pinned(ctx context.Context, t tasks.Task, doc func(taskOps, con
 // settleReads bounds how many times settled reads a document.
 const settleReads = 4
 
-// errTaskUnsettled is what settled answers when the leases of the task, or any other
-// input of its readiness (its status, its dependencies and dependents, its asks),
-// changed during every one of its settleReads reads: no read of the document is a
-// read of one state, so none is answered. The request fails as a whole (503, see
+// errTaskUnsettled is what settled answers when the leases of the task changed
+// during every one of its settleReads reads: no read of the document is a read of
+// one lease state, so none is answered. The request fails as a whole (503, see
 // responseFailed), a unit of work rolls back with it and releases its key, and the
 // same request sent again reads the document anew.
-var errTaskUnsettled = errors.New("the task or its readiness inputs kept changing while its document was read")
+var errTaskUnsettled = errors.New("the leases of the task kept changing while its document was read")
 
-// settled is read inside a unit of work, read again until no other transaction
-// wrote a table its document is built from while it was read and the inputs of
-// the task whose id is id are in the same state after it as before it
-// (settledOnce, inputsOf): every row its document is built from (tasks.Store.InputsOf: every column of its
-// own row, its leases and asks, and the tasks linked to it, the tags and
-// holders behind its tag marks, its leases' resources, and the actors all those
-// rows name, whose way backs and kinds the document shows). A unit is not a snapshot: on Postgres each of its
-// statements sees the latest commit, so an input another writer changes between
-// two statements of read (the sweeper expiring a lease, a person answering an
-// ask or closing a blocker) would leave the document judging that input in two
-// states; read again, it judges the state that writer left. A unit takes no lock
-// for this, so it never waits on the sweeper while the sweeper waits on it. A
-// read during which they were written or changed is discarded, whatever it
-// found: only a read during which no other writer touched them is answered,
-// and when none of settleReads reads is, settled fails with errTaskUnsettled and answers no document.
+// settled is read inside a unit of work, read again until the leases of the
+// task whose id is id are in the same state after it as before it
+// (leases.Store.StateOf). A unit is not a snapshot: on Postgres each of its
+// statements sees the latest commit, so a lease another writer (the sweeper)
+// expires between two statements of read would leave the document judging that
+// lease in two states; read again, it judges the state that writer left. A unit
+// takes no lock for this, so it never waits on the sweeper while the sweeper
+// waits on it. A read during which they changed is discarded, whatever it
+// found: only a read that left them as it found them is answered, and when none
+// of settleReads reads does, settled fails with errTaskUnsettled and answers no
+// document. Only the leases are compared: any other change another transaction
+// commits during the request may or may not appear in the document (SPEC 5.3).
 // Where every read sees one state anyway (readsOneState) read runs once.
 func (o taskOps) settled(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, error) {
 	if o.readsOneState(ctx) {
 		return read(ctx)
 	}
 	for range settleReads {
-		doc, ok, err := o.settledOnce(ctx, id, read)
-		if err != nil || ok {
-			return doc, err
+		before, err := o.leases.StateOf(ctx, id)
+		if err != nil {
+			return TaskDetail{}, err
+		}
+		doc, err := read(ctx)
+		if err != nil {
+			return TaskDetail{}, err
+		}
+		after, err := o.leases.StateOf(ctx, id)
+		if err != nil {
+			return TaskDetail{}, err
+		}
+		if after == before {
+			return doc, nil
 		}
 	}
 	return TaskDetail{}, errTaskUnsettled
-}
-
-// settledOnce is one read of settled, and reports whether it is of one state: the
-// count of writes to its inputs (store.ForeignInputWrites) and the stored state of
-// every row it is built from (inputsOf) are the same after it as before it. The two
-// counts enclose every other read: before the document the count is read first and
-// the inputs second (countThenInputs), after it the inputs first and the count last
-// (inputsThenCount). So a write another transaction makes while any of the
-// document's reads or either read of the inputs runs is counted between the two
-// counts, and one made before the first count changes the inputs between their
-// two reads if it commits between them. Equal inputs alone do not suffice: a change
-// another transaction makes and a third undoes during the read (a dependency
-// added, then removed; an ask reopened, then answered again) leaves the inputs as
-// they were, and only the count sees it, which it does only because the undo,
-// wherever it lands, lands before the closing count. The count alone does not
-// either: a transaction that wrote before the first count may commit during the
-// read, and only the inputs see that.
-func (o taskOps) settledOnce(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, bool, error) {
-	before, err := o.countThenInputs(ctx, id)
-	if err != nil {
-		return TaskDetail{}, false, err
-	}
-	doc, err := read(ctx)
-	if err != nil {
-		return TaskDetail{}, false, err
-	}
-	after, err := o.inputsThenCount(ctx, id)
-	return doc, err == nil && after == before, err
-}
-
-// inputMark is one reading of a document's inputs: how many statements other
-// transactions have written to the tables the document is built from
-// (store.ForeignInputWrites), and the stored state of every row it is built from
-// (inputsOf), each read in a statement of its own.
-type inputMark struct {
-	writes int64
-	inputs string
-}
-
-// countThenInputs is the inputMark read before a read of the document: the count
-// first, so every commit the read could see apart either wrote after it or changed
-// the inputs before their next read.
-func (o taskOps) countThenInputs(ctx context.Context, id string) (inputMark, error) {
-	writes, err := o.tasks.Store.ForeignInputWrites(ctx)
-	if err != nil {
-		return inputMark{}, err
-	}
-	inputs, err := o.inputsOf(ctx, id)
-	return inputMark{writes, inputs}, err
-}
-
-// inputsThenCount is the inputMark read after a read of the document: the count
-// last, so a write that lands at any point up to the closing read of the inputs,
-// an undo that restores them included, is counted.
-func (o taskOps) inputsThenCount(ctx context.Context, id string) (inputMark, error) {
-	inputs, err := o.inputsOf(ctx, id)
-	if err != nil {
-		return inputMark{}, err
-	}
-	writes, err := o.tasks.Store.ForeignInputWrites(ctx)
-	return inputMark{writes, inputs}, err
 }
 
 // readsOneState reports whether the reads made under ctx see one state of the
@@ -386,13 +332,6 @@ func (o taskOps) inputsThenCount(ctx context.Context, id string) (inputMark, err
 // (store.UnitReadsOneState), which holds the one write lock from its start.
 func (o taskOps) readsOneState(ctx context.Context) bool {
 	return !o.tasks.Store.InUnit(ctx) || o.tasks.Store.UnitReadsOneState()
-}
-
-// inputsOf is the stored state of every row a document of the task whose id is
-// id is built from, its leases included, as one comparable string, read in one
-// statement (tasks.Store.InputsOf).
-func (o taskOps) inputsOf(ctx context.Context, id string) (string, error) {
-	return o.tasks.InputsOf(ctx, id)
 }
 
 // document reads what the document of the row t carries beyond it, expiring the
