@@ -11,14 +11,17 @@ import (
 
 // inputTables are the tables a task document is built from (tasks.Store.InputsOf reads exactly these, which
 // internal/tasks TestInputsOfReadsTheTablesWhoseWritesAreCounted holds), sorted.
-var inputTables = []string{"asks", "initiative_tags", "leases", "task_deps", "task_tags", "tasks"}
+var inputTables = []string{"actors", "asks", "initiative_tags", "lease_resources", "leases", "task_deps", "task_tags", "tasks"}
 
 // TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransaction: on Postgres, migration 00020 puts
 // the write count on exactly the tables a task document is built from, and ForeignInputWrites, read inside a unit of
 // work, advances by one for each statement another transaction writes to any of them: an insert, an update, a
 // delete, a write that matches no row, and a write not yet committed (counted when made, so a change made and undone
 // by others while a unit reads is never missed), and a write rolled back. It does not advance for the unit's own
-// writes, nor for a write to a table that is none of them (events, initiatives). Rolling back to 19 removes the
+// writes, nor for a write to a table that is none of them (events, initiatives). Migration 00021 adds
+// lease_resources, every statement of which counts, and actors, an update of which counts once per row whose columns
+// other than last_seen_at change (a way back, a kind), so the last_seen_at every request moves, or a way back sent
+// again unchanged, is no write to any document's inputs. Rolling back to 19 removes the
 // count, its function and its triggers, and migrating again restores them. On SQLite, where a unit holds the one
 // write lock, it is 0 whatever is written.
 func TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransaction(t *testing.T) {
@@ -47,6 +50,9 @@ func TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransacti
 		exec(`INSERT INTO initiatives (id, slug, title, created_by, created_at) VALUES ('I1', 'aa', 'I', 'A1', 1)`)
 		exec(`INSERT INTO tasks (id, initiative_id, seq, title, created_by, created_at, updated_at) VALUES ('T1', 'I1', 1, 't', 'A1', 1, 1)`)
 		exec(`INSERT INTO tasks (id, initiative_id, seq, title, created_by, created_at, updated_at) VALUES ('T2', 'I1', 2, 't', 'A1', 1, 1)`)
+		exec(`INSERT INTO actors (id, handle, kind, way_back, first_seen_at, last_seen_at) VALUES ('A2', 'b@h', 'agent', 'old', 1, 1)`)
+		exec(`INSERT INTO leases (id, task_id, actor_id, intent, ttl_seconds, started_at, renewed_at, expires_at, state)
+			VALUES ('L1', 'T2', 'A2', 'w', 60, 1, 1, 61, 'live')`)
 
 		unitCtx, unit, err := s.BeginUnit(ctx)
 		if err != nil {
@@ -73,7 +79,8 @@ func TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransacti
 		}
 		// the unit's own writes, to a table counted and to one not
 		ownWrite := func() {
-			for _, q := range []string{`UPDATE tasks SET title = 'mine' WHERE id = 'T1'`, `INSERT INTO task_tags (task_id, tag) VALUES ('T1', 'own')`} {
+			for _, q := range []string{`UPDATE tasks SET title = 'mine' WHERE id = 'T1'`, `INSERT INTO task_tags (task_id, tag) VALUES ('T1', 'own')`,
+				`UPDATE actors SET way_back = 'mine' WHERE id = 'A1'`} {
 				if _, err := s.WriterFor(unitCtx).ExecContext(unitCtx, d.Rebind(q)); err != nil {
 					t.Fatalf("%s: %v", q, err)
 				}
@@ -93,6 +100,15 @@ func TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransacti
 			}, true},
 			{"an insert into initiative_tags", func() { exec(`INSERT INTO initiative_tags (initiative_id, tag) VALUES ('I1', 'home')`) }, true},
 			{"a delete from task_tags", func() { exec(`DELETE FROM task_tags WHERE task_id = 'T2'`) }, true},
+			{"an insert into lease_resources", func() { exec(`INSERT INTO lease_resources (lease_id, resource) VALUES ('L1', 'repo:a')`) }, true},
+			{"a delete from lease_resources", func() { exec(`DELETE FROM lease_resources WHERE lease_id = 'L1'`) }, true},
+			{"an actor's way back changed", func() { exec(`UPDATE actors SET way_back = 'new', last_seen_at = 2 WHERE id = 'A2'`) }, true},
+			{"an actor's kind changed", func() { exec(`UPDATE actors SET kind = 'operator' WHERE id = 'A2'`) }, true},
+			{"an actor's last_seen_at alone moved, and its way back sent again unchanged", func() {
+				exec(`UPDATE actors SET last_seen_at = 3 WHERE id = 'A2'`)
+				exec(`UPDATE actors SET last_seen_at = 4, way_back = 'new' WHERE id = 'A2'`)
+				exec(`UPDATE actors SET way_back = 'x' WHERE id = 'none'`)
+			}, false},
 			{"the unit's own writes", ownWrite, false},
 			{"a write to events and initiatives", func() {
 				exec(`UPDATE initiatives SET title = 'J' WHERE id = 'I1'`)

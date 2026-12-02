@@ -143,9 +143,10 @@ const foreignInputWritesSQL = `SELECT CASE WHEN is_called THEN last_value ELSE 0
 
 // ForeignInputWrites is, on Postgres, how many statements other transactions than
 // the one ctx reads in (ReaderFor) have written to a table a task document is
-// built from (tasks, task_deps, asks, leases, task_tags, initiative_tags) since
-// the database was created, counted when written, not when committed (migration
-// 00020_input_writes). Two equal counts, the first read in a statement before a
+// built from (tasks, task_deps, asks, leases, task_tags, initiative_tags,
+// lease_resources, and the rows of actors whose columns other than last_seen_at
+// change) since the database was created, counted when written, not when
+// committed (migrations 00020_input_writes and 00021_actor_input_writes). Two equal counts, the first read in a statement before a
 // set of reads and the second in a statement after them, mean no other
 // transaction wrote any of those tables while they were read: every commit the
 // reads could see apart had made all its writes before the first count, so no
