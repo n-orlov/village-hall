@@ -152,6 +152,11 @@ var idemCases = map[string]idemCase{
 	"POST /api/v1/tasks/{ref}/close": {1, func(w *idemWorld) (string, string, string) {
 		return "/api/v1/tasks/" + w.newTask("c") + "/close", `{"resolution":"dropped"}`, "claude@host"
 	}},
+	"POST /api/v1/tasks/{ref}/move": {1, func(w *idemWorld) (string, string, string) {
+		ref := w.newTask("m")
+		w.newTask("after")
+		return "/api/v1/tasks/" + ref + "/move", `{"bottom":true}`, "claude@host"
+	}},
 	"POST /api/v1/tasks/{ref}/deps/{blockedByRef}": {1, func(w *idemWorld) (string, string, string) {
 		return "/api/v1/tasks/" + w.newTask("blocked") + "/deps/" + w.newTask("blocker"), "", "claude@host"
 	}},

@@ -216,6 +216,7 @@ func (brokenResponse) VisitPatchTaskResponse(http.ResponseWriter) error         
 func (brokenResponse) VisitDoneTaskResponse(http.ResponseWriter) error            { return errBroken }
 func (brokenResponse) VisitReopenTaskResponse(http.ResponseWriter) error          { return errBroken }
 func (brokenResponse) VisitCloseTaskResponse(http.ResponseWriter) error           { return errBroken }
+func (brokenResponse) VisitMoveTaskResponse(http.ResponseWriter) error            { return errBroken }
 func (brokenResponse) VisitAddTaskDepResponse(http.ResponseWriter) error          { return errBroken }
 func (brokenResponse) VisitRemoveTaskDepResponse(http.ResponseWriter) error       { return errBroken }
 func (brokenResponse) VisitAddTaskTagResponse(http.ResponseWriter) error          { return errBroken }
@@ -409,6 +410,12 @@ func (s stubOperations) ReopenTask(context.Context, ReopenTaskRequestObject) (Re
 func (s stubOperations) CloseTask(context.Context, CloseTaskRequestObject) (CloseTaskResponseObject, error) {
 	r, err := s.outcome()
 	resp, _ := r.(CloseTaskResponseObject)
+	return resp, err
+}
+
+func (s stubOperations) MoveTask(context.Context, MoveTaskRequestObject) (MoveTaskResponseObject, error) {
+	r, err := s.outcome()
+	resp, _ := r.(MoveTaskResponseObject)
 	return resp, err
 }
 
@@ -836,6 +843,11 @@ func TestDeclaredProblemResponsesWriteAProblemDocument(t *testing.T) {
 		{"reopen task 404", 404, ReopenTask404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(problem)}.VisitReopenTaskResponse},
 		{"reopen task 409", 409, ReopenTask409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem)}.VisitReopenTaskResponse},
 		{"reopen task 503", 503, ReopenTask503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse(problem)}.VisitReopenTaskResponse},
+		{"move task 400", 400, MoveTask400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(problem)}.VisitMoveTaskResponse},
+		{"move task 401", 401, MoveTask401ApplicationProblemPlusJSONResponse{UnauthorizedApplicationProblemPlusJSONResponse(problem)}.VisitMoveTaskResponse},
+		{"move task 404", 404, MoveTask404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(problem)}.VisitMoveTaskResponse},
+		{"move task 409", 409, MoveTask409ApplicationProblemPlusJSONResponse{ConflictApplicationProblemPlusJSONResponse(problem)}.VisitMoveTaskResponse},
+		{"move task 503", 503, MoveTask503ApplicationProblemPlusJSONResponse{UnavailableApplicationProblemPlusJSONResponse(problem)}.VisitMoveTaskResponse},
 		{"close task 400", 400, CloseTask400ApplicationProblemPlusJSONResponse{BadRequestApplicationProblemPlusJSONResponse(problem)}.VisitCloseTaskResponse},
 		{"close task 401", 401, CloseTask401ApplicationProblemPlusJSONResponse{UnauthorizedApplicationProblemPlusJSONResponse(problem)}.VisitCloseTaskResponse},
 		{"close task 404", 404, CloseTask404ApplicationProblemPlusJSONResponse{NotFoundApplicationProblemPlusJSONResponse(problem)}.VisitCloseTaskResponse},

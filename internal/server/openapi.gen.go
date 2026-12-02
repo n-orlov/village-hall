@@ -2772,6 +2772,25 @@ type TaskMilestone struct {
 	Summary string `json:"summary"`
 }
 
+// TaskMove Exactly one of the four fields names where the task goes.
+type TaskMove struct {
+	// After The ref of another task of the same initiative to go just after.
+	//
+	// Examples: aa-3
+	After *string `json:"after,omitempty"`
+
+	// Before The ref of another task of the same initiative to go just before.
+	//
+	// Examples: aa-3
+	Before *string `json:"before,omitempty"`
+
+	// Bottom When true, the task goes last in its initiative.
+	Bottom *bool `json:"bottom,omitempty"`
+
+	// Top When true, the task goes first in its initiative.
+	Top *bool `json:"top,omitempty"`
+}
+
 // TaskPatch The fields to change. A field left out keeps its value. `null` clears `planned_start`, `planned_end` and `next_check_at`, and is 400 for the others, `cadence_seconds` included.
 type TaskPatch struct {
 	// CadenceSeconds Watch tasks only, and never cleared. 60 to 31536000.
@@ -3401,6 +3420,12 @@ type RecordTaskMilestoneParams struct {
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
 
+// MoveTaskParams defines parameters for MoveTask.
+type MoveTaskParams struct {
+	// IdempotencyKey Makes the write safe to retry. 1 to 255 printable ASCII characters (anything else is 400), scoped to the caller's principal. Within 24 hours the same method, path, query, actor and body sent again with the key is answered with the first request's status and body plus the header `Idempotent-Replayed: true`, and writes nothing. The same key with a different request is 422. A duplicate that arrives while the first is still running is 409. A key older than 24 hours counts as new. A 5xx answer is not stored, so the retry runs again. Without the header the request runs as it always did.
+	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
+}
+
 // ReopenTaskParams defines parameters for ReopenTask.
 type ReopenTaskParams struct {
 	// IdempotencyKey Makes the write safe to retry. 1 to 255 printable ASCII characters (anything else is 400), scoped to the caller's principal. Within 24 hours the same method, path, query, actor and body sent again with the key is answered with the first request's status and body plus the header `Idempotent-Replayed: true`, and writes nothing. The same key with a different request is 422. A duplicate that arrives while the first is still running is 409. A key older than 24 hours counts as new. A 5xx answer is not stored, so the retry runs again. Without the header the request runs as it always did.
@@ -3508,6 +3533,9 @@ type DoneTaskJSONRequestBody = TaskDone
 
 // RecordTaskMilestoneJSONRequestBody defines body for RecordTaskMilestone for application/json ContentType.
 type RecordTaskMilestoneJSONRequestBody = TaskMilestone
+
+// MoveTaskJSONRequestBody defines body for MoveTask for application/json ContentType.
+type MoveTaskJSONRequestBody = TaskMove
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
@@ -3676,6 +3704,9 @@ type ServerInterface interface {
 	// RecordTaskMilestone Record a milestone on a task
 	// (POST /api/v1/tasks/{ref}/milestones)
 	RecordTaskMilestone(w http.ResponseWriter, r *http.Request, ref TaskRef, params RecordTaskMilestoneParams)
+	// MoveTask Move a task within its initiative's backlog
+	// (POST /api/v1/tasks/{ref}/move)
+	MoveTask(w http.ResponseWriter, r *http.Request, ref TaskRef, params MoveTaskParams)
 	// ReopenTask Reopen a task
 	// (POST /api/v1/tasks/{ref}/reopen)
 	ReopenTask(w http.ResponseWriter, r *http.Request, ref TaskRef, params ReopenTaskParams)
@@ -5906,6 +5937,56 @@ func (siw *ServerInterfaceWrapper) RecordTaskMilestone(w http.ResponseWriter, r 
 	handler.ServeHTTP(w, r)
 }
 
+// MoveTask operation middleware
+func (siw *ServerInterfaceWrapper) MoveTask(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "ref" -------------
+	var ref TaskRef
+
+	err = runtime.BindStyledParameterWithOptions("simple", "ref", r.PathValue("ref"), &ref, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "ref", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params MoveTaskParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = &IdempotencyKey
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.MoveTask(w, r, ref, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ReopenTask operation middleware
 func (siw *ServerInterfaceWrapper) ReopenTask(w http.ResponseWriter, r *http.Request) {
 
@@ -6316,6 +6397,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/tasks/{ref}/done", wrapper.DoneTask)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/tasks/{ref}/reopen", wrapper.ReopenTask)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/tasks/{ref}/close", wrapper.CloseTask)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/tasks/{ref}/move", wrapper.MoveTask)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/tasks/{ref}/deps/{blockedByRef}", wrapper.RemoveTaskDep)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/api/v1/tasks/{ref}/deps/{blockedByRef}", wrapper.AddTaskDep)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/v1/tasks/{ref}/tags/{tag}", wrapper.RemoveTaskTag)
@@ -11555,6 +11637,110 @@ func (response RecordTaskMilestone503ApplicationProblemPlusJSONResponse) VisitRe
 	return err
 }
 
+type MoveTaskRequestObject struct {
+	Ref    TaskRef `json:"ref"`
+	Params MoveTaskParams
+	Body   *MoveTaskJSONRequestBody
+}
+
+type MoveTaskResponseObject interface {
+	VisitMoveTaskResponse(w http.ResponseWriter) error
+}
+
+type MoveTask200JSONResponse TaskDetail
+
+func (response MoveTask200JSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type MoveTask400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response MoveTask400ApplicationProblemPlusJSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type MoveTask401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response MoveTask401ApplicationProblemPlusJSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type MoveTask404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response MoveTask404ApplicationProblemPlusJSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type MoveTask409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response MoveTask409ApplicationProblemPlusJSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type MoveTask503ApplicationProblemPlusJSONResponse struct {
+	UnavailableApplicationProblemPlusJSONResponse
+}
+
+func (response MoveTask503ApplicationProblemPlusJSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ReopenTaskRequestObject struct {
 	Ref    TaskRef `json:"ref"`
 	Params ReopenTaskParams
@@ -12550,6 +12736,9 @@ type StrictServerInterface interface {
 	// RecordTaskMilestone Record a milestone on a task
 	// (POST /api/v1/tasks/{ref}/milestones)
 	RecordTaskMilestone(ctx context.Context, request RecordTaskMilestoneRequestObject) (RecordTaskMilestoneResponseObject, error)
+	// MoveTask Move a task within its initiative's backlog
+	// (POST /api/v1/tasks/{ref}/move)
+	MoveTask(ctx context.Context, request MoveTaskRequestObject) (MoveTaskResponseObject, error)
 	// ReopenTask Reopen a task
 	// (POST /api/v1/tasks/{ref}/reopen)
 	ReopenTask(ctx context.Context, request ReopenTaskRequestObject) (ReopenTaskResponseObject, error)
@@ -14234,6 +14423,43 @@ func (sh *strictHandler) RecordTaskMilestone(w http.ResponseWriter, r *http.Requ
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RecordTaskMilestoneResponseObject); ok {
 		if err := validResponse.VisitRecordTaskMilestoneResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// MoveTask operation middleware
+func (sh *strictHandler) MoveTask(w http.ResponseWriter, r *http.Request, ref TaskRef, params MoveTaskParams) {
+	var request MoveTaskRequestObject
+
+	request.Ref = ref
+	request.Params = params
+
+	var body MoveTaskJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.MoveTask(ctx, request.(MoveTaskRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "MoveTask")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(MoveTaskResponseObject); ok {
+		if err := validResponse.VisitMoveTaskResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

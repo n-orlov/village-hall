@@ -1257,7 +1257,7 @@ unknown task is **404**.
 
 ### 6.4 Tasks
 
-`POST /api/v1/tasks`, `GET`/`PATCH /api/v1/tasks/{ref}`, `POST /api/v1/tasks/{ref}/done`, `/reopen` and `/close`, and
+`POST /api/v1/tasks`, `GET`/`PATCH /api/v1/tasks/{ref}`, `POST /api/v1/tasks/{ref}/done`, `/reopen`, `/close` and `/move`, and
 `POST`/`DELETE /api/v1/tasks/{ref}/deps/{blockedByRef}`, `PUT`/`DELETE /api/v1/tasks/{ref}/tags/{tag}`, `POST /api/v1/tasks/{ref}/checks` and `/milestones` and
 `GET /api/v1/tasks/{ref}/events` (the events of §6.2) are in `api/openapi.yaml`, and so is the list
 (`GET /api/v1/tasks`, below). Any authenticated
@@ -1355,6 +1355,20 @@ principal may use them. The server answers 503 problem documents when it runs wi
   upserts the actor it names and stores it as the `task_closed` event's `on_behalf_of` (`operator` when an agent
   closes on instruction); without the header, or on a refused close, the event's `on_behalf_of` is null. A closed
   task is not editable (`PATCH` is **409** until it is reopened).
+- **`POST /api/v1/tasks/{ref}/move`** moves an open task within its initiative's hand-ordered backlog (§4.3, §4.6) and answers
+  **200** with the task document after the move, so with its new `backlog_rank`. The body is optional in the schema (`TaskMove`)
+  but a move needs **exactly one** of `top` (`true`), `bottom` (`true`), `before` (a task ref or ULID) and `after` (a task ref or
+  ULID): `top` and `bottom` count only when `true`, so `{"top": false}`, `{}`, no body and a body naming two of them are **400**
+  with a `next` that lists the four. The anchor of `before` and `after` must be another task of the same initiative (every
+  task of it counts, open, done or closed); the task itself or a task of another initiative is **400**, and an unknown task or
+  anchor is **404**. A task that is not open, and a task of a closed initiative, is **409**. The move runs in one
+  transaction (`tasks.Store.Move`): it sets the task's `backlog_rank` and `updated_at`, renumbers the initiative to 1024, 2048,
+  ... first (writing only `backlog_rank` of the other tasks) when the gap at the destination is under 2, and appends one
+  `task_moved` event whose `data` is `{ref, position, anchor?, renumbered?}` (`position` is `top`, `bottom`, `before` or
+  `after`, `anchor` the ref of the anchor task and only for those two, `renumbered` `true` and only when it renumbered). A
+  move that leaves the order as it is (the only task of its initiative, already first for `top`, already last for `bottom`,
+  already just before the anchor for `before` or just after it for `after`) is **200** too and writes no row, no event and no
+  actor. A refused move changes nothing. Tests: `features/task_move.feature` (both legs), `internal/server/taskmove_test.go`.
 - **`POST /api/v1/tasks/{ref}/deps/{blockedByRef}`** makes `ref` blocked by `blockedByRef` (each a ref or ULID in either
   letter case; the two tasks may be in different initiatives) and answers **200** with the dependent task, whose `deps`
   and derived `blocked` now show it. In one transaction it upserts the actor and appends `dep_added` on the dependent
@@ -4346,6 +4360,8 @@ Each Playwright worker starts a board server of its own before its first test (`
 `features/task_backlog_rank_upgrade.feature` starts from a database written at schema version 18 holding aa-1, aa-2 and aa-3, runs `vh admin migrate`, serves it, and requires `GET /api/v1/tasks` to answer `backlog_rank` 1024, 2048 and 3072 (`@empty-database`, both legs).
 
 `features/task_rank.feature` covers where a new task stands: the first three tasks of a fresh initiative rank 1024, 2048 and 3072, a task created after others were ranked above its seq times 1024 lands last in its initiative (its `backlog_rank` exceeds that of every other task of the initiative), and the rank of another initiative's tasks is ignored (both legs). `TestNewTaskRankIsSeqTimes1024` and `TestCreateAfterTwoBottomMovesLandsLast` in `internal/tasks` hold the same rule through the move service.
+
+`features/task_move.feature` covers `POST /api/v1/tasks/{ref}/move` (§6.4): top, bottom, before and after with the `task_moved` event data, the renumber (ranks set adjacent by direct setup, `renumbered` true), the no-ops (already first for `top`, already last for `bottom`, already adjacent for `before` and `after`: 200, no row, event or actor), a task created after two bottom moves landing last in its initiative, and the 400, 404 and 409 refusals (both legs).
 
 Headline scenarios that define the product (must exist from the first iteration):
 

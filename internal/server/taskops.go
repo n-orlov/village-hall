@@ -20,6 +20,7 @@ func (p problemResponse) VisitPatchTaskResponse(w http.ResponseWriter) error  { 
 func (p problemResponse) VisitDoneTaskResponse(w http.ResponseWriter) error   { return p.write(w) }
 func (p problemResponse) VisitReopenTaskResponse(w http.ResponseWriter) error { return p.write(w) }
 func (p problemResponse) VisitCloseTaskResponse(w http.ResponseWriter) error  { return p.write(w) }
+func (p problemResponse) VisitMoveTaskResponse(w http.ResponseWriter) error   { return p.write(w) }
 func (p problemResponse) VisitAddTaskDepResponse(w http.ResponseWriter) error { return p.write(w) }
 func (p problemResponse) VisitRemoveTaskDepResponse(w http.ResponseWriter) error {
 	return p.write(w)
@@ -412,6 +413,49 @@ func (o taskOps) CloseTask(ctx context.Context, req CloseTaskRequestObject) (Clo
 	}
 	got, err := o.tasks.Close(ctx, who.AuditActor(), who.Principal, req.Ref, resolution)
 	return transitioned(ctx, o, got, err, func(d TaskDetail) CloseTaskResponseObject { return CloseTask200JSONResponse(d) })
+}
+
+const nextMoveBody = "Send exactly one of {\"top\": true}, {\"bottom\": true}, {\"before\": \"<ref>\"} or {\"after\": \"<ref>\"}."
+
+// moveOf reads the position a move body names. The second answer is the 400
+// when the body names none, or more than one: top and bottom count only when
+// true, before and after only when sent.
+func moveOf(b *TaskMove) (tasks.Move, *problemResponse) {
+	var named []tasks.Move
+	if b != nil {
+		for _, c := range []struct {
+			on  bool
+			mov tasks.Move
+		}{
+			{ptrOr(b.Top, false), tasks.Move{Position: tasks.PositionTop}},
+			{ptrOr(b.Bottom, false), tasks.Move{Position: tasks.PositionBottom}},
+			{b.Before != nil, tasks.Move{Position: tasks.PositionBefore, Anchor: ptrOr(b.Before, "")}},
+			{b.After != nil, tasks.Move{Position: tasks.PositionAfter, Anchor: ptrOr(b.After, "")}},
+		} {
+			if c.on {
+				named = append(named, c.mov)
+			}
+		}
+	}
+	if len(named) != 1 {
+		r := failure(http.StatusBadRequest, "a move needs exactly one of top, bottom, before and after").withNext(nextMoveBody)
+		return tasks.Move{}, &r
+	}
+	return named[0], nil
+}
+
+// MoveTask moves an open task within its initiative's backlog.
+func (o taskOps) MoveTask(ctx context.Context, req MoveTaskRequestObject) (MoveTaskResponseObject, error) {
+	who, bad := o.writer(ctx)
+	if bad != nil {
+		return *bad, nil
+	}
+	m, refusal := moveOf(req.Body)
+	if refusal != nil {
+		return *refusal, nil
+	}
+	got, err := o.tasks.Move(ctx, who.AuditActor(), who.Principal, req.Ref, m)
+	return transitioned(ctx, o, got, err, func(d TaskDetail) MoveTaskResponseObject { return MoveTask200JSONResponse(d) })
 }
 
 // AddTaskDep makes a task blocked by another, or leaves it as it is when it

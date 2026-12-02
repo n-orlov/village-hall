@@ -1061,6 +1061,50 @@ paths:
           $ref: "#/components/responses/Unprocessable"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /api/v1/tasks/{ref}/move:
+    post:
+      operationId: moveTask
+      tags: [tasks]
+      summary: Move a task within its initiative's backlog
+      description: >-
+        Puts an open task at `top` or `bottom` of its initiative's hand-ordered backlog, or `before` or `after` another
+        task of the same initiative, by setting its `backlog_rank`, and appends `task_moved` whose data is `{ref,
+        position, anchor?, renumbered?}`; `renumbered` is true only when the gap at the destination was under 2 and the
+        initiative was renumbered to 1024, 2048, ... first. The body is optional in the schema but a move needs exactly
+        one of `top` (true), `bottom` (true), `before` (a task ref) and `after` (a task ref); none, or more than one,
+        is 400. A move that leaves the order as it is (the only task, already first for `top`, already last for
+        `bottom`, already just before or after the anchor) answers 200 with the task and writes no row, no event and no
+        actor. An anchor equal to the task or of another initiative is 400. An unknown task or anchor is 404. A task
+        that is not open, or of a closed initiative, is 409.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TaskRef"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskMove"
+      responses:
+        "200":
+          description: The task after the move.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskDetail"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
   /api/v1/tasks/{ref}/deps/{blockedByRef}:
     post:
       operationId: addTaskDep
@@ -3719,6 +3763,24 @@ components:
           type: string
           description: Required. Why the task is closed. One of `completed`, `dropped`, `superseded` or `duplicate`.
           examples: [completed]
+    TaskMove:
+      type: object
+      description: Exactly one of the four fields names where the task goes.
+      properties:
+        top:
+          type: boolean
+          description: When true, the task goes first in its initiative.
+        bottom:
+          type: boolean
+          description: When true, the task goes last in its initiative.
+        before:
+          type: string
+          description: The ref of another task of the same initiative to go just before.
+          examples: [aa-3]
+        after:
+          type: string
+          description: The ref of another task of the same initiative to go just after.
+          examples: [aa-3]
     TaskCheck:
       type: object
       required: [summary]

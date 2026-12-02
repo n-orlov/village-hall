@@ -404,6 +404,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{ref}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move a task within its initiative's backlog
+         * @description Puts an open task at `top` or `bottom` of its initiative's hand-ordered backlog, or `before` or `after` another task of the same initiative, by setting its `backlog_rank`, and appends `task_moved` whose data is `{ref, position, anchor?, renumbered?}`; `renumbered` is true only when the gap at the destination was under 2 and the initiative was renumbered to 1024, 2048, ... first. The body is optional in the schema but a move needs exactly one of `top` (true), `bottom` (true), `before` (a task ref) and `after` (a task ref); none, or more than one, is 400. A move that leaves the order as it is (the only task, already first for `top`, already last for `bottom`, already just before or after the anchor) answers 200 with the task and writes no row, no event and no actor. An anchor equal to the task or of another initiative is 400. An unknown task or anchor is 404. A task that is not open, or of a closed initiative, is 409.
+         */
+        post: operations["moveTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{ref}/deps/{blockedByRef}": {
         parameters: {
             query?: never;
@@ -1566,6 +1586,23 @@ export interface components {
              * @example completed
              */
             resolution: string;
+        };
+        /** @description Exactly one of the four fields names where the task goes. */
+        TaskMove: {
+            /** @description When true, the task goes first in its initiative. */
+            top?: boolean;
+            /** @description When true, the task goes last in its initiative. */
+            bottom?: boolean;
+            /**
+             * @description The ref of another task of the same initiative to go just before.
+             * @example aa-3
+             */
+            before?: string;
+            /**
+             * @description The ref of another task of the same initiative to go just after.
+             * @example aa-3
+             */
+            after?: string;
         };
         TaskCheck: {
             /** @description Required, 1 to 200 characters. What the check found. */
@@ -3267,6 +3304,41 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    moveTask: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Makes the write safe to retry. 1 to 255 printable ASCII characters (anything else is 400), scoped to the caller's principal. Within 24 hours the same method, path, query, actor and body sent again with the key is answered with the first request's status and body plus the header `Idempotent-Replayed: true`, and writes nothing. The same key with a different request is 422. A duplicate that arrives while the first is still running is 409. A key older than 24 hours counts as new. A 5xx answer is not stored, so the retry runs again. Without the header the request runs as it always did. */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description The task's ref (`<initiative slug>-<seq>`) or ULID, in either letter case. */
+                ref: components["parameters"]["TaskRef"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TaskMove"];
+            };
+        };
+        responses: {
+            /** @description The task after the move. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             503: components["responses"]["Unavailable"];
         };
     };
