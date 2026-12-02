@@ -29,11 +29,11 @@ func TestAnEndWhoseCommitReturnedBeforeUntilIsAnsweredEnded(t *testing.T) {
 
 				// the mark is at or before until; the first read comes after it
 				ref := r.raiseAsk()
-				until := time.Now().Add(300 * time.Millisecond)
+				until := time.Now().Add(200 * time.Millisecond)
 				if err := endAsk(&asks.Store{Store: st}, withdraw, ref); err != nil {
 					t.Fatal(err)
 				}
-				time.Sleep(time.Until(until.Add(200 * time.Millisecond)))
+				time.Sleep(time.Until(until.Add(50 * time.Millisecond))) // the first read comes after until
 				if k, _ := as.Get(context.Background(), ref); k.EndCommitAt == nil || k.EndCommitAt.After(until) {
 					t.Fatalf("withdraw=%v: mark %v, want it at or before until", withdraw, k.EndCommitAt)
 				}
@@ -42,12 +42,12 @@ func TestAnEndWhoseCommitReturnedBeforeUntilIsAnsweredEnded(t *testing.T) {
 				}
 
 				// the mark is read after until; a wait held from before until reads the end in time.
-				// until is 750 ms out, the end starts 50 ms in and its mark is read 150 ms
-				// after until: the same hold : mark delay : until as 1500 : 100 : 300 ms, halved
+				// until is 400 ms out, the end starts 50 ms in (its statements run well before
+				// until) and its mark is read 100 ms after until
 				ref = r.raiseAsk()
-				until = time.Now().Add(750 * time.Millisecond)
+				until = time.Now().Add(400 * time.Millisecond)
 				delayed := &asks.Store{Store: st, MarkClock: func() time.Time {
-					time.Sleep(time.Until(until.Add(150 * time.Millisecond)))
+					time.Sleep(time.Until(until.Add(100 * time.Millisecond)))
 					return time.Now()
 				}}
 				w := r.startWait(ref, untilQuery("5", until))
