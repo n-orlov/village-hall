@@ -303,9 +303,9 @@ var errTaskUnsettled = errors.New("the task or its readiness inputs kept changin
 // read during which they changed is discarded, whatever it found: only a read
 // that left them as it found them is answered, and when none of settleReads
 // reads does, settled fails with errTaskUnsettled and answers no document.
-// Outside a unit read runs once: its snapshot already reads one state.
+// Where every read sees one state anyway (readsOneState) read runs once.
 func (o taskOps) settled(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, error) {
-	if !o.tasks.Store.InUnit(ctx) {
+	if o.readsOneState(ctx) {
 		return read(ctx)
 	}
 	for range settleReads {
@@ -326,6 +326,14 @@ func (o taskOps) settled(ctx context.Context, id string, read func(context.Conte
 		}
 	}
 	return TaskDetail{}, errTaskUnsettled
+}
+
+// readsOneState reports whether the reads made under ctx see one state of the
+// database whatever another writer commits meanwhile: outside a unit of work,
+// where they share one snapshot (consistently), and in a unit on SQLite
+// (store.UnitReadsOneState), which holds the one write lock from its start.
+func (o taskOps) readsOneState(ctx context.Context) bool {
+	return !o.tasks.Store.InUnit(ctx) || o.tasks.Store.UnitReadsOneState()
 }
 
 // inputsOf is the stored state of every row a document of the task whose id is

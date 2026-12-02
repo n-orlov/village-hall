@@ -120,6 +120,18 @@ func (s *Store) ReaderFor(ctx context.Context) Querier {
 // InUnit reports whether ctx carries an open unit of work of s.
 func (s *Store) InUnit(ctx context.Context) bool { return s.unitOf(ctx) != nil }
 
+// UnitReadsOneState reports whether every read made inside a unit of work sees
+// one state of the database, whatever another writer does while the unit is
+// open. On SQLite it does: a unit's transaction begins IMMEDIATE (sqliteDSN's
+// _txlock) and so holds the database's one write lock until it ends, and no
+// other connection, of this process or another, commits anything meanwhile. On
+// Postgres it does not: each statement of a READ COMMITTED unit sees the
+// latest commit.
+func (s *Store) UnitReadsOneState() bool {
+	_, pg := s.dialect.(Postgres)
+	return !pg
+}
+
 // readSnapshot is a read-only transaction on the reader pool that every read made
 // under its context joins, so the reads see one state of the database.
 type readSnapshot struct {

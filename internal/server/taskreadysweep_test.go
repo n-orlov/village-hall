@@ -253,14 +253,16 @@ func TestATaskDocumentIsReadOnOneLeaseStateWhenTheSweeperCommitsMidRequestOnEver
 	})
 }
 
-// TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion: inside a unit of work, a read during
-// which the lease of aa-1 changes is discarded and read again, until a read leaves it as it found it; its answer is
-// only ever such a read. When the lease changes during every one of settleReads reads (or more than that) settled
-// fails with errTaskUnsettled and answers no document: exhaustion is never answered with the last read. Outside a
-// unit the read runs once, whatever changes, since its snapshot reads one state; and an error of the read is
-// settled's.
+// TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion: inside a unit of work on Postgres, a
+// read during which the lease of aa-1 changes is discarded and read again, until a read leaves it as it found it; its
+// answer is only ever such a read. When the lease changes during every one of settleReads reads (or more than that)
+// settled fails with errTaskUnsettled and answers no document: exhaustion is never answered with the last read.
+// Outside a unit the read runs once, whatever changes, since its snapshot reads one state; so it does inside a unit
+// on SQLite, which holds the one write lock from its start, so no other writer commits during it
+// (store.UnitReadsOneState, TestAUnitReadsOneStateOnSQLiteAndTheLatestCommitOnPostgres in internal/store); and an
+// error of the read is settled's, on both.
 func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion(t *testing.T) {
-	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
+	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		b := newSweepBoard(t, dbs)
 		b.lease(t)
 		id, _ := decodeBody(t, b.must(t, http.MethodGet, "/api/v1/tasks/aa-1", "", http.StatusOK, ""))["id"].(string)
@@ -290,6 +292,10 @@ func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion(t
 			reads := 0
 			doc, err := o.settled(uctx, id, reading(c.changes, &reads))
 			_ = unit.Rollback()
+			if leg == "sqlite" {
+				// a SQLite unit reads one state: the read runs once and is answered, whatever it changed
+				c.wantReads, c.answers = 1, true
+			}
 			switch {
 			case c.answers && (err != nil || doc.Title != fmt.Sprint(c.wantReads)):
 				t.Errorf("a unit whose lease changes during %d reads answered %q (%v), want read %d, the first that held still",

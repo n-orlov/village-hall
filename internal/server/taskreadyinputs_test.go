@@ -237,12 +237,11 @@ func TestAKeyedTaskDocumentIsBuiltOnOneStateOfItsReadinessInputsWhenAnotherTrans
 					if to-from < 8 {
 						t.Fatalf("the first read of the document is %d statements: too few to change an input between", to-from)
 					}
-					const events = `SELECT COUNT(*) FROM events`
+					answers := map[int]string{}
 					for pos := from; pos <= to; pos++ {
-						key := fmt.Sprintf("key-%d", pos)
 						var body string
 						ran := b.commitDuring(t, pos, c.do(b, pos), func() {
-							body = b.must(t, http.MethodPost, k.path, k.body, http.StatusOK, key)
+							body = b.must(t, http.MethodPost, k.path, k.body, http.StatusOK, fmt.Sprintf("key-%d", pos))
 						})
 						if !ran {
 							t.Fatalf("position %d of %d: the change never committed", pos, to)
@@ -252,16 +251,22 @@ func TestAKeyedTaskDocumentIsBuiltOnOneStateOfItsReadinessInputsWhenAnotherTrans
 							t.Errorf("position %d of %d: the answer is %+v, neither the state before the change (%+v) nor after it (%+v): %v",
 								pos, to, got, c.before, c.after, doc)
 						}
-						written := b.count(t, events)
-						if again := decodeBody(t, b.must(t, http.MethodPost, k.path, k.body, http.StatusOK, key)); fmt.Sprint(again) != fmt.Sprint(doc) {
-							t.Errorf("position %d: the replay answered %v, want %v", pos, again, doc)
-						}
-						if e := b.count(t, events); e != written {
-							t.Errorf("position %d: the replay wrote %d events", pos, e-written)
-						}
+						answers[pos] = fmt.Sprint(doc)
 						if err := c.undo(b, pos)(t.Context()); err != nil {
 							t.Fatal(err)
 						}
+					}
+					// each key sent again, after the walk, replays its own answer, and none of them writes
+					const events = `SELECT COUNT(*) FROM events`
+					written := b.count(t, events)
+					for pos := from; pos <= to; pos++ {
+						again := decodeBody(t, b.must(t, http.MethodPost, k.path, k.body, http.StatusOK, fmt.Sprintf("key-%d", pos)))
+						if fmt.Sprint(again) != answers[pos] {
+							t.Errorf("position %d: the replay answered %v, want %v", pos, again, answers[pos])
+						}
+					}
+					if e := b.count(t, events); e != written {
+						t.Errorf("the replays wrote %d events", e-written)
 					}
 				})
 			}
