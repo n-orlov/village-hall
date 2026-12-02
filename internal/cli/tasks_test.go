@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -265,5 +266,44 @@ func TestUntilTimeAndShortTime(t *testing.T) {
 	}
 	if shortTime("2026-01-02T00:00:00Z") != "2026-01-02" || shortTime("x") != "x" || shortTime("2026-01-02T01:00:00Z") != "2026-01-02T01:00:00Z" {
 		t.Error("shortTime")
+	}
+}
+
+func TestTaskLsReadyAsksForReadyInRankOrder(t *testing.T) {
+	size := fmt.Sprint(listPageSize)
+	cases := []struct {
+		name string
+		args []string
+		want []string // the raw query of each request, in order
+	}{
+		{"without --ready", []string{"task", "ls"},
+			[]string{"attention=true&limit=" + size, "attention=false&limit=" + size}},
+		{"with --ready", []string{"task", "ls", "--ready"},
+			[]string{"limit=" + size + "&ready=true&sort=rank"}},
+		{"with --ready and --tag", []string{"task", "ls", "aa", "--ready", "--tag", "home", "--tag", "work"},
+			[]string{"initiative=aa&limit=" + size + "&ready=true&sort=rank&tag=home&tag=work"}},
+	}
+	for _, c := range cases {
+		f := taskPages(2)
+		srv := httptest.NewServer(f)
+		code, out, _ := runEnv(f.env(srv), c.args...)
+		srv.Close()
+		var got []string
+		for _, r := range f.requests {
+			got = append(got, r.URL.RawQuery)
+		}
+		if code != ExitOK || out != "aa-1  open  Task 1\naa-2  open  Task 2\n" || !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %d %q, queries %q, want %q", c.name, code, out, got, c.want)
+		}
+	}
+}
+
+func TestTaskLsMoreLineRepeatsReadyAndTags(t *testing.T) {
+	f := taskPages(21)
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	_, out, _ := runEnv(f.env(srv), "task", "ls", "--ready", "--tag", "a b", "--limit", "1")
+	if want := "+20 more → vh task ls --ready --tag \"a b\" --all\n"; !strings.HasSuffix(out, want) {
+		t.Fatalf("got %q", out)
 	}
 }

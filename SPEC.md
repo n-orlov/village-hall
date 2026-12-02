@@ -2267,7 +2267,7 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   `<detail> → vh init ls`, an unknown `--after` task exits 4 with `→ vh task ls <initiative>`, a closed initiative
   exits 6 with `→ vh init show <initiative>`.
 - `vh task ls [<initiative>] [--status open|done|closed|not_closed|all] [--kind work|watch] [--active] [--blocked]
-  [--overdue] [--attention] [--q text] [--limit N|--all] [--json]` prints one line per task, `<ref>  <status>  <title>`
+  [--overdue] [--attention] [--ready] [--tag t]... [--q text] [--limit N|--all] [--json]` prints one line per task, `<ref>  <status>  <title>`
   followed by `  (watch, blocked, active, overdue)` for the marks it has, and nothing when there are none. A task's own tags
   (`tags`, §5.5) end its line as `#<tag>` words in the API's sorted order, set off by two spaces and after any `!`
   markers, so `aa-3  open  Wire it  (blocked)  #home #work`; a task with no tag prints nothing extra. The tasks that
@@ -2281,7 +2281,11 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   `not_closed` by default; `--active`, `--blocked` and `--overdue` keep the tasks that have a live lease, an open
   dependency or a missed check; `--q` keeps the tasks whose title or description contains the text, in either case.
   It shows 20 by default, counted over the ordered list; the last line is `+K more → vh task ls … --all` repeating the
-  initiative and every filter, `--attention` included.
+  initiative and every filter, `--attention` included. `--ready` keeps only the tasks that are ready to be worked on (the
+  `ready=true` filter, §6.4) and lists them in rank order (`sort=rank`: the backlog order, §6.4) in one read, instead of the
+  attention-first order above (a ready task is never one that needs attention); it combines with every other filter, and the
+  `+K more` line repeats it. `--tag t` (repeatable, every tag must match) keeps the tasks that carry the tag, as the `tag`
+  filter does. `--ready` is sent as `ready=true&sort=rank`; without it `task ls` sends the same queries as before.
   `--json` prints the shown tasks as one JSON array. An unknown initiative exits 4 with `→ vh init ls`; a status or
   kind the server does not know, a `--limit` below 1 and `--all` with `--limit` exit 2.
 - `vh task show <ref> [--json]` prints the one-line form, then `initiative:`, `planned: <start> → <end>` when it has
@@ -4379,7 +4383,7 @@ Each Playwright worker starts a board server of its own before its first test (`
 
 `features/tasks_ready.feature` covers the `ready` filter of `GET /api/v1/tasks` and `GET /api/v1/tasks/count` (§6.4), one scenario per readiness case (nothing holds the task up, a live lease, an expired lease nobody acknowledged, an acknowledged one, an expired lease followed by a later live lease and by a later ended one, an open blocking ask, an open non-blocking ask, an answered ask, an open, a done and a closed blocker, a watch task, a done task), the derived `ready` on the task document and on the list item (true for a ready task, false for a live lease, a watch task and an open blocker, true again once the blocker is done), `ready=false` as the complement among the open work tasks, `ready` with the other filters, the count equal to the length of the list for the same query, and the 400 with a `next` for a value other than `true` or `false` (`maybe`, `1x`, and on both routes `1`, `0`, `t`, `f`, `TRUE`, `False` and the empty text) (both legs).
 
-`features/cli_task_move.feature` covers `vh task move` (§8.3): `--top` and `--bottom`, `--before` and `--after` with the refs in either letter case, `--json`, no flag, two flags, the same flag twice (`--top --top`, `--before aa-1 --before aa-3`), `--before` with no value and `--before --top` exiting 2 with the usage line and changing nothing, an anchor of another initiative exiting 1 with the server's next, a done task exiting 6 with `→ vh task show` and an unknown task exiting 4 with `→ vh task ls`, on both database legs.
+`features/cli_task_move.feature` covers `vh task move` (§8.3): `--top` and `--bottom`, `--before` and `--after` with the refs in either letter case, `--json`, no flag, two flags, the same flag twice (`--top --top`, `--before aa-1 --before aa-3`), `--before` with no value and `--before --top` exiting 2 with the usage line and changing nothing, an anchor of another initiative exiting 1 with the server's next, a done task exiting 6 with `→ vh task show` and an unknown task exiting 4 with `→ vh task ls`, and `vh task ls --ready` (§8.3) listing in rank order after a move, leaving out a task with a live lease and combining with `--tag` and the initiative, on both database legs.
 
 `features/task_move.feature` covers `POST /api/v1/tasks/{ref}/move` (§6.4): top, bottom, before and after with the `task_moved` event data, the renumber (ranks set adjacent by direct setup, `renumbered` true), the no-ops (already first for `top`, already last for `bottom`, already adjacent for `before` and `after`: 200, no row, event or actor), a task created after two bottom moves landing last in its initiative, and the 400, 404 and 409 refusals, one scenario for each (no field, two fields, an anchor in another initiative whose `next` says re-filing is not supported, an anchor equal to the task, an unknown task, an unknown anchor, a done task, a closed task, a task of a closed initiative), each asserting the task's `backlog_rank` and `updated_at`, the event count and the actor rows unchanged (both legs).
 

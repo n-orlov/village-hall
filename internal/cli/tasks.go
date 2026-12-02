@@ -14,7 +14,7 @@ import (
 )
 
 // TaskUsage is the single stderr line for a malformed `vh task` command line.
-const TaskUsage = "usage: vh task add <initiative> \"<title>\" [--description file|-] [--kind work|watch] [--cadence D] [--after ref]... [--start T] [--end T] [--link label=url]... [--tag t]... [--json] | ls [<initiative>] [--status open|done|closed|not_closed|all] [--kind work|watch] [--active] [--blocked] [--overdue] [--attention] [--q text] [--limit N|--all] [--json] | show <ref> [--json] | edit <ref> [--title T] [--description file|-] [--start T] [--end T] [--cadence D] [--link label=url]... [--no-links] [--json] | done <ref> [\"outcome\"] [--force] [--json] | reopen <ref> [--json] | close <ref> [--resolution completed|dropped|superseded|duplicate] [--for operator] [--json] | tag|untag <ref> <tag>... [--json] | dep add|rm <ref> <blocked-by-ref> [--json] | move <ref> --top|--bottom|--before <ref>|--after <ref> [--json] | events <ref> [--limit N|--all] [--json]"
+const TaskUsage = "usage: vh task add <initiative> \"<title>\" [--description file|-] [--kind work|watch] [--cadence D] [--after ref]... [--start T] [--end T] [--link label=url]... [--tag t]... [--json] | ls [<initiative>] [--status open|done|closed|not_closed|all] [--kind work|watch] [--active] [--blocked] [--overdue] [--attention] [--ready] [--tag t]... [--q text] [--limit N|--all] [--json] | show <ref> [--json] | edit <ref> [--title T] [--description file|-] [--start T] [--end T] [--cadence D] [--link label=url]... [--no-links] [--json] | done <ref> [\"outcome\"] [--force] [--json] | reopen <ref> [--json] | close <ref> [--resolution completed|dropped|superseded|duplicate] [--for operator] [--json] | tag|untag <ref> <tag>... [--json] | dep add|rm <ref> <blocked-by-ref> [--json] | move <ref> --top|--bottom|--before <ref>|--after <ref> [--json] | events <ref> [--limit N|--all] [--json]"
 
 // taskSubcommands are the words after `vh task` and what runs each.
 var taskSubcommands = map[string]func([]string, io.Writer, io.Writer, Env) int{
@@ -232,6 +232,8 @@ type taskQuery struct {
 	q          string
 	only       bool   // --attention: keep only the tasks that need attention
 	attention  string // the attention filter sent to the server: "", "true" or "false"
+	ready      bool   // --ready: keep the tasks ready to be worked on, in backlog order
+	tags       []string
 }
 
 // taskFilter reads the filter flags and the optional initiative. A status or
@@ -246,6 +248,8 @@ func taskFilter(p parsedArgs) (taskQuery, bool) {
 	}
 	q.flags = derivedFlags(p)
 	q.only = p.has("--attention")
+	q.ready = p.has("--ready")
+	q.tags = p.values["--tag"]
 	return q, q.valid()
 }
 
@@ -278,8 +282,15 @@ func (q taskQuery) values() url.Values {
 	for _, f := range q.flags {
 		v.Set(f, "true")
 	}
+	for _, t := range q.tags {
+		v.Add("tag", t)
+	}
 	if q.attention != "" {
 		v.Set("attention", q.attention)
+	}
+	if q.ready {
+		v.Set("ready", "true")
+		v.Set("sort", "rank")
 	}
 	return v
 }
@@ -290,17 +301,40 @@ func (q taskQuery) command() string {
 	if q.initiative != "" {
 		cmd += " " + q.initiative
 	}
-	if q.status != "" {
-		cmd += " --status " + q.status
-	}
-	if q.kind != "" {
-		cmd += " --kind " + q.kind
+	return cmd + q.flagText()
+}
+
+// flagText is the filter flags of the query, each set off by a space.
+func (q taskQuery) flagText() string {
+	var cmd string
+	for _, kv := range [][2]string{{"--status", q.status}, {"--kind", q.kind}} {
+		if kv[1] != "" {
+			cmd += " " + kv[0] + " " + kv[1]
+		}
 	}
 	for _, f := range q.flags {
 		cmd += " --" + f
 	}
+	return cmd + q.switchText() + q.tagText()
+}
+
+// switchText is --attention and --ready, when given.
+func (q taskQuery) switchText() string {
+	var cmd string
 	if q.only {
 		cmd += " --attention"
+	}
+	if q.ready {
+		cmd += " --ready"
+	}
+	return cmd
+}
+
+// tagText is the --tag and --q flags of the query.
+func (q taskQuery) tagText() string {
+	var cmd string
+	for _, t := range q.tags {
+		cmd += " --tag " + quoteArg(t)
 	}
 	if q.q != "" {
 		cmd += " --q " + quoteArg(q.q)
@@ -341,8 +375,12 @@ func taskLs(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 // orderedTasks is the tasks that need attention in the order of SPEC 8.3, then, unless
-// --attention was given, the rest in id order.
+// --attention was given, the rest in id order. With --ready it is one read in the
+// server's rank order, since a ready task is never one that needs attention.
 func (c *client) orderedTasks(ctx context.Context, f taskQuery) ([]json.RawMessage, error) {
+	if f.ready {
+		return c.allTasks(ctx, f)
+	}
 	f.attention = "true"
 	items, err := c.allTasks(ctx, f)
 	if err != nil {

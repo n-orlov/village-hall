@@ -1,4 +1,4 @@
-Feature: Moving a task within its backlog from the command line
+Feature: Moving a task within its backlog and listing the ready ones from the command line
   vh task move <ref> --top | --bottom | --before <ref> | --after <ref> calls
   POST /api/v1/tasks/<ref>/move, prints one ok line naming the new position, or
   the task with --json. No flag or two flags is a usage error that exits 2 and
@@ -87,3 +87,27 @@ Feature: Moving a task within its backlog from the command line
     When I run the client 'vh task move aa-9 --top' as actor "claude@laptop"
     Then the exit code is 4
     And stderr is exactly one line containing "→ vh task ls"
+
+  Scenario: ls --ready lists in rank order after a move and leaves out a task with a live lease
+    When I run the client 'vh task move aa-3 --top' as actor "claude@laptop"
+    And I run the client 'vh task move aa-1 --bottom' as actor "claude@laptop"
+    And I run the client 'vh task ls aa --ready --json' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is a JSON array whose refs are "aa-3,aa-2,aa-4,aa-1"
+    When I run the client 'vh lease start aa-2 "working on it"' as actor "claude@laptop"
+    And I run the client 'vh task ls aa --ready --json' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is a JSON array whose refs are "aa-3,aa-4,aa-1"
+    When I run the client 'vh task ls aa --ready' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout has the line "aa-3  open  Task 3"
+    And stdout has no line starting with "aa-2"
+
+  Scenario: ls --ready combines with --tag and the initiative
+    When I run the client 'vh task tag aa-4 home' as actor "claude@laptop"
+    And I run the client 'vh task tag bb-1 home' as actor "claude@laptop"
+    And I run the client 'vh task ls --ready --tag home --json' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is a JSON array whose refs are "aa-4,bb-1"
+    When I run the client 'vh task ls bb --ready --tag home --json' as actor "claude@laptop"
+    Then stdout is a JSON array whose refs are "bb-1"
