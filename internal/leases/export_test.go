@@ -14,11 +14,8 @@ import (
 func (s Store) AckStale(ctx context.Context, actor audit.Actor, principal string, stale Lease, now time.Time) (bool, error) {
 	var won bool
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		id, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
-		if err != nil {
-			return err
-		}
-		won, err = s.writeAck(ctx, tx, id, principal, stale, now, map[string]any{"ref": stale.Ref, "task": stale.Task})
+		var err error
+		won, err = s.ackAs(ctx, tx, actor, principal, stale, now, map[string]any{"ref": stale.Ref, "task": stale.Task})
 		return err
 	})
 	return won, err

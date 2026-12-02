@@ -279,3 +279,75 @@ func TestACloseAcknowledgesOnlyTheLeasesStillUnacknowledgedOnPostgres(t *testing
 		}
 	})
 }
+
+// actorRows is the stored kind and last_seen_at of the actor with the handle, "" for none.
+func (r *ackRace) actorRow(handle string) string {
+	r.t.Helper()
+	var kind, seen string
+	err := r.b.Reader().QueryRowContext(context.Background(), `SELECT kind, last_seen_at FROM actors WHERE handle = $1`, handle).Scan(&kind, &seen)
+	if err != nil && !strings.Contains(err.Error(), "no rows") {
+		r.t.Fatal(err)
+	}
+	if err != nil {
+		return ""
+	}
+	return kind + "@" + seen
+}
+
+// TestAManualAcknowledgementThatLostTheRaceRetainsNoActorMutationOnPostgres: a manual acknowledgement has read the
+// lease expired and unacknowledged, and has recorded its actor, when another acknowledgement commits first (a manual
+// one, or a task close). Its transaction then retains no actor mutation (an actor never seen before gets no row,
+// whether agent or operator, and one already seen keeps its last_seen_at), appends no event, and answers the winner's
+// acknowledgement unchanged. The winners' own assertions are those of the two tests above.
+func TestAManualAcknowledgementThatLostTheRaceRetainsNoActorMutationOnPostgres(t *testing.T) {
+	newcomer := audit.Actor{Handle: "late@host"}
+	newcomerOp := audit.Actor{Handle: "lateop@host", Operator: true}
+	rivals := map[string]func(r *ackRace) (by string, onClose bool){
+		"manual winner": func(r *ackRace) (string, bool) {
+			_, err := r.leases(r.b).Ack(context.Background(), ackOther, "key:bob", r.refs[0])
+			mustOK(r.t, err)
+			return "codex@host", false
+		},
+		"close winner": func(r *ackRace) (string, bool) {
+			_, err := r.tasks(r.b).Close(context.Background(), ackOp, "key:op", "aa-1", "dropped")
+			mustOK(r.t, err)
+			return "op@host", true
+		},
+	}
+	// agent0@host holds the lease newAckRace started, so its row exists before the race
+	seen := audit.Actor{Handle: "agent0@host"}
+	losers := map[string]audit.Actor{"new agent": newcomer, "new operator": newcomerOp, "seen actor": seen}
+	withPostgresOn(t, func(t *testing.T) {
+		for rname, rival := range rivals {
+			for lname, loser := range losers {
+				t.Run(rname+"/"+lname, func(t *testing.T) {
+					r := newAckRace(t, 1)
+					seenBefore := r.actorRow(loser.Handle)
+					var by string
+					var onClose bool
+					var winnerAt time.Time
+					r.beforeFirstAck(func() {
+						by, onClose = rival(r)
+						winnerAt = r.clock.Now()
+					})
+					got, err := r.leases(r.a).Ack(context.Background(), loser, "key:late", r.refs[0])
+					mustOK(t, err)
+					if got.AckedBy != by {
+						t.Errorf("answer acknowledged by %q, want the winner's %q", got.AckedBy, by)
+					}
+					if after := r.actorRow(loser.Handle); after != seenBefore {
+						t.Errorf("actor %s = %q after losing, want %q: the loser retains no actor mutation", loser.Handle, after, seenBefore)
+					}
+					l := r.lease(r.refs[0])
+					if l.AckedBy != by || l.AckedAt == nil || !l.AckedAt.Equal(winnerAt) {
+						t.Errorf("lease acknowledged by %q at %v, want the winner's %q at %v", l.AckedBy, l.AckedAt, by, winnerAt)
+					}
+					evs := eventsOf(r.ackEvents(), l.ID)
+					if len(evs) != 1 || evs[0].OnClose != onClose {
+						t.Errorf("lease_acked events of the lease = %+v, want the winner's one (on_close %v)", evs, onClose)
+					}
+				})
+			}
+		}
+	})
+}

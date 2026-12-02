@@ -3,6 +3,7 @@ package leases
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -147,16 +148,46 @@ func (s Store) ack(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal
 	if cur.AckedAt != nil {
 		return cur, nil
 	}
-	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
-	if err != nil {
-		return Lease{}, err
-	}
 	// A writer that acknowledged between the read and the write wins: the write
 	// then changes nothing and the answer is the lease as that writer left it.
-	if _, err := s.writeAck(ctx, tx, actorID, principal, cur, now, map[string]any{"ref": cur.Ref, "task": cur.Task}); err != nil {
+	if _, err := s.ackAs(ctx, tx, actor, principal, cur, now, map[string]any{"ref": cur.Ref, "task": cur.Task}); err != nil {
 		return Lease{}, err
 	}
 	return s.find(ctx, tx, cur.ID)
+}
+
+// ackAs acknowledges the expired lease cur as actor, and reports whether that took
+// effect. The actor's row is recorded (created, or last_seen_at moved) together
+// with the acknowledgement, under a savepoint: a writer that acknowledged between
+// the read and the write wins, and the losing attempt then leaves no mark on the
+// actor rows either, as if it had never run. The answer of a loss is the caller's
+// to read: the lease as the winner left it.
+func (s Store) ackAs(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, cur Lease, now time.Time, data map[string]any) (bool, error) {
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT vh_ack"); err != nil {
+		return false, fmt.Errorf("acknowledge lease: %w", err)
+	}
+	won, err := s.upsertAndAck(ctx, tx, actor, principal, cur, now, data)
+	if err == nil && won {
+		_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT vh_ack")
+		return won, err
+	}
+	if _, undo := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT vh_ack"); undo != nil {
+		return false, errors.Join(err, undo)
+	}
+	// the undone upsert may have been the one that made an operator row the request's origin
+	audit.ForgetOrigin(ctx)
+	if _, release := tx.ExecContext(ctx, "RELEASE SAVEPOINT vh_ack"); release != nil {
+		return false, errors.Join(err, release)
+	}
+	return false, err
+}
+
+func (s Store) upsertAndAck(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, cur Lease, now time.Time, data map[string]any) (bool, error) {
+	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	if err != nil {
+		return false, err
+	}
+	return s.writeAck(ctx, tx, actorID, principal, cur, now, data)
 }
 
 // writeAck acknowledges the expired lease cur with one statement that takes

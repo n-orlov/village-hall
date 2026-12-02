@@ -65,6 +65,15 @@ func OriginFrom(ctx context.Context) (string, bool) {
 	return s.handle, true
 }
 
+// ForgetOrigin drops the operator row id the request's transaction remembered. A
+// caller that rolls back to a savepoint calls it, since the undone statements may
+// have created or promoted the row it names.
+func ForgetOrigin(ctx context.Context) {
+	if s := stateFrom(ctx); s != nil {
+		s.forget()
+	}
+}
+
 // OperatorID returns the id of the operator actor with the handle, or "" when
 // no operator has it.
 func OperatorID(ctx context.Context, tx *sql.Tx, d store.Dialect, handle string) (string, error) {
