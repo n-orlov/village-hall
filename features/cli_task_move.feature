@@ -2,8 +2,8 @@ Feature: Moving a task within its backlog and listing the ready ones from the co
   vh task move <ref> --top | --bottom | --before <ref> | --after <ref> calls
   POST /api/v1/tasks/<ref>/move, prints one ok line naming the new position, or
   the task with --json. No flag or two flags is a usage error that exits 2 and
-  sends nothing. A refusal prints the server's detail and the command to run
-  next. Each scenario runs on the leg BOARD_DB_LEG names.
+  sends nothing. A refusal prints the server's detail and the server's own next,
+  and only an answer with no next gets the command the CLI names. Each scenario runs on the leg BOARD_DB_LEG names.
 
   Background:
     Given a new database for the board commands
@@ -73,7 +73,7 @@ Feature: Moving a task within its backlog and listing the ready ones from the co
     When I run the client 'vh task move aa-2 --before bb-1' as actor "claude@laptop"
     Then the exit code is 1
     And stdout is empty
-    And stderr is exactly one line containing "→"
+    And stderr is exactly 'task bb-1 is in initiative bb, not in aa with aa-2 → Send an anchor task of initiative aa; moving a task to another initiative (re-filing) is not supported.'
     And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
 
   Scenario: a task that is not open exits 6 and names task show
@@ -81,12 +81,30 @@ Feature: Moving a task within its backlog and listing the ready ones from the co
     When I run the client 'vh task move aa-2 --top' as actor "claude@laptop"
     Then the exit code is 6
     And stdout is empty
-    And stderr is exactly one line containing "→ vh task show aa-2"
+    And stderr is exactly 'cannot move task aa-2: it is done → Read the task with GET /api/v1/tasks/<ref> to see its status, then send the transition that fits it.'
 
   Scenario: an unknown task exits 4 and names task ls
     When I run the client 'vh task move aa-9 --top' as actor "claude@laptop"
     Then the exit code is 4
-    And stderr is exactly one line containing "→ vh task ls"
+    And stderr is exactly 'there is no task aa-9 → Read a task with GET /api/v1/tasks/<ref>, using a ref like <initiative>-<number> or a ULID.'
+
+  Scenario: an unknown anchor exits 4 and an anchor that is the task exits 1, each with the server's next
+    When I run the client 'vh task move aa-2 --after aa-9' as actor "claude@laptop"
+    Then the exit code is 4
+    And stdout is empty
+    And stderr is exactly 'there is no task aa-9 → Read a task with GET /api/v1/tasks/<ref>, using a ref like <initiative>-<number> or a ULID.'
+    When I run the client 'vh task move aa-2 --before aa-2' as actor "claude@laptop"
+    Then the exit code is 1
+    And stdout is empty
+    And stderr is exactly 'task aa-2 cannot be moved before itself → Send the ref of another task of initiative aa as the anchor.'
+    And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
+
+  Scenario: a done task is refused with the server's next and exit 6
+    Given I run the client 'vh task done aa-3' as actor "claude@laptop"
+    When I run the client 'vh task move aa-3 --bottom' as actor "claude@laptop"
+    Then the exit code is 6
+    And stderr is exactly 'cannot move task aa-3: it is done → Read the task with GET /api/v1/tasks/<ref> to see its status, then send the transition that fits it.'
+    And exactly 0 task_moved event exists for the task "aa-3"
 
   Scenario: ls --ready lists in rank order after a move and leaves out a task with a live lease
     When I run the client 'vh task move aa-3 --top' as actor "claude@laptop"

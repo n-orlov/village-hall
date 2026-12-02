@@ -61,10 +61,11 @@ func taskMove(args []string, stdout, stderr io.Writer, env Env) int {
 	return printTaskWrite(p, raw, "moved "+place, stdout, stderr)
 }
 
-// moveFailure words the next action of a refused move: an unknown task or
-// anchor exits 4 with task ls, a task that is not open or of a closed
-// initiative exits 6 with task show, and an anchor the server refuses keeps
-// the server's own next.
+// moveFailure words the next action of a refused move. The server's own next
+// is the corrective guidance and is kept whenever the answer carries one; only
+// an answer without a next gets the CLI's: an unknown task or anchor names
+// task ls and a task that is not open, or of a closed initiative, names task
+// show. A 409 keeps exit 6 and a 404 exit 4 either way.
 func moveFailure(err error, ref string) error {
 	var ae *apiError
 	if !errors.As(err, &ae) {
@@ -72,9 +73,14 @@ func moveFailure(err error, ref string) error {
 	}
 	switch ae.Status {
 	case http.StatusNotFound:
-		return withNext(err, ae.Status, "vh task ls")
+		if ae.Next == "" {
+			return withNext(err, ae.Status, "vh task ls")
+		}
 	case http.StatusConflict:
-		return conflictError(ae, "vh task show "+strings.ToLower(ref))
+		if ae.Next == "" {
+			return conflictError(ae, "vh task show "+strings.ToLower(ref))
+		}
+		return &apiError{Status: ae.Status, Detail: ae.Detail, Next: ae.Next, Exit: ExitConflict}
 	}
 	return err
 }

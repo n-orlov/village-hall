@@ -73,16 +73,24 @@ func TestTaskMoveCallsItsPathAndPrintsTheOkLine(t *testing.T) {
 	}
 }
 
-func TestTaskMoveRefusalsWordTheirNext(t *testing.T) {
+func TestTaskMoveRefusalsKeepTheServersNextAndFallBackToTheirOwn(t *testing.T) {
 	cases := []struct {
 		status int
 		body   string
 		code   int
 		want   string
 	}{
+		// No next in the answer: the CLI's own command is the fallback.
 		{http.StatusNotFound, `{"detail":"there is no task aa-9"}`, ExitNotFound, "there is no task aa-9 → vh task ls\n"},
 		{http.StatusConflict, `{"detail":"task aa-2 is done"}`, ExitConflict, "task aa-2 is done → vh task show aa-2\n"},
+		{http.StatusConflict, `{"detail":"task aa-2 is done","next":""}`, ExitConflict, "task aa-2 is done → vh task show aa-2\n"},
+		{http.StatusBadRequest, `{"detail":"anchor is the task"}`, ExitError, "anchor is the task\n"},
+		// A next in the answer is the server's corrective guidance and is kept, with the same exit code.
+		{http.StatusNotFound, `{"detail":"there is no task aa-9","next":"Read a task with GET /api/v1/tasks/<ref>."}`, ExitNotFound, "there is no task aa-9 → Read a task with GET /api/v1/tasks/<ref>.\n"},
+		{http.StatusConflict, `{"detail":"task aa-2 is done","next":"Reopen it first."}`, ExitConflict, "task aa-2 is done → Reopen it first.\n"},
+		{http.StatusConflict, `{"detail":"the initiative aa is closed","next":"Use a task of an open initiative."}`, ExitConflict, "the initiative aa is closed → Use a task of an open initiative.\n"},
 		{http.StatusBadRequest, `{"detail":"anchor is the task","next":"Pick another task."}`, ExitError, "anchor is the task → Pick another task.\n"},
+		{http.StatusInternalServerError, `{"detail":"boom","next":"Try again."}`, ExitError, "boom → Try again.\n"},
 	}
 	for _, c := range cases {
 		f := answering(c.status, c.body)
