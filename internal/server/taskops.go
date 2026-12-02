@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -290,9 +291,10 @@ const settleReads = 4
 // same request sent again reads the document anew.
 var errTaskUnsettled = errors.New("the task or its readiness inputs kept changing while its document was read")
 
-// settled is read inside a unit of work, read again until the inputs of the
-// task whose id is id are in the same state after it as before it (inputsOf):
-// every row its document is built from (tasks.Store.InputsOf: every column of its
+// settled is read inside a unit of work, read again until no other transaction
+// wrote a table its document is built from while it was read and the inputs of
+// the task whose id is id are in the same state after it as before it
+// (settledOnce, inputsOf): every row its document is built from (tasks.Store.InputsOf: every column of its
 // own row, its leases and asks, and the tasks linked to it, and the tags and
 // holders behind its tag marks). A unit is not a snapshot: on Postgres each of its
 // statements sees the latest commit, so an input another writer changes between
@@ -300,32 +302,59 @@ var errTaskUnsettled = errors.New("the task or its readiness inputs kept changin
 // ask or closing a blocker) would leave the document judging that input in two
 // states; read again, it judges the state that writer left. A unit takes no lock
 // for this, so it never waits on the sweeper while the sweeper waits on it. A
-// read during which they changed is discarded, whatever it found: only a read
-// that left them as it found them is answered, and when none of settleReads
-// reads does, settled fails with errTaskUnsettled and answers no document.
+// read during which they were written or changed is discarded, whatever it
+// found: only a read during which no other writer touched them is answered,
+// and when none of settleReads reads is, settled fails with errTaskUnsettled and answers no document.
 // Where every read sees one state anyway (readsOneState) read runs once.
 func (o taskOps) settled(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, error) {
 	if o.readsOneState(ctx) {
 		return read(ctx)
 	}
 	for range settleReads {
-		before, err := o.inputsOf(ctx, id)
-		if err != nil {
-			return TaskDetail{}, err
-		}
-		doc, err := read(ctx)
-		if err != nil {
-			return TaskDetail{}, err
-		}
-		after, err := o.inputsOf(ctx, id)
-		if err != nil {
-			return TaskDetail{}, err
-		}
-		if after == before {
-			return doc, nil
+		doc, ok, err := o.settledOnce(ctx, id, read)
+		if err != nil || ok {
+			return doc, err
 		}
 	}
 	return TaskDetail{}, errTaskUnsettled
+}
+
+// settledOnce is one read of settled, and reports whether it is of one state: the
+// mark of its inputs (inputMark) is the same after it as before it, so no other
+// transaction wrote a table the document is built from between the two, and every
+// row it is built from is as it was. Equal inputs alone do not suffice: a change
+// another transaction makes and a third undoes between two statements of the read
+// (a dependency added, then removed) leaves the inputs as they were, and only the
+// count of writes sees it. The count alone does not either: a transaction that
+// wrote before the first count may commit during the read, and only the inputs see
+// that.
+func (o taskOps) settledOnce(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, bool, error) {
+	before, err := o.inputMark(ctx, id)
+	if err != nil {
+		return TaskDetail{}, false, err
+	}
+	doc, err := read(ctx)
+	if err != nil {
+		return TaskDetail{}, false, err
+	}
+	after, err := o.inputMark(ctx, id)
+	return doc, err == nil && after == before, err
+}
+
+// inputMark is how many statements other transactions have written to the tables
+// the document of the task whose id is id is built from (store.ForeignInputWrites),
+// read in a statement of its own, and then the stored state of every row it is
+// built from (inputsOf). Read before a read of the document, the count comes
+// first, so every commit the read could see apart either wrote after it or changed
+// the inputs before their next read; read after, both come after the document's
+// last statement.
+func (o taskOps) inputMark(ctx context.Context, id string) (string, error) {
+	writes, err := o.tasks.Store.ForeignInputWrites(ctx)
+	if err != nil {
+		return "", err
+	}
+	inputs, err := o.inputsOf(ctx, id)
+	return strconv.FormatInt(writes, 10) + " " + inputs, err
 }
 
 // readsOneState reports whether the reads made under ctx see one state of the

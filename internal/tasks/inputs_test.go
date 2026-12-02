@@ -140,3 +140,30 @@ func TestInputsOfReadsEveryColumnOfTheTaskAskAndLeaseRows(t *testing.T) {
 		}
 	}
 }
+
+// TestInputsOfReadsTheTablesWhoseWritesAreCounted: the tables InputsOf reads are exactly those whose every write
+// migration 00020_input_writes counts on Postgres (internal/store
+// TestMigration00020CountsEveryWriteToATaskDocumentsInputsByAnyOtherTransaction holds the triggers to the same list),
+// so a table the document comes to be built from cannot be written mid-read, changed and changed back, unseen.
+func TestInputsOfReadsTheTablesWhoseWritesAreCounted(t *testing.T) {
+	seen := map[string]bool{}
+	fields := strings.Fields(inputsSQL)
+	for i, f := range fields[:len(fields)-1] {
+		if f == "FROM" || f == "JOIN" {
+			seen[strings.TrimSuffix(fields[i+1], ")")] = true
+		}
+	}
+	// the CTEs read by name are no tables
+	for _, cte := range []string{"subject", "linked", "shown"} {
+		delete(seen, cte)
+	}
+	var got []string
+	for name := range seen {
+		got = append(got, name)
+	}
+	sort.Strings(got)
+	want := []string{"asks", "initiative_tags", "leases", "task_deps", "task_tags", "tasks"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("InputsOf reads %v, want the tables whose writes 00020_input_writes counts, %v", got, want)
+	}
+}
