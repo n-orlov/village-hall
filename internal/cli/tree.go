@@ -34,6 +34,7 @@ var commandTree = map[string][]flagSpec{
 	"task untag":        taskTagFlags,
 	"task dep add":      taskDepFlags,
 	"task dep rm":       taskDepFlags,
+	"task move":         taskMoveFlags,
 	"task events":       taskEventsFlags,
 	"lease start":       leaseStartFlags,
 	"lease renew":       leaseRenewFlags,

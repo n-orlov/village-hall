@@ -34,6 +34,7 @@ var (
 		{"--link", true}, {"--no-links", false}, {"--json", false},
 	}
 	taskDepFlags    = []flagSpec{{"--json", false}}
+	taskMoveFlags   = []flagSpec{{"--top", false}, {"--bottom", false}, {"--before", true}, {"--after", true}, {"--json", false}}
 	taskTagFlags    = []flagSpec{{"--json", false}}
 	taskDoneFlags   = []flagSpec{{"--force", false}, {"--json", false}}
 	taskReopenFlags = []flagSpec{{"--json", false}}

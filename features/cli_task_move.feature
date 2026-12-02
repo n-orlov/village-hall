@@ -1,0 +1,79 @@
+Feature: Moving a task within its backlog from the command line
+  vh task move <ref> --top | --bottom | --before <ref> | --after <ref> calls
+  POST /api/v1/tasks/<ref>/move, prints one ok line naming the new position, or
+  the task with --json. No flag or two flags is a usage error that exits 2 and
+  sends nothing. A refusal prints the server's detail and the command to run
+  next. Each scenario runs on the leg BOARD_DB_LEG names.
+
+  Background:
+    Given a new database for the board commands
+    When I run "vh admin migrate"
+    And I run "vh admin keys create workstation"
+    And I remember the key stdout printed
+    And the board server is running on a free port
+    And I run the client 'vh init add aa "First one"' as actor "claude@laptop"
+    And I run the client 'vh init add bb "Second one"' as actor "claude@laptop"
+    And 4 tasks exist in the initiative "aa" as actor "claude@laptop"
+    And 1 tasks exist in the initiative "bb" as actor "claude@laptop"
+
+  Scenario: --top and --bottom put the task first and last
+    When I run the client 'vh task move aa-3 --top' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is exactly 'ok task aa-3 moved to top'
+    And stderr is empty
+    And the backlog order of "aa" is "aa-3,aa-1,aa-2,aa-4"
+    When I run the client 'vh task move aa-3 --bottom' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is exactly 'ok task aa-3 moved to bottom'
+    And the backlog order of "aa" is "aa-1,aa-2,aa-4,aa-3"
+    And exactly 2 task_moved event exists for the task "aa-3"
+
+  Scenario: --before and --after put the task next to another, in either letter case
+    When I run the client 'vh task move aa-4 --before aa-2' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is exactly 'ok task aa-4 moved before aa-2'
+    And the backlog order of "aa" is "aa-1,aa-4,aa-2,aa-3"
+    When I run the client 'vh task move AA-1 --after AA-2' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is exactly 'ok task aa-1 moved after aa-2'
+    And the backlog order of "aa" is "aa-4,aa-2,aa-1,aa-3"
+
+  Scenario: --json prints the moved task
+    When I run the client 'vh task move aa-2 --json --bottom' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is one JSON object whose "ref" is "aa-2"
+    And the backlog order of "aa" is "aa-1,aa-3,aa-4,aa-2"
+
+  Scenario: no flag or two flags exits 2 with the usage line and changes nothing
+    When I run the client 'vh task move aa-2' as actor "claude@laptop"
+    Then the exit code is 2
+    And stdout is empty
+    And stderr is exactly one line containing "move <ref> --top|--bottom|--before <ref>|--after <ref>"
+    When I run the client 'vh task move aa-2 --top --bottom' as actor "claude@laptop"
+    Then the exit code is 2
+    And stdout is empty
+    When I run the client 'vh task move aa-2 --before aa-3 --after aa-4' as actor "claude@laptop"
+    Then the exit code is 2
+    When I run the client 'vh task move aa-2 --before' as actor "claude@laptop"
+    Then the exit code is 2
+    And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
+    And exactly 0 task_moved event exists for the task "aa-2"
+
+  Scenario: an anchor in another initiative is refused with the server's next
+    When I run the client 'vh task move aa-2 --before bb-1' as actor "claude@laptop"
+    Then the exit code is 1
+    And stdout is empty
+    And stderr is exactly one line containing "→"
+    And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
+
+  Scenario: a task that is not open exits 6 and names task show
+    Given I run the client 'vh task done aa-2' as actor "claude@laptop"
+    When I run the client 'vh task move aa-2 --top' as actor "claude@laptop"
+    Then the exit code is 6
+    And stdout is empty
+    And stderr is exactly one line containing "→ vh task show aa-2"
+
+  Scenario: an unknown task exits 4 and names task ls
+    When I run the client 'vh task move aa-9 --top' as actor "claude@laptop"
+    Then the exit code is 4
+    And stderr is exactly one line containing "→ vh task ls"
