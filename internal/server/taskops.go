@@ -292,9 +292,9 @@ var errTaskUnsettled = errors.New("the task or its readiness inputs kept changin
 
 // settled is read inside a unit of work, read again until the inputs of the
 // task whose id is id are in the same state after it as before it (inputsOf):
-// its leases (leases.Store.StateOf) and every row its document is built from
-// (tasks.Store.InputsOf: every column of its own row, its asks and leases, and the
-// tasks linked to it, and the tags and holders behind its tag marks). A unit is not a snapshot: on Postgres each of its
+// every row its document is built from (tasks.Store.InputsOf: every column of its
+// own row, its leases and asks, and the tasks linked to it, and the tags and
+// holders behind its tag marks). A unit is not a snapshot: on Postgres each of its
 // statements sees the latest commit, so an input another writer changes between
 // two statements of read (the sweeper expiring a lease, a person answering an
 // ask or closing a blocker) would leave the document judging that input in two
@@ -328,18 +328,11 @@ func (o taskOps) settled(ctx context.Context, id string, read func(context.Conte
 	return TaskDetail{}, errTaskUnsettled
 }
 
-// inputsOf is the stored state of everything a document of the task whose id is
-// id is judged by, as one comparable string: its leases, then the rest.
+// inputsOf is the stored state of every row a document of the task whose id is
+// id is built from, its leases included, as one comparable string, read in one
+// statement (tasks.Store.InputsOf).
 func (o taskOps) inputsOf(ctx context.Context, id string) (string, error) {
-	held, err := o.leases.StateOf(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	rest, err := o.tasks.InputsOf(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	return held + "|" + rest, nil
+	return o.tasks.InputsOf(ctx, id)
 }
 
 // document reads what the document of the row t carries beyond it, expiring the

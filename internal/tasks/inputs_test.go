@@ -11,9 +11,9 @@ import (
 // (InputsOf, which the server reads before and after a task document to know it was built on one state) differs
 // after each change of a row the document is built from: a dependency added, a blocker closed, a dependent added,
 // an ask opened, poll-marked, put in another mode and then answered, a blocker's title, a tag on its dependent, on
-// itself and on its initiative, a lease on its dependent, a lease of its own and that lease's intent, its
-// description and its own status, and equal reads agree. It does not change for a row that is none of the task's:
-// another task's ask, poll mark, dependency or tag.
+// itself and on its initiative, a lease on its dependent, a lease of its own started, its intent changed, renewed,
+// expired and acknowledged, its description and its own status, and equal reads agree. It does not change for a row that is none of
+// the task's: another task's ask, poll mark, dependency, tag or lease.
 func TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen(t *testing.T) {
 	e := newReadyEnv(t)
 	other := mk(t, e.s, "aa", "other")
@@ -72,6 +72,11 @@ func TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen(t *testing.T)
 		}},
 		{"a lease of its own", func() { e.lease("live", 0, time.Hour, false) }},
 		{"its lease's intent changed", func() { e.exec(`UPDATE leases SET intent = 'other work' WHERE task_id = ?`, e.subject.ID) }},
+		{"its lease renewed", func() {
+			e.exec(`UPDATE leases SET renewed_at = ?, expires_at = ? WHERE task_id = ?`, at(time.Minute), at(2*time.Hour), e.subject.ID)
+		}},
+		{"its lease expired", func() { e.exec(`UPDATE leases SET state = 'expired' WHERE task_id = ?`, e.subject.ID) }},
+		{"its lease acknowledged", func() { e.exec(`UPDATE leases SET acked_at = ? WHERE task_id = ?`, at(3*time.Hour), e.subject.ID) }},
 		{"its description changed", func() { e.exec(`UPDATE tasks SET description = 'more' WHERE id = ?`, e.subject.ID) }},
 		{"the ask answered", func() { e.exec(`UPDATE asks SET state = 'answered' WHERE task_id = ?`, e.subject.ID) }},
 		{"the ask's blocking flag set", func() { e.exec(`UPDATE asks SET blocking = ? WHERE task_id = ?`, 1, e.subject.ID) }},
@@ -105,8 +110,10 @@ func TestInputsOfChangesWithEveryInputOfTheTaskDocumentAndOnlyThen(t *testing.T)
 		t.Fatal(err)
 	}
 	e.exec(`UPDATE asks SET poll_seen_at = ? WHERE task_id = ?`, at(time.Minute), other.ID)
+	e.exec(`INSERT INTO leases (id, task_id, actor_id, intent, ttl_seconds, started_at, renewed_at, expires_at, state)
+		VALUES ('lease-unrelated', ?, ?, 'work', 3600, ?, ?, ?, 'live')`, unrelated.ID, e.actor, at(0), at(0), at(time.Hour))
 	if got := read(); got != last {
-		t.Errorf("the ask, dependency, tag and poll mark of other tasks changed the inputs: %q, was %q", got, last)
+		t.Errorf("the ask, dependency, tag, poll mark and lease of other tasks changed the inputs: %q, was %q", got, last)
 	}
 }
 
