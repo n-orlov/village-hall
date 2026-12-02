@@ -147,7 +147,18 @@ type postgresDatabases struct {
 	host, port string
 	count      atomic.Int64
 	admin      *sql.DB // one pool on the admin database, shared by every New and drop
+	// spare holds databases prefetch created before a test asked for them, and doomed the databases of
+	// ended tests for drops to remove, so neither CREATE DATABASE nor DROP DATABASE runs inside a test
+	// (each took ~15 ms of every one of the ~240 Postgres tests' time); helpers starts both once.
+	helpers      sync.Once
+	spare        chan string
+	doomed       chan string
+	dropsDone    chan struct{}
+	dropFailures atomic.Int64
 }
+
+// spareDatabases is how many databases prefetch keeps created ahead of the tests.
+const spareDatabases = 4
 
 // pgTemplate is the database the container's migrations are applied to once, and
 // every test's database is created from: CREATE DATABASE ... TEMPLATE copies its
@@ -184,6 +195,12 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
+	if sharedPostgres != nil {
+		if err := sharedPostgres.drained(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
 	if sharedPostgresDone != nil {
 		sharedPostgresDone()
 	}
@@ -310,24 +327,78 @@ func (p *postgresDatabases) prepare(ctx context.Context) error {
 	return st.Close()
 }
 
+// New hands the test a database prefetch created, a copy of pgTemplate, and
+// gives it to drops once the test has ended.
 func (p *postgresDatabases) New(t *testing.T) string {
 	t.Helper()
-	name := fmt.Sprintf("board_%d_%d", os.Getpid(), p.count.Add(1))
-	if _, err := p.admin.ExecContext(context.Background(), "CREATE DATABASE "+name+" TEMPLATE "+pgTemplate); err != nil {
-		t.Fatalf("creating database %s: %v", name, err)
+	p.helpers.Do(p.startHelpers)
+	name, ok := <-p.spare
+	if !ok {
+		// prefetch stopped on a failed CREATE DATABASE: create one here, failing the test with the error
+		var err error
+		if name, err = p.create(); err != nil {
+			t.Fatalf("creating database %s: %v", name, err)
+		}
 	}
 	// registered before the test opens its store, so it runs after the store
 	// is closed; FORCE ends any connection the test left behind
-	t.Cleanup(func() { p.drop(t, name) })
+	t.Cleanup(func() { p.doomed <- name })
 	return pgDSN(p.host, p.port, name)
 }
 
-// drop removes the database name, so the in-memory data directory holds only
-// the databases of the tests running now.
-func (p *postgresDatabases) drop(t *testing.T, name string) {
-	if _, err := p.admin.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
-		t.Errorf("dropping database %s: %v", name, err)
+// create creates the next database, a copy of pgTemplate.
+func (p *postgresDatabases) create() (string, error) {
+	name := fmt.Sprintf("board_%d_%d", os.Getpid(), p.count.Add(1))
+	_, err := p.admin.ExecContext(context.Background(), "CREATE DATABASE "+name+" TEMPLATE "+pgTemplate)
+	return name, err
+}
+
+// startHelpers starts prefetch and drops.
+func (p *postgresDatabases) startHelpers() {
+	p.spare, p.doomed, p.dropsDone = make(chan string, spareDatabases), make(chan string, 64), make(chan struct{})
+	go p.prefetch()
+	go p.drops()
+}
+
+// prefetch keeps spareDatabases databases created ahead of the tests that ask
+// for them, until a CREATE DATABASE fails: it then closes spare, and New creates
+// each database itself and reports the error to its test.
+func (p *postgresDatabases) prefetch() {
+	defer close(p.spare)
+	for {
+		name, err := p.create()
+		if err != nil {
+			return
+		}
+		p.spare <- name
 	}
+}
+
+// drops removes the database of each ended test, so the in-memory data
+// directory holds only the databases of the tests running now, and counts the
+// drops that failed (drained reports them).
+func (p *postgresDatabases) drops() {
+	defer close(p.dropsDone)
+	for name := range p.doomed {
+		if _, err := p.admin.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			p.dropFailures.Add(1)
+			fmt.Fprintf(os.Stderr, "dropping database %s: %v\n", name, err)
+		}
+	}
+}
+
+// drained waits, once every test has ended, for drops to remove the databases
+// still doomed, and fails when any drop did.
+func (p *postgresDatabases) drained() error {
+	if p.doomed == nil {
+		return nil
+	}
+	close(p.doomed)
+	<-p.dropsDone
+	if n := p.dropFailures.Load(); n > 0 {
+		return fmt.Errorf("%d test databases could not be dropped", n)
+	}
+	return nil
 }
 
 // forEachLeg runs fn as a parallel subtest on every leg legs names, with the
