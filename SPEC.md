@@ -902,7 +902,7 @@ expired (§5.1):
   in all of them or in none: outside a unit of work (§6.1) they share one read snapshot (`store.Snapshot`: a read-only REPEATABLE READ
   transaction on Postgres, a SQLite read transaction), and inside one, where each Postgres statement sees the latest commit, the answer is
   read again until the task's leases (`leases.Store.StateOf`: each lease's id, state, deadline and acknowledgement, all of which only move
-  one way) are the same after the read as before it, at most four reads, taking no lock the sweeper could wait on), `asking` (it has an open ask; `blocking` is true when any such ask is blocking and
+  one way) are the same after the read as before it, at most four reads, taking no lock the sweeper could wait on; a read during which they changed is discarded, and when all four did the request is **not answered with the last one**: it fails as **503** whose `next` says to send the same request with the same `Idempotency-Key` again, its unit of work rolls back (no write, no stored answer, the key released), and the retry runs once and answers a document of one lease state, `internal/server/taskreadyexhaust_test.go`), `asking` (it has an open ask; `blocking` is true when any such ask is blocking and
   `asker_waiting` when any has its asker waiting) and `done` (it is done and not closed). A closed task has no reason, so its
   leftover asks and unacknowledged leases drop out of the view. Asks on no task stay in `open_asks` and carry no task reason.
   `overdue_watches` and `conflicts` are not task reasons and are derived as before. Acknowledging an expired lease stays

@@ -253,11 +253,13 @@ func TestATaskDocumentIsReadOnOneLeaseStateWhenTheSweeperCommitsMidRequestOnEver
 	})
 }
 
-// TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAtMostSettleReadsTimes: inside a unit of work, a read during
-// which the lease of aa-1 changes is read again, until a read leaves it as it found it, and never more than
-// settleReads times (the last read is the answer); outside a unit the read runs once, whatever changes, since its
-// snapshot reads one state; and an error of the read is settled's.
-func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAtMostSettleReadsTimes(t *testing.T) {
+// TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion: inside a unit of work, a read during
+// which the lease of aa-1 changes is discarded and read again, until a read leaves it as it found it; its answer is
+// only ever such a read. When the lease changes during every one of settleReads reads (or more than that) settled
+// fails with errLeasesUnsettled and answers no document: exhaustion is never answered with the last read. Outside a
+// unit the read runs once, whatever changes, since its snapshot reads one state; and an error of the read is
+// settled's.
+func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAndRejectsExhaustion(t *testing.T) {
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		b := newSweepBoard(t, dbs)
 		b.lease(t)
@@ -276,7 +278,11 @@ func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAtMostSettleReadsTimes
 				return TaskDetail{Title: fmt.Sprint(*reads)}, nil
 			}
 		}
-		for _, c := range []struct{ changes, want int }{{0, 1}, {1, 2}, {settleReads - 1, settleReads}, {settleReads, settleReads}, {10, settleReads}} {
+		for _, c := range []struct {
+			changes, wantReads int
+			answers            bool
+		}{{0, 1, true}, {1, 2, true}, {2, 3, true}, {settleReads - 1, settleReads, true},
+			{settleReads, settleReads, false}, {settleReads + 1, settleReads, false}, {10, settleReads, false}} {
 			uctx, unit, err := b.st.BeginUnit(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -284,9 +290,16 @@ func TestSettledReadsAgainUntilTheLeasesOfTheTaskHoldStillAtMostSettleReadsTimes
 			reads := 0
 			doc, err := o.settled(uctx, id, reading(c.changes, &reads))
 			_ = unit.Rollback()
-			if err != nil || reads != c.want || doc.Title != fmt.Sprint(c.want) {
-				t.Errorf("a unit whose lease changes during %d reads: %d reads answering read %q (%v), want %d answering the last",
-					c.changes, reads, doc.Title, err, c.want)
+			switch {
+			case c.answers && (err != nil || doc.Title != fmt.Sprint(c.wantReads)):
+				t.Errorf("a unit whose lease changes during %d reads answered %q (%v), want read %d, the first that held still",
+					c.changes, doc.Title, err, c.wantReads)
+			case !c.answers && (!errors.Is(err, errLeasesUnsettled) || doc.Title != ""):
+				t.Errorf("a unit whose lease changes during %d reads answered %q (%v), want no document and errLeasesUnsettled",
+					c.changes, doc.Title, err)
+			}
+			if reads != c.wantReads {
+				t.Errorf("a unit whose lease changes during %d reads read %d times, want %d", c.changes, reads, c.wantReads)
 			}
 		}
 		reads := 0

@@ -282,6 +282,13 @@ func (o taskOps) pinned(ctx context.Context, t tasks.Task, doc func(taskOps, con
 // settleReads bounds how many times settled reads a document.
 const settleReads = 4
 
+// errLeasesUnsettled is what settled answers when the leases of the task changed
+// during every one of its settleReads reads: no read of the document is a read of
+// one lease state, so none is answered. The request fails as a whole (503, see
+// responseFailed), a unit of work rolls back with it and releases its key, and the
+// same request sent again reads the document anew.
+var errLeasesUnsettled = errors.New("the leases of the task kept changing while its document was read")
+
 // settled is read inside a unit of work, read again until the leases of the
 // task whose id is id are in the same state after it as before it
 // (leases.Store.StateOf). A unit is not a snapshot: on Postgres each of its
@@ -289,27 +296,32 @@ const settleReads = 4
 // expires between two statements of read would leave the document judging that
 // lease in two states; read again, it judges the state that writer left. A unit
 // takes no lock for this, so it never waits on the sweeper while the sweeper
-// waits on it. After settleReads reads it answers the last one. Outside a unit
-// read runs once: its snapshot already reads one state.
+// waits on it. A read during which they changed is discarded, whatever it
+// found: only a read that left them as it found them is answered, and when none
+// of settleReads reads does, settled fails with errLeasesUnsettled and answers no
+// document. Outside a unit read runs once: its snapshot already reads one state.
 func (o taskOps) settled(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, error) {
 	if !o.tasks.Store.InUnit(ctx) {
 		return read(ctx)
 	}
-	var doc TaskDetail
 	for range settleReads {
 		before, err := o.leases.StateOf(ctx, id)
 		if err != nil {
 			return TaskDetail{}, err
 		}
-		if doc, err = read(ctx); err != nil {
+		doc, err := read(ctx)
+		if err != nil {
 			return TaskDetail{}, err
 		}
 		after, err := o.leases.StateOf(ctx, id)
-		if err != nil || after == before {
-			return doc, err
+		if err != nil {
+			return TaskDetail{}, err
+		}
+		if after == before {
+			return doc, nil
 		}
 	}
-	return doc, nil
+	return TaskDetail{}, errLeasesUnsettled
 }
 
 // document reads what the document of the row t carries beyond it, expiring the

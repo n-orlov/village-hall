@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -39,6 +40,11 @@ func parameterUnreadable(w http.ResponseWriter, _ *http.Request, err error) {
 
 func responseFailed(w http.ResponseWriter, r *http.Request, err error) {
 	noteOpError(r, err)
+	if errors.Is(err, errLeasesUnsettled) {
+		writeProblemNext(w, http.StatusServiceUnavailable, "the task changed too often while its answer was read, so the request was not carried out",
+			"Send the same request with the same Idempotency-Key again.")
+		return
+	}
 	writeProblem(w, http.StatusInternalServerError, "the request could not be answered")
 }
 
