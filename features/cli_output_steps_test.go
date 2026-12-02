@@ -32,6 +32,14 @@ func (h *harness) runClientWithoutKey(ctx context.Context, line, actor string) e
 	})
 }
 
+// runClientWithKey runs a client command that sends key instead of the
+// remembered one, as an agent with a wrong or stale VH_API_KEY does.
+func (h *harness) runClientWithKey(ctx context.Context, line, actor, key string) error {
+	return h.runClientWith(ctx, line, actor, func(extra []string) []string {
+		return append(extra, "BOARD_URL=http://"+h.addr, "BOARD_API_KEY="+key)
+	})
+}
+
 // initiativesExist creates n initiatives, item-01 to item-<n>.
 // initiativesExist creates n initiatives; the scenario states the total it expects with the
 // inbox serve created on start (SPEC 4.2), which the step checks.
@@ -108,6 +116,7 @@ func (h *harness) stderrLineEndsWith(suffix string) error {
 func registerCLIOutputSteps(sc *godog.ScenarioContext, h *harness) {
 	sc.Step(`^I run the client '([^']*)' as actor "([^"]*)" against the address "([^"]*)"$`, h.runClientAtAddress)
 	sc.Step(`^I run the client '([^']*)' as actor "([^"]*)" with no BOARD_API_KEY$`, h.runClientWithoutKey)
+	sc.Step(`^I run the client '([^']*)' as actor "([^"]*)" with the API key "([^"]*)"$`, h.runClientWithKey)
 	sc.Step(`^(\d+) initiatives exist as actor "([^"]*)", which with the inbox make (\d+)$`, h.initiativesExist)
 	sc.Step(`^stdout has (\d+) lines?$`, h.stdoutHasLines)
 	sc.Step(`^stdout has no more line$`, h.stdoutHasNoMoreLine)

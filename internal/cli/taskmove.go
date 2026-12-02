@@ -62,25 +62,29 @@ func taskMove(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 // moveFailure words the next action of a refused move. The server's own next
-// is the corrective guidance and is kept whenever the answer carries one; only
-// an answer without a next gets the CLI's: an unknown task or anchor names
-// task ls and a task that is not open, or of a closed initiative, names task
-// show. A 409 keeps exit 6 and a 404 exit 4 either way.
+// is the corrective guidance and is kept whenever the answer carries one, a
+// 401 included (the shared client words a 401's next itself, so the server's
+// is read from Served); only an answer without a next gets the CLI's: a 401
+// names VH_API_KEY, an unknown task or anchor names task ls and a task that is
+// not open, or of a closed initiative, names task show. A 409 keeps exit 6, a
+// 404 exit 4 and a 401 exit 5 either way.
 func moveFailure(err error, ref string) error {
 	var ae *apiError
 	if !errors.As(err, &ae) {
 		return err
 	}
+	exit := 0
+	if ae.Status == http.StatusConflict {
+		exit = ExitConflict
+	}
+	if ae.Served != "" {
+		return &apiError{Status: ae.Status, Detail: ae.Detail, Next: ae.Served, Exit: exit, Served: ae.Served}
+	}
 	switch ae.Status {
 	case http.StatusNotFound:
-		if ae.Next == "" {
-			return withNext(err, ae.Status, "vh task ls")
-		}
+		return withNext(err, ae.Status, "vh task ls")
 	case http.StatusConflict:
-		if ae.Next == "" {
-			return conflictError(ae, "vh task show "+strings.ToLower(ref))
-		}
-		return &apiError{Status: ae.Status, Detail: ae.Detail, Next: ae.Next, Exit: ExitConflict}
+		return conflictError(ae, "vh task show "+strings.ToLower(ref))
 	}
 	return err
 }

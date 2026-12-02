@@ -3,7 +3,8 @@ Feature: Moving a task within its backlog and listing the ready ones from the co
   POST /api/v1/tasks/<ref>/move, prints one ok line naming the new position, or
   the task with --json. No flag or two flags is a usage error that exits 2 and
   sends nothing. A refusal prints the server's detail and the server's own next,
-  and only an answer with no next gets the command the CLI names. Each scenario runs on the leg BOARD_DB_LEG names.
+  a 401 of a wrong or revoked key included, and only an answer with no next gets
+  the command the CLI names. Each scenario runs on the leg BOARD_DB_LEG names.
 
   Background:
     Given a new database for the board commands
@@ -105,6 +106,25 @@ Feature: Moving a task within its backlog and listing the ready ones from the co
     Then the exit code is 6
     And stderr is exactly 'cannot move task aa-3: it is done → Read the task with GET /api/v1/tasks/<ref> to see its status, then send the transition that fits it.'
     And exactly 0 task_moved event exists for the task "aa-3"
+
+  Scenario: an unknown key exits 5 with the server's next, not the CLI's
+    When I run the client 'vh task move aa-1 --top --json' as actor "claude@laptop" with the API key "brd_not-a-key"
+    Then the exit code is 5
+    And stdout is empty
+    And stderr is exactly "key unknown → Send an API key as 'Authorization: Bearer <key>' and your handle as 'Board-Actor' (create a key with 'vh admin keys create <name>')."
+    And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
+
+  Scenario: a revoked key exits 5 with the server's next, while another command still names VH_API_KEY
+    When I run "vh admin keys revoke workstation"
+    And I run the client 'vh task move aa-4 --before aa-1' as actor "claude@laptop"
+    Then the exit code is 5
+    And stdout is empty
+    And stderr is exactly "key revoked → Send an API key as 'Authorization: Bearer <key>' and your handle as 'Board-Actor' (create a key with 'vh admin keys create <name>')."
+    And neither stdout nor stderr contains the remembered key
+    When I run the client 'vh task show aa-4' as actor "claude@laptop"
+    Then the exit code is 5
+    And stderr is exactly "key revoked → check VH_API_KEY (vh admin keys list shows which keys are active)"
+    And the backlog order of "aa" is "aa-1,aa-2,aa-3,aa-4"
 
   Scenario: ls --ready lists in rank order after a move and leaves out a task with a live lease
     When I run the client 'vh task move aa-3 --top' as actor "claude@laptop"

@@ -72,6 +72,10 @@ type apiError struct {
 	// Exit, when not zero, is the exit code this error ends the command with
 	// instead of the one its status maps to.
 	Exit int
+	// Served is the `next` the server's problem document carried, kept when
+	// the CLI words Next itself, so a command that shows the server's own
+	// guidance (vh task move, SPEC §8.3) still has it.
+	Served string
 }
 
 func (e *apiError) Error() string {
@@ -105,7 +109,7 @@ const authNext = "check VH_API_KEY (vh admin keys list shows which keys are acti
 func withNext(err error, status int, next string) error {
 	var ae *apiError
 	if errors.As(err, &ae) && ae.Status == status {
-		return &apiError{Status: ae.Status, Detail: ae.Detail, Next: next}
+		return &apiError{Status: ae.Status, Detail: ae.Detail, Next: next, Served: ae.Served}
 	}
 	return err
 }
@@ -130,7 +134,7 @@ func newAPIError(status int, body []byte) *apiError {
 	if detail == "" {
 		detail = "server answered " + strconv.Itoa(status)
 	}
-	return &apiError{Status: status, Detail: detail, Next: p.Next, ExpiredAt: p.ExpiredAt}
+	return &apiError{Status: status, Detail: detail, Next: p.Next, ExpiredAt: p.ExpiredAt, Served: p.Next}
 }
 
 // client calls the board API as one environment and one actor.

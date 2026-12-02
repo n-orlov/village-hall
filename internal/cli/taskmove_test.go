@@ -85,12 +85,20 @@ func TestTaskMoveRefusalsKeepTheServersNextAndFallBackToTheirOwn(t *testing.T) {
 		{http.StatusConflict, `{"detail":"task aa-2 is done"}`, ExitConflict, "task aa-2 is done → vh task show aa-2\n"},
 		{http.StatusConflict, `{"detail":"task aa-2 is done","next":""}`, ExitConflict, "task aa-2 is done → vh task show aa-2\n"},
 		{http.StatusBadRequest, `{"detail":"anchor is the task"}`, ExitError, "anchor is the task\n"},
+		{http.StatusUnauthorized, `{"detail":"key unknown"}`, ExitAuth, "key unknown → " + authNext + "\n"},
+		{http.StatusUnauthorized, `{"detail":"key revoked","next":""}`, ExitAuth, "key revoked → " + authNext + "\n"},
 		// A next in the answer is the server's corrective guidance and is kept, with the same exit code.
 		{http.StatusNotFound, `{"detail":"there is no task aa-9","next":"Read a task with GET /api/v1/tasks/<ref>."}`, ExitNotFound, "there is no task aa-9 → Read a task with GET /api/v1/tasks/<ref>.\n"},
 		{http.StatusConflict, `{"detail":"task aa-2 is done","next":"Reopen it first."}`, ExitConflict, "task aa-2 is done → Reopen it first.\n"},
 		{http.StatusConflict, `{"detail":"the initiative aa is closed","next":"Use a task of an open initiative."}`, ExitConflict, "the initiative aa is closed → Use a task of an open initiative.\n"},
 		{http.StatusBadRequest, `{"detail":"anchor is the task","next":"Pick another task."}`, ExitError, "anchor is the task → Pick another task.\n"},
 		{http.StatusInternalServerError, `{"detail":"boom","next":"Try again."}`, ExitError, "boom → Try again.\n"},
+		// A 401's next is kept too, though the shared client words every other command's 401 itself.
+		{http.StatusUnauthorized, `{"detail":"key unknown","next":"Send an API key as 'Authorization: Bearer <key>'."}`, ExitAuth, "key unknown → Send an API key as 'Authorization: Bearer <key>'.\n"},
+		{http.StatusUnauthorized, `{"detail":"key expired","next":"Create a new key."}`, ExitAuth, "key expired → Create a new key.\n"},
+		// A retried 503 and a 422 keep the server's next and exit 1.
+		{http.StatusServiceUnavailable, `{"detail":"the key could not be checked","next":"Try again shortly."}`, ExitError, "the key could not be checked → Try again shortly.\n"},
+		{http.StatusUnprocessableEntity, `{"detail":"bad body","next":"Send one place."}`, ExitError, "bad body → Send one place.\n"},
 	}
 	for _, c := range cases {
 		f := answering(c.status, c.body)
@@ -99,6 +107,28 @@ func TestTaskMoveRefusalsKeepTheServersNextAndFallBackToTheirOwn(t *testing.T) {
 		srv.Close()
 		if code != c.code || out != "" || errs != c.want {
 			t.Errorf("%d: got %d %q %q, want %d %q", c.status, code, out, errs, c.code, c.want)
+		}
+	}
+}
+
+// Only vh task move shows a 401's own next: another client command still ends
+// a refused key with the CLI's (SPEC §8.1), whatever next the server sent.
+func TestOnlyTaskMoveKeepsTheServersNextOfA401(t *testing.T) {
+	body := `{"detail":"key revoked","next":"Send an API key."}`
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"task", "move", "aa-2", "--bottom"}, "key revoked → Send an API key.\n"},
+		{[]string{"task", "show", "aa-2"}, "key revoked → " + authNext + "\n"},
+		{[]string{"task", "done", "aa-2"}, "key revoked → " + authNext + "\n"},
+	} {
+		f := answering(http.StatusUnauthorized, body)
+		srv := httptest.NewServer(f)
+		code, out, errs := runEnv(f.env(srv), c.args...)
+		srv.Close()
+		if code != ExitAuth || out != "" || errs != c.want {
+			t.Errorf("%v: got %d %q %q, want %d %q", c.args, code, out, errs, ExitAuth, c.want)
 		}
 	}
 }
