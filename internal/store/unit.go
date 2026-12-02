@@ -132,37 +132,6 @@ func (s *Store) UnitReadsOneState() bool {
 	return !pg
 }
 
-// foreignInputWritesSQL is the count of the statements that wrote a table a task
-// document is built from (the input_writes sequence, advanced by a trigger on each
-// of them the moment a statement writes, whatever transaction it is in, committed
-// or not), less those the transaction that reads it wrote (its local setting
-// vh.input_writes, kept by the same trigger). The sequence's last_value is the
-// current count once it has been called at all, and 0 before.
-const foreignInputWritesSQL = `SELECT CASE WHEN is_called THEN last_value ELSE 0 END
-	- COALESCE(NULLIF(current_setting('vh.input_writes', true), ''), '0')::bigint FROM input_writes`
-
-// ForeignInputWrites is, on Postgres, how many statements other transactions than
-// the one ctx reads in (ReaderFor) have written to a table a task document is
-// built from (tasks, task_deps, asks, leases, task_tags, initiative_tags,
-// lease_resources, and the rows of actors whose columns other than last_seen_at
-// change) since the database was created, counted when written, not when
-// committed (migrations 00020_input_writes and 00021_actor_input_writes). Two equal counts, the first read in a statement before a
-// set of reads and the second in a statement after them, mean no other
-// transaction wrote any of those tables while they were read: every commit the
-// reads could see apart had made all its writes before the first count, so no
-// change was made and undone between them. On SQLite, where a unit holds the one
-// write lock (UnitReadsOneState) and there is no count, it is 0.
-func (s *Store) ForeignInputWrites(ctx context.Context) (int64, error) {
-	if s.UnitReadsOneState() {
-		return 0, nil
-	}
-	var n int64
-	if err := s.ReaderFor(ctx).QueryRowContext(ctx, foreignInputWritesSQL).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count the writes to the inputs of a task document: %w", err)
-	}
-	return n, nil
-}
-
 // readSnapshot is a read-only transaction on the reader pool that every read made
 // under its context joins, so the reads see one state of the database.
 type readSnapshot struct {
