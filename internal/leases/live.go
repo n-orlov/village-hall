@@ -77,3 +77,28 @@ func (s Store) LiveCountsFor(ctx context.Context, initiativeIDs []string) (map[s
 	}
 	return out, rows.Err()
 }
+
+// StateOf is the stored state of the leases on the task whose id is taskID, as
+// one comparable string: each lease's id, state, deadline and acknowledgement,
+// in id order, read in one statement. Each of those only moves one way (a lease
+// is started, renewed to a later deadline, expired or ended, then acknowledged),
+// so two equal StateOf reads mean that nothing about the task's leases changed
+// between them, and a read made between them saw that one state.
+func (s Store) StateOf(ctx context.Context, taskID string) (string, error) {
+	rows, err := s.Store.ReaderFor(ctx).QueryContext(ctx, s.Store.Dialect().Rebind(
+		`SELECT l.id, l.state, l.expires_at, COALESCE(l.acked_at, 0) FROM leases l WHERE l.task_id = ? ORDER BY l.id`), taskID)
+	if err != nil {
+		return "", fmt.Errorf("read the lease state of a task: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var b strings.Builder
+	for rows.Next() {
+		var id, state string
+		var expires, acked int64
+		if err := rows.Scan(&id, &state, &expires, &acked); err != nil {
+			return "", fmt.Errorf("read the lease state of a task: %w", err)
+		}
+		fmt.Fprintf(&b, "%s %s %d %d;", id, state, expires, acked)
+	}
+	return b.String(), rows.Err()
+}

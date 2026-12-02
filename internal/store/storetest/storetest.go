@@ -44,14 +44,29 @@ type Statement struct {
 
 // Recorder collects the statements of one store. It is safe for concurrent use.
 type Recorder struct {
-	mu   sync.Mutex
-	list []Statement
+	mu     sync.Mutex
+	list   []Statement
+	before func(Statement)
+}
+
+// OnStatement has f run with each record as it is made: before its statement
+// runs (a Begin, Commit or Rollback once it has run), on the goroutine making
+// it. A test that must act between two statements of one call, such as another
+// writer committing in the middle of a request, does it in f. nil stops it.
+func (r *Recorder) OnStatement(f func(Statement)) {
+	r.mu.Lock()
+	r.before = f
+	r.mu.Unlock()
 }
 
 func (r *Recorder) add(s Statement) {
 	r.mu.Lock()
 	r.list = append(r.list, s)
+	f := r.before
 	r.mu.Unlock()
+	if f != nil {
+		f(s)
+	}
 }
 
 // Reset forgets everything recorded so far, so a test measures one call.

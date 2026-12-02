@@ -105,13 +105,77 @@ func (s *Store) WriterFor(ctx context.Context) Querier {
 }
 
 // ReaderFor is where a reading statement made under ctx runs: the transaction
-// of ctx's unit of work, so the read sees what the unit wrote, or the reader
-// pool.
+// of ctx's unit of work, so the read sees what the unit wrote, else the
+// snapshot ctx carries (Snapshot), else the reader pool.
 func (s *Store) ReaderFor(ctx context.Context) Querier {
 	if u := s.unitOf(ctx); u != nil {
 		return unitQuerier{u}
 	}
+	if snap := s.snapshotOf(ctx); snap != nil {
+		return snap.tx
+	}
 	return s.reader
+}
+
+// InUnit reports whether ctx carries an open unit of work of s.
+func (s *Store) InUnit(ctx context.Context) bool { return s.unitOf(ctx) != nil }
+
+// readSnapshot is a read-only transaction on the reader pool that every read made
+// under its context joins, so the reads see one state of the database.
+type readSnapshot struct {
+	tx *sql.Tx
+	// closed is set once Snapshot's f has returned; a context that still
+	// carries the snapshot then reads from the pools again.
+	closed atomic.Bool
+}
+
+type readSnapshotKey struct{ owner *Store }
+
+// snapshotOf is the open snapshot ctx carries for s, or nil.
+func (s *Store) snapshotOf(ctx context.Context) *readSnapshot {
+	snap, _ := ctx.Value(readSnapshotKey{s}).(*readSnapshot)
+	if snap == nil || snap.closed.Load() {
+		return nil
+	}
+	return snap
+}
+
+// Snapshot runs f with a context under which every read (ReaderFor) sees one
+// snapshot of the database: what was committed when its first read ran, and
+// nothing another writer commits after it, however many statements f reads
+// with. A read that answers with one document from several statements (a task's
+// row, its leases and its attention, SPEC 5.3) is then never split across a
+// write that commits between two of them. It is a read-only transaction on the
+// reader pool: REPEATABLE READ on Postgres, a deferred transaction on the SQLite
+// reader (WAL keeps its snapshot). Writes made under the context still go to
+// the writer (WriterFor), outside the snapshot. When ctx already carries a unit
+// of work or a snapshot of s, f runs on ctx as it is: the unit's reads are its
+// own transaction's.
+func (s *Store) Snapshot(ctx context.Context, f func(context.Context) error) error {
+	if s.unitOf(ctx) != nil || s.snapshotOf(ctx) != nil {
+		return f(ctx)
+	}
+	tx, err := s.reader.BeginTx(ctx, snapshotOptions(s.dialect))
+	if err != nil {
+		return fmt.Errorf("begin a read snapshot: %w", err)
+	}
+	snap := &readSnapshot{tx: tx}
+	defer func() {
+		snap.closed.Store(true)
+		_ = tx.Rollback()
+	}()
+	return f(context.WithValue(ctx, readSnapshotKey{s}, snap))
+}
+
+// snapshotOptions are the options of a Snapshot's transaction in dialect d:
+// REPEATABLE READ, read only, on Postgres, where the default READ COMMITTED
+// would let each statement see the latest commit; none on SQLite, whose
+// transactions read one snapshot already.
+func snapshotOptions(d Dialect) *sql.TxOptions {
+	if _, pg := d.(Postgres); pg {
+		return &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	return nil
 }
 
 // Begin begins a write transaction: on the writer, or, under a unit of work, as

@@ -175,3 +175,52 @@ func TestAStatementIsRecordedWithTheArgumentsItRanWith(t *testing.T) {
 		t.Errorf("the exec's arguments = %v, want N2", execs)
 	}
 }
+
+// TestOnStatementSeesEachRecordAsItIsMadeBeforeItsStatementRuns: the hook runs once per record, in order, with the
+// record that is about to run, and a probe the hook reads shows the statement has not run yet; nil stops it.
+func TestOnStatementSeesEachRecordAsItIsMadeBeforeItsStatementRuns(t *testing.T) {
+	url := "sqlite://" + filepath.Join(t.TempDir(), "hook.db")
+	st, rec, err := storetest.Open(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	w := st.Writer()
+	if _, err := w.ExecContext(ctx, `CREATE TABLE probe (x INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	rec.Reset()
+	var seen []string
+	var rowsBefore []int
+	plain, err := store.Open(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plain.Close() })
+	rec.OnStatement(func(s storetest.Statement) {
+		seen = append(seen, s.SQL)
+		var n int
+		if err := plain.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM probe`).Scan(&n); err != nil {
+			t.Error(err)
+		}
+		rowsBefore = append(rowsBefore, n)
+	})
+	for range 2 {
+		if _, err := w.ExecContext(ctx, `INSERT INTO probe (x) VALUES (1)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec.OnStatement(nil)
+	if _, err := w.ExecContext(ctx, `INSERT INTO probe (x) VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0] != `INSERT INTO probe (x) VALUES (1)` || seen[1] != seen[0] {
+		t.Fatalf("hook saw %q, want the two inserts made while it was set", seen)
+	}
+	if rowsBefore[0] != 0 || rowsBefore[1] != 1 {
+		t.Errorf("rows in probe when the hook ran = %v, want [0 1]: the hook runs before its statement", rowsBefore)
+	}
+	if n := rec.Statements(""); n != 3 {
+		t.Errorf("recorded statements = %d, want 3: the hook leaves recording as it was", n)
+	}
+}

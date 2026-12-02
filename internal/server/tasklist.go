@@ -85,6 +85,12 @@ func (o taskOps) ListTasks(ctx context.Context, req ListTasksRequestObject) (Lis
 	if r, bad := badSort(req.Params.Sort); bad {
 		return r, nil
 	}
+	return consistently(ctx, o, func(ctx context.Context) (ListTasksResponseObject, error) { return o.listTasks(ctx, req) })
+}
+
+// listTasks is ListTasks once the request is accepted: the expiry, the attention,
+// the page and its live leases, read on one state of the database.
+func (o taskOps) listTasks(ctx context.Context, req ListTasksRequestObject) (ListTasksResponseObject, error) {
 	reasons, err := o.expiredAndDerived(ctx, orEmpty(req.Params.Initiative))
 	if err != nil {
 		return nil, err
@@ -144,7 +150,12 @@ func (o taskOps) CountTasks(ctx context.Context, req CountTasksRequestObject) (C
 		return r, nil
 	}
 	o = o.at(o.instant())
-	p := req.Params
+	return consistently(ctx, o, func(ctx context.Context) (CountTasksResponseObject, error) { return o.countTasks(ctx, req.Params) })
+}
+
+// countTasks is CountTasks once the request is accepted: the expiry, the
+// attention and the count, read on one state of the database.
+func (o taskOps) countTasks(ctx context.Context, p CountTasksParams) (CountTasksResponseObject, error) {
 	reasons, err := o.expiredAndDerived(ctx, orEmpty(p.Initiative))
 	if err != nil {
 		return nil, err

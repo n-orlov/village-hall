@@ -119,3 +119,54 @@ func TestLiveCountsForCountsTheLiveLeasesOfEachInitiativeAndLeavesOutThoseThatRa
 		t.Errorf("no ids = %+v, %v", got, err)
 	}
 }
+
+// TestStateOfChangesWithEveryStepOfALeaseOfTheTaskAndNothingElse: the state of a task's leases is empty with none,
+// holds still across reads and across a change to another task's lease, and moves when a lease of the task is
+// started, renewed, expired and acknowledged.
+func TestStateOfChangesWithEveryStepOfALeaseOfTheTaskAndNothingElse(t *testing.T) {
+	e := newEnv(t)
+	task, err := e.Tasks.Get(ctx, "aa-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	step := func(name string) {
+		t.Helper()
+		got, err := e.S.StateOf(ctx, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := e.S.StateOf(ctx, task.ID)
+		if err != nil || again != got {
+			t.Fatalf("%s: two reads with nothing between = %q and %q (%v)", name, got, again, err)
+		}
+		for before, was := range seen {
+			if was == got {
+				t.Errorf("%s: state %q is the state %s left: the step did not move it", name, got, before)
+			}
+		}
+		seen[name] = got
+	}
+	step("no lease")
+	if s := seen["no lease"]; s != "" {
+		t.Errorf("state with no lease = %q, want empty", s)
+	}
+	l := e.start(t, me, "aa-1", secs(60))
+	step("started")
+	e.start(t, me, "aa-1", secs(60))
+	step("renewed")
+	before := seen["renewed"]
+	e.start(t, bob, "aa-2", secs(60))
+	if got, err := e.S.StateOf(ctx, task.ID); err != nil || got != before {
+		t.Errorf("a lease on aa-2 moved the state of aa-1: %q, was %q (%v)", got, before, err)
+	}
+	e.Clock.add(2 * time.Minute)
+	if _, err := e.S.ExpireDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	step("expired")
+	if _, err := e.S.Ack(ctx, me, "key:x", l.Lease.Ref); err != nil {
+		t.Fatal(err)
+	}
+	step("acknowledged")
+}

@@ -224,12 +224,29 @@ func (o taskOps) at(now time.Time) taskOps {
 	return o
 }
 
+// consistently runs read on one state of the database: outside a unit of work in
+// one read snapshot (store.Snapshot), so a write another writer commits (the
+// sweeper expiring a lease) between two of its statements is in all of them or
+// in none; inside a unit, in the unit's own transaction. With at, it is how every
+// part of a task document (the row's ready, the live leases behind active, the
+// attention and its stranded lease) is judged against one lease state (SPEC 5.3).
+func consistently[R any](ctx context.Context, o taskOps, read func(context.Context) (R, error)) (R, error) {
+	var out R
+	err := o.tasks.Store.Snapshot(ctx, func(ctx context.Context) error {
+		var err error
+		out, err = read(ctx)
+		return err
+	})
+	return out, err
+}
+
 // detail is the document of t as it stands now: the row read again, with what
-// the document carries beyond it, all at one instant (at). A write answers with
-// it, so the ready of the row it wrote, judged at the write's own instant, is
-// never paired with the leases and attention of a later one.
+// the document carries beyond it, all at one instant (at) on one state of the
+// database (consistently). A write answers with it, so the ready of the row it
+// wrote, judged at the write's own instant, is never paired with the leases and
+// attention of a later one.
 func (o taskOps) detail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
-	return o.pinned(ctx, t, taskOps.document)
+	return o.pinned(ctx, t, taskOps.document, true)
 }
 
 // quietDetail is detail for an answer that must not write: the live leases are
@@ -237,18 +254,62 @@ func (o taskOps) detail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
 // (the sweeper or the next read that expires leases does that), so answering
 // leaves every task, lease, event and actor row as it was.
 func (o taskOps) quietDetail(ctx context.Context, t tasks.Task) (TaskDetail, error) {
-	return o.pinned(ctx, t, taskOps.quietDocument)
+	return o.pinned(ctx, t, taskOps.quietDocument, false)
 }
 
 // pinned reads the row of t again and builds its document with doc, every read
-// at the one instant of at.
-func (o taskOps) pinned(ctx context.Context, t tasks.Task, doc func(taskOps, context.Context, tasks.Task) (TaskDetail, error)) (TaskDetail, error) {
+// at the one instant of at, on one state of the database (consistently,
+// settled). When expire is set (doc expires the leases that ran out) a unit of
+// work expires them first, so its settled reads do not see its own expiry.
+func (o taskOps) pinned(ctx context.Context, t tasks.Task, doc func(taskOps, context.Context, tasks.Task) (TaskDetail, error), expire bool) (TaskDetail, error) {
 	p := o.at(o.instant())
-	cur, err := p.tasks.Get(ctx, t.ID)
-	if err != nil {
-		return TaskDetail{}, err
+	return consistently(ctx, p, func(ctx context.Context) (TaskDetail, error) {
+		if expire && p.tasks.Store.InUnit(ctx) {
+			if _, err := p.leases.ExpireDue(ctx); err != nil {
+				return TaskDetail{}, err
+			}
+		}
+		return p.settled(ctx, t.ID, func(ctx context.Context) (TaskDetail, error) {
+			cur, err := p.tasks.Get(ctx, t.ID)
+			if err != nil {
+				return TaskDetail{}, err
+			}
+			return doc(p, ctx, cur)
+		})
+	})
+}
+
+// settleReads bounds how many times settled reads a document.
+const settleReads = 4
+
+// settled is read inside a unit of work, read again until the leases of the
+// task whose id is id are in the same state after it as before it
+// (leases.Store.StateOf). A unit is not a snapshot: on Postgres each of its
+// statements sees the latest commit, so a lease another writer (the sweeper)
+// expires between two statements of read would leave the document judging that
+// lease in two states; read again, it judges the state that writer left. A unit
+// takes no lock for this, so it never waits on the sweeper while the sweeper
+// waits on it. After settleReads reads it answers the last one. Outside a unit
+// read runs once: its snapshot already reads one state.
+func (o taskOps) settled(ctx context.Context, id string, read func(context.Context) (TaskDetail, error)) (TaskDetail, error) {
+	if !o.tasks.Store.InUnit(ctx) {
+		return read(ctx)
 	}
-	return doc(p, ctx, cur)
+	var doc TaskDetail
+	for range settleReads {
+		before, err := o.leases.StateOf(ctx, id)
+		if err != nil {
+			return TaskDetail{}, err
+		}
+		if doc, err = read(ctx); err != nil {
+			return TaskDetail{}, err
+		}
+		after, err := o.leases.StateOf(ctx, id)
+		if err != nil || after == before {
+			return doc, err
+		}
+	}
+	return doc, nil
 }
 
 // document reads what the document of the row t carries beyond it, expiring the
@@ -380,15 +441,17 @@ func (o taskOps) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 		return r, nil
 	}
 	p := o.at(o.instant())
-	got, err := p.tasks.Get(ctx, req.Ref)
-	if err != nil {
-		return taskResult[GetTaskResponseObject](err, "there is no task ")
-	}
-	doc, err := p.document(ctx, got)
-	if err != nil {
-		return nil, err
-	}
-	return GetTask200JSONResponse(doc), nil
+	return consistently(ctx, p, func(ctx context.Context) (GetTaskResponseObject, error) {
+		got, err := p.tasks.Get(ctx, req.Ref)
+		if err != nil {
+			return taskResult[GetTaskResponseObject](err, "there is no task ")
+		}
+		doc, err := p.document(ctx, got)
+		if err != nil {
+			return nil, err
+		}
+		return GetTask200JSONResponse(doc), nil
+	})
 }
 
 func patchField[T any](m Maybe[T]) tasks.Field[T] {
