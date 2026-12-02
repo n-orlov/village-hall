@@ -21,15 +21,24 @@ var (
 		"expires_at", "state", "ended_at", "ended_by", "outcome", "acked_at", "acked_by", "notice"}
 )
 
+// framed is the SQL text of one value expr, framed so that no two different
+// values, and no two different sequences of values, have the same text: its
+// length in characters, a colon and the text itself (so a delimiter inside the
+// text is only text), or a single '-' for NULL (so a NULL and an empty string
+// differ: the empty string is '0:').
+func framed(expr string) string {
+	return fmt.Sprintf("COALESCE(LENGTH(CAST(%[1]s AS TEXT)) || ':' || CAST(%[1]s AS TEXT), '-')", expr)
+}
+
 // rowText is the SQL text of every column of the row alias a, in order, as one
-// value: each column is 'v' and its text, or 'n' for NULL, so a NULL and an
-// empty string differ.
+// value: each column framed (framed), so the row's text reads back as exactly
+// its columns and no other row has it.
 func rowText(a string, cols []string) string {
 	parts := make([]string, len(cols))
 	for i, c := range cols {
-		parts[i] = fmt.Sprintf("COALESCE('v' || CAST(%s.%s AS TEXT), 'n')", a, c)
+		parts[i] = framed(a + "." + c)
 	}
-	return strings.Join(parts, " || '|' || ")
+	return strings.Join(parts, " || ")
 }
 
 // inputsSQL reads, in one statement, every row a document of the task (the
@@ -50,9 +59,9 @@ var inputsSQL = `WITH subject AS (SELECT id FROM tasks WHERE id = ?),
 	UNION ALL SELECT x.side, t.id, ` + rowText("t", taskInputColumns) + ` FROM linked x JOIN tasks t ON t.id = x.id
 	UNION ALL SELECT 'ask', k.id, ` + rowText("k", askInputColumns) + ` FROM asks k JOIN subject s ON s.id = k.task_id
 	UNION ALL SELECT 'lease', l.id, ` + rowText("l", leaseInputColumns) + ` FROM leases l JOIN subject s ON s.id = l.task_id
-	UNION ALL SELECT 'holder', l.id, l.task_id || ' ' || l.actor_id FROM leases l JOIN linked x ON x.id = l.task_id
-	UNION ALL SELECT 'tag', g.task_id, g.tag FROM task_tags g JOIN shown w ON w.id = g.task_id
-	UNION ALL SELECT 'initiative tag', t.id, it.tag FROM shown w JOIN tasks t ON t.id = w.id
+	UNION ALL SELECT 'holder', l.id, ` + framed("l.task_id") + ` || ` + framed("l.actor_id") + ` FROM leases l JOIN linked x ON x.id = l.task_id
+	UNION ALL SELECT 'tag', g.task_id, ` + framed("g.tag") + ` FROM task_tags g JOIN shown w ON w.id = g.task_id
+	UNION ALL SELECT 'initiative tag', t.id, ` + framed("it.tag") + ` FROM shown w JOIN tasks t ON t.id = w.id
 		JOIN initiative_tags it ON it.initiative_id = t.initiative_id
 	ORDER BY 1, 2, 3`
 
@@ -74,7 +83,7 @@ func (s Store) InputsOf(ctx context.Context, taskID string) (string, error) {
 		if err := rows.Scan(&kind, &id, &state); err != nil {
 			return "", fmt.Errorf("read the inputs of a task document: %w", err)
 		}
-		fmt.Fprintf(&b, "%s %s %s;", kind, id, state)
+		fmt.Fprintf(&b, "%d:%s%d:%s%d:%s", len(kind), kind, len(id), id, len(state), state)
 	}
 	return b.String(), rows.Err()
 }

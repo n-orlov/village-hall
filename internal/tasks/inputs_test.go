@@ -167,3 +167,48 @@ func TestInputsOfReadsTheTablesWhoseWritesAreCounted(t *testing.T) {
 		t.Errorf("InputsOf reads %v, want the tables whose writes 00020_input_writes counts, %v", got, want)
 	}
 }
+
+// TestInputsOfFramesEveryFieldAndRowSoNoTwoStatesReadTheSame: two stored states that differ only in where one
+// field or row ends read as different inputs, whatever delimiter the old joined text used ('|', ';', ' ', a leading
+// 'v' or 'n'), and a NULL differs from the empty string. The finding's case is text moved between an ask's
+// question and details; of the same rule are the same move across another pair of columns, a NULL answer made
+// empty, an ask's text that spells a following row, two tags against one tag that spells both, and a tag that
+// spells a lease holder's row.
+func TestInputsOfFramesEveryFieldAndRowSoNoTwoStatesReadTheSame(t *testing.T) {
+	e := newReadyEnv(t)
+	e.exec(`INSERT INTO asks (id, task_id, actor_id, question, details, blocking, state, created_at)
+		VALUES ('ask-f', ?, ?, 'x', '', 0, 'open', ?)`, e.subject.ID, e.actor, at(0))
+	read := func() string {
+		t.Helper()
+		got, err := e.s.InputsOf(ctx, e.subject.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// each state is written over the last, and read back: no two of the states may read the same.
+	states := []struct{ name, sql string }{
+		{"question and details, the split after x", `UPDATE asks SET question = 'x|vy', details = 'z' WHERE id = 'ask-f'`},
+		{"question and details, the split after y", `UPDATE asks SET question = 'x', details = 'y|vz' WHERE id = 'ask-f'`},
+		{"all in the question", `UPDATE asks SET question = 'x|vy|vz', details = '' WHERE id = 'ask-f'`},
+		{"all in the details", `UPDATE asks SET question = '', details = 'x|vy|vz' WHERE id = 'ask-f'`},
+		{"an answer NULL", `UPDATE asks SET question = 'q', details = 'd', answer = NULL WHERE id = 'ask-f'`},
+		{"an answer the empty string", `UPDATE asks SET answer = '' WHERE id = 'ask-f'`},
+		{"an answer the text n", `UPDATE asks SET answer = 'n' WHERE id = 'ask-f'`},
+		{"details spelling a following row", `UPDATE asks SET answer = NULL, details = 'a;lease l 0:' WHERE id = 'ask-f'`},
+		{"details plain", `UPDATE asks SET details = 'a' WHERE id = 'ask-f'`},
+		{"one tag spelling two", `INSERT INTO task_tags (task_id, tag) VALUES ('` + e.subject.ID + `', 'a;tag ` + e.subject.ID + ` 1:b')`},
+		{"two tags", `DELETE FROM task_tags; INSERT INTO task_tags (task_id, tag) VALUES ('` + e.subject.ID + `', 'a'), ('` + e.subject.ID + `', 'b')`},
+	}
+	seen := map[string]string{read(): "the start"}
+	for _, c := range states {
+		for _, q := range strings.Split(c.sql, "; ") {
+			e.exec(q)
+		}
+		got := read()
+		if was, dup := seen[got]; dup {
+			t.Errorf("%s reads the same inputs as %s: %q", c.name, was, got)
+		}
+		seen[got] = c.name
+	}
+}
