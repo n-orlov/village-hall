@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/n-orlov/village-hall/internal/asks"
@@ -420,42 +421,67 @@ func (o taskOps) CloseTask(ctx context.Context, req CloseTaskRequestObject) (Clo
 const nextMoveBody = "Send exactly one of {\"top\": true}, {\"bottom\": true}, {\"before\": \"<ref>\"} or {\"after\": \"<ref>\"}."
 
 // UnmarshalJSON reads a move body so that a position field counts as supplied
-// whenever its key is present, null included: plain decoding turns
-// {"before": null} into a nil pointer, the same as an absent key, so a key sent
-// as null is read as the value no move accepts (false for top and bottom, the
-// empty ref for before and after), and moveOf refuses it alone or beside
-// another field (SPEC §6.4). Keys match the fields as encoding/json does,
-// whatever their case.
+// whenever its key is present, whatever its value: plain decoding turns
+// {"before": null} into a nil pointer, the same as an absent key, and refuses
+// {"before": 4} with a type error before anything can count the fields, so each
+// position key is read here and a value no move accepts (anything but true for
+// top and bottom, anything but a string for before and after) is kept as the
+// unusable one (false, or the empty ref). moveOf then refuses it alone or beside
+// another field with the four listed (SPEC §6.4). Keys match the fields as
+// encoding/json does, whatever their case, the last of a repeated key winning;
+// other keys are ignored, and a body that is not an object is a decoding error.
 func (m *TaskMove) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	open, err := dec.Token()
+	if err != nil || open == nil {
 		return err
 	}
-	type plain TaskMove
-	if err := json.Unmarshal(data, (*plain)(m)); err != nil {
-		return err
+	if open != json.Delim('{') {
+		return &json.UnmarshalTypeError{Value: "non-object", Type: reflect.TypeOf(*m)}
 	}
-	for key, value := range raw {
-		if string(bytes.TrimSpace(value)) == "null" {
-			m.markNull(key)
+	for dec.More() {
+		key, err := dec.Token()
+		var value json.RawMessage
+		if err == nil {
+			err = dec.Decode(&value)
 		}
+		if err != nil {
+			return err
+		}
+		m.read(key.(string), value)
 	}
-	return nil
+	_, err = dec.Token()
+	return err
 }
 
-// markNull records the position field key names, sent as null, as supplied.
-func (m *TaskMove) markNull(key string) {
-	no, none := false, ""
+// read records the position field key names as supplied, with value as sent
+// when a move can use its type and as the unusable value when it cannot.
+func (m *TaskMove) read(key string, value json.RawMessage) {
 	switch {
 	case strings.EqualFold(key, "top"):
-		m.Top = &no
+		m.Top = flagOf(value)
 	case strings.EqualFold(key, "bottom"):
-		m.Bottom = &no
+		m.Bottom = flagOf(value)
 	case strings.EqualFold(key, "before"):
-		m.Before = &none
+		m.Before = refOf(value)
 	case strings.EqualFold(key, "after"):
-		m.After = &none
+		m.After = refOf(value)
 	}
+}
+
+// flagOf reads a top or bottom value: true only for JSON true, false for
+// anything else, null, numbers, strings, arrays and objects included.
+func flagOf(value json.RawMessage) *bool {
+	flag := string(value) == "true"
+	return &flag
+}
+
+// refOf reads a before or after value: the string as sent, and the empty ref
+// for anything that is not a string.
+func refOf(value json.RawMessage) *string {
+	var ref string
+	_ = json.Unmarshal(value, &ref) // a value that is not a string leaves ref empty
+	return &ref
 }
 
 // moveOf reads the position a move body names. The second answer is the 400

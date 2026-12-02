@@ -153,6 +153,34 @@ Feature: Moving a task within its initiative's backlog over HTTP
       | {'before':null}                 |
       | {'after':''}                    |
 
+  Scenario Outline: a position field counts whatever its JSON type, so the move is 400, lists the four and changes nothing
+    Given I note the counts of tasks, dependencies, events and actors
+    And I note the backlog_rank and updated_at of the task "aa-2"
+    When I move the task "aa-2" with body "<body>" as actor "mover@laptop"
+    Then the response status is 400
+    And the problem has a next field containing "exactly one of"
+    And the problem has a next field containing "top"
+    And the problem has a next field containing "bottom"
+    And the problem has a next field containing "before"
+    And the problem has a next field containing "after"
+    And the backlog_rank and updated_at of the task "aa-2" are unchanged
+    And the counts of tasks, dependencies, events and actors are unchanged
+    And exactly 0 task_moved events exist for the task "aa-2"
+    And the actor "mover@laptop" has no row in actors
+
+    Examples:
+      | body                                            |
+      | {'before':4,'after':'aa-1'}                     |
+      | {'top':{},'bottom':true}                        |
+      | {'top':'true','after':'aa-1'}                   |
+      | {'bottom':1,'before':'aa-3'}                    |
+      | {'before':['aa-1'],'after':{'ref':'aa-3'}}      |
+      | {'top':1,'bottom':'x','before':null,'after':[]} |
+      | {'Bottom':[],'BEFORE':'aa-3'}                   |
+      | {'top':'yes'}                                   |
+      | {'before':3}                                    |
+      | {'after':true}                                  |
+
   Scenario: an anchor in another initiative is 400, says re-filing is not supported and changes nothing
     Given I note the counts of tasks, dependencies, events and actors
     And I note the backlog_rank and updated_at of the task "aa-2"
