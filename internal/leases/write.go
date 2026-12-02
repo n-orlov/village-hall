@@ -54,8 +54,24 @@ func (s Store) findTask(ctx context.Context, q queryer, ref string) (taskRow, er
 // transaction ends. A lease starts or renews only against a task status that no
 // concurrent done or close can change before this transaction commits, and a
 // done or close that follows reads the lease this one wrote.
+//
+// It takes the row without the right to change its key (FOR NO KEY UPDATE), as
+// every task write does: the foreign-key check of another write's event, note or
+// ask on the task then shares the row instead of waiting for this lease, which
+// may itself be waiting for that write's actor row. A lease write takes its task
+// rows before the actor row, as every task write does (see tasks.lockForMove).
 func (s Store) lockTask(ctx context.Context, tx queryer, ref string) (taskRow, error) {
-	return s.readTask(ctx, tx, ref, s.Store.Dialect().LockRow("t"))
+	return s.readTask(ctx, tx, ref, s.Store.Dialect().LockRowNoKey("t"))
+}
+
+// LockTaskIn locks the row of the task ref names inside tx, as a lease write
+// does, for a composite request that writes the actor row (an ask, a note)
+// before its lease write: taking the task first keeps the one order of every
+// task write, task rows before the actor row. It returns ErrNotFound for an
+// unknown task.
+func (s Store) LockTaskIn(ctx context.Context, tx *sql.Tx, ref string) error {
+	_, err := s.lockTask(ctx, tx, ref)
+	return err
 }
 
 func (s Store) readTask(ctx context.Context, tx queryer, ref, lock string) (taskRow, error) {

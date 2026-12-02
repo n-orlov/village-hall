@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -124,6 +125,10 @@ func (s Store) EndHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, pri
 // event, and returns them as renewed, oldest first. It commits nothing. It
 // returns ErrConflict, with a Next, for an actor that holds no live lease, and
 // writes nothing then.
+//
+// The leased tasks' rows are locked before the actor row (see lockHeld), so a
+// ping never holds the actor while it waits for a task row a move or another
+// task write holds, while that write waits for the actor.
 func (s Store) RenewHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string) ([]Lease, error) {
 	now := s.now()
 	held, err := s.heldBy(ctx, tx, actor.Handle, now)
@@ -134,26 +139,80 @@ func (s Store) RenewHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, p
 		return nil, ConflictError{Msg: "you hold no live lease",
 			Next: "Start one first with vh start <task> \"<intent>\"."}
 	}
+	locked, err := s.lockHeld(ctx, tx, held)
+	if err != nil {
+		return nil, err
+	}
 	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
 	if err != nil {
 		return nil, err
 	}
-	return s.renewEach(ctx, tx, actorID, principal, held, now)
+	return s.renewEach(ctx, tx, actorID, principal, held, locked, now)
 }
 
-// renewEach renews each of the held leases in tx and returns them as renewed.
-func (s Store) renewEach(ctx context.Context, tx *sql.Tx, actorID string, principal string, held []Lease, now time.Time) ([]Lease, error) {
-	out := make([]Lease, len(held))
+// lockHeld locks the rows of the initiatives of the tasks the held leases are
+// on, then the rows of those tasks, both in id order, and returns the tasks by
+// id. The initiatives come first, as for every task write that takes several
+// task rows: a move that renumbers an initiative takes its row, its own task's
+// row and then every other task row in rank order, so a ping that took two of
+// those task rows without the initiative could hold one the move needs while
+// waiting for one the move holds.
+func (s Store) lockHeld(ctx context.Context, tx *sql.Tx, held []Lease) (map[string]taskRow, error) {
+	ids := make([]string, len(held))
 	for i, l := range held {
-		task, err := s.lockTask(ctx, tx, l.TaskID)
+		ids[i] = l.TaskID
+	}
+	sort.Strings(ids)
+	if err := s.lockInitiativesOf(ctx, tx, ids); err != nil {
+		return nil, err
+	}
+	out := make(map[string]taskRow, len(ids))
+	for _, id := range ids {
+		t, err := s.lockTask(ctx, tx, id)
 		if err != nil {
 			return nil, err
 		}
+		out[id] = t
+	}
+	return out, nil
+}
+
+// lockInitiativesOf locks, in id order and without the right to change a key,
+// the rows of the initiatives of the tasks ids.
+func (s Store) lockInitiativesOf(ctx context.Context, tx *sql.Tx, ids []string) error {
+	d := s.Store.Dialect()
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")
+	rows, err := tx.QueryContext(ctx, d.Rebind(`SELECT i.id FROM initiatives i WHERE i.id IN (SELECT t.initiative_id FROM tasks t WHERE t.id IN (`+marks+`)) ORDER BY i.id`+d.LockRowNoKey("i")), args...)
+	if err != nil {
+		return fmt.Errorf("lock initiatives: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("lock initiatives: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("lock initiatives: %w", err)
+	}
+	return nil
+}
+
+// renewEach renews each of the held leases in tx, on the task rows locked holds,
+// and returns them as renewed.
+func (s Store) renewEach(ctx context.Context, tx *sql.Tx, actorID string, principal string, held []Lease, locked map[string]taskRow, now time.Time) ([]Lease, error) {
+	out := make([]Lease, len(held))
+	for i, l := range held {
 		cur, err := s.find(ctx, tx, l.ID)
 		if err != nil {
 			return nil, err
 		}
-		if out[i], err = s.renew(ctx, tx, actorID, principal, cur, Renew{}, task, now); err != nil {
+		if out[i], err = s.renew(ctx, tx, actorID, principal, cur, Renew{}, locked[l.TaskID], now); err != nil {
 			return nil, err
 		}
 	}

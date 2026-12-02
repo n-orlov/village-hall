@@ -62,6 +62,12 @@ func (s Store) Block(ctx context.Context, actor audit.Actor, principal string, i
 // blockIn raises the ask in tx, then ends or keeps the lease the actor holds on
 // its task, as it was held.
 func (s Store) blockIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, in asks.New) (BlockResult, error) {
+	// The task's row is taken before the ask writes the actor row, the one order
+	// of every task write (task rows, then the actor); an unknown task is the
+	// raise's to refuse.
+	if err := s.lockAskTask(ctx, tx, in.Task); err != nil {
+		return BlockResult{}, err
+	}
 	k, err := s.Asks.RaiseIn(ctx, tx, actor, principal, in)
 	if err != nil || k.Task == "" {
 		return BlockResult{Ask: k}, err
@@ -78,4 +84,14 @@ func (s Store) blockIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, princ
 		err = s.Leases.EndHeldIn(ctx, tx, actor, principal, held, "blocked on "+k.Ref)
 	}
 	return BlockResult{Ask: k, Lease: &held}, err
+}
+
+// lockAskTask locks the row of the task an ask is raised on, if it names one
+// the database holds; an ask with no task, or an unknown one, locks nothing.
+func (s Store) lockAskTask(ctx context.Context, tx *sql.Tx, ref string) error {
+	err := s.Leases.LockTaskIn(ctx, tx, ref)
+	if errors.Is(err, leases.ErrNotFound) {
+		return nil
+	}
+	return err
 }
