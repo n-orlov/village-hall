@@ -169,6 +169,11 @@ func (s Store) patch(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 func (s Store) update(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, cur Initiative, next editable, names []string) error {
 	d := s.Store.Dialect()
 	now := s.now()
+	// the initiative's row before the actor row, the one order of every write
+	// (see lockRow)
+	if err := s.lockRow(ctx, tx, cur.ID); err != nil {
+		return err
+	}
 	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
 	if err != nil {
 		return err
@@ -200,6 +205,22 @@ func (s Store) replaceTags(ctx context.Context, tx *sql.Tx, id string, tags []st
 		if _, err := tx.ExecContext(ctx, d.Rebind(d.Insert("initiative_tags", []string{"initiative_id", "tag"})), id, tag); err != nil {
 			return fmt.Errorf("tag initiative: %w", err)
 		}
+	}
+	return nil
+}
+
+// lockRow holds the initiative's row until tx ends, on Postgres without the
+// right to change its key (FOR NO KEY UPDATE), before the write takes the actor
+// row. Every write on Postgres takes its rows in one order: the initiative's
+// row, then task rows, then the actor row. A task move holds the initiative and
+// its task rows while it waits for the actor it shares with this write, so an
+// initiative write that took the actor first and then waited on the
+// initiative's row would close a lock cycle with it.
+func (s Store) lockRow(ctx context.Context, tx *sql.Tx, id string) error {
+	var one int
+	d := s.Store.Dialect()
+	if err := tx.QueryRowContext(ctx, d.Rebind(`SELECT 1 FROM initiatives i WHERE i.id = ?`+d.LockRowNoKey("i")), id).Scan(&one); err != nil {
+		return fmt.Errorf("lock initiative: %w", err)
 	}
 	return nil
 }

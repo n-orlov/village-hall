@@ -79,6 +79,9 @@ func (s Store) reopen(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	}
 	d := s.Store.Dialect()
 	now := s.now()
+	if err := s.lockRow(ctx, tx, cur.ID); err != nil {
+		return "", err
+	}
 	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
 	if err != nil {
 		return "", err

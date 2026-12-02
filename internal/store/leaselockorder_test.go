@@ -365,3 +365,43 @@ func TestAPingOnTwoLeasesAndAMoveThatRenumbersInAnotherOrderBothCommitOnPostgres
 		renewedAt("aa-2", "aa-4")(w, leaseFree)
 	})
 }
+
+// TestAnInitiativeEditAndARenumberingMoveSharingItsActorBothCommitOnPostgres: an initiative edit takes the initiative's
+// row before the actor row, as the move does, so whichever of them is paused before its actor upsert, the other queues
+// on the initiative's row without holding the actor (an edit that upserted the actor and then updated the initiative
+// row the paused move holds was a lock cycle). Both commit.
+func TestAnInitiativeEditAndARenumberingMoveSharingItsActorBothCommitOnPostgres(t *testing.T) {
+	withPostgresOn(t, func(t *testing.T) {
+		for _, movePaused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("move paused %v", movePaused), func(t *testing.T) {
+				w := newLeaseWorld(t)
+				before := w.events()
+				moveAt, editAt := leaseFree, leasePaused
+				if movePaused {
+					moveAt, editAt = leasePaused, leaseFree
+				}
+				edit := func() error {
+					_, err := (initiatives.Store{Store: w.st, Now: func() time.Time { return editAt }}).Patch(context.Background(), leaseShared, "key:e", "aa",
+						initiatives.Patch{Title: initiatives.Field[string]{Set: true, Value: "renamed"}})
+					return err
+				}
+				release := w.holdGate()
+				var first, second <-chan error
+				if movePaused {
+					first = goRun(func() error { return w.move(moveAt) })
+					w.waitFor(1, "the move")
+					second = goRun(edit)
+				} else {
+					first = goRun(edit)
+					w.waitFor(1, "the edit")
+					second = goRun(func() error { return w.move(moveAt) })
+				}
+				w.waitFor(2, "the second write")
+				release()
+				awaitDone(t, "the first write", first)
+				awaitDone(t, "the second write", second)
+				assertBoth(w, before, leaseWrite{events: map[string]int{initiatives.EventUpdated: 1}, check: func(*leaseWorld, time.Time) {}}, editAt)
+			})
+		}
+	})
+}
