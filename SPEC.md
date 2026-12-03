@@ -512,7 +512,10 @@ is `L<n>`, `data.task` the task's ref). The rules, with the pure parts in `inter
 
 - **Reads judge a lease at the request instant** (R3b, `Current`, `List`, `internal/leases/list.go`): a lease stored `live` whose
   `expires_at` is before the instant of the request reads as `expired`, whether or not its expiry is recorded yet, so a read
-  never shows it live and never waits for an expiry another transaction has not committed. The detail says `expired`;
+  never shows it live. On PostgreSQL a read never waits for an expiry another transaction has marked and not committed: it
+  answers at once and says `expired`. SQLite has one writer connection (§14), and a read that finds a due lease takes it to
+  record the expiry, so on SQLite that read waits until the transaction holding the writer ends (or the request is
+  cancelled; a writer of another process is waited for up to the 5 s `busy_timeout`) and then answers the same way. The detail says `expired`;
   `state=live` leaves it out and `state=expired` includes it (a lease counts as expired when it is stored `expired`, or stored
   `live` past its `expires_at`); `state=ended` and `state=all` are unchanged. One instant serves the whole request, so paging
   by lease number under any state neither skips nor repeats a lease. The read still tries to record the expiry (one
@@ -851,7 +854,8 @@ changes.
   `GET /leases/{ref}`, and the live leases of `GET /tasks/{ref}`), and every such read judges live or expired at the instant
   of the request, whether or not the expiry is recorded yet (an expiry another transaction has marked but not committed, or
   a sweeper that is off, changes no answer): a lease stored live with `expires_at` before that instant is shown `expired`
-  and is not in `state=live`. Expiry is idempotent and safe with several replicas (conditional
+  and is not in `state=live`. On PostgreSQL such a read does not wait for the uncommitted expiry; on SQLite it waits for the
+  one writer connection first (§4.4). Expiry is idempotent and safe with several replicas (conditional
   update `WHERE state='live' AND expires_at < ?`: of two servers that race, one marks the lease and writes
   its one `lease_expired` event, the other finds it already expired). The same tick deletes expired
   sessions (§4.9) and the Idempotency-Key rows older than 24 hours (§4.12). Each of those two deletes first runs a reader `SELECT 1 … LIMIT 1` probe for a due row and takes the writer only
@@ -1472,7 +1476,8 @@ principal may use them. The server answers 503 problem documents when it runs wi
 it runs without a store. The rules are those of `internal/leases` (§4.4). The sweeper that expires leases in the
 background runs every `VH_SWEEP_INTERVAL` (§5.1, §13); every read here also tries to expire the due leases
 first and then judges live or expired at the instant of the request, whether or not the expiry is recorded yet, so none
-shows a lease live past its expiry, with the sweeper off or an expiry still uncommitted, and none waits for one.
+shows a lease live past its expiry, with the sweeper off or an expiry still uncommitted. On PostgreSQL none waits for an
+uncommitted expiry; on SQLite a read that finds a due lease waits for the one writer connection first (§4.4).
 
 - **`POST /api/v1/leases`**, body `{task, intent, ttl_seconds?, resources?, notice?}`. `task` is a task ref or ULID, `intent`
   1 to 200 characters, `ttl_seconds` an integer clamped to [60, 43200] (7200 when absent), `resources` at most 20
@@ -1695,7 +1700,7 @@ is §7.2.
 - **`GET /api/v1/asks/{ref}`** reads one ask.
 - **`GET /api/v1/asks`** answers `{items, next_after?}`, items ordered by id (the order they were raised). Filters
   combine with AND: `state` is `open` (the default, also when empty), `answered`, `withdrawn` or `all` (anything else is
-  **400** with a `next`; `live` and `expired` are judged at the request instant, so a lease stored `live` past its `expires_at` is in `expired` and not in `live`); `actor` keeps one asker's handle; `task` (ref or ULID) and `initiative` (slug or ULID) keep the
+  **400** with a `next`); `actor` keeps one asker's handle; `task` (ref or ULID) and `initiative` (slug or ULID) keep the
   asks that name them, **404** for one that names nothing. A filter that matches nothing is **200** with `items: []`.
   `limit` is 1 to 1000 (default 100; 0 is **400**). `after` is an `A<n>` ref or an ULID: the page starts after
   that ask; any other text is **400**. `next_after`, the ULID of the last item, is present exactly when more asks
