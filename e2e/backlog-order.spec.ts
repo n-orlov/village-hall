@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test } from './fixtures';
 import { layoutViewports } from './viewports';
 
@@ -58,6 +58,62 @@ function moves(page: Page): string[] {
     if (request.method() === 'POST' && request.url().endsWith('/move')) bodies.push(request.postData() ?? '');
   });
   return bodies;
+}
+
+/** The point at `fx`, `fy` (fractions of its width and height) inside the element. */
+async function inside(target: Locator, fx: number, fy: number): Promise<{ x: number; y: number }> {
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width * fx, y: box.y + box.height * fy };
+}
+
+/** The group's first tiles in view: the page scrolled so the group starts a little below the top edge, clear of the auto-scroll zone. */
+async function showGroup(page: Page, slug: string) {
+  await group(page, slug).evaluate((el) => el.scrollIntoView());
+  await page.evaluate(() => window.scrollBy(0, -140));
+}
+
+/** A mouse drag of a handle to `to`, in steps; the button stays down when `release` is false. */
+async function mouseDrag(page: Page, handle: Locator, to: { x: number; y: number }, release = true) {
+  const from = await inside(handle, 0.5, 0.5);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 });
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  if (release) await page.mouse.up();
+}
+
+/** A mouse drag of a handle to the point `fx`, `fy` of `target`, holding the pointer at the window's bottom edge first when the target is below the fold: the page scrolls to it. */
+async function mouseDragTo(page: Page, handle: Locator, target: Locator, fx: number, fy: number) {
+  const height = page.viewportSize()!.height;
+  const from = await inside(handle, 0.5, 0.5);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 });
+  if ((await inside(target, fx, fy)).y > height - 70) {
+    await page.mouse.move(from.x, height - 6, { steps: 8 });
+    await expect.poll(async () => (await inside(target, fx, fy)).y, FIVE_SECONDS).toBeLessThan(height - 70);
+  }
+  const to = await inside(target, fx, fy);
+  await page.mouse.move(to.x, to.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+const placeholder = (page: Page, slug: string) => group(page, slug).getByTestId('backlog-drop-placeholder');
+
+/** Touch events through the browser's own input path (Playwright has no touch drag): the same events a finger makes. */
+async function touchTracker(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', at?: { x: number; y: number }) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at === undefined ? [] : [{ x: at.x, y: at.y }] });
+  return {
+    async drag(from: { x: number; y: number }, to: { x: number; y: number }, steps = 12) {
+      await send('touchStart', from);
+      for (let i = 1; i <= steps; i++) {
+        await send('touchMove', { x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps });
+      }
+      await send('touchEnd');
+    },
+  };
 }
 
 for (const vp of layoutViewports) {
@@ -183,6 +239,90 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, d, c]);
     });
 
+
+    test('a mouse drag of the handle to the middle reorders, sends one request before the task that follows, and survives a reload', async ({
+      page,
+      playwright,
+      baseURL,
+    }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-drag-middle`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      const handle = tile(page, a).getByTestId('backlog-tile-handle');
+      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      // The placeholder shows the drop position while the button is down, and nothing has been sent or moved yet.
+      await expect(placeholder(page, s.slug)).toHaveCount(1);
+      await expect(tile(page, a)).toHaveAttribute('data-dragging', 'true');
+      expect(sent).toEqual([]);
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      const answered = page.waitForResponse((r) => r.url().endsWith('/move'));
+      await page.mouse.up();
+      await expectOrder(page, s.slug, [b, a, c, d]);
+      await expect(placeholder(page, s.slug)).toHaveCount(0);
+      await expect(tile(page, a)).not.toHaveAttribute('data-dragging', 'true');
+      expect(sent).toEqual([JSON.stringify({ before: c })]);
+      await answered;
+      await page.reload();
+      await expectOrder(page, s.slug, [b, a, c, d]);
+    });
+
+    test('a mouse drag to the top sends {"top":true} and one to the bottom {"bottom":true}', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-drag-ends`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      const first = page.waitForResponse((r) => r.url().endsWith('/move'));
+      await mouseDrag(page, tile(page, b).getByTestId('backlog-tile-handle'), await inside(tile(page, a), 0.1, 0.1));
+      await expectOrder(page, s.slug, [b, a, c, d]);
+      expect(sent).toEqual(['{"top":true}']);
+      await first;
+      await showGroup(page, s.slug);
+      const answered = page.waitForResponse((r) => r.url().endsWith('/move'));
+      await mouseDragTo(page, tile(page, b).getByTestId('backlog-tile-handle'), tile(page, d), 0.9, 0.6);
+      await expectOrder(page, s.slug, [a, c, d, b]);
+      expect(sent).toEqual(['{"top":true}', '{"bottom":true}']);
+      await answered;
+      await page.reload();
+      await expectOrder(page, s.slug, [a, c, d, b]);
+    });
+
+    test('Escape, a drop outside the group and a release without movement send nothing and keep the order', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-drag-cancel`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      const handle = tile(page, a).getByTestId('backlog-tile-handle');
+      // Escape while the button is down: the placeholder goes, and releasing afterwards sends nothing.
+      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await expect(placeholder(page, s.slug)).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(placeholder(page, s.slug)).toHaveCount(0);
+      await expect(tile(page, a)).not.toHaveAttribute('data-dragging', 'true');
+      await page.mouse.up();
+      // A drop outside the group (the page heading, above the list): no placeholder there, nothing sent.
+      await mouseDrag(page, handle, await inside(page.locator('#backlog-heading'), 0.5, 0.5), false);
+      await expect(placeholder(page, s.slug)).toHaveCount(0);
+      await page.mouse.up();
+      // A press and release with 3 px of movement is not a drag.
+      const at = await inside(handle, 0.5, 0.5);
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.x + 2, at.y + 2);
+      await expect(placeholder(page, s.slug)).toHaveCount(0);
+      await page.mouse.up();
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      expect(sent).toEqual([]);
+      await page.reload();
+      await expectOrder(page, s.slug, [a, b, c, d]);
+    });
+
     // The 44 px floor is the phone's (the desktop's dense layout is smaller by design).
     if (vp.name === 'phone') {
       test('the handle and the four buttons are 44 px or more', async ({ page, playwright, baseURL }) => {
@@ -202,6 +342,55 @@ for (const vp of layoutViewports) {
         const handle = t.getByRole('button', { name: /^Reorder / });
         await expect(handle).toHaveCount(1);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      });
+
+      test('a touch drag on the handle reorders, and a touch swipe outside the handle scrolls the page', async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-touch`);
+        const [a, b, c, d] = s.refs as [string, string, string, string];
+        const sent = moves(page);
+        await page.goto('/#/backlog');
+        await expectOrder(page, s.slug, [a, b, c, d]);
+        const touch = await touchTracker(page);
+        // A drag that starts on the handle reorders, sends one request and leaves the page where it is.
+        await showGroup(page, s.slug);
+        const before = await page.evaluate(() => window.scrollY);
+        const sentOne = page.waitForResponse((r) => r.url().endsWith('/move'));
+        const from = await inside(tile(page, a).getByTestId('backlog-tile-handle'), 0.5, 0.5);
+        await touch.drag(from, await inside(tile(page, b), 0.5, 0.75));
+        await expectOrder(page, s.slug, [b, a, c, d]);
+        expect(sent).toEqual([JSON.stringify({ before: c })]);
+        expect(await page.evaluate(() => window.scrollY)).toBe(before);
+        await sentOne;
+        await page.reload();
+        await expectOrder(page, s.slug, [b, a, c, d]);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        // A swipe that starts on the tile's body, not on the handle, scrolls the page: no drag, no request.
+        const scrollable = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+        expect(scrollable).toBeGreaterThan(200);
+        await touch.drag({ x: 195, y: 600 }, { x: 195, y: 200 });
+        await expect.poll(() => page.evaluate(() => window.scrollY), FIVE_SECONDS).toBeGreaterThan(100);
+        expect(sent).toHaveLength(1);
+        await expectOrder(page, s.slug, [b, a, c, d]);
+      });
+
+      test('the page scrolls while the pointer is held near the bottom edge of the window, and Escape then cancels', async ({
+        page,
+        playwright,
+        baseURL,
+      }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-edge`);
+        const sent = moves(page);
+        await page.goto('/#/backlog');
+        await expectOrder(page, s.slug, s.refs);
+        await showGroup(page, s.slug);
+        const before = await page.evaluate(() => window.scrollY);
+        await mouseDrag(page, tile(page, s.refs[0]!).getByTestId('backlog-tile-handle'), { x: 195, y: vp.size.height - 6 }, false);
+        await expect.poll(() => page.evaluate(() => window.scrollY), FIVE_SECONDS).toBeGreaterThan(before + 60);
+        await page.keyboard.press('Escape');
+        await page.mouse.up();
+        await expect(placeholder(page, s.slug)).toHaveCount(0);
+        expect(sent).toEqual([]);
+        await expectOrder(page, s.slug, s.refs);
       });
     }
   });

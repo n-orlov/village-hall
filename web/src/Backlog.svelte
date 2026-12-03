@@ -6,6 +6,7 @@
   import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
   import { keyAction, keyTarget, moveControls, type MoveAction } from './lib/backlogOrder';
+  import { DragController, type Box, type DragView, type Geometry } from './lib/backlogDrag';
   import { copyText } from './lib/clipboard';
   import { absoluteTime, relativeTime } from './lib/format';
   import { TaskDialogHost, taskFromQuery } from './lib/taskDialogHost';
@@ -126,8 +127,8 @@
   }
 
   // The handle of the tile `ref`, focused again: moving a tile in the list takes the focus off it.
-  function focusHandle(ref: string) {
-    document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`)?.focus();
+  function focusHandle(ref: string, scroll = true) {
+    document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`)?.focus({ preventScroll: !scroll });
   }
 
   // ArrowUp, ArrowDown, Home and End on the handle move its task; the handle keeps the focus though the tile moves in the list. The
@@ -144,6 +145,57 @@
     await moved;
     await tick();
     focusHandle(ref);
+  }
+
+  // Dragging the handle (lib/backlogDrag.ts): pointer events, so a mouse, a finger and a pen all drag. The controller reads the group's
+  // boxes from the page, shows a placeholder at the gap, scrolls at the edges and calls `dropped` once on a drop inside the group.
+  let drag: DragView | undefined = $state();
+
+  function box(element: Element): Box {
+    const r = element.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }
+
+  function groupGeometry(initiative: string): Geometry | undefined {
+    const sections = Array.from(document.querySelectorAll<HTMLElement>('[data-testid=backlog-group]'));
+    const list = sections.find((s) => s.dataset.initiative === initiative)?.querySelector('[data-testid=backlog-tiles]');
+    if (list === null || list === undefined) return undefined;
+    return { group: box(list), tiles: Array.from(list.querySelectorAll(':scope > [data-testid=backlog-tile]')).map(box) };
+  }
+
+  async function dropped(ref: string, to: number) {
+    const moved = moveTo(ref, to);
+    await tick();
+    focusHandle(ref, false); // the page stays where the drag left it
+    await moved;
+  }
+
+  const dragger = new DragController({
+    geometry: groupGeometry,
+    viewportHeight: () => window.innerHeight,
+    scrollBy: (dy) => window.scrollBy(0, dy),
+    frame: (callback) => {
+      const id = requestAnimationFrame(callback);
+      return () => cancelAnimationFrame(id);
+    },
+    show: (view) => (drag = view),
+    drop: (ref, to) => void dropped(ref, to),
+  });
+
+  function pressHandle(event: PointerEvent, task: { ref: string; initiative: string }, index: number) {
+    if (!event.isPrimary || event.button !== 0) return;
+    const accepted = dragger.down({ pointerId: event.pointerId, point: { x: event.clientX, y: event.clientY }, ref: task.ref, group: task.initiative, index });
+    if (accepted) (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  const moveHandle = (event: PointerEvent) => dragger.move(event.pointerId, { x: event.clientX, y: event.clientY });
+  const releaseHandle = (event: PointerEvent) => dragger.up(event.pointerId);
+
+  // Escape ends a drag with the order as it was.
+  function escape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || !dragger.following) return;
+    event.preventDefault();
+    dragger.cancel();
   }
 
   // The open initiatives the quick-add select offers; a failed read leaves the inbox and the chosen one.
@@ -174,9 +226,9 @@
   });
 </script>
 
-<svelte:window onhashchange={hashChanged} />
+<svelte:window onhashchange={hashChanged} onkeydown={escape} />
 
-<section aria-labelledby="backlog-heading" class="vh-dense mx-auto w-full max-w-[1280px] pb-16 md:pb-0" data-testid="backlog-view">
+<section aria-labelledby="backlog-heading" class="vh-dense mx-auto w-full max-w-[1280px] pb-16 md:pb-0 {drag === undefined ? '' : 'select-none'}" data-testid="backlog-view">
   <h2 id="backlog-heading" class="mb-4 text-xl font-bold">Backlog</h2>
 
   <form class="mb-4 flex flex-col gap-2 md:flex-row md:items-start" data-testid="backlog-quickadd" onsubmit={quickAdd} novalidate>
@@ -255,12 +307,12 @@
             <a class="inline-flex min-h-11 min-w-11 max-w-full items-center text-accent wrap-anywhere hover:underline" href="#/i/{group.initiative}" data-testid="backlog-group-link">{group.initiative}</a>
             <span class="text-sm font-medium text-text-muted" data-testid="backlog-group-count">{group.tasks.length}</span>
           </h3>
-          <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
+          <ul class="relative grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
             {#each group.tasks as task, index (task.id)}
               {@const chip = chipOf(task)}
               {@const hint = tileHint(task.description)}
               {@const controls = moveControls(index, group.tasks.length)}
-              <li class="min-w-0 rounded-md border border-border bg-surface-raised p-4" data-testid="backlog-tile" data-ref={task.ref}>
+              <li class="min-w-0 rounded-md border border-border bg-surface-raised p-4 {drag?.ref === task.ref ? 'opacity-50' : ''}" data-testid="backlog-tile" data-ref={task.ref} data-dragging={drag?.ref === task.ref ? 'true' : undefined}>
                 <button type="button" class="min-h-11 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
                 {#if chip !== undefined}
                   <span class="mt-1 inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(chipTone(chip))}" data-testid="backlog-tile-chip" data-chip={chip}>{chip}</span>
@@ -284,7 +336,12 @@
                       aria-label="Reorder {task.title}"
                       aria-keyshortcuts="ArrowUp ArrowDown Home End"
                       data-testid="backlog-tile-handle"
-                      onkeydown={(e) => handleKey(e, task.ref, index, group.tasks.length)}><span aria-hidden="true">⠿</span></button
+                      onkeydown={(e) => handleKey(e, task.ref, index, group.tasks.length)}
+                      onpointerdown={(e) => pressHandle(e, task, index)}
+                      onpointermove={moveHandle}
+                      onpointerup={releaseHandle}
+                      onpointercancel={() => dragger.cancel()}
+                      onlostpointercapture={() => dragger.cancel()}><span aria-hidden="true">⠿</span></button
                     >
                     {#each MOVE_BUTTONS as button (button.action)}
                       <button
@@ -299,6 +356,14 @@
                 {/if}
               </li>
             {/each}
+            {#if drag?.placeholder !== undefined && drag.group === group.initiative}
+              <li
+                aria-hidden="true"
+                class="pointer-events-none absolute rounded-full bg-accent"
+                style="left: {drag.placeholder.left}px; top: {drag.placeholder.top}px; width: {drag.placeholder.width}px; height: {drag.placeholder.height}px;"
+                data-testid="backlog-drop-placeholder"
+              ></li>
+            {/if}
           </ul>
         </section>
       {/each}
