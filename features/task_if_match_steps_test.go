@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/cucumber/godog"
@@ -32,6 +33,16 @@ func (h *harness) patchRememberedETag(ctx context.Context, ref, body, actor stri
 		return fmt.Errorf("no ETag was remembered")
 	}
 	return h.patchIfMatch(ctx, ref, body, actor, h.api.etag)
+}
+
+// patchRememberedETagIn patches a task with an If-Match value built from a
+// template whose <etag> stands for the remembered ETag, so a scenario can send
+// the current tag inside a list beside a stale tag or a *.
+func (h *harness) patchRememberedETagIn(ctx context.Context, ref, body, actor, template string) error {
+	if h.api.etag == "" {
+		return fmt.Errorf("no ETag was remembered")
+	}
+	return h.patchIfMatch(ctx, ref, body, actor, strings.ReplaceAll(template, "<etag>", h.api.etag))
 }
 
 // etagIsUpdatedAt requires the ETag header to be the quoted text of a response path.
@@ -72,6 +83,7 @@ func registerTaskIfMatchSteps(sc *godog.ScenarioContext, h *harness) {
 	sc.Step(`^I remember the ETag of the response$`, h.rememberETag)
 	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with If-Match "([^"]*)"$`, h.patchIfMatch)
 	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with the remembered ETag as If-Match$`, h.patchRememberedETag)
+	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with If-Match "([^"]*)" holding the remembered ETag$`, h.patchRememberedETagIn)
 	sc.Step(`^the response ETag is the quoted response path "([^"]*)"$`, h.etagIsUpdatedAt)
 	sc.Step(`^the clock is past the remembered ETag$`, h.clockPastRememberedETag)
 }

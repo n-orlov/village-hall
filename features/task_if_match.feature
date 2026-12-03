@@ -1,7 +1,7 @@
 Feature: ETag on task documents and If-Match on PATCH /api/v1/tasks/{ref}
   Every answer that carries a task document sends ETag set to the quoted updated_at the document carries. PATCH
-  /api/v1/tasks/{ref} without If-Match is unconditional, as it always was. With If-Match equal to the task's ETag or *
-  it proceeds, and with any other value it answers 409, `task <ref> changed since you read it`, with a next that says to
+  /api/v1/tasks/{ref} without If-Match is unconditional, as it always was. With If-Match whose whole value is the task's ETag
+  or * it proceeds, and with any other value, a list of tags holding the current ETag included, it answers 409, `task <ref> changed since you read it`, with a next that says to
   read the task again, and changes nothing, a patch that would change nothing included. Each scenario runs on the leg
   BOARD_DB_LEG names.
 
@@ -175,6 +175,33 @@ Feature: ETag on task documents and If-Match on PATCH /api/v1/tasks/{ref}
       | /api/v1/tasks/aa-1/milestones   | {'summary':'tests are green'}       | 200    |
       | /api/v1/tasks/aa-2/move         | {'top':true}                        | 200    |
       | /api/v1/tasks/aa-1/done         | {}                                  | 200    |
+
+  Scenario Outline: an If-Match list holding the current ETag is not the ETag, so it is 409 and changes nothing
+    Given I request the task "aa-1" as actor "claude@laptop"
+    And I remember the ETag of the response
+    And I note the backlog_rank and updated_at of the task "aa-1"
+    When I patch the task "aa-1" with body "{'title':'Mine'}" as actor "claude@laptop" with If-Match "<value>" holding the remembered ETag
+    Then the response status is 409
+    And the response path "detail" is "task aa-1 changed since you read it"
+    And the backlog_rank and updated_at of the task "aa-1" are unchanged
+    And exactly 0 task_updated event exists for the task "aa-1"
+    When I request the task "aa-1" as actor "claude@laptop"
+    Then the response path "title" is "One"
+
+    Examples:
+      | value                             |
+      | <etag>, '2000-01-01T00:00:00Z'    |
+      | '2000-01-01T00:00:00Z', <etag>    |
+      | <etag>, *                         |
+      | *, <etag>                         |
+      | <etag>, <etag>                    |
+
+  Scenario: an If-Match of the current ETag with spaces around it proceeds
+    Given I request the task "aa-1" as actor "claude@laptop"
+    And I remember the ETag of the response
+    When I patch the task "aa-1" with body "{'title':'Spaced'}" as actor "claude@laptop" with If-Match "  <etag>  " holding the remembered ETag
+    Then the response status is 200
+    And the response path "title" is "Spaced"
 
   Scenario: If-Match with * inside a list of tags is 409 and changes nothing
     Given I note the backlog_rank and updated_at of the task "aa-1"

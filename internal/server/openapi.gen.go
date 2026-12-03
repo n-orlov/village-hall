@@ -3429,7 +3429,7 @@ type GetTagSourcesParamsStatus string
 
 // PatchTaskParams defines parameters for PatchTask.
 type PatchTaskParams struct {
-	// IfMatch Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`), or `*` standing alone as the whole value, proceeds. Any other value, a `*` inside a list included, is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was.
+	// IfMatch Makes the edit conditional on the task not having changed since it was read. The whole value must be the task's `ETag` (its quoted `updated_at`) or `*`, and then the edit proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing, a list of tags included even when it holds the current `ETag` or `*`. Left out, the edit is unconditional, as it always was.
 	IfMatch *IfMatch `json:"If-Match,omitempty"`
 }
 
