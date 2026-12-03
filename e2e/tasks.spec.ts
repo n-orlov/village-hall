@@ -108,7 +108,7 @@ for (const vp of logicViewports) {
       await dialog(page).getByRole('button', { name: 'Create task' }).click(); // no title
       await expect(dialog(page).getByTestId('dialog-error')).toBeVisible();
       await expect(dialog(page).getByLabel('Description')).toHaveValue('kept words');
-      await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+      await dialog(page).getByRole('button', { name: 'Cancel', exact: true }).click(); // the Blocked by list holds other specs' task titles
       await expect(dialog(page)).toHaveCount(0);
       await api.dispose();
     });

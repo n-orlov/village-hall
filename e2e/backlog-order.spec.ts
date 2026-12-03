@@ -72,13 +72,20 @@ async function showGroup(page: Page, slug: string) {
   await page.evaluate(() => window.scrollBy(0, -140));
 }
 
-/** A mouse drag of a handle to `to`, in steps; the button stays down when `release` is false. */
-async function mouseDrag(page: Page, handle: Locator, to: { x: number; y: number }, release = true) {
+type Point = { x: number; y: number };
+
+/**
+ * A mouse drag of a handle to `to`, in steps; the button stays down when `release` is false. A `to` given as a function is read once the
+ * drag has started, when the page holds its live refreshes: the shared board's other specs add initiatives while this one runs, and a
+ * point read before the drag can be a few rows off by the time the pointer gets there.
+ */
+async function mouseDrag(page: Page, handle: Locator, to: Point | (() => Promise<Point>), release = true) {
   const from = await inside(handle, 0.5, 0.5);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 });
-  await page.mouse.move(to.x, to.y, { steps: 12 });
+  const target = typeof to === 'function' ? await to() : to;
+  await page.mouse.move(target.x, target.y, { steps: 12 });
   if (release) await page.mouse.up();
 }
 
@@ -288,7 +295,7 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, c, d]);
       await showGroup(page, s.slug);
       const handle = tile(page, a).getByTestId('backlog-tile-handle');
-      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await mouseDrag(page, handle, () => inside(tile(page, c), 0.25, 0.25), false);
       // The placeholder shows the drop position while the button is down, and nothing has been sent or moved yet.
       await expect(placeholder(page, s.slug)).toHaveCount(1);
       await expect(tile(page, a)).toHaveAttribute('data-dragging', 'true');
@@ -313,7 +320,7 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, c, d]);
       await showGroup(page, s.slug);
       const first = page.waitForResponse((r) => r.url().endsWith('/move'));
-      await mouseDrag(page, tile(page, b).getByTestId('backlog-tile-handle'), await inside(tile(page, a), 0.1, 0.1));
+      await mouseDrag(page, tile(page, b).getByTestId('backlog-tile-handle'), () => inside(tile(page, a), 0.1, 0.1));
       await expectOrder(page, s.slug, [b, a, c, d]);
       expect(sent).toEqual(['{"top":true}']);
       await first;
@@ -336,14 +343,14 @@ for (const vp of layoutViewports) {
       await showGroup(page, s.slug);
       const handle = tile(page, a).getByTestId('backlog-tile-handle');
       // Escape while the button is down: the placeholder goes, and releasing afterwards sends nothing.
-      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await mouseDrag(page, handle, () => inside(tile(page, c), 0.25, 0.25), false);
       await expect(placeholder(page, s.slug)).toHaveCount(1);
       await page.keyboard.press('Escape');
       await expect(placeholder(page, s.slug)).toHaveCount(0);
       await expect(tile(page, a)).not.toHaveAttribute('data-dragging', 'true');
       await page.mouse.up();
       // A drop outside the group (the page heading, above the list): no placeholder there, nothing sent.
-      await mouseDrag(page, handle, await inside(page.locator('#backlog-heading'), 0.5, 0.5), false);
+      await mouseDrag(page, handle, () => inside(page.locator('#backlog-heading'), 0.5, 0.5), false);
       await expect(placeholder(page, s.slug)).toHaveCount(0);
       await page.mouse.up();
       // A press and release with 3 px of movement is not a drag.
@@ -398,7 +405,7 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, c, d]);
       await showGroup(page, s.slug);
       const handle = tile(page, a).getByTestId('backlog-tile-handle');
-      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await mouseDrag(page, handle, () => inside(tile(page, c), 0.25, 0.25), false);
       await expect(placeholder(page, s.slug)).toHaveCount(1);
       const api = await apiAs(playwright, baseURL, `backlog-order-${vp.name}-drag-held`);
       await post(api, `/api/v1/tasks/${b}/done`, {}, 200);
@@ -440,7 +447,7 @@ for (const vp of layoutViewports) {
       await api.dispose();
       await asked;
       const handle = tile(page, a).getByTestId('backlog-tile-handle');
-      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await mouseDrag(page, handle, () => inside(tile(page, c), 0.25, 0.25), false);
       await expect(tile(page, a)).toHaveAttribute('data-dragging', 'true');
       const landed = page.waitForResponse((r) => r.url().includes('/api/v1/tasks?'));
       open();
