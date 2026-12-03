@@ -4,7 +4,7 @@ import { chipsToParams, type ChipState } from './chipFilter';
 import { errorText, Fetches } from './fetches';
 import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
-import type { Live } from './live';
+import type { Live, LiveState } from './live';
 import type { Tone } from './presentation';
 import { affectsTasks, type TasksApi } from './tasks';
 
@@ -113,6 +113,13 @@ type BacklogApi = Pick<TasksApi, 'listQuery'>;
 export class BacklogStore {
   private current: BacklogState = { tasks: [], loading: true, error: undefined };
   private readonly fetches = new Fetches();
+  /** The ticket of the newest read begun. */
+  private begun = 0;
+  /**
+   * The tasks the create response put in, each with the ticket of the newest read begun before it: a read begun no later than
+   * that cannot hold the task, so its outcome gets the task again; the first read begun after it to land replaces it.
+   */
+  private added: { task: TaskListItem; after: number }[] = [];
 
   constructor(
     private readonly api: BacklogApi,
@@ -136,12 +143,13 @@ export class BacklogStore {
 
   private async read(quiet: boolean): Promise<void> {
     const ticket = this.fetches.begin(quiet);
+    this.begun = ticket;
     if (!quiet) this.set({ loading: true });
     const view = this.shown;
     let outcome: Partial<BacklogState>;
     try {
       const tasks = await this.api.listQuery(backlogQuery(view));
-      outcome = { tasks: tasks.filter((task) => shownInBacklog(task, view)), error: undefined };
+      outcome = { tasks: this.withPending(ticket, tasks.filter((task) => shownInBacklog(task, view)), view.chips), error: undefined };
     } catch (e) {
       outcome = { error: errorText(e) };
     }
@@ -149,9 +157,31 @@ export class BacklogStore {
     this.set({ ...shown, loading: this.fetches.busy });
   }
 
-  /** Puts a task just created at the bottom of its group, from the create response, for when the stream is down; the stream's read replaces it. */
+  /**
+   * The tasks a read with `ticket` returned, plus those created after it began; the ones created before it began are forgotten, since
+   * the server answered with them committed (and any read that lands after it began later still).
+   */
+  private withPending(ticket: number, tasks: TaskListItem[], chips: ChipState): TaskListItem[] {
+    const later = this.added.filter((entry) => entry.after >= ticket);
+    this.added = later;
+    return later.reduce((list, entry) => withAdded(list, entry.task, chips), tasks);
+  }
+
+  /**
+   * Puts a task just created at the bottom of its group, from the create response; a read begun before the create (the first load
+   * still out) gets it again when it lands, and the first read begun after it replaces it.
+   */
   add(task: TaskListItem): void {
+    this.added.push({ task, after: this.begun });
     this.set({ tasks: withAdded(this.current.tasks, task, this.shown.chips) });
+  }
+
+  /**
+   * A task the quick-add box just filed. With the stream live its event's refresh brings the tile, so the create response is not
+   * drawn; with the stream reconnecting or offline the create response is put in at once (`add`).
+   */
+  created(task: TaskListItem, stream: LiveState): void {
+    if (stream !== 'live') this.add(task);
   }
 
   /** Reads the backlog, showing the skeleton until it lands; of overlapping reads the newest outcome to land is shown. */

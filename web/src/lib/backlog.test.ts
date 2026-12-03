@@ -293,4 +293,67 @@ describe('a task just created', () => {
     expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1']);
     expect(store.state.loading).toBe(false);
   });
+
+  it('is drawn from the create response only while the stream is down: live leaves it to the stream refresh', async () => {
+    const store = new BacklogStore({ listQuery: async () => [task('aa-1')] }, () => undefined);
+    await store.load();
+    store.created(task('aa-2'), 'live');
+    expect(refs(store.state.tasks)).toEqual(['aa-1']);
+    store.created(task('aa-3'), 'reconnecting');
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-3']);
+    store.created(task('aa-4'), 'offline');
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-3', 'aa-4']);
+  });
+
+  it('created while the first load is out survives that older list landing, and stays after the skeleton', async () => {
+    let release: (tasks: TaskListItem[]) => void = () => undefined;
+    const store = new BacklogStore({ listQuery: () => new Promise<TaskListItem[]>((resolve) => (release = resolve)) }, () => undefined);
+    const loading = store.load();
+    store.created(task('aa-2'), 'reconnecting');
+    expect(store.state.loading).toBe(true);
+    release([task('aa-1'), task('bb-1')]);
+    await loading;
+    expect(store.state.loading).toBe(false);
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1']);
+  });
+
+  it('is replaced by the first read begun after it: that read is the server list, with the task once or without it', async () => {
+    let next: TaskListItem[] = [task('aa-1')];
+    const store = new BacklogStore({ listQuery: async () => next }, () => undefined);
+    await store.load();
+    store.created(task('aa-2'), 'offline');
+    next = [task('aa-1'), task('aa-2')];
+    await store.refresh();
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2']);
+    // Gone from the server (deleted, or no longer ready): the next read does not bring it back.
+    next = [task('aa-1')];
+    await store.refresh();
+    expect(refs(store.state.tasks)).toEqual(['aa-1']);
+  });
+
+  it('keeps a task created after a read began when that read lands, while the newer read began after the create drops it', async () => {
+    const releases: ((tasks: TaskListItem[]) => void)[] = [];
+    const store = new BacklogStore({ listQuery: () => new Promise<TaskListItem[]>((resolve) => releases.push(resolve)) }, () => undefined);
+    const first = store.load();
+    store.created(task('aa-2'), 'offline');
+    const second = store.refresh();
+    // The newer read lands first, without the task (deleted behind the page): the older one landing late changes nothing.
+    releases[1]!([task('aa-1')]);
+    await second;
+    expect(refs(store.state.tasks)).toEqual(['aa-1']);
+    releases[0]!([task('aa-1'), task('bb-1')]);
+    await first;
+    expect(refs(store.state.tasks)).toEqual(['aa-1']);
+  });
+
+  it('a failed read keeps the task the create response put in', async () => {
+    let fail = false;
+    const store = new BacklogStore({ listQuery: async () => { if (fail) throw new Error('down'); return [task('aa-1')]; } }, () => undefined);
+    await store.load();
+    store.created(task('aa-2'), 'offline');
+    fail = true;
+    await store.refresh();
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2']);
+    expect(store.state.error).toBe('down');
+  });
 });

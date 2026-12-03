@@ -43,7 +43,7 @@
   const tasksApi = new TasksApi(browser, () => csrf ?? '');
   const initiativesApi = new InitiativesApi(browser, () => csrf ?? '');
   // The quick-add box: the initiative stays chosen for the visit (it is not saved, so a reload goes back to the inbox), the title
-  // clears once filed, and the new tile comes from the stream, or from the create response (store.add) when the stream is down.
+  // clears once filed, and the new tile comes from the stream, or from the create response when the stream is down (store.created).
   let quick: QuickAddState = $state({ busy: false, titleError: undefined, error: undefined });
   const quickStore = new QuickAddStore(tasksApi, (s) => (quick = s));
   let quickTitle = $state('');
@@ -98,7 +98,7 @@
     const outcome = await quickStore.submit(quickInitiative, quickTitle);
     if (outcome.kind === 'filed') {
       quickTitle = '';
-      store.add(outcome.task);
+      store.created(outcome.task, live().state);
     }
     quickInput?.focus();
   }

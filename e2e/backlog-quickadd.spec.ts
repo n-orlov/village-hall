@@ -137,6 +137,56 @@ test.describe(`Backlog quick-add at desktop ${desktop.size.width}x${desktop.size
     await expect(groupOf(page, 'inbox').getByTestId('backlog-tile-title').last()).toHaveText(title, FIVE_SECONDS);
     expect(posts).toHaveLength(1);
   });
+  test('with the stream live the tile comes from its refresh, not the create response', async ({ page }) => {
+    await page.goto('/#/backlog');
+    await expect(page.getByTestId('live-indicator').first()).toHaveAttribute('data-state', 'live', FIVE_SECONDS);
+    await expect(page.getByTestId('backlog-skeleton')).toHaveCount(0, FIVE_SECONDS);
+    // Hold every list read from here on, so the only way the tile can show before the release is the create response.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === '/api/v1/tasks',
+      async (route) => {
+        if (route.request().method() === 'GET') await held;
+        return route.continue();
+      },
+    );
+    const title = nextTitle('Streamed quick');
+    await box(page).fill(title);
+    await box(page).press('Enter');
+    // The box clears in the same update the create response would have drawn the tile in.
+    await expect(box(page)).toHaveValue('', FIVE_SECONDS);
+    await expect(page.locator('[data-testid=backlog-tile-title]', { hasText: title })).toHaveCount(0);
+    release();
+    await expect(groupOf(page, 'inbox').getByTestId('backlog-tile-title').last()).toHaveText(title, FIVE_SECONDS);
+  });
+
+  test('with the stream down a create filed while the first read is out shows once that older read lands', async ({ page }) => {
+    await page.route('**/api/v1/stream', (route) => route.abort());
+    // The first list read is answered by the server at once (before the create), and handed to the page only after the create.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(
+      (url) => url.pathname === '/api/v1/tasks',
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.continue();
+        const response = await route.fetch();
+        await held;
+        return route.fulfill({ response });
+      },
+    );
+    await page.goto('/#/backlog');
+    await expect(page.getByTestId('backlog-skeleton')).toBeVisible(FIVE_SECONDS);
+    await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+    const title = nextTitle('Loading quick');
+    await box(page).fill(title);
+    await box(page).press('Enter');
+    await expect(box(page)).toHaveValue('', FIVE_SECONDS);
+    release();
+    await expect(page.getByTestId('backlog-skeleton')).toHaveCount(0, FIVE_SECONDS);
+    await expect(groupOf(page, 'inbox').getByTestId('backlog-tile-title').last()).toHaveText(title, FIVE_SECONDS);
+    await expect(page.locator('[data-testid=backlog-tile-title]', { hasText: title })).toHaveCount(1);
+  });
 });
 
 test.describe(`Backlog quick-add at phone ${phone.size.width}x${phone.size.height}`, () => {
