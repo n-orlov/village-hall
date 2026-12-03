@@ -8,6 +8,15 @@ import type { TaskDetail, TaskPatch } from './tasks';
 /** The most links a task holds (the API refuses more). */
 export const MAX_LINKS = 20;
 
+/**
+ * One row of the form's link list. `stored` is the position, in the list the form was built from, of the stored link this
+ * row started as; a row added in the form has none. It is the row's identity: it is never sent, and it is never inferred from
+ * the row's text.
+ */
+export interface EditLink extends ExternalRef {
+  stored?: number;
+}
+
 export interface TaskEditForm {
   title: string;
   description: string;
@@ -19,7 +28,7 @@ export interface TaskEditForm {
   /** A watch task's next check as `YYYY-MM-DDTHH:MM` (UTC) or empty; empty for a work task. */
   nextCheck: string;
   /** The links as they will be saved: the whole list replaces the old one. */
-  links: ExternalRef[];
+  links: EditLink[];
   /** A link being typed: it counts as added when both parts are filled. */
   linkLabel: string;
   linkUrl: string;
@@ -56,7 +65,7 @@ export function toTaskEditForm(
     plannedEnd: dayOf(task.planned_end),
     cadence: cadenceInput(task.cadence_seconds),
     nextCheck: minuteOf(task.next_check_at),
-    links: (task.external_refs ?? []).map((link) => ({ ...link })),
+    links: (task.external_refs ?? []).map((link, stored) => ({ label: link.label, url: link.url, stored })),
     linkLabel: '',
     linkUrl: '',
   };
@@ -120,18 +129,20 @@ const trimLink = (link: ExternalRef): ExternalRef => ({ label: link.label.trim()
 const sameLink = (a: ExternalRef, b: ExternalRef) => a.label === b.label && a.url === b.url;
 const sameLinks = (a: readonly ExternalRef[], b: readonly ExternalRef[]) => a.length === b.length && a.every((link, i) => sameLink(link, b[i]!));
 
+/** Whether `row` is the stored link it started as, untouched: its identity names a held link and its text is that link's, to the character. */
+function untouched(row: EditLink, held: readonly ExternalRef[]): boolean {
+  const was = row.stored === undefined ? undefined : held[row.stored];
+  return was !== undefined && sameLink(was, row);
+}
+
 /**
- * The list to send, row for row as edited: a row that is, to the character, a link the task still holds keeps its exact text
- * (an untouched link is never rewritten, padded or not), and any other row is a new or changed link and is sent trimmed. A row
- * is never matched back to a stored row by its trimmed text, so removing one of two links that differ only in blanks sends
- * the one that is left, and not the other.
+ * The list to send, row for row as edited: a row that is still the stored link it started as (by its identity, not by its
+ * text) keeps that link's exact text, padded or not, and every other row (added in the form, or a stored row edited) is
+ * sent trimmed. A new row is never taken for a removed stored one, however alike their text, and removing one of two links
+ * that differ only in blanks sends the one that is left.
  */
-function keepHeldLinks(rows: readonly ExternalRef[], held: readonly ExternalRef[]): ExternalRef[] {
-  const unused = [...held];
-  return rows.map((row) => {
-    const at = unused.findIndex((was) => sameLink(was, row));
-    return at < 0 ? trimLink(row) : unused.splice(at, 1)[0]!;
-  });
+function keepHeldLinks(rows: readonly EditLink[], held: readonly ExternalRef[]): ExternalRef[] {
+  return rows.map((row) => (untouched(row, held) ? { label: row.label, url: row.url } : trimLink(row)));
 }
 
 /**

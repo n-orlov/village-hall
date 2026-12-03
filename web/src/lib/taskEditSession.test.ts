@@ -27,6 +27,9 @@ import {
   type EditedTask,
 } from './taskEditSession';
 
+/** The form rows a task holding `refs` gives: each row knows the stored link it is. */
+const asHeld = (refs: readonly { label: string; url: string }[]) => refs.map((ref, stored) => ({ ...ref, stored }));
+
 const task = (extra: Partial<EditedTask> = {}): EditedTask => ({
   title: 'Title',
   description: 'Body',
@@ -371,8 +374,8 @@ describe('the link PATCH, as the request the server receives', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.arg).toEqual({ external_refs: left });
     expect(result.ok).toBe(true);
-    expect(result.session.form.links).toEqual(left);
-    expect(result.session.base.links).toEqual(left);
+    expect(result.session.form.links).toEqual(asHeld(left));
+    expect(result.session.base.links).toEqual(asHeld(left));
     expect(isDirty(result.session)).toBe(false);
   });
   it('removing a stored row and adding a padded new link sends the survivors exactly and the new one trimmed, in the edited order', async () => {
@@ -382,14 +385,14 @@ describe('the link PATCH, as the request the server receives', () => {
     const result = await runSave(api, 'p-1', s);
     const sent = [{ label: 'Docs', url: 'https://example.com/d' }, { label: 'New', url: 'https://example.com/n' }];
     expect(calls[0]?.arg).toEqual({ external_refs: sent });
-    expect(result.session.form.links).toEqual(sent);
+    expect(result.session.form.links).toEqual(asHeld(sent));
   });
   it('a duplicate of a padded row typed anew is sent trimmed, and the stored padded row keeps its text', async () => {
     const start = task({ external_refs: [padded] });
     const { api, calls } = writer({}, start);
     const result = await runSave(api, 'p-1', edit(startSession(start), { linkLabel: 'PR', linkUrl: 'https://example.com/1' }));
     expect(calls[0]?.arg).toEqual({ external_refs: [padded, plain] });
-    expect(result.session.form.links).toEqual([padded, plain]);
+    expect(result.session.form.links).toEqual(asHeld([padded, plain]));
   });
   it('a clean save sends no request', async () => {
     const { api, calls } = writer({}, pair());
@@ -402,13 +405,13 @@ describe('the link PATCH, as the request the server receives', () => {
     const result = await runSave(api, 'p-1', edit(startSession(pair()), { title: 'New' }));
     expect(calls).toHaveLength(1);
     expect(calls[0]?.arg).toEqual({ title: 'New' });
-    expect(result.session.form.links).toEqual([padded, plain]);
+    expect(result.session.form.links).toEqual(asHeld([padded, plain]));
   });
   it('removing every link sends an empty list', async () => {
     const { api, calls } = writer({}, pair());
     const result = await runSave(api, 'p-1', removeAt(removeAt(startSession(pair()), 0), 0));
     expect(calls[0]?.arg).toEqual({ external_refs: [] });
-    expect(result.session.form.links).toEqual([]);
+    expect(result.session.form.links).toEqual(asHeld([]));
   });
 });
 
@@ -436,13 +439,14 @@ describe('the link PATCH through TasksApi, as fetch sends it', () => {
     const { api, sent } = wire(start);
     const result = await runSave(api, 'p-1', retype(removeAt(startSession(start), 0), manual('Manual')));
     expect(sent).toEqual([{ method: 'PATCH', body: { external_refs: [manual(' Manual '), manual('Manual')] } }]);
-    expect(result.session.base.links).toEqual([manual(' Manual '), manual('Manual')]);
+    expect(result.session.base.links).toEqual(asHeld([manual(' Manual '), manual('Manual')]));
     expect(isDirty(result.session)).toBe(false);
   });
   it('swapping two links that differ only in blanks is a change and is sent in the swapped order', async () => {
     const start = task({ external_refs: [manual(' Manual '), manual('Manual')] });
     const { api, sent } = wire(start);
-    const swapped = edit(startSession(start), { links: [manual('Manual'), manual(' Manual ')] });
+    const s = startSession(start);
+    const swapped = edit(s, { links: [s.form.links[1]!, s.form.links[0]!] });
     expect(fieldDirty(swapped, 'links')).toBe(true);
     await runSave(api, 'p-1', swapped);
     expect(sent.map((r) => r.body)).toEqual([{ external_refs: [manual('Manual'), manual(' Manual ')] }]);
@@ -472,15 +476,61 @@ describe('the link PATCH through TasksApi, as fetch sends it', () => {
     const titled = wire(start);
     const result = await runSave(titled.api, 'p-1', edit(startSession(start), { title: 'New' }));
     expect(titled.sent).toEqual([{ method: 'PATCH', body: { title: 'New' } }]);
-    expect(result.session.form.links).toEqual([manual(' Manual '), manual('Manual')]);
+    expect(result.session.form.links).toEqual(asHeld([manual(' Manual '), manual('Manual')]));
+  });
+  /** The session with row `index` edited in place, as the inline inputs do. */
+  const inline = (s: EditSession, index: number, change: Partial<Ref>): EditSession => ({
+    ...s,
+    form: { ...s.form, links: s.form.links.map((row, n) => (n === index ? { ...row, ...change } : row)) },
+  });
+  const guide = { label: ' Guide ', url: 'https://example.com/g' };
+  const docs = { label: 'Docs', url: 'https://example.com/d' };
+
+  it.each([
+    ['in the removed row\'s place', [guide], []],
+    ['at the end', [guide, docs], [docs]],
+  ])('a new row edited to a removed stored row\'s exact text is sent trimmed when it lands %s', async (_where, stored, kept) => {
+    const start = task({ external_refs: stored });
+    const { api, sent } = wire(start);
+    const added = retype(removeAt(startSession(start), 0), { label: 'New guide', url: guide.url });
+    const s = inline(added, added.form.links.length - 1, { label: ' Guide ' });
+    expect(fieldDirty(s, 'links')).toBe(true);
+    const result = await runSave(api, 'p-1', s);
+    expect(sent).toEqual([{ method: 'PATCH', body: { external_refs: [...kept, { label: 'Guide', url: guide.url }] } }]);
+    expect(result.session.base.links).toEqual(asHeld([...kept, { label: 'Guide', url: guide.url }]));
+  });
+  it('a surviving stored row edited to the text of the removed one is an edited row, sent trimmed', async () => {
+    const url = 'https://example.com/same';
+    const start = task({ external_refs: [{ label: ' A ', url }, { label: ' B ', url }] });
+    const { api, sent } = wire(start);
+    const s = inline(removeAt(startSession(start), 0), 0, { label: ' A ' });
+    await runSave(api, 'p-1', s);
+    expect(sent.map((r) => r.body)).toEqual([{ external_refs: [{ label: 'A', url }] }]);
+  });
+  it('two stored rows whose texts are swapped by inline edits are both edited rows, sent trimmed in place', async () => {
+    const url = 'https://example.com/same';
+    const start = task({ external_refs: [{ label: ' A ', url }, { label: ' B ', url }] });
+    const { api, sent } = wire(start);
+    const s = inline(inline(startSession(start), 0, { label: ' B ' }), 1, { label: ' A ' });
+    expect(fieldDirty(s, 'links')).toBe(true);
+    await runSave(api, 'p-1', s);
+    expect(sent.map((r) => r.body)).toEqual([{ external_refs: [{ label: 'B', url }, { label: 'A', url }] }]);
+  });
+  it('a stored row edited and edited back to its exact text is untouched, and the save sends nothing', async () => {
+    const start = task({ external_refs: [guide, docs] });
+    const { api, sent } = wire(start);
+    const s = inline(inline(startSession(start), 0, { label: 'Other' }), 0, { label: ' Guide ' });
+    expect(fieldDirty(s, 'links')).toBe(false);
+    expect((await runSave(api, 'p-1', s)).ok).toBe(true);
+    expect(sent).toEqual([]);
   });
   it('re-bases the form on the list the server answered with, not the list it sent', async () => {
     const start = task({ external_refs: [manual('Manual')] });
     const stored = [manual('Manual'), { label: 'Docs', url: 'https://example.com/d' }, { label: 'Other', url: 'https://example.com/o' }];
     const { api } = wire(start, () => stored);
     const result = await runSave(api, 'p-1', retype(startSession(start), { label: 'Docs', url: 'https://example.com/d' }));
-    expect(result.session.base.links).toEqual(stored);
-    expect(result.session.form.links).toEqual(stored);
+    expect(result.session.base.links).toEqual(asHeld(stored));
+    expect(result.session.form.links).toEqual(asHeld(stored));
     expect(isDirty(result.session)).toBe(false);
   });
 });

@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { CADENCE_REQUIRED, LINK_INCOMPLETE, MAX_LINKS, NEXT_CHECK_HINT, TOO_MANY_LINKS, addEditLink, cadenceInput, dayOf, minuteOf, removeEditLink, toTaskEditForm, toTaskPatch, type TaskEditForm } from './taskEdit';
+import {
+  CADENCE_REQUIRED,
+  LINK_INCOMPLETE,
+  MAX_LINKS,
+  NEXT_CHECK_HINT,
+  TOO_MANY_LINKS,
+  addEditLink,
+  cadenceInput,
+  dayOf,
+  linksToSend,
+  minuteOf,
+  removeEditLink,
+  toTaskEditForm,
+  toTaskPatch,
+  type EditLink,
+  type TaskEditForm,
+} from './taskEdit';
 
 const form = (extra: Partial<TaskEditForm> = {}): TaskEditForm => ({ title: 'T', description: 'D', plannedStart: '', plannedEnd: '', cadence: '', nextCheck: '', links: [], linkLabel: '', linkUrl: '', ...extra });
 
@@ -103,7 +119,7 @@ describe('toTaskEditForm links and next check', () => {
     const links = [{ label: 'PR', url: 'https://example.com/pr/1' }];
     const got = toTaskEditForm({ title: 'T', description: 'D', next_check_at: '2026-05-06T07:08:09Z', external_refs: links });
     expect(got.nextCheck).toBe('2026-05-06T07:08');
-    expect(got.links).toEqual(links);
+    expect(got.links).toEqual([{ ...links[0], stored: 0 }]);
     expect(got.links[0]).not.toBe(links[0]);
   });
 });
@@ -158,19 +174,34 @@ describe('links in toTaskPatch', () => {
   });
   it('compares the list it would send with the stored one value for value, and keeps a held padded link to the character', () => {
     const padded = { label: ' PR ', url: ' https://example.com/pr/1 ' };
-    const held = form({ links: [padded, ci] });
-    expect(toTaskPatch(form({ links: [{ ...padded }, { ...ci }] }), held, 'work')).toEqual({ ok: true, body: {} });
-    expect(toTaskPatch(form({ links: [pr, ci] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [pr, ci] } });
-    expect(toTaskPatch(form({ title: 'New', links: [{ ...padded }, { ...ci }] }), held, 'work')).toEqual({ ok: true, body: { title: 'New' } });
+    const held = form({ links: [{ ...padded, stored: 0 }, { ...ci, stored: 1 }] });
+    const [p0, c1] = held.links as [EditLink, EditLink];
+    expect(toTaskPatch(form({ links: [{ ...p0 }, { ...c1 }] }), held, 'work')).toEqual({ ok: true, body: {} });
+    expect(toTaskPatch(form({ links: [{ ...p0, ...pr }, { ...c1 }] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [pr, ci] } });
+    expect(toTaskPatch(form({ title: 'New', links: [{ ...p0 }, { ...c1 }] }), held, 'work')).toEqual({ ok: true, body: { title: 'New' } });
     const added = { label: 'Docs', url: 'https://example.com/docs' };
-    expect(toTaskPatch(form({ links: [{ ...padded }, { ...ci }, added] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [padded, ci, added] } });
-    expect(toTaskPatch(form({ links: [{ ...ci }, { ...padded }] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [ci, padded] } });
-    expect(toTaskPatch(form({ links: [{ label: ' PR ', url: ' https://example.com/pr/2 ' }, { ...ci }] }), held, 'work')).toEqual({
+    expect(toTaskPatch(form({ links: [{ ...p0 }, { ...c1 }, added] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [padded, ci, added] } });
+    expect(toTaskPatch(form({ links: [{ ...c1 }, { ...p0 }] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [ci, padded] } });
+    expect(toTaskPatch(form({ links: [{ ...p0, url: ' https://example.com/pr/2 ' }, { ...c1 }] }), held, 'work')).toEqual({
       ok: true,
       body: { external_refs: [{ label: 'PR', url: 'https://example.com/pr/2' }, ci] },
     });
-    const twice = form({ links: [padded, padded] });
-    expect(toTaskPatch(form({ links: [{ ...padded }, pr, added] }), twice, 'work')).toEqual({ ok: true, body: { external_refs: [padded, pr, added] } });
+    const twice = form({ links: [{ ...padded, stored: 0 }, { ...padded, stored: 1 }] });
+    expect(toTaskPatch(form({ links: [{ ...twice.links[0]! }, pr, added] }), twice, 'work')).toEqual({ ok: true, body: { external_refs: [padded, pr, added] } });
+  });
+  it('knows a held row by the stored link it started as, never by its text', () => {
+    const guide = { label: ' Guide ', url: 'https://example.com/g' };
+    const held = form({ links: [{ ...guide, stored: 0 }] });
+    // a new row typed (or edited) to the removed row's exact text is new, so it is sent trimmed
+    expect(toTaskPatch(form({ links: [{ ...guide }] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [{ label: 'Guide', url: 'https://example.com/g' }] } });
+    // a stored row edited and edited back to its exact text is untouched again
+    expect(toTaskPatch(form({ links: [{ ...guide, stored: 0 }] }), held, 'work')).toEqual({ ok: true, body: {} });
+    // an identity naming no held link is not a held row
+    expect(toTaskPatch(form({ links: [{ ...guide, stored: 1 }] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [{ label: 'Guide', url: 'https://example.com/g' }] } });
+    // a row that names the other of two stored rows is checked against that row's text
+    const pair = form({ links: [{ label: 'A', url: 'https://example.com/a', stored: 0 }, { ...guide, stored: 1 }] });
+    expect(toTaskPatch(form({ links: [{ ...guide, stored: 0 }] }), pair, 'work')).toEqual({ ok: true, body: { external_refs: [{ label: 'Guide', url: 'https://example.com/g' }] } });
+    expect(linksToSend(form({ links: [{ ...guide, stored: 1 }] }), pair.links)).toEqual([guide]);
   });
   it('refuses a half-typed link', () => {
     expect(toTaskPatch(form({ links: [pr, ci], linkLabel: 'x' }), was, 'work')).toEqual({ ok: false, error: LINK_INCOMPLETE });
