@@ -1,6 +1,6 @@
 <script lang="ts">
   import { replaceHash } from './lib/historyEntry';
-  import { CloseGuard } from './lib/closeGuard';
+  import { DialogEntry } from './lib/dialogEntry';
   import AnswerForm from './AnswerForm.svelte';
   import AskList from './AskList.svelte';
   import NoteForm from './NoteForm.svelte';
@@ -137,7 +137,8 @@
   function open(which: 'edit' | 'close' | 'reopen' | 'task' | 'note' | { answer: Ask } | { withdraw: string }) {
     store.clearDialogError();
     threads.clearActionError();
-    dialog = which;
+    if (which === 'edit') editEntry.show();
+    else dialog = which;
   }
 
   async function finish(done: Promise<boolean>, message: string) {
@@ -154,8 +155,14 @@
     void reloadNeeds();
   }
 
-  // Apply and Save and close both save; the form closes itself on Save and close, so the page only says it was saved.
-  const editGuard = new CloseGuard();
+  // The Edit dialog opens on a history entry of its own (lib/dialogEntry.ts), as the task page's does, so Back closes it. Its
+  // guard: Escape, the backdrop, Cancel and Back on a form with unsaved changes ask "Discard changes"; every close goes
+  // through `editEntry.close`. Apply and Save and close both save; the form closes itself on Save and close, so the page
+  // only says it was saved.
+  const editEntry = new DialogEntry('initiativeEdit', (open) => {
+    if (open) dialog = 'edit';
+    else if (dialog === 'edit') dialog = undefined;
+  });
   async function save(form: InitiativeEdit): Promise<boolean> {
     const ok = await store.edit(param, form);
     if (ok) toast = 'Initiative saved';
@@ -201,7 +208,7 @@
   const back = 'inline-flex min-h-11 items-center text-sm font-medium text-accent hover:underline';
 </script>
 
-<svelte:window onhashchange={hashChanged} />
+<svelte:window onhashchange={hashChanged} onpopstate={() => editEntry.follow()} />
 
 <!-- From 1536 px (2xl) the page is a grid: the main column (header, Needs attention, Tasks) and a 420 px side column (Open asks, Notes). Below it the side column follows the main one, in flow. -->
 <section
@@ -396,8 +403,8 @@
       <TaskNoteForm heading="Withdraw {askRef}" label="Reason (optional)" hint="Why the ask is no longer needed, in up to 200 characters." submitLabel="Withdraw" error={thread.actionError} onsubmit={(text) => withdraw(askRef, text)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if dialog === 'edit'}
-    <Dialog label="Edit initiative" onclose={() => (dialog = undefined)} guard={editGuard} initialFocus="input[name=title]">
-      <InitiativeEditForm initial={toEditForm(initiative)} error={view.dialogError} onsave={save} oncancel={() => (dialog = undefined)} guard={editGuard} />
+    <Dialog label="Edit initiative" onclose={() => editEntry.close()} guard={editEntry.guard} initialFocus="input[name=title]">
+      <InitiativeEditForm initial={toEditForm(initiative)} error={view.dialogError} onsave={save} oncancel={() => editEntry.close()} guard={editEntry.guard} />
     </Dialog>
   {:else if dialog === 'close'}
     <Dialog label="Close initiative" onclose={() => (dialog = undefined)} initialFocus="button[data-cancel]">

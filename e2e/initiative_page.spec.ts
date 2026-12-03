@@ -331,6 +331,56 @@ for (const vp of viewports) {
       await api.dispose();
     });
 
+    test('Back on a dirty edit form asks, Back on a clean one closes it and stays on the page', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bk-${vp.name}`;
+      const api = await apiContext(playwright, baseURL);
+      await fresh(api, slug);
+      // Opened from the list, so the entry before the page is #/initiatives.
+      await page.goto('/#/initiatives');
+      await row(page, slug).getByRole('link', { name: `Fresh ${slug}` }).click();
+      await expect(page).toHaveURL(new RegExp(`#/i/${slug}$`));
+      const edit = dialog(page, 'Edit initiative');
+      const ask = () => edit.getByRole('group', { name: 'Discard changes' });
+      const openEdit = async () => {
+        await page.getByRole('button', { name: 'Edit', exact: true }).click();
+        await expect(edit.getByLabel('Title')).toHaveValue(`Fresh ${slug}`);
+      };
+      await openEdit();
+      await edit.getByLabel('Title').fill('Dirty before Back');
+      // Back on a dirty form does not leave: it asks, and Keep editing keeps what was typed.
+      await page.goBack();
+      await expect(ask()).toBeVisible();
+      await expect(edit).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`#/i/${slug}$`));
+      await ask().getByRole('button', { name: 'Keep editing' }).click();
+      await expect(edit.getByLabel('Title')).toHaveValue('Dirty before Back');
+      // A second Back asks again; Discard closes the dialog, saves nothing and leaves the person on the initiative page.
+      await page.goBack();
+      await expect(ask()).toBeVisible();
+      await ask().getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('initiative-title')).toHaveText(`Fresh ${slug}`);
+      await expect(page).toHaveURL(new RegExp(`#/i/${slug}$`));
+      // Clean: Back closes the dialog at once and stays on the page; the next Back leaves it for the list.
+      await openEdit();
+      await page.goBack();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('initiative-title')).toHaveText(`Fresh ${slug}`);
+      await expect(page).toHaveURL(new RegExp(`#/i/${slug}$`));
+      await page.goBack();
+      await expect(page).toHaveURL(/#\/initiatives$/);
+      // Save and close leaves no stale dialog entry: the next Back leaves the page.
+      await row(page, slug).getByRole('link', { name: `Fresh ${slug}` }).click();
+      await openEdit();
+      await edit.getByLabel('Title').fill('Saved then Back');
+      await edit.getByRole('button', { name: 'Save and close', exact: true }).click();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('initiative-title')).toHaveText('Saved then Back');
+      await page.goBack();
+      await expect(page).toHaveURL(/#\/initiatives$/);
+      await api.dispose();
+    });
+
     test('Close with no tasks asks for confirmation, then closes; Cancel closes nothing', async ({ page, playwright, baseURL }) => {
       const slug = `e2e-c0-${vp.name}`;
       const api = await apiContext(playwright, baseURL);
