@@ -76,6 +76,23 @@ async function expectNothingPastRight(page: Page, selector: string, width: numbe
   for (const right of rights) expect(right).toBeLessThanOrEqual(width + 0.5);
 }
 
+// The initiatives and API keys with the longest accepted names that the Initiatives list, the API keys table and their sorted states read.
+async function seedInitiativesAndKeys(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined) {
+  const seed = await playwright.request.newContext({
+    baseURL,
+    extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'playwright' },
+  });
+  for (const body of initiatives) {
+    const res = await seed.post('/api/v1/initiatives', { data: body });
+    expect([201, 409], `seed ${body.slug}: ${res.status()}`).toContain(res.status());
+  }
+  for (const name of keyNames) {
+    const res = await seed.post('/api/v1/keys', { data: { name } });
+    expect([201, 409], `seed key ${name}: ${res.status()}`).toContain(res.status());
+  }
+  await seed.dispose();
+}
+
 // ---- Phase 1 (R12) -------------------------------------------------------------------------------------------------
 
 const P1_SLUG = `ovp${'w'.repeat(37)}`; // a 40-character slug
@@ -750,6 +767,192 @@ const PHASE3_STATES: Phase3State[] = [
   },
 ];
 
+// ---- Phase 4 (R13) -------------------------------------------------------------------------------------------------
+
+const P4_SLUG = `ovt${'w'.repeat(37)}`; // a 40-character slug
+const P4_ACTOR = `ovtactor${'W'.repeat(32)}`;
+const P4_TITLES = [wide(200), wide(200, 'i'), wide(200, 'M'), `${wide(100)} ${wide(98, 'M')}`];
+const P4_NOT_READY = wide(200, 'W');
+const P4_URL = `https://example.invalid/${'t'.repeat(400)}`;
+const P4_DESCRIPTION = longDescription('M', P4_URL);
+
+type Seed4 = { refs: string[]; blocked: string };
+let seeded4: Promise<Seed4> | undefined;
+
+// One initiative with the longest slug, a title of 200 characters and 20 tags of 40 characters, four ready tasks (200-character titles,
+// 20 tags of 40 characters, a description of the longest accepted length ending in a long URL) and a fifth that depends on the first, so
+// Show not ready adds it with the chip that names why.
+async function seedPhase4(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined): Promise<Seed4> {
+  const api = await actorContext(playwright, baseURL, P4_ACTOR, P3_WAY_BACK);
+  const created = await api.post('/api/v1/initiatives', { data: { slug: P4_SLUG, title: wide(200), description: INITIATIVE_DESCRIPTION, tags } });
+  expect([201, 409], `seed ${P4_SLUG}: ${created.status()}`).toContain(created.status());
+  const refs: string[] = [];
+  for (const title of P4_TITLES) refs.push((await send(api, '/api/v1/tasks', { initiative: P4_SLUG, title, description: P4_DESCRIPTION, tags }, 201)).ref as string);
+  const blocked = (await send(api, '/api/v1/tasks', { initiative: P4_SLUG, title: P4_NOT_READY, description: P4_DESCRIPTION, tags }, 201)).ref as string;
+  await send(api, `/api/v1/tasks/${blocked}/deps/${refs[0]}`, {}, 200);
+  await api.dispose();
+  return { refs, blocked };
+}
+
+const BACKLOG_WITHIN = '[data-testid=backlog-view], [data-testid=backlog-view] *';
+const p4Group = (page: Page) => page.locator(`[data-testid=backlog-group][data-initiative="${P4_SLUG}"]`);
+const p4Tile = (page: Page, ref: string) => page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`);
+
+const openP4Backlog = async (page: Page, seed: Seed4) => {
+  await page.goto('/#/backlog');
+  await expect(p4Tile(page, seed.refs[0]!)).toBeVisible();
+};
+
+// Opens the task dialog on the first Backlog tile: the editor is on show beside the body.
+const openP4TaskDialog = async (page: Page, seed: Seed4) => {
+  await openP4Backlog(page, seed);
+  await p4Tile(page, seed.refs[0]!).getByTestId('backlog-tile-title').click();
+  const dialog = await openDialog(page, `Task ${seed.refs[0]}`);
+  await expect(dialog.getByTestId('edit-task-form')).toBeVisible();
+  return dialog;
+};
+
+type Phase4State = { name: string; within: string; open: (page: Page, seed: Seed4) => Promise<void> };
+
+// The finite list of Phase 4 states this spec holds to the no-sideways-scroll bar at the phone, the desktop and the wide viewport, in
+// both themes: the Backlog (Show not ready on, a drag in progress, empty, with the task dialog open) and the task dialog clean and dirty.
+const PHASE4_STATES: Phase4State[] = [
+  {
+    name: 'Backlog with Show not ready on',
+    within: BACKLOG_WITHIN,
+    open: async (page, seed) => {
+      await openP4Backlog(page, seed);
+      await page.getByTestId('backlog-notready').check();
+      await expect(p4Tile(page, seed.blocked)).toBeVisible();
+      await expect(p4Tile(page, seed.blocked).getByTestId('backlog-tile-chip')).toHaveCount(1);
+    },
+  },
+  {
+    name: 'Backlog with a drag in progress',
+    within: BACKLOG_WITHIN,
+    open: async (page, seed) => {
+      await openP4Backlog(page, seed);
+      // The tiles are tall (200-character titles, 20 tags of 40 characters): the first tile's handle is brought into view, the drag starts
+      // on it, then the second tile (the next tile of the column, or its grid neighbour) is scrolled to the middle of the viewport and
+      // the pointer moves onto it.
+      const handleBox = p4Tile(page, seed.refs[0]!).getByTestId('backlog-tile-handle');
+      await handleBox.scrollIntoViewIfNeeded();
+      const handle = (await handleBox.boundingBox())!;
+      const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 });
+      await expect(p4Tile(page, seed.refs[0]!)).toHaveAttribute('data-dragging', 'true');
+      await p4Tile(page, seed.refs[1]!).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      const target = (await p4Tile(page, seed.refs[1]!).boundingBox())!;
+      await page.mouse.move(target.x + target.width * 0.25, page.viewportSize()!.height / 2, { steps: 12 });
+      // The button stays down for the measurement: the tile is lifted and the placeholder shows the drop position.
+      await expect(p4Tile(page, seed.refs[0]!)).toHaveAttribute('data-dragging', 'true');
+      await expect(p4Group(page).getByTestId('backlog-drop-placeholder')).toHaveCount(1);
+    },
+  },
+  {
+    name: 'empty Backlog',
+    within: BACKLOG_WITHIN,
+    open: async (page) => {
+      // Every ready task of the board is hidden by a route that answers an empty page, so the view needs no empty board.
+      await page.route('**/api/v1/tasks?*', (route) => route.fulfill({ json: { items: [] } }));
+      await page.goto('/#/backlog');
+      await expect(page.getByTestId('backlog-empty')).toBeVisible();
+    },
+  },
+  {
+    name: 'Backlog with the task dialog open',
+    within: `${BACKLOG_WITHIN}, ${DIALOG_WITHIN}`,
+    open: async (page, seed) => {
+      await openP4TaskDialog(page, seed);
+    },
+  },
+  {
+    name: 'task dialog, clean',
+    within: DIALOG_WITHIN,
+    open: async (page, seed) => {
+      const dialog = await openP4TaskDialog(page, seed);
+      await expect(dialog.getByTestId('edit-task-form').getByLabel('Title')).toHaveValue(P4_TITLES[0]!);
+    },
+  },
+  {
+    name: 'task dialog, dirty with the Discard changes prompt shown',
+    within: DIALOG_WITHIN,
+    open: async (page, seed) => {
+      const dialog = await openP4TaskDialog(page, seed);
+      const form = dialog.getByTestId('edit-task-form');
+      await form.getByLabel('Title').fill(wide(200, 'M'));
+      await form.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog.getByRole('group', { name: 'Discard changes' })).toBeVisible();
+    },
+  },
+];
+
+// The five sorted tables (Tasks, Initiatives, the initiative page, Archive, Actors): the phone and desktop passes are PHASE3_STATES'
+// (they run in the viewport loops above); the wide pass below runs them again at 2560 px, in both themes, and checks that every
+// one sorts through header buttons there.
+const SORTED_TABLES = ['sorted Tasks table', 'sorted Initiatives table', 'sorted initiative page Tasks table', 'sorted Archive table', 'sorted Actors table'];
+const sortedStates = SORTED_TABLES.map((name) => PHASE3_STATES.find((s) => s.name === name)!);
+
+const THEMES = ['light', 'dark'] as const;
+const PHASE4_VIEWPORTS = [
+  { name: 'phone', size: { width: 390, height: 844 } },
+  { name: 'desktop', size: { width: 1440, height: 900 } },
+  { name: 'wide', size: { width: 2560, height: 1080 } },
+] as const;
+
+for (const vp of PHASE4_VIEWPORTS) {
+  for (const theme of THEMES) {
+    test.describe(`R13 states at ${vp.name} ${vp.size.width}x${vp.size.height}, ${theme} theme`, () => {
+      test.use({ viewport: vp.size, colorScheme: theme });
+
+      for (const state of PHASE4_STATES) {
+        test(`${state.name} holds the longest accepted values without scrolling sideways`, async ({ page, playwright, baseURL }) => {
+          seeded4 ??= seedPhase4(playwright, baseURL);
+          await state.open(page, await seeded4);
+          await expectNoSidewaysScroll(page);
+          await expectNothingPastRight(page, state.within, vp.size.width);
+        });
+      }
+    });
+  }
+}
+
+for (const theme of THEMES) {
+  test.describe(`sorted tables at wide 2560x1080, ${theme} theme`, () => {
+    test.use({ viewport: { width: 2560, height: 1080 }, colorScheme: theme });
+
+    test.beforeAll(async ({ playwright, baseURL }) => {
+      await seedInitiativesAndKeys(playwright, baseURL);
+    });
+
+    for (const state of sortedStates) {
+      test(`${state.name} holds the longest accepted values without scrolling sideways`, async ({ page, playwright, baseURL }) => {
+        seeded3 ??= seedPhase3(playwright, baseURL);
+        await state.open(page, await seeded3);
+        // From 768 px every sorted table sorts through the buttons of its column headers.
+        await expect(page.locator('table th button').first()).toBeVisible();
+        await expect(page.locator('table th[aria-sort=descending]')).toHaveCount(1);
+        await expectNoSidewaysScroll(page);
+        await expectNothingPastRight(page, state.within, 2560);
+      });
+    }
+  });
+}
+
+test('the Phase 4 lists name the Backlog and dialog states and the five sorted tables', () => {
+  expect(PHASE4_STATES.map((s) => s.name)).toEqual([
+    'Backlog with Show not ready on',
+    'Backlog with a drag in progress',
+    'empty Backlog',
+    'Backlog with the task dialog open',
+    'task dialog, clean',
+    'task dialog, dirty with the Discard changes prompt shown',
+  ]);
+  expect(sortedStates.map((s) => s.name)).toEqual(SORTED_TABLES);
+});
+
 // The wide viewports (SPEC 11, Wide layout) and the four views held to the same bar there: the Tasks view, the task page, the
 // initiative page (Phase 1 seed) and Attention (Phase 2 seed).
 const WIDE_VIEWPORTS = [
@@ -799,19 +1002,7 @@ for (const vp of viewports) {
     };
 
     test.beforeAll(async ({ playwright, baseURL }) => {
-      const seed = await playwright.request.newContext({
-        baseURL,
-        extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'playwright' },
-      });
-      for (const body of initiatives) {
-        const res = await seed.post('/api/v1/initiatives', { data: body });
-        expect([201, 409], `seed ${body.slug}: ${res.status()}`).toContain(res.status());
-      }
-      for (const name of keyNames) {
-        const res = await seed.post('/api/v1/keys', { data: { name } });
-        expect([201, 409], `seed key ${name}: ${res.status()}`).toContain(res.status());
-      }
-      await seed.dispose();
+      await seedInitiativesAndKeys(playwright, baseURL);
     });
 
     general(`the ${vp.name} pass sets the page ${vp.css === '' ? 'in the font as it is' : 'with wider glyphs'}`, async ({ page }) => {
