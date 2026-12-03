@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { InitiativesError } from './initiatives';
+import { removeEditLink } from './taskEdit';
 import {
   CONFLICT_MESSAGE,
   addTag,
@@ -200,7 +201,7 @@ function writer(failAt: Record<number, Error> = {}, start = task(), elsewhere: R
   return {
     calls,
     api: {
-      patch: (ref, body, ifMatch) => run({ op: 'PATCH', ref, arg: body, ifMatch }, () => ({ title: body.title ?? current.title, description: body.description ?? current.description })),
+      patch: (ref, body, ifMatch) => run({ op: 'PATCH', ref, arg: body, ifMatch }, () => ({ title: body.title ?? current.title, description: body.description ?? current.description, external_refs: body.external_refs ?? current.external_refs })),
       addTag: (ref, tag) =>
         run({ op: 'PUT', ref, arg: tag }, () => {
           if (current.tags.length >= 20) throw new InitiativesError(409, 'a task carries at most 20 tags');
@@ -350,6 +351,62 @@ describe('If-Match', () => {
     const { api } = writer({ 1: new InitiativesError(500, 'down') });
     const result = await runSave(api, 'p-1', edit(startSession(task()), { title: 'One' }));
     expect(result.session.etag).toBe('2026-03-01T10:00:00.000Z');
+  });
+});
+
+describe('the link PATCH, as the request the server receives', () => {
+  const padded = { label: ' PR ', url: ' https://example.com/1 ' };
+  const plain = { label: 'PR', url: 'https://example.com/1' };
+  const pair = () => task({ external_refs: [padded, plain] });
+  const removeAt = (s: EditSession, index: number): EditSession => ({ ...s, form: removeEditLink(s.form, index) });
+
+  it.each([
+    ['the first row', 0, [plain]],
+    ['the second row', 1, [padded]],
+  ])('removing %s of a trim-equivalent pair sends the row that is left, exactly, and re-bases on the returned list', async (_name, index, left) => {
+    const { api, calls } = writer({}, pair());
+    const result = await runSave(api, 'p-1', removeAt(startSession(pair()), index));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.arg).toEqual({ external_refs: left });
+    expect(result.ok).toBe(true);
+    expect(result.session.form.links).toEqual(left);
+    expect(result.session.base.links).toEqual(left);
+    expect(isDirty(result.session)).toBe(false);
+  });
+  it('removing a stored row and adding a padded new link sends the survivors exactly and the new one trimmed, in the edited order', async () => {
+    const start = task({ external_refs: [padded, { label: 'Docs', url: 'https://example.com/d' }] });
+    const { api, calls } = writer({}, start);
+    const s = edit(removeAt(startSession(start), 0), { linkLabel: '  New  ', linkUrl: ' https://example.com/n ' });
+    const result = await runSave(api, 'p-1', s);
+    const sent = [{ label: 'Docs', url: 'https://example.com/d' }, { label: 'New', url: 'https://example.com/n' }];
+    expect(calls[0]?.arg).toEqual({ external_refs: sent });
+    expect(result.session.form.links).toEqual(sent);
+  });
+  it('a duplicate of a padded row typed anew is sent trimmed, and the stored padded row keeps its text', async () => {
+    const start = task({ external_refs: [padded] });
+    const { api, calls } = writer({}, start);
+    const result = await runSave(api, 'p-1', edit(startSession(start), { linkLabel: 'PR', linkUrl: 'https://example.com/1' }));
+    expect(calls[0]?.arg).toEqual({ external_refs: [padded, plain] });
+    expect(result.session.form.links).toEqual([padded, plain]);
+  });
+  it('a clean save sends no request', async () => {
+    const { api, calls } = writer({}, pair());
+    const result = await runSave(api, 'p-1', startSession(pair()));
+    expect(calls).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+  it('a title-only PATCH omits external_refs, whatever blanks the stored links carry', async () => {
+    const { api, calls } = writer({}, pair());
+    const result = await runSave(api, 'p-1', edit(startSession(pair()), { title: 'New' }));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.arg).toEqual({ title: 'New' });
+    expect(result.session.form.links).toEqual([padded, plain]);
+  });
+  it('removing every link sends an empty list', async () => {
+    const { api, calls } = writer({}, pair());
+    const result = await runSave(api, 'p-1', removeAt(removeAt(startSession(pair()), 0), 0));
+    expect(calls[0]?.arg).toEqual({ external_refs: [] });
+    expect(result.session.form.links).toEqual([]);
   });
 });
 

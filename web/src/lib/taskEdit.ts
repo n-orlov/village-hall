@@ -121,14 +121,16 @@ const sameLink = (a: ExternalRef, b: ExternalRef) => a.label === b.label && a.ur
 const sameLinks = (a: readonly ExternalRef[], b: readonly ExternalRef[]) => a.length === b.length && a.every((link, i) => sameLink(link, b[i]!));
 
 /**
- * The list to send: a link that, blanks aside, is one the task already held keeps that link's exact text (so an untouched
- * link is never rewritten, padded or not); a new or changed link is sent trimmed.
+ * The list to send, row for row as edited: a row that is, to the character, a link the task still holds keeps its exact text
+ * (an untouched link is never rewritten, padded or not), and any other row is a new or changed link and is sent trimmed. A row
+ * is never matched back to a stored row by its trimmed text, so removing one of two links that differ only in blanks sends
+ * the one that is left, and not the other.
  */
-function keepHeldLinks(typed: readonly ExternalRef[], held: readonly ExternalRef[]): ExternalRef[] {
+function keepHeldLinks(rows: readonly ExternalRef[], held: readonly ExternalRef[]): ExternalRef[] {
   const unused = [...held];
-  return typed.map((link) => {
-    const at = unused.findIndex((was) => sameLink(trimLink(was), link));
-    return at < 0 ? link : unused.splice(at, 1)[0]!;
+  return rows.map((row) => {
+    const at = unused.findIndex((was) => sameLink(was, row));
+    return at < 0 ? trimLink(row) : unused.splice(at, 1)[0]!;
   });
 }
 
@@ -139,10 +141,10 @@ function keepHeldLinks(typed: readonly ExternalRef[], held: readonly ExternalRef
 function linksPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatchResult {
   const draft = draftLink(form);
   if (draft === null) return { ok: false, error: LINK_INCOMPLETE };
-  const typed = [...form.links, ...(draft === undefined ? [] : [draft])].map(trimLink);
-  if (typed.length > MAX_LINKS) return { ok: false, error: TOO_MANY_LINKS };
-  if (sameLinks(typed, initial.links.map(trimLink))) return { ok: true, body: {} };
-  return { ok: true, body: { external_refs: keepHeldLinks(typed, initial.links) } };
+  const rows = [...form.links, ...(draft === undefined ? [] : [draft])];
+  if (rows.length > MAX_LINKS) return { ok: false, error: TOO_MANY_LINKS };
+  if (sameLinks(rows.map(trimLink), initial.links.map(trimLink))) return { ok: true, body: {} };
+  return { ok: true, body: { external_refs: keepHeldLinks(rows, initial.links) } };
 }
 
 function fieldsPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatch {

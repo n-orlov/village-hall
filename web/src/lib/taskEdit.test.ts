@@ -170,7 +170,7 @@ describe('links in toTaskPatch', () => {
       body: { external_refs: [{ label: 'PR', url: 'https://example.com/pr/2' }, ci] },
     });
     const twice = form({ links: [padded, padded] });
-    expect(toTaskPatch(form({ links: [{ ...padded }, pr, added] }), twice, 'work')).toEqual({ ok: true, body: { external_refs: [padded, padded, added] } });
+    expect(toTaskPatch(form({ links: [{ ...padded }, pr, added] }), twice, 'work')).toEqual({ ok: true, body: { external_refs: [padded, pr, added] } });
   });
   it('refuses a half-typed link', () => {
     expect(toTaskPatch(form({ links: [pr, ci], linkLabel: 'x' }), was, 'work')).toEqual({ ok: false, error: LINK_INCOMPLETE });
