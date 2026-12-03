@@ -270,13 +270,16 @@
     {/if}
   </div>
 
-  <div class="mb-4 flex flex-wrap items-center gap-x-6 gap-y-1" data-testid="backlog-toggles">
-    <label class="inline-flex min-h-11 items-center gap-2 text-sm font-medium">
-      <input type="checkbox" class="size-5" checked={shown.notReady} data-testid="backlog-notready" onchange={(e) => apply({ ...shown, notReady: e.currentTarget.checked })} />
+  <div class="mb-4 flex flex-wrap items-center gap-2" data-testid="backlog-toggles">
+    <!-- The checkbox itself covers the whole 44 px pill (invisible, as in Now's Exclude closed), so it is its own hit area. -->
+    <label class="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-text has-[:checked]:border-accent has-[:checked]:bg-surface has-[:checked]:font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
+      <input type="checkbox" class="absolute -inset-px h-[calc(100%+2px)] w-[calc(100%+2px)] cursor-pointer text-base opacity-0" checked={shown.notReady} data-testid="backlog-notready" onchange={(e) => apply({ ...shown, notReady: e.currentTarget.checked })} />
+      <span aria-hidden="true" class="inline-flex h-5 w-5 items-center justify-center rounded border border-border text-xs {shown.notReady ? 'border-accent bg-accent text-surface-raised' : ''}">{shown.notReady ? '✓' : ''}</span>
       Show not ready
     </label>
-    <label class="inline-flex min-h-11 items-center gap-2 text-sm font-medium">
-      <input type="checkbox" class="size-5" checked={shown.watch} data-testid="backlog-watch" onchange={(e) => apply({ ...shown, watch: e.currentTarget.checked })} />
+    <label class="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-text has-[:checked]:border-accent has-[:checked]:bg-surface has-[:checked]:font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
+      <input type="checkbox" class="absolute -inset-px h-[calc(100%+2px)] w-[calc(100%+2px)] cursor-pointer text-base opacity-0" checked={shown.watch} data-testid="backlog-watch" onchange={(e) => apply({ ...shown, watch: e.currentTarget.checked })} />
+      <span aria-hidden="true" class="inline-flex h-5 w-5 items-center justify-center rounded border border-border text-xs {shown.watch ? 'border-accent bg-accent text-surface-raised' : ''}">{shown.watch ? '✓' : ''}</span>
       Show watch
     </label>
     {#if backlogFiltered(shown)}
