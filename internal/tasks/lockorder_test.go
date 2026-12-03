@@ -31,6 +31,17 @@ func fixedClock(s Store, at time.Time) Store {
 	return Store{Store: s.Store, Now: func() time.Time { return at }}
 }
 
+// onPostgres runs fn as the subtest "postgres" when BOARD_DB_LEG allows that leg (legsOf), and not at all on a
+// SQLite-only run: these tests are about Postgres row locks, and SQLite has one writer at a time.
+func onPostgres(t *testing.T, fn func(t *testing.T)) {
+	t.Helper()
+	for _, leg := range legsOf(t) {
+		if leg == "postgres" {
+			t.Run(leg, fn)
+		}
+	}
+}
+
 // lockWorld is initiative aa with tasks aa-1 to aa-4 ranked 1 to 4 (so a move between two renumbers all of them),
 // the actor sharedBy known, and the pause trigger armed for pausedAt.
 func lockWorld(t *testing.T) Store {
@@ -192,88 +203,94 @@ func assertOutcome(t *testing.T, s Store, before map[string]int, w taskWrite) {
 // actor, and the move, which renumbers every task of aa and so needs aa-2's row, takes the actor only after every task
 // row. A move that took the actor before the task rows would hold it while waiting for the write's task row.
 func TestAWriteHoldingATaskRowAndAMoveSharingItsActorDoNotDeadlock(t *testing.T) {
-	for _, w := range taskWrites() {
-		t.Run(w.name, func(t *testing.T) {
-			s := lockWorld(t)
-			before := eventCounts(t, s)
-			release := holdGate(t, s)
-			writer := run(func() error { return w.do(fixedClock(s, pausedAt)) })
-			waitFor(t, s, 1, "the write")
-			mover := run(func() error { return moveThree(fixedClock(s, freeAt)) })
-			// the move waits for aa-2 (or, for a create, for the initiative's number) the write holds
-			if w.holds {
-				waitFor(t, s, 2, "the move")
-			}
-			release()
-			finish(t, "the write", writer)
-			finish(t, "the move", mover)
-			assertOutcome(t, s, before, w)
-		})
-	}
+	onPostgres(t, func(t *testing.T) {
+		for _, w := range taskWrites() {
+			t.Run(w.name, func(t *testing.T) {
+				s := lockWorld(t)
+				before := eventCounts(t, s)
+				release := holdGate(t, s)
+				writer := run(func() error { return w.do(fixedClock(s, pausedAt)) })
+				waitFor(t, s, 1, "the write")
+				mover := run(func() error { return moveThree(fixedClock(s, freeAt)) })
+				// the move waits for aa-2 (or, for a create, for the initiative's number) the write holds
+				if w.holds {
+					waitFor(t, s, 2, "the move")
+				}
+				release()
+				finish(t, "the write", writer)
+				finish(t, "the move", mover)
+				assertOutcome(t, s, before, w)
+			})
+		}
+	})
 }
 
 // TestAMoveHoldingEveryTaskRowAndAWriteSharingItsActorDoNotDeadlock is the other order: the move holds the initiative
 // and every task row and waits to take the actor, and the write (which takes the actor after its own task row, or after
 // the initiative's number for a create) must queue on those rows without having taken the actor itself.
 func TestAMoveHoldingEveryTaskRowAndAWriteSharingItsActorDoNotDeadlock(t *testing.T) {
-	for _, w := range taskWrites() {
-		t.Run(w.name, func(t *testing.T) {
-			s := lockWorld(t)
-			before := eventCounts(t, s)
-			release := holdGate(t, s)
-			mover := run(func() error { return moveThree(fixedClock(s, pausedAt)) })
-			waitFor(t, s, 1, "the move")
-			writer := run(func() error { return w.do(fixedClock(s, freeAt)) })
-			if w.holds {
-				waitFor(t, s, 2, "the write")
-			}
-			release()
-			finish(t, "the move", mover)
-			finish(t, "the write", writer)
-			assertOutcome(t, s, before, w)
-		})
-	}
+	onPostgres(t, func(t *testing.T) {
+		for _, w := range taskWrites() {
+			t.Run(w.name, func(t *testing.T) {
+				s := lockWorld(t)
+				before := eventCounts(t, s)
+				release := holdGate(t, s)
+				mover := run(func() error { return moveThree(fixedClock(s, pausedAt)) })
+				waitFor(t, s, 1, "the move")
+				writer := run(func() error { return w.do(fixedClock(s, freeAt)) })
+				if w.holds {
+					waitFor(t, s, 2, "the write")
+				}
+				release()
+				finish(t, "the move", mover)
+				finish(t, "the write", writer)
+				assertOutcome(t, s, before, w)
+			})
+		}
+	})
 }
 
 // TestACloseOfTheInitiativeAndAMoveSharingItsActorDoNotDeadlock: closing the initiative with force takes its row and
 // every open task before the actor, as a move does, whichever of them reaches the actor first. The move that lost the
 // race is refused (the initiative is closed) or ran first and was closed over; neither leaves a lock cycle.
 func TestACloseOfTheInitiativeAndAMoveSharingItsActorDoNotDeadlock(t *testing.T) {
-	for _, movePaused := range []bool{false, true} {
-		t.Run(fmt.Sprintf("move paused %v", movePaused), func(t *testing.T) {
-			s := lockWorld(t)
-			release := holdGate(t, s)
-			closeAs, moveAs := freeAt, pausedAt
-			if !movePaused {
-				closeAs, moveAs = pausedAt, freeAt
-			}
-			var closer, mover <-chan error
-			start := func(first bool) {
-				if first == movePaused {
-					mover = run(func() error { return moveThree(fixedClock(s, moveAs)) })
-					return
+	onPostgres(t, func(t *testing.T) {
+		for _, movePaused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("move paused %v", movePaused), func(t *testing.T) {
+				s := lockWorld(t)
+				release := holdGate(t, s)
+				closeAs, moveAs := freeAt, pausedAt
+				if !movePaused {
+					closeAs, moveAs = pausedAt, freeAt
 				}
-				closer = run(func() error {
-					_, err := fixedClock(s, closeAs).CloseInitiative(ctx, sharedBy, "key:c", "aa", true)
-					return err
-				})
-			}
-			start(true)
-			waitFor(t, s, 1, "the first write")
-			start(false)
-			waitFor(t, s, 2, "the second write")
-			release()
-			finish(t, "the close", closer)
-			select {
-			case err := <-mover:
-				if err != nil && !isClosedRefusal(err) {
-					t.Errorf("the move: %v", err)
+				var closer, mover <-chan error
+				start := func(first bool) {
+					if first == movePaused {
+						mover = run(func() error { return moveThree(fixedClock(s, moveAs)) })
+						return
+					}
+					closer = run(func() error {
+						_, err := fixedClock(s, closeAs).CloseInitiative(ctx, sharedBy, "key:c", "aa", true)
+						return err
+					})
 				}
-			case <-time.After(20 * time.Second):
-				t.Fatal("the move did not finish: it waits on the close")
-			}
-		})
-	}
+				start(true)
+				waitFor(t, s, 1, "the first write")
+				start(false)
+				waitFor(t, s, 2, "the second write")
+				release()
+				finish(t, "the close", closer)
+				select {
+				case err := <-mover:
+					if err != nil && !isClosedRefusal(err) {
+						t.Errorf("the move: %v", err)
+					}
+				case <-time.After(20 * time.Second):
+					t.Fatal("the move did not finish: it waits on the close")
+				}
+			})
+		}
+	})
 }
 
 func isClosedRefusal(err error) bool {
@@ -283,25 +300,27 @@ func isClosedRefusal(err error) bool {
 // TestTwoMovesOfDifferentInitiativesSharingAnActorDoNotDeadlock: each move holds every task row of its own initiative
 // and waits for the actor in turn; neither can wait for the other's rows.
 func TestTwoMovesOfDifferentInitiativesSharingAnActorDoNotDeadlock(t *testing.T) {
-	s := lockWorld(t)
-	for i := 0; i < 3; i++ {
-		if _, err := s.Create(ctx, sharedBy, "key:caller", New{Initiative: "bb", Title: "b"}); err != nil {
+	onPostgres(t, func(t *testing.T) {
+		s := lockWorld(t)
+		for i := 0; i < 3; i++ {
+			if _, err := s.Create(ctx, sharedBy, "key:caller", New{Initiative: "bb", Title: "b"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.Store.Writer().ExecContext(ctx, `UPDATE tasks SET backlog_rank = seq`); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := s.Store.Writer().ExecContext(ctx, `UPDATE tasks SET backlog_rank = seq`); err != nil {
-		t.Fatal(err)
-	}
-	release := holdGate(t, s)
-	first := run(func() error { return moveThree(fixedClock(s, pausedAt)) })
-	waitFor(t, s, 1, "the first move")
-	second := run(func() error {
-		return discard(fixedClock(s, freeAt).Move(ctx, sharedBy, "key:m", "bb-3", Move{Position: PositionAfter, Anchor: "bb-1"}))
+		release := holdGate(t, s)
+		first := run(func() error { return moveThree(fixedClock(s, pausedAt)) })
+		waitFor(t, s, 1, "the first move")
+		second := run(func() error {
+			return discard(fixedClock(s, freeAt).Move(ctx, sharedBy, "key:m", "bb-3", Move{Position: PositionAfter, Anchor: "bb-1"}))
+		})
+		finish(t, "the move of bb", second)
+		release()
+		finish(t, "the move of aa", first)
+		if got := eventCounts(t, s)[EventMoved]; got != 2 {
+			t.Errorf("%d task_moved events, want 2", got)
+		}
 	})
-	finish(t, "the move of bb", second)
-	release()
-	finish(t, "the move of aa", first)
-	if got := eventCounts(t, s)[EventMoved]; got != 2 {
-		t.Errorf("%d task_moved events, want 2", got)
-	}
 }
