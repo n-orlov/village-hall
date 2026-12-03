@@ -60,17 +60,58 @@ func TestLeaseReadsAreDescribedByEffectiveStateNotByTheExpiryRecord(t *testing.T
 }
 
 // Both reads say how each database behaves while an expiry is uncommitted:
-// PostgreSQL does not wait for it, SQLite waits for the one writer connection.
-func TestLeaseReadsDescribeThePostgresNoWaitAndTheSQLiteWriterWait(t *testing.T) {
+// PostgreSQL skips a locked due row without waiting, SQLite waits for the one
+// writer connection only when the read finds a due lease to record.
+func TestLeaseReadsDescribeThePostgresSkipAndTheSQLiteConditionalWriterWait(t *testing.T) {
 	d := leaseReadDescriptions(t)
 	for _, op := range []string{"GET /api/v1/leases", "GET /api/v1/leases/{ref}"} {
 		text := d[op]
-		if !strings.Contains(text, "On PostgreSQL it does not wait for") {
-			t.Errorf("%s does not state the PostgreSQL no-wait read: %q", op, text)
+		if !strings.Contains(text, "On PostgreSQL the attempt skips a due lease another transaction has locked, without waiting for it") {
+			t.Errorf("%s does not state that PostgreSQL skips a locked due row without waiting: %q", op, text)
 		}
-		if !strings.Contains(text, "on SQLite it waits for the one writer connection") {
-			t.Errorf("%s does not state the SQLite writer wait: %q", op, text)
+		if !strings.Contains(text, "On SQLite a read waits for the one writer connection only when it finds a due lease to record") {
+			t.Errorf("%s does not state that the SQLite writer wait happens only on a due lease: %q", op, text)
 		}
+	}
+}
+
+// Recording is an attempt, not a guarantee of every successful read: the two
+// operations say so, and none of the three texts says the read records the
+// expiry as a fact, or that a read waits for the writer without qualification.
+func TestLeaseReadsDescribeRecordingAsAnAttemptNotAGuarantee(t *testing.T) {
+	d := leaseReadDescriptions(t)
+	for _, op := range []string{"GET /api/v1/leases", "GET /api/v1/leases/{ref}"} {
+		text := d[op]
+		if !strings.Contains(text, "attempts to record the due expir") {
+			t.Errorf("%s does not say the read attempts to record the due expiries: %q", op, text)
+		}
+		if !strings.Contains(text, "does not promise that it did") {
+			t.Errorf("%s does not say the attempt is not a promise: %q", op, text)
+		}
+	}
+	for name, text := range d {
+		for _, bad := range []string{
+			"The read records", "each read records", "every read records", "waits for the one writer connection first",
+			"does not wait for that uncommitted expiry", "does not wait for an expiry another",
+		} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s states the unconditional wording %q: %q", name, bad, text)
+			}
+		}
+	}
+}
+
+// The answer stays the effective state at the request instant, and the
+// description of the answer never makes it depend on the attempt's outcome.
+func TestLeaseReadAnswerIsStatedIndependentlyOfTheRecordingOutcome(t *testing.T) {
+	d := leaseReadDescriptions(t)
+	for _, op := range []string{"GET /api/v1/leases", "GET /api/v1/leases/{ref}"} {
+		if !strings.Contains(d[op], "its answer never depends on that record") {
+			t.Errorf("%s does not say the answer is independent of the record: %q", op, d[op])
+		}
+	}
+	if text := d["Lease.state"]; strings.Contains(text, "attempt") || strings.Contains(text, "records the") {
+		t.Errorf("the state schema describes the recording, not the effective state: %q", text)
 	}
 }
 
@@ -88,5 +129,11 @@ func TestGeneratedClientCarriesTheEffectiveStateDescriptions(t *testing.T) {
 	}
 	if got := strings.Count(ts, "judged live or expired at the instant of the request"); got != 2 {
 		t.Errorf("the generated client carries the effective-state description %d times, want 2 (list and detail)", got)
+	}
+	if got := strings.Count(ts, "attempts to record the due expir"); got != 2 {
+		t.Errorf("the generated client carries the attempt wording %d times, want 2 (list and detail)", got)
+	}
+	if strings.Contains(ts, "The read records the") {
+		t.Error("the generated client still says the read records the due expiries")
 	}
 }
