@@ -160,11 +160,8 @@ func normalizeStart(in Start) (Start, []string, error) {
 	return in, resources, nil
 }
 
-// startChecked expires the due leases and starts the checked request in tx.
+// startChecked starts the checked request in tx; start expires the due leases.
 func (s Store) startChecked(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, in Start, resources []string) (Result, error) {
-	if _, err := s.expireDue(ctx, tx, s.now()); err != nil {
-		return Result{}, err
-	}
 	return s.start(ctx, tx, actor, principal, in, resources)
 }
 
@@ -174,7 +171,10 @@ func (s Store) start(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 		return Result{}, err
 	}
 	now := s.now()
-	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	// lease rows come last: the due leases are expired once the task and actor
+	// rows are held, so this start never holds a due lease's row while it waits
+	// for one of those
+	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
 	if err != nil {
 		return Result{}, err
 	}
@@ -352,9 +352,6 @@ func (s Store) Renew(ctx context.Context, actor audit.Actor, principal, ref stri
 	var out Result
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if _, err = s.expireDue(ctx, tx, s.now()); err != nil {
-			return err
-		}
 		out, err = s.renewRef(ctx, tx, actor, principal, ref, in)
 		return err
 	})
@@ -402,7 +399,7 @@ func (s Store) renewRef(ctx context.Context, tx *sql.Tx, actor audit.Actor, prin
 	if err := renewable(cur, now); err != nil {
 		return Result{}, err
 	}
-	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
 	if err != nil {
 		return Result{}, err
 	}

@@ -42,7 +42,7 @@ func (s Store) EndIn(ctx context.Context, tx *sql.Tx, actorID, principal string,
 }
 
 // HeldIn is the live lease the actor with the handle holds on a task, read in
-// the transaction tx after expiring the leases that are due. ref names the task
+// the transaction tx; a lease past its expiry is not live. ref names the task
 // (a ref or ULID); an empty ref means the only task the actor holds a live lease
 // on. The task's row is locked before the lease is judged, so a done or close
 // that ends the lease first is seen. It returns ErrNotFound for an unknown task
@@ -95,12 +95,12 @@ func (s Store) heldTask(ctx context.Context, tx *sql.Tx, handle, ref string, now
 		Next: "Name the task to finish: " + strings.Join(parts, ", ") + "."}
 }
 
-// heldBy lists the live leases of the actor with the handle, oldest first,
-// after expiring the ones that are due (each with its one lease_expired event).
+// heldBy lists the live, unexpired leases of the actor with the handle, oldest
+// first. It expires nothing: a lease past its expiry is left out by its
+// expires_at, and the write that goes on to change a lease expires the due ones
+// once it holds every task and actor row it takes (EndHeldIn, RenewHeldIn), so
+// it never holds a due lease's row while it waits for one of those.
 func (s Store) heldBy(ctx context.Context, tx *sql.Tx, handle string, now time.Time) ([]Lease, error) {
-	if _, err := s.expireDue(ctx, tx, now); err != nil {
-		return nil, err
-	}
 	rows, err := tx.QueryContext(ctx, s.Store.Dialect().Rebind(selectLease+` WHERE a.handle = ? AND l.state = 'live' AND l.expires_at >= ? ORDER BY l.n`),
 		handle, store.EncodeBound(now))
 	if err != nil {
@@ -113,7 +113,7 @@ func (s Store) heldBy(ctx context.Context, tx *sql.Tx, handle string, now time.T
 // with the outcome and appends its lease_ended event. It commits nothing.
 func (s Store) EndHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, l Lease, outcome string) error {
 	now := s.now()
-	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,7 @@ func (s Store) RenewHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, p
 	if err != nil {
 		return nil, err
 	}
-	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
 	if err != nil {
 		return nil, err
 	}

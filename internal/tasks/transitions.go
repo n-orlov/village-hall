@@ -173,10 +173,13 @@ func (s Store) settle(ctx context.Context, tx *sql.Tx, cur Task, actor audit.Act
 	if err != nil {
 		return "", "", err
 	}
-	if err := tr.settleLeases(ctx, s, tx, leaseCall{task: cur, actor: actor, actorID: actorID, principal: principal, now: now}); err != nil {
+	// the actor rows come before the lease rows the lease rule takes (see
+	// leases' expireDue), so the on-behalf actor is recorded first
+	onBehalf, err := behalfOf(ctx, tx, d, actor, now, tr)
+	if err != nil {
 		return "", "", err
 	}
-	onBehalf, err := behalfOf(ctx, tx, d, actor, now, tr)
+	err = tr.settleLeases(ctx, s, tx, leaseCall{task: cur, actor: actor, actorID: actorID, principal: principal, now: now})
 	return actorID, onBehalf, err
 }
 

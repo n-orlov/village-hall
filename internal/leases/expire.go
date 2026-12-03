@@ -3,6 +3,7 @@ package leases
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -73,26 +74,91 @@ func (s Store) anyDue(ctx context.Context, now time.Time) (bool, error) {
 // expireDue expires every due lease and records it, in a number of statements that
 // does not depend on how many are due: one read that locks them, one update, one
 // INSERT of the events and, with stranded alerts on, one of the notifications,
-// run even when no expired lease is the newest on its task. The read holds the rows, so the update finds the very leases the read
-// listed; a count that differs means another writer got in between, and the
-// transaction rolls back rather than expire a lease with no event.
+// run even when no expired lease is the newest on its task. The read holds the
+// rows, so the update finds the very leases the read listed.
+//
+// On Postgres the read skips a due lease another transaction has locked (SKIP
+// LOCKED): only an expiry locks a lease that is live and due, so that other
+// transaction is expiring it, and waiting for it could close a lock cycle (it
+// may itself wait on a task, initiative or actor row this transaction holds).
+// The skipped lease is that transaction's to expire, and every read of live
+// leases leaves it out by its expires_at either way; a write that must see it
+// expired waits for it on its own, narrowly (expireDueOn).
 func (s Store) expireDue(ctx context.Context, tx *sql.Tx, now time.Time) (int, error) {
-	list, err := s.dueAt(ctx, tx, now)
+	return s.expireWhere(ctx, tx, now, "", "", s.Store.Dialect().LockRowSkipLocked("l"))
+}
+
+// expireDueOn is expireDue for the due leases of one task (column "l.task_id")
+// or one lease (column "l.id") alone, and it waits for a transaction that holds
+// one of them instead of skipping it, so a lease that ran out is expired when it
+// returns: by this call, or by the transaction it waited for. Only a write that
+// already holds every task, initiative and actor row it takes calls it, so the
+// expiring transaction it waits for never waits on it in turn.
+func (s Store) expireDueOn(ctx context.Context, tx *sql.Tx, now time.Time, column, value string) (int, error) {
+	return s.expireWhere(ctx, tx, now, " AND "+column+" = ?", value, s.Store.Dialect().LockRow("l"))
+}
+
+// expireAllOn expires the due leases, skipping those another transaction is
+// expiring, and then waits for those of the one task or lease column names
+// (expireDueOn), so every due lease of it is expired when it returns.
+func (s Store) expireAllOn(ctx context.Context, tx *sql.Tx, now time.Time, column, value string) error {
+	if _, err := s.expireDue(ctx, tx, now); err != nil {
+		return err
+	}
+	_, err := s.expireDueOn(ctx, tx, now, column, value)
+	return err
+}
+
+// expireWhere expires the due leases the extra condition (with its one
+// argument) selects, locking them with lock. The update names the leases the
+// read listed and locked, so it touches exactly those; a count that differs
+// means another writer got in between, and the transaction rolls back rather
+// than expire a lease with no event.
+func (s Store) expireWhere(ctx context.Context, tx *sql.Tx, now time.Time, extra, value, lock string) (int, error) {
+	list, err := s.dueAt(ctx, tx, now, extra, value, lock)
 	if err != nil || len(list) == 0 {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, s.Store.Dialect().Rebind(`UPDATE leases SET state = 'expired' WHERE state = 'live' AND expires_at < ?`),
-		store.EncodeBound(now))
-	if err != nil {
-		return 0, fmt.Errorf("expire leases: %w", err)
-	}
-	if err := wonAll(res, len(list)); err != nil {
+	if err := s.markExpired(ctx, tx, now, list); err != nil {
 		return 0, err
 	}
 	if err := s.appendExpired(ctx, tx, list, now); err != nil {
 		return 0, err
 	}
 	return len(list), nil
+}
+
+// markExpired marks the leases of list expired with one update that names them
+// (as one JSON parameter, however many there are) and fails unless it touched
+// every one of them.
+func (s Store) markExpired(ctx context.Context, tx *sql.Tx, now time.Time, list []due) error {
+	ids := make([]string, len(list))
+	for i, l := range list {
+		ids[i] = l.ID
+	}
+	set, err := json.Marshal(ids)
+	if err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+	d := s.Store.Dialect()
+	res, err := tx.ExecContext(ctx, d.Rebind(`UPDATE leases SET state = 'expired' WHERE state = 'live' AND expires_at < ? AND id IN (`+d.InSet()+`)`),
+		store.EncodeBound(now), string(set))
+	if err != nil {
+		return fmt.Errorf("expire leases: %w", err)
+	}
+	return wonAll(res, len(list))
+}
+
+// actorThenExpire upserts the actor of a lease write and then expires the
+// leases that are due: lease rows come last, after every task, initiative and
+// actor row the write takes (see expireDue). It returns the actor's row id.
+func (s Store) actorThenExpire(ctx context.Context, tx *sql.Tx, actor audit.Actor, now time.Time) (string, error) {
+	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	if err != nil {
+		return "", err
+	}
+	_, err = s.expireDue(ctx, tx, now)
+	return actorID, err
 }
 
 // wonAll is nil when an update touched exactly the want rows the caller listed.
@@ -107,15 +173,20 @@ func wonAll(res sql.Result, want int) error {
 	return nil
 }
 
-// dueAt lists the live leases that expired before now, oldest first, with what
-// their events and stranded alerts say, and locks them where the database can.
-func (s Store) dueAt(ctx context.Context, tx *sql.Tx, now time.Time) ([]due, error) {
+// dueAt lists the live leases that expired before now and match extra (bound to
+// value when extra is not empty), oldest first, with what their events and
+// stranded alerts say, and locks them with lock where the database can.
+func (s Store) dueAt(ctx context.Context, tx *sql.Tx, now time.Time, extra, value, lock string) ([]due, error) {
+	args := []any{store.EncodeBound(now)}
+	if extra != "" {
+		args = append(args, value)
+	}
 	rows, err := tx.QueryContext(ctx, s.Store.Dialect().Rebind(`SELECT l.id, l.n, l.actor_id, l.task_id, t.initiative_id, i.slug, t.seq, t.title,
 			l.intent, l.expires_at, a.handle, a.way_back, CASE WHEN a.kind = 'operator' THEN a.id ELSE a.origin END,
 			CASE WHEN EXISTS (SELECT 1 FROM leases o WHERE o.task_id = l.task_id
 				AND (o.started_at > l.started_at OR (o.started_at = l.started_at AND o.id > l.id))) THEN 0 ELSE 1 END
 		FROM leases l JOIN tasks t ON t.id = l.task_id JOIN initiatives i ON i.id = t.initiative_id JOIN actors a ON a.id = l.actor_id
-		WHERE l.state = 'live' AND l.expires_at < ? ORDER BY l.expires_at, l.n`+s.Store.Dialect().LockRow("l")), store.EncodeBound(now))
+		WHERE l.state = 'live' AND l.expires_at < ?`+extra+` ORDER BY l.expires_at, l.n`+lock), args...)
 	if err != nil {
 		return nil, fmt.Errorf("read expired leases: %w", err)
 	}

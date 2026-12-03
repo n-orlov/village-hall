@@ -28,9 +28,6 @@ func (s Store) End(ctx context.Context, actor audit.Actor, principal, ref, outco
 	var out Lease
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if _, err = s.expireDue(ctx, tx, s.now()); err != nil {
-			return err
-		}
 		out, err = s.end(ctx, tx, actor, principal, ref, outcome)
 		return err
 	})
@@ -47,7 +44,7 @@ func (s Store) end(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal
 		return Lease{}, ConflictError{Msg: "cannot end lease " + cur.Ref + ": it is " + stateAt(cur, now),
 			Next: "Only a live lease can be ended."}
 	}
-	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
+	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -124,11 +121,7 @@ func (s Store) Ack(ctx context.Context, actor audit.Actor, principal, ref string
 	var out Lease
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		now := s.now()
-		if _, err = s.expireDue(ctx, tx, now); err != nil {
-			return err
-		}
-		out, err = s.ack(ctx, tx, actor, principal, ref, now)
+		out, err = s.ack(ctx, tx, actor, principal, ref, s.now())
 		return err
 	})
 	return out, err
@@ -187,7 +180,21 @@ func (s Store) upsertAndAck(ctx context.Context, tx *sql.Tx, actor audit.Actor, 
 	if err != nil {
 		return false, err
 	}
+	if err := s.expireForAck(ctx, tx, cur, now); err != nil {
+		return false, err
+	}
 	return s.writeAck(ctx, tx, actorID, principal, cur, now, data)
+}
+
+// expireForAck expires the due leases once the acknowledging actor's row is
+// held (lease rows come last, see expireDue), and then cur itself, waiting for
+// a transaction that is expiring it, so the acknowledgement finds it expired.
+// A close's acknowledgement (AckExpiredOnTaskIn) has expired them already.
+func (s Store) expireForAck(ctx context.Context, tx *sql.Tx, cur Lease, now time.Time) error {
+	if cur.State != domain.LeaseLive {
+		return nil
+	}
+	return s.expireAllOn(ctx, tx, now, "l.id", cur.ID)
 }
 
 // writeAck acknowledges the expired lease cur with one statement that takes

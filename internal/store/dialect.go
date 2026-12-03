@@ -69,6 +69,9 @@ type Dialect interface {
 	// transaction holding it does not wait on, nor is waited on by, the event or
 	// dependency insert that merely references the row.
 	LockRowNoKey(alias string) string
+	// LockRowSkipLocked is LockRow that leaves out, instead of waiting for, a row
+	// another transaction has locked: on Postgres FOR UPDATE ... SKIP LOCKED.
+	LockRowSkipLocked(alias string) string
 	// EventWriters is a query whose rows name, one text column each, the
 	// transactions that currently hold the LockEventWrite lock, or "" when the
 	// database has no such writers.
@@ -339,8 +342,16 @@ func (SQLite) LockRow(string) string { return "" }
 // LockRowNoKey implements Dialect: SQLite has one writer at a time.
 func (SQLite) LockRowNoKey(string) string { return "" }
 
+// LockRowSkipLocked implements Dialect: SQLite has one writer at a time.
+func (SQLite) LockRowSkipLocked(string) string { return "" }
+
 // LockRow implements Dialect.
 func (Postgres) LockRow(alias string) string { return " FOR UPDATE OF " + alias }
 
 // LockRowNoKey implements Dialect.
 func (Postgres) LockRowNoKey(alias string) string { return " FOR NO KEY UPDATE OF " + alias }
+
+// LockRowSkipLocked implements Dialect.
+func (Postgres) LockRowSkipLocked(alias string) string {
+	return " FOR UPDATE OF " + alias + " SKIP LOCKED"
+}
