@@ -94,6 +94,123 @@ for (const vp of viewports) {
       expect(Math.abs(box.x - column.left)).toBeLessThanOrEqual(2);
     });
 
+    // R13: the Backlog is one list and keeps the single-list cap in each of its states (SPEC 11, Backlog view). Each test seeds
+    // an initiative of its own: three ready tasks and a fourth that waits on the first, so Show not ready adds a tile with a chip.
+    async function seedBacklog(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, name: string) {
+      const api = await apiContext(playwright, baseURL);
+      const slug = `e2e-wide-bl-${vp.name}-${name}`;
+      await post(api, '/api/v1/initiatives', { slug, title: `Wide backlog ${name} ${vp.name}` });
+      const refs: string[] = [];
+      for (const title of ['First ready', 'Second ready', 'Third ready']) refs.push((await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title })).ref);
+      const blocked = (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title: 'Waits on the first' })).ref;
+      await post(api, `/api/v1/tasks/${blocked}/deps/${refs[0]}`, {}, 200);
+      return { slug, refs, blocked };
+    }
+
+    // The cap holds for the view and for what is drawn in it: the group's tiles stay inside the view's box, and the quick-add form too.
+    async function expectBacklogCapped(page: Page) {
+      await expectCappedAndCentred(page, '[data-testid=backlog-view]');
+      const view = (await page.getByTestId('backlog-view').boundingBox())!;
+      for (const inner of ['backlog-quickadd', 'backlog-tiles']) {
+        const boxes = page.getByTestId(inner);
+        for (let i = 0; i < (await boxes.count()); i++) {
+          const box = (await boxes.nth(i).boundingBox())!;
+          expect(box.width, inner).toBeLessThanOrEqual(CAP);
+          expect(box.x, inner).toBeGreaterThanOrEqual(view.x - 0.5);
+          expect(box.x + box.width, inner).toBeLessThanOrEqual(view.x + view.width + 0.5);
+        }
+      }
+    }
+
+    const tile = (page: Page, ref: string) => page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`);
+
+    test('the Backlog keeps the single-list cap with Show not ready on', async ({ page, playwright, baseURL }) => {
+      const seed = await seedBacklog(playwright, baseURL, 'notready');
+      await page.goto('/#/backlog');
+      await expect(tile(page, seed.refs[0]!)).toBeVisible(FIVE_SECONDS);
+      await page.getByTestId('backlog-notready').check();
+      await expect(tile(page, seed.blocked).getByTestId('backlog-tile-chip')).toHaveCount(1, FIVE_SECONDS);
+      await expectBacklogCapped(page);
+    });
+
+    test('the Backlog keeps the single-list cap with a drag in progress', async ({ page, playwright, baseURL }) => {
+      const seed = await seedBacklog(playwright, baseURL, 'drag');
+      await page.goto('/#/backlog');
+      await expect(tile(page, seed.refs[0]!)).toBeVisible(FIVE_SECONDS);
+      // Earlier tests of this worker's board leave groups above this one: the first tile's handle is brought into view first.
+      const grip = tile(page, seed.refs[0]!).getByTestId('backlog-tile-handle');
+      await grip.scrollIntoViewIfNeeded();
+      const handle = (await grip.boundingBox())!;
+      const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 });
+      await expect(tile(page, seed.refs[0]!)).toHaveAttribute('data-dragging', 'true');
+      await tile(page, seed.refs[1]!).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      const target = (await tile(page, seed.refs[1]!).boundingBox())!;
+      await page.mouse.move(target.x + target.width * 0.25, target.y + target.height / 2, { steps: 12 });
+      // The button stays down for the measurement: the tile is lifted and the placeholder shows the drop position.
+      await expect(page.getByTestId('backlog-drop-placeholder')).toHaveCount(1, FIVE_SECONDS);
+      try {
+        await expectBacklogCapped(page);
+      } finally {
+        await page.keyboard.press('Escape');
+        await page.mouse.up();
+      }
+    });
+
+    test('an empty Backlog keeps the single-list cap', async ({ page }) => {
+      // Every ready task of the board is hidden by a route that answers an empty page, so the view needs no empty board.
+      await page.route('**/api/v1/tasks?*', (route) => route.fulfill({ json: { items: [] } }));
+      await page.goto('/#/backlog');
+      await expect(page.getByTestId('backlog-empty')).toBeVisible(FIVE_SECONDS);
+      await expectBacklogCapped(page);
+    });
+
+    test('the Backlog keeps the single-list cap behind its open task dialog', async ({ page, playwright, baseURL }) => {
+      const seed = await seedBacklog(playwright, baseURL, 'dialog');
+      await page.goto('/#/backlog');
+      await tile(page, seed.refs[0]!).getByTestId('backlog-tile-title').click();
+      await expect(page.getByRole('dialog', { name: `Task ${seed.refs[0]}` })).toBeVisible(FIVE_SECONDS);
+      await expectBacklogCapped(page);
+    });
+
+    // R11/R13: from 768 px every sorted table sorts through the buttons of its column headers. The three capped tables keep the cap
+    // once sorted; the Tasks list and the initiative page's table are not capped (SPEC 11) and stay inside the main column.
+    const sortedTables = [
+      { name: 'Initiatives', hash: '#/initiatives', table: 'section[aria-labelledby=initiatives-heading] table', header: 'sort-title', capped: true },
+      { name: 'Archive', hash: '#/archive?window=7', table: '[data-testid=archive-view] table', header: 'sort-item', capped: true },
+      { name: 'Actors', hash: '#/actors', table: '[data-testid=actors-view] table', header: 'sort-leases', capped: true },
+      { name: 'Tasks', hash: '#/tasks', table: '#main table', header: 'sort-holder', capped: false },
+      { name: 'initiative page', hash: '', table: '[data-testid=initiative-page] table', header: 'sort-holder', capped: false },
+    ] as const;
+    for (const t of sortedTables) {
+      test(`the sorted ${t.name} table sorts through its header buttons and ${t.capped ? 'keeps the cap' : 'stays inside the main column'}`, async ({ page, playwright, baseURL }) => {
+        const api = await apiContext(playwright, baseURL);
+        const slug = `e2e-wide-sort-${vp.name}-${t.name.toLowerCase().replace(' ', '-')}`;
+        await post(api, '/api/v1/initiatives', { slug, title: `Wide sorted ${t.name} ${vp.name}` });
+        const task = await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title: 'Sorted at wide' });
+        // The Archive lists closed work; the other tables list the open task.
+        if (t.name === 'Archive') await post(api, `/api/v1/tasks/${task.ref}/close`, { resolution: 'dropped' }, 200);
+        await page.goto(`/${t.hash || `#/i/${slug}`}`);
+        const header = page.getByTestId(t.header);
+        await expect(header).toBeVisible(FIVE_SECONDS);
+        await expect(page.locator(`${t.table} th button`).first()).toBeVisible();
+        await header.click();
+        await expect(header.locator('xpath=..')).toHaveAttribute('aria-sort', 'ascending', FIVE_SECONDS);
+        await header.click();
+        await expect(header.locator('xpath=..')).toHaveAttribute('aria-sort', 'descending', FIVE_SECONDS);
+        if (t.capped) {
+          await expectCappedAndCentred(page, t.table);
+        } else {
+          const box = (await page.locator(t.table).boundingBox())!;
+          const column = await mainColumn(page);
+          expect(box.x).toBeGreaterThanOrEqual(column.left - 0.5);
+          expect(box.x + box.width).toBeLessThanOrEqual(column.right + 0.5);
+        }
+      });
+    }
+
     test('a long task description has a max-width of at most 75ch and wraps inside it', async ({ page, playwright, baseURL }) => {
       const api = await apiContext(playwright, baseURL);
       const slug = `e2e-wide-desc-${vp.name}`;
