@@ -168,14 +168,9 @@ func (s Store) transitInTx(ctx context.Context, tx *sql.Tx, actor audit.Actor, p
 // settle upserts the actor of a permitted transition, settles the task's live
 // leases and returns the actor's row id and the actor the event is on behalf of.
 func (s Store) settle(ctx context.Context, tx *sql.Tx, cur Task, actor audit.Actor, principal string, now time.Time, tr transition) (string, string, error) {
-	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
-	if err != nil {
-		return "", "", err
-	}
-	// the actor rows come before the lease rows the lease rule takes (see
-	// leases' expireDue), so the on-behalf actor is recorded first
-	onBehalf, err := behalfOf(ctx, tx, d, actor, now, tr)
+	// both actor rows, in handle order, come before the lease rows the lease
+	// rule takes (see leases' expireDue)
+	actorID, onBehalf, err := audit.UpsertActorAndBehalf(ctx, tx, s.Store.Dialect(), actor, behalfOf(actor, tr), now)
 	if err != nil {
 		return "", "", err
 	}
@@ -191,12 +186,13 @@ func (tr transition) settleLeases(ctx context.Context, s Store, tx *sql.Tx, c le
 	return tr.leases(ctx, s, tx, c)
 }
 
-// behalfOf is the actor row the transition's event is made on behalf of, or "".
-func behalfOf(ctx context.Context, tx *sql.Tx, d store.Dialect, actor audit.Actor, now time.Time, tr transition) (string, error) {
+// behalfOf is the handle of the actor the transition's event is made on behalf
+// of, or "".
+func behalfOf(actor audit.Actor, tr transition) string {
 	if !tr.behalf {
-		return "", nil
+		return ""
 	}
-	return audit.OnBehalf(ctx, tx, d, actor, now)
+	return actor.OnBehalfOf
 }
 
 // permit returns an error unless the transition may leave the task's current

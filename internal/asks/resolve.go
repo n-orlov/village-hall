@@ -69,11 +69,7 @@ func (s Store) answer(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	}
 	now := s.now()
 	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
-	if err != nil {
-		return Ask{}, err
-	}
-	onBehalf, err := audit.OnBehalf(ctx, tx, d, audit.Actor{OnBehalfOf: in.OnBehalfOf}, now)
+	actorID, onBehalf, err := audit.UpsertActorAndBehalf(ctx, tx, d, actor, in.OnBehalfOf, now)
 	if err != nil {
 		return Ask{}, err
 	}

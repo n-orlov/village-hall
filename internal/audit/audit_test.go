@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,5 +286,50 @@ func TestAppendAsIDReturnsNoIDWhenTheEventIsRefused(t *testing.T) {
 	id, err := AppendAsID(context.Background(), tx, st.Dialect(), actorID, t0, Event{Principal: "key:x", Type: "t", InitiativeID: "no-such", Summary: "s"})
 	if err == nil || id != "" {
 		t.Fatalf("id = %q, err = %v, want no id and an error", id, err)
+	}
+}
+
+// TestUpsertActorAndBehalfTakesBothRowsInHandleOrder: the caller's row and the on-behalf row come back as their own
+// ids, and the two rows are written in handle order whichever is the caller (SQLite's rowid shows the order of the
+// inserts), so two writes made on each other's behalf take them in one order. With no on-behalf handle only the
+// caller's row is written.
+func TestUpsertActorAndBehalfTakesBothRowsInHandleOrder(t *testing.T) {
+	for _, c := range []struct{ actor, behalf, order string }{
+		{"beta@host", "alpha@host", "alpha@host beta@host"},
+		{"alpha@host", "beta@host", "alpha@host beta@host"},
+		{"beta@host", "", "beta@host"},
+	} {
+		t.Run(c.actor+" for "+c.behalf, func(t *testing.T) {
+			st := newStore(t)
+			var actorID, behalfID string
+			inTx(t, st, func(tx *sql.Tx) {
+				var err error
+				actorID, behalfID, err = UpsertActorAndBehalf(context.Background(), tx, st.Dialect(), Actor{Handle: c.actor}, " "+c.behalf+" ", t0)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			rows, err := st.Reader().QueryContext(context.Background(), `SELECT id, handle FROM actors ORDER BY rowid`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rows.Close() }()
+			ids := map[string]string{}
+			order := ""
+			for rows.Next() {
+				var id, handle string
+				if err := rows.Scan(&id, &handle); err != nil {
+					t.Fatal(err)
+				}
+				ids[handle] = id
+				order = strings.TrimSpace(order + " " + handle)
+			}
+			if order != c.order {
+				t.Errorf("rows written in the order %q, want %q", order, c.order)
+			}
+			if actorID != ids[c.actor] || behalfID != ids[c.behalf] {
+				t.Errorf("ids %q %q, want %q %q", actorID, behalfID, ids[c.actor], ids[c.behalf])
+			}
+		})
 	}
 }

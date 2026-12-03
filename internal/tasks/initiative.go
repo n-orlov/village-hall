@@ -47,7 +47,7 @@ func (s Store) closeInitiative(ctx context.Context, tx *sql.Tx, actor audit.Acto
 	}
 	now := s.now()
 	d := s.Store.Dialect()
-	actorID, err := audit.UpsertActor(ctx, tx, d, actor, now)
+	actorID, onBehalf, err := audit.UpsertActorAndBehalf(ctx, tx, d, actor, actor.OnBehalfOf, now)
 	if err != nil {
 		return "", err
 	}
@@ -55,10 +55,6 @@ func (s Store) closeInitiative(ctx context.Context, tx *sql.Tx, actor audit.Acto
 		return "", err
 	}
 	dropped, err := s.dropLeft(ctx, tx, actor, principal, cur, force)
-	if err != nil {
-		return "", err
-	}
-	onBehalf, err := audit.OnBehalf(ctx, tx, d, actor, now)
 	if err != nil {
 		return "", err
 	}

@@ -139,6 +139,28 @@ func OnBehalf(ctx context.Context, tx *sql.Tx, d store.Dialect, a Actor, now tim
 	return upsertActor(ctx, tx, d, Actor{Handle: handle}, now, nil)
 }
 
+// UpsertActorAndBehalf upserts the actor a and the actor the handle behalf names
+// (OnBehalf; none when it is empty) and returns both row ids. It takes the two
+// rows in handle order, whichever of them is the caller, so two writes made on
+// each other's behalf never each hold one of the rows while waiting for the
+// other: on Postgres that is a lock cycle.
+func UpsertActorAndBehalf(ctx context.Context, tx *sql.Tx, d store.Dialect, a Actor, behalf string, now time.Time) (string, string, error) {
+	if strings.TrimSpace(behalf) < strings.TrimSpace(a.Handle) {
+		onBehalf, err := OnBehalf(ctx, tx, d, Actor{OnBehalfOf: behalf}, now)
+		if err != nil {
+			return "", "", err
+		}
+		actorID, err := UpsertActor(ctx, tx, d, a, now)
+		return actorID, onBehalf, err
+	}
+	actorID, err := UpsertActor(ctx, tx, d, a, now)
+	if err != nil {
+		return "", "", err
+	}
+	onBehalf, err := OnBehalf(ctx, tx, d, Actor{OnBehalfOf: behalf}, now)
+	return actorID, onBehalf, err
+}
+
 // nullable is the column value of an optional text field.
 func nullable(s string) any {
 	if s == "" {

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -223,6 +224,67 @@ func TestAnExpiryInFlightNeitherStallsAnotherWriteNorHidesItsLeaseOnPostgres(t *
 				l := w.leaseByRef(w.leases["aa-1"])
 				if l.State != domain.LeaseExpired || l.AckedAt == nil || !l.AckedAt.Equal(leaseFree) {
 					t.Errorf("the lease on aa-1: %s, acknowledged at %v, want expired and acknowledged at %v", l.State, l.AckedAt, leaseFree)
+				}
+			})
+		})
+	}
+}
+
+// TestTwoWritesMadeOnEachOthersBehalfBothCommitOnPostgres: a write made on another actor's behalf takes two actor
+// rows. One made by alpha for beta is paused before beta's row, holding alpha's; one made by beta for alpha then
+// starts. Took in caller order, the second held beta's row and waited for alpha's, and the first then waited for
+// beta's: a lock cycle. Both writes take the two rows in handle order, so the second queues on alpha's row holding
+// nothing, and both commit.
+func TestTwoWritesMadeOnEachOthersBehalfBothCommitOnPostgres(t *testing.T) {
+	alpha := audit.Actor{Handle: "alpha@host", OnBehalfOf: "beta@host"}
+	beta := audit.Actor{Handle: "beta@host", OnBehalfOf: "alpha@host"}
+	closeAs := func(w *leaseWorld, a audit.Actor, at time.Time, ref string) error {
+		_, err := (tasks.Store{Store: w.st, Now: func() time.Time { return at }}).Close(context.Background(), a, "key:"+a.Handle, ref, "dropped")
+		return err
+	}
+	for _, c := range []struct {
+		name   string
+		events map[string]int
+		first  func(w *leaseWorld, ask string) error
+	}{
+		{"a close for beta beside a close for alpha", map[string]int{tasks.EventClosed: 2}, func(w *leaseWorld, _ string) error {
+			return closeAs(w, alpha, leasePaused, "aa-1")
+		}},
+		{"a relayed answer for beta beside a close for alpha", map[string]int{tasks.EventClosed: 1, asks.EventAnswered: 1}, func(w *leaseWorld, ask string) error {
+			_, err := (asks.Store{Store: w.st, Now: func() time.Time { return leasePaused }}).Answer(context.Background(), audit.Actor{Handle: alpha.Handle}, "key:a", ask,
+				asks.Reply{Answer: "left", Channel: domain.ChannelRelay, OnBehalfOf: beta.Handle})
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withPostgresOn(t, func(t *testing.T) {
+				w := newLeaseWorld(t)
+				ctx := context.Background()
+				ask, err := (asks.Store{Store: w.st, Now: func() time.Time { return leaseT0 }}).Raise(ctx, leaseShared, "key:x", asks.New{Task: "aa-3", Question: "which way?"})
+				mustOK(t, err)
+				for _, h := range []string{alpha.Handle, beta.Handle} {
+					_, err = w.st.Writer().ExecContext(ctx, `INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES ($1, $1, 'agent', 0, 0)`, h)
+					mustOK(t, err)
+				}
+				for _, q := range []string{`DROP TRIGGER vh_pause ON actors`, fmt.Sprintf(`CREATE TRIGGER vh_pause_beta BEFORE INSERT ON actors FOR EACH ROW
+					WHEN (NEW.last_seen_at = %d AND NEW.handle = 'beta@host') EXECUTE FUNCTION vh_pause()`, store.EncodeTime(leasePaused))} {
+					_, err = w.st.Writer().ExecContext(ctx, q)
+					mustOK(t, err)
+				}
+				before := w.events()
+				release := w.holdGate()
+				first := goRun(func() error { return c.first(w, ask.Ref) })
+				w.waitFor(1, "the write for beta")
+				second := goRun(func() error { return closeAs(w, beta, leaseFree, "aa-2") })
+				w.waitFor(2, "the close for alpha")
+				release()
+				awaitDone(t, "the write for beta", first)
+				awaitDone(t, "the close for alpha", second)
+				w.appended(before, c.events)
+				var behalf int
+				mustOK(t, w.st.Reader().QueryRowContext(ctx, `SELECT count(*) FROM events WHERE on_behalf_of IS NOT NULL`).Scan(&behalf))
+				if behalf != 2 {
+					t.Errorf("%d events record whom they were made for, want 2", behalf)
 				}
 			})
 		})
