@@ -2,6 +2,7 @@
   import type { Component } from 'svelte';
   import Actors from './Actors.svelte';
   import Archive from './Archive.svelte';
+  import Backlog from './Backlog.svelte';
     import ApiKeys from './ApiKeys.svelte';
   import NoticeBanner from './NoticeBanner.svelte';
   import Notes from './Notes.svelte';
@@ -24,6 +25,7 @@
   type ViewComponent = Component<{ csrf: string; param: string }>;
   const VIEWS: Record<Exclude<RouteId, 'timeline'>, ViewComponent> = {
     now: Now,
+    backlog: Backlog,
     initiatives: Initiatives,
     initiative: InitiativePage,
     tasks: Tasks,

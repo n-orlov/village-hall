@@ -46,6 +46,21 @@ export const ROUTES = [
     icon: 'M22 12h-4l-3 9L9 3l-3 9H2',
   },
   {
+    id: 'backlog',
+    hash: '#/backlog',
+    phone: true,
+    title: 'Backlog',
+    label: 'Backlog',
+    icon: 'M4 6h16M4 12h16M4 18h10',
+  },
+  {
+    id: 'timeline',
+    hash: '#/timeline',
+    title: 'Timeline',
+    label: 'Timeline',
+    icon: 'M3 3v18h18M7 7h8M10 12h9M7 17h6',
+  },
+  {
     id: 'initiatives',
     hash: '#/initiatives',
     phone: true,
@@ -65,7 +80,6 @@ export const ROUTES = [
   {
     id: 'tasks',
     hash: '#/tasks',
-    phone: true,
     title: 'Tasks',
     label: 'Tasks',
     icon: 'M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9',
@@ -78,13 +92,6 @@ export const ROUTES = [
     title: 'Task',
     label: 'Task',
     icon: '',
-  },
-  {
-    id: 'timeline',
-    hash: '#/timeline',
-    title: 'Timeline',
-    label: 'Timeline',
-    icon: 'M3 3v18h18M7 7h8M10 12h9M7 17h6',
   },
   {
     id: 'actors',

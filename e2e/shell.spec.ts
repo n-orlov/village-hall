@@ -29,6 +29,7 @@ const seeded = { taskRef: '' };
 const states = [
   { name: '#/', hash: () => '#/', view: 'now', loaded: 'band-asks' },
   { name: '#/now', hash: () => '#/now', view: 'now', loaded: 'band-asks' },
+  { name: '#/backlog', hash: () => '#/backlog', view: 'backlog', loaded: 'backlog-view' },
   { name: '#/initiatives', hash: () => '#/initiatives', view: 'initiatives', loaded: 'initiative-row' },
   { name: '#/tasks', hash: () => '#/tasks', view: 'tasks', loaded: 'task-row' },
   { name: '#/i/<slug>', hash: () => `#/i/${SEED_SLUG}`, view: 'initiative', loaded: 'initiative-title' },
@@ -229,12 +230,12 @@ async function sendTotal(page: Page, total: number) {
 }
 
 test.describe('the route table and the navigation order', () => {
-  test('the table holds Now first, then Timeline, Actors and Archive before Notes, and the default route is Now', async ({ page }) => {
-    expect(ROUTES.map((route) => route.id)).toEqual(['now', 'initiatives', 'initiative', 'tasks', 'task', 'timeline', 'actors', 'archive', 'notes', 'keys']);
-    expect(navRoutes.map((route) => route.label)).toEqual(['Now', 'Initiatives', 'Tasks', 'Timeline', 'Actors', 'Archive', 'Notes', 'Settings']);
+  test('the table holds Now first, Backlog second and Timeline third, and the default route is Now', async ({ page }) => {
+    expect(ROUTES.map((route) => route.id)).toEqual(['now', 'backlog', 'timeline', 'initiatives', 'initiative', 'tasks', 'task', 'actors', 'archive', 'notes', 'keys']);
+    expect(navRoutes.map((route) => route.label)).toEqual(['Now', 'Backlog', 'Timeline', 'Initiatives', 'Tasks', 'Actors', 'Archive', 'Notes', 'Settings']);
     // The phone tab bar keeps four of them; the rest is listed under "More", in table order.
-    expect(tabRoutes.map((route) => route.label)).toEqual(['Now', 'Initiatives', 'Tasks', 'Notes']);
-    expect(moreRoutes.map((route) => route.label)).toEqual(['Timeline', 'Actors', 'Archive', 'Settings']);
+    expect(tabRoutes.map((route) => route.label)).toEqual(['Now', 'Backlog', 'Initiatives', 'Notes']);
+    expect(moreRoutes.map((route) => route.label)).toEqual(['Timeline', 'Tasks', 'Actors', 'Archive', 'Settings']);
     await page.setViewportSize({ width: 1440, height: 900 });
     for (const hash of ['/', '/#/', '/#/nowhere']) {
       await page.goto(hash);
@@ -242,7 +243,7 @@ test.describe('the route table and the navigation order', () => {
       await expect(page.getByTestId('band-asks').first()).toBeVisible();
     }
     const links = page.getByTestId('nav-sidebar').getByRole('link');
-    expect(await links.evaluateAll((els) => els.map((el) => el.getAttribute('href')))).toEqual(['#/now', '#/initiatives', '#/tasks', '#/timeline', '#/actors', '#/archive', '#/notes', '#/settings/keys']);
+    expect(await links.evaluateAll((els) => els.map((el) => el.getAttribute('href')))).toEqual(['#/now', '#/backlog', '#/timeline', '#/initiatives', '#/tasks', '#/actors', '#/archive', '#/notes', '#/settings/keys']);
   });
 });
 
@@ -288,7 +289,7 @@ for (const vp of viewports) {
 test.describe('the phone tab bar', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test('holds Now, Initiatives, Tasks, Notes and More, each a 44 px target inside 390 px, even with the badge at 99+', async ({ page }) => {
+  test('holds Now, Backlog, Initiatives, Notes and More, each a 44 px target inside 390 px, even with the badge at 99+', async ({ page }) => {
     await feedStream(page);
     await page.goto('/#/now');
     const nav = page.getByTestId('nav-tabbar');
@@ -298,6 +299,14 @@ test.describe('the phone tab bar', () => {
     const links = nav.getByRole('link');
     await expect(links).toHaveCount(4);
     await expect(links).toHaveText(tabRoutes.map((route) => new RegExp(route.label)));
+    // The bar reads Now, Backlog, Initiatives, Notes, More, left to right, in that DOM and visual order.
+    const order = await nav.locator('a, button').evaluateAll((els) =>
+      els.map((el) => ({ target: el.getAttribute('href') ?? el.getAttribute('data-testid'), left: el.getBoundingClientRect().left })),
+    );
+    expect(order.map((item) => item.target)).toEqual(['#/now', '#/backlog', '#/initiatives', '#/notes', 'more-button']);
+    expect(order.map((item) => item.left)).toEqual([...order.map((item) => item.left)].sort((a, b) => a - b));
+    await expect(nav.getByRole('link', { name: /^Backlog$/ })).toBeVisible();
+    await expect(nav.getByRole('button', { name: 'More' })).toBeVisible();
     await expect(nav.getByRole('button')).toHaveCount(1);
     await expect(nav.getByRole('button', { name: 'More' })).toHaveAttribute('aria-haspopup', 'dialog');
     const boxes = await nav.locator('a, button').evaluateAll((els) =>
@@ -321,7 +330,7 @@ test.describe('the phone tab bar', () => {
     await noHorizontalOverflow(page);
   });
 
-  test('More opens the one dialog listing Timeline, Actors, Archive and Settings in table order as 44 px links that reach their views, and Escape closes it', async ({ page }) => {
+  test('More opens the one dialog listing Timeline, Tasks, Actors, Archive and Settings in table order as 44 px links that reach their views, and Escape closes it', async ({ page }) => {
     await page.goto('/#/now');
     const nav = page.getByTestId('nav-tabbar');
     const more = nav.getByTestId('more-button');

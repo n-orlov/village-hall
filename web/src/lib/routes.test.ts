@@ -28,6 +28,7 @@ describe('resolveRoute', () => {
     ['#/settings', 'now'],
     ['#/settings/keys/', 'now'],
     ['#/tasks', 'tasks'],
+    ['#/backlog', 'backlog'],
     ['#/timeline', 'timeline'],
     ['#/timeline?initiative=aa&closed=30', 'timeline'],
     ['#/actors', 'actors'],
@@ -120,9 +121,10 @@ describe('ROUTES', () => {
     expect(routeParam('#/i/phone-onboard?x=1', ROUTES)).toBe('phone-onboard');
     expect(navEntries(route, ROUTES).map((e) => [e.id, e.current])).toEqual([
       ['now', false],
+      ['backlog', false],
+      ['timeline', false],
       ['initiatives', true],
       ['tasks', false],
-      ['timeline', false],
       ['actors', false],
       ['archive', false],
       ['notes', false],
@@ -137,9 +139,10 @@ describe('ROUTES', () => {
     expect(routeParam('#/t/', ROUTES)).toBe('');
     expect(navEntries(route, ROUTES).map((e) => [e.id, e.current])).toEqual([
       ['now', false],
+      ['backlog', false],
+      ['timeline', false],
       ['initiatives', false],
       ['tasks', true],
-      ['timeline', false],
       ['actors', false],
       ['archive', false],
       ['notes', false],
@@ -147,13 +150,14 @@ describe('ROUTES', () => {
     ]);
   });
 
-  it('puts Tasks between Initiatives and Timeline in the navigation, current on its filtered fragment', () => {
+  it('puts Tasks after Initiatives in the navigation, current on its filtered fragment', () => {
     const route = resolveRoute('#/tasks?status=done', ROUTES);
     expect(navEntries(route, ROUTES).map((e) => [e.id, e.href, e.current])).toEqual([
       ['now', '#/now', false],
+      ['backlog', '#/backlog', false],
+      ['timeline', '#/timeline', false],
       ['initiatives', '#/initiatives', false],
       ['tasks', '#/tasks', true],
-      ['timeline', '#/timeline', false],
       ['actors', '#/actors', false],
       ['archive', '#/archive', false],
       ['notes', '#/notes', false],
@@ -180,9 +184,10 @@ describe('ROUTES', () => {
     const route = resolveRoute('#/now?tag=work', ROUTES);
     expect(navEntries(route, ROUTES).map((e) => [e.id, e.current])).toEqual([
       ['now', true],
+      ['backlog', false],
+      ['timeline', false],
       ['initiatives', false],
       ['tasks', false],
-      ['timeline', false],
       ['actors', false],
       ['archive', false],
       ['notes', false],
@@ -203,8 +208,8 @@ describe('hashPath', () => {
 describe('the navigation order', () => {
   it('lists Now, Initiatives, Tasks, Timeline, Actors, Archive, Notes, then Settings, Now first and the default', () => {
     const entries = navEntries(ROUTES[0], ROUTES);
-    expect(entries.map((e) => e.id)).toEqual(['now', 'initiatives', 'tasks', 'timeline', 'actors', 'archive', 'notes', 'keys']);
-    expect(entries.map((e) => e.label)).toEqual(['Now', 'Initiatives', 'Tasks', 'Timeline', 'Actors', 'Archive', 'Notes', 'Settings']);
+    expect(entries.map((e) => e.id)).toEqual(['now', 'backlog', 'timeline', 'initiatives', 'tasks', 'actors', 'archive', 'notes', 'keys']);
+    expect(entries.map((e) => e.label)).toEqual(['Now', 'Backlog', 'Timeline', 'Initiatives', 'Tasks', 'Actors', 'Archive', 'Notes', 'Settings']);
     expect(resolveRoute('', ROUTES).id).toBe('now');
   });
 });
@@ -249,9 +254,10 @@ describe('the Needs me badge on the navigation entries', () => {
       const entries = navEntries(ROUTES[0], ROUTES, total);
       expect(entries.map((e) => [e.id, e.badge, e.badgeLabel])).toEqual([
         ['now', text, label],
+        ['backlog', '', ''],
+        ['timeline', '', ''],
         ['initiatives', '', ''],
         ['tasks', '', ''],
-        ['timeline', '', ''],
         ['actors', '', ''],
         ['archive', '', ''],
         ['notes', '', ''],
@@ -322,19 +328,32 @@ describe('the live-lease badge on the navigation entries', () => {
 });
 
 describe('the phone tab bar split', () => {
-  it('keeps Now, Initiatives, Tasks and Notes as tabs and puts Timeline, Actors, Archive and Settings under More, in table order', () => {
+  it('keeps Now, Backlog, Initiatives and Notes as tabs and puts Timeline, Tasks, Actors, Archive and Settings under More, in table order', () => {
     const { tabs, more } = phoneSplit(navEntries(resolveRoute('#/now', ROUTES), ROUTES));
-    expect(tabs.map((e) => e.label)).toEqual(['Now', 'Initiatives', 'Tasks', 'Notes']);
+    expect(tabs.map((e) => e.label)).toEqual(['Now', 'Backlog', 'Initiatives', 'Notes']);
     expect(more.map((e) => [e.label, e.href])).toEqual([
       ['Timeline', '#/timeline'],
+      ['Tasks', '#/tasks'],
       ['Actors', '#/actors'],
       ['Archive', '#/archive'],
       ['Settings', '#/settings/keys'],
     ]);
   });
 
+  it('flags exactly Now, Backlog, Initiatives and Notes as phone tabs, and not Tasks', () => {
+    expect(ROUTES.filter((r) => 'phone' in r).map((r) => r.id)).toEqual(['now', 'backlog', 'initiatives', 'notes']);
+    expect(ROUTES.find((r) => r.id === 'tasks')).not.toHaveProperty('phone');
+  });
+
+  it('routes #/backlog, with or without a query, to the Backlog view, second in the table', () => {
+    expect(ROUTES[1].id).toBe('backlog');
+    expect(ROUTES[1].hash).toBe('#/backlog');
+    expect(ROUTES[1].label).toBe('Backlog');
+    for (const hash of ['#/backlog', '#/backlog?initiative=aa']) expect(resolveRoute(hash, ROUTES).id).toBe('backlog');
+  });
+
   it('lists the route table in the order Now, Initiatives, Tasks, Timeline, Actors, Archive, Notes, Settings', () => {
-    expect(navEntries(ROUTES[0], ROUTES).map((e) => e.label)).toEqual(['Now', 'Initiatives', 'Tasks', 'Timeline', 'Actors', 'Archive', 'Notes', 'Settings']);
+    expect(navEntries(ROUTES[0], ROUTES).map((e) => e.label)).toEqual(['Now', 'Backlog', 'Timeline', 'Initiatives', 'Tasks', 'Actors', 'Archive', 'Notes', 'Settings']);
   });
 
   it('is a function of the table: a table with no phone flag has no tabs, one that flags all has no More', () => {
