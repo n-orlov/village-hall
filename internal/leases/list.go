@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/n-orlov/village-hall/internal/domain"
 	"github.com/n-orlov/village-hall/internal/store"
@@ -42,26 +43,50 @@ type Page struct {
 
 const nextState = "Send state=live, ended, expired or all, or leave state out for live."
 
-// List returns the page of leases q selects, ordered by lease number, after
-// expiring the leases that are due so none is shown live past its expiry. It
+// List returns the page of leases q selects, ordered by lease number, judged at
+// one instant: it expires the leases that are due, and a lease stored live whose
+// expires_at is before that instant counts and reads as expired (not live)
+// whether or not its expiry is recorded yet. It
 // returns ErrInvalid for a state that is none of the four, a limit out of range
 // or an after that names no lease, and ErrNotFound for a task filter naming no
 // task.
 func (s Store) List(ctx context.Context, q Query) (Page, error) {
-	size, err := domain.PageSize(q.Limit)
-	if err != nil {
-		return Page{}, InvalidError{Msg: err.Error(), Next: "Send a limit between 1 and 1000, or leave it out for 100."}
-	}
-	if _, err := s.ExpireDue(ctx); err != nil {
+	if _, err := pageSize(q.Limit); err != nil {
 		return Page{}, err
 	}
-	f, err := s.conditions(ctx, q)
+	now := s.now()
+	if _, err := s.expireAt(ctx, now); err != nil {
+		return Page{}, err
+	}
+	return s.listAt(ctx, q, now)
+}
+
+// pageSize is the page size a limit asks for, or the InvalidError that refuses it.
+func pageSize(limit int) (int, error) {
+	size, err := domain.PageSize(limit)
+	if err != nil {
+		return 0, InvalidError{Msg: err.Error(), Next: "Send a limit between 1 and 1000, or leave it out for 100."}
+	}
+	return size, nil
+}
+
+// listAt is List judged at the instant now, without expiring anything first: a
+// lease stored live that has run out by now reads and filters as expired.
+func (s Store) listAt(ctx context.Context, q Query, now time.Time) (Page, error) {
+	size, err := pageSize(q.Limit)
+	if err != nil {
+		return Page{}, err
+	}
+	f, err := s.conditions(ctx, q, now)
 	if err != nil {
 		return Page{}, err
 	}
 	items, err := s.listRows(ctx, f, size+1)
 	if err != nil {
 		return Page{}, err
+	}
+	for i := range items {
+		items[i] = items[i].at(now)
 	}
 	p := Page{Items: items}
 	if len(items) > size {
@@ -82,13 +107,18 @@ func (f *filter) add(cond string, arg ...any) {
 	f.args = append(f.args, arg...)
 }
 
-// state adds the condition for a state filter: live when none is sent.
-func (f *filter) state(state string) error {
+// state adds the condition for a state filter at the instant now: live when none
+// is sent. A lease counts as live while it is stored live and expires_at is not
+// before now, and as expired when it is stored expired or stored live past its
+// expires_at, so the answer does not depend on the expiry being recorded yet.
+func (f *filter) state(state string, now time.Time) error {
 	switch state {
 	case "", StateLive:
-		f.add(`l.state = 'live'`)
-	case StateEnded, StateExpired:
+		f.add(`l.state = 'live' AND l.expires_at >= ?`, store.EncodeBound(now))
+	case StateEnded:
 		f.add(`l.state = ?`, state)
+	case StateExpired:
+		f.add(`(l.state = 'expired' OR (l.state = 'live' AND l.expires_at < ?))`, store.EncodeBound(now))
 	case StateAll:
 	default:
 		return InvalidError{Msg: fmt.Sprintf("state %q is not a lease state", state), Next: nextState}
@@ -97,9 +127,9 @@ func (f *filter) state(state string) error {
 }
 
 // conditions turns the query into WHERE conditions and their arguments.
-func (s Store) conditions(ctx context.Context, q Query) (*filter, error) {
+func (s Store) conditions(ctx context.Context, q Query, now time.Time) (*filter, error) {
 	f := &filter{}
-	if err := f.state(q.State); err != nil {
+	if err := f.state(q.State, now); err != nil {
 		return nil, err
 	}
 	if q.Actor != "" {

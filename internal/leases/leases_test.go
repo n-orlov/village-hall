@@ -40,9 +40,16 @@ type env struct {
 
 // newEnv is a migrated SQLite database, an initiative "aa" with open tasks aa-1
 // and aa-2, and a clock the test moves by hand.
-func newEnv(t *testing.T) env {
+func newEnv(t *testing.T) env { return newEnvOn(t, "sqlite") }
+
+// newEnvOn is newEnv on the database of the leg given: sqlite or postgres.
+func newEnvOn(t *testing.T, leg string) env {
 	t.Helper()
-	st, err := store.Open("sqlite://" + filepath.Join(t.TempDir(), "b.db"))
+	dsn := "sqlite://" + filepath.Join(t.TempDir(), "b.db")
+	if leg == "postgres" {
+		dsn = pg.database(t)
+	}
+	st, err := store.Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

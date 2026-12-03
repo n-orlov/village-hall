@@ -230,13 +230,35 @@ func (s Store) Get(ctx context.Context, ref string) (Lease, error) {
 	return s.find(ctx, s.Store.ReaderFor(ctx), ref)
 }
 
-// Current expires the leases that are due, then returns the lease ref names, so
-// the answer is never live past its expiry. It returns ErrNotFound for none.
+// Current returns the lease ref names as it stands at one instant: it expires
+// the leases that are due, and then reports as expired a lease stored live whose
+// expires_at is before that instant, so the answer is never live past its expiry
+// whether or not the expiry is recorded yet (another transaction may hold it
+// uncommitted). It returns ErrNotFound for none.
 func (s Store) Current(ctx context.Context, ref string) (Lease, error) {
-	if _, err := s.ExpireDue(ctx); err != nil {
+	now := s.now()
+	if _, err := s.expireAt(ctx, now); err != nil {
 		return Lease{}, err
 	}
-	return s.Get(ctx, ref)
+	return s.currentAt(ctx, ref, now)
+}
+
+// currentAt is Current judged at the instant now, without expiring anything first.
+func (s Store) currentAt(ctx context.Context, ref string, now time.Time) (Lease, error) {
+	l, err := s.Get(ctx, ref)
+	if err != nil {
+		return Lease{}, err
+	}
+	return l.at(now), nil
+}
+
+// at is the lease as it stands at the instant now: its state is expired when it
+// is stored live but has run out.
+func (l Lease) at(now time.Time) Lease {
+	if l.Expired(now) {
+		l.State = domain.LeaseExpired
+	}
+	return l
 }
 
 // inTx runs f in a transaction on the writer and commits when f returns nil.

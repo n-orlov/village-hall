@@ -510,6 +510,13 @@ same actor already has a live lease of the same kind **renews** that lease inste
 event (`lease_started`, `lease_renewed`, `lease_ended`, `lease_acked`, `lease_expired`; `ref_id` is the lease's ULID, `data.ref`
 is `L<n>`, `data.task` the task's ref). The rules, with the pure parts in `internal/domain`:
 
+- **Reads judge a lease at the request instant** (R3b, `Current`, `List`, `internal/leases/list.go`): a lease stored `live` whose
+  `expires_at` is before the instant of the request reads as `expired`, whether or not its expiry is recorded yet, so a read
+  never shows it live and never waits for an expiry another transaction has not committed. The detail says `expired`;
+  `state=live` leaves it out and `state=expired` includes it (a lease counts as expired when it is stored `expired`, or stored
+  `live` past its `expires_at`); `state=ended` and `state=all` are unchanged. One instant serves the whole request, so paging
+  by lease number under any state neither skips nor repeats a lease. The read still tries to record the expiry (one
+  `lease_expired` event per lease, by the conditional update of §5.1), but its answer never depends on that.
 - **ttl** (`domain.ClampLeaseTTL`): clamped to [60, 43200], 7200 when absent. A renewal without a ttl keeps the stored one.
 - **intent** 1 to 200 characters. **Resources** (`domain.NormalizeResources`): duplicates removed (first kept), each 1 to 100
   characters, at most 20 after deduplication. Violations are `ErrInvalid`, checked before anything is read or written.
@@ -841,8 +848,10 @@ changes.
   `lease_expired`. `vh serve` runs it every `VH_SWEEP_INTERVAL` (default `15s`; any Go duration
   above zero; `off`, `0` or `0s` turns the sweeper off, and any other value makes `vh serve` exit 1
   naming the variable). It also runs lazily first on every read that returns leases (`GET /leases`,
-  `GET /leases/{ref}`, and the live leases of `GET /tasks/{ref}`), so a read never shows a lease as live past
-  its expiry even with the sweeper off. Expiry is idempotent and safe with several replicas (conditional
+  `GET /leases/{ref}`, and the live leases of `GET /tasks/{ref}`), and every such read judges live or expired at the instant
+  of the request, whether or not the expiry is recorded yet (an expiry another transaction has marked but not committed, or
+  a sweeper that is off, changes no answer): a lease stored live with `expires_at` before that instant is shown `expired`
+  and is not in `state=live`. Expiry is idempotent and safe with several replicas (conditional
   update `WHERE state='live' AND expires_at < ?`: of two servers that race, one marks the lease and writes
   its one `lease_expired` event, the other finds it already expired). The same tick deletes expired
   sessions (§4.9) and the Idempotency-Key rows older than 24 hours (§4.12). Each of those two deletes first runs a reader `SELECT 1 … LIMIT 1` probe for a due row and takes the writer only
@@ -1461,8 +1470,9 @@ principal may use them. The server answers 503 problem documents when it runs wi
 `api/openapi.yaml`. `{ref}` is `L<n>` (either letter case) or the lease's ULID; one that names no lease is **404**
 (`there is no lease L9`). Any authenticated principal may use them. The server answers 503 problem documents when
 it runs without a store. The rules are those of `internal/leases` (§4.4). The sweeper that expires leases in the
-background runs every `VH_SWEEP_INTERVAL` (§5.1, §13); every operation here also expires the due leases
-first, so none shows a lease live past its expiry, with the sweeper off too.
+background runs every `VH_SWEEP_INTERVAL` (§5.1, §13); every read here also tries to expire the due leases
+first and then judges live or expired at the instant of the request, whether or not the expiry is recorded yet, so none
+shows a lease live past its expiry, with the sweeper off or an expiry still uncommitted, and none waits for one.
 
 - **`POST /api/v1/leases`**, body `{task, intent, ttl_seconds?, resources?, notice?}`. `task` is a task ref or ULID, `intent`
   1 to 200 characters, `ttl_seconds` an integer clamped to [60, 43200] (7200 when absent), `resources` at most 20
@@ -1489,10 +1499,10 @@ first, so none shows a lease live past its expiry, with the sweeper off too.
   `acked_by`, and appends `lease_acked`. Answers **200** with the lease; acknowledging again changes nothing and
   writes no event. A lease that has not expired, live or ended, is **409** (`cannot acknowledge lease L1: it is
   live`). A later lease on the same task also counts as acknowledged (derived, §5.3).
-- **`GET /api/v1/leases/{ref}`** reads one lease.
+- **`GET /api/v1/leases/{ref}`** reads one lease; a lease stored `live` past its `expires_at` says `state` `expired` (§4.4).
 - **`GET /api/v1/leases`** answers `{items, next_after?}`, items ordered by lease number (oldest first). Filters
   combine with AND: `state` is `live` (the default, also when empty), `ended`, `expired` or `all` (anything else is
-  **400** with a `next`); `actor` keeps one holder's handle; `task` (ref or ULID) one task's leases, **404** for a task that
+  **400** with a `next`; `live` and `expired` are judged at the request instant, so a lease stored `live` past its `expires_at` is in `expired` and not in `live`); `actor` keeps one holder's handle; `task` (ref or ULID) one task's leases, **404** for a task that
   names nothing; `resource` the leases that hold that resource; `notice` (a boolean) keeps only the notices when `true` and only the
   ordinary leases when `false`, both when absent. A filter that matches nothing is **200** with
   `items: []`. `limit` is 1 to 1000 (default 100; 0 is **400**). `after` is an `L<n>` ref or a lease ULID: the page
@@ -1685,7 +1695,7 @@ is §7.2.
 - **`GET /api/v1/asks/{ref}`** reads one ask.
 - **`GET /api/v1/asks`** answers `{items, next_after?}`, items ordered by id (the order they were raised). Filters
   combine with AND: `state` is `open` (the default, also when empty), `answered`, `withdrawn` or `all` (anything else is
-  **400** with a `next`); `actor` keeps one asker's handle; `task` (ref or ULID) and `initiative` (slug or ULID) keep the
+  **400** with a `next`; `live` and `expired` are judged at the request instant, so a lease stored `live` past its `expires_at` is in `expired` and not in `live`); `actor` keeps one asker's handle; `task` (ref or ULID) and `initiative` (slug or ULID) keep the
   asks that name them, **404** for one that names nothing. A filter that matches nothing is **200** with `items: []`.
   `limit` is 1 to 1000 (default 100; 0 is **400**). `after` is an `A<n>` ref or an ULID: the page starts after
   that ask; any other text is **400**. `next_after`, the ULID of the last item, is present exactly when more asks

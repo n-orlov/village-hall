@@ -20,3 +20,14 @@ func (s Store) AckStale(ctx context.Context, actor audit.Actor, principal string
 	})
 	return won, err
 }
+
+// ListAt is List judged at now without expiring the due leases first, so it reads
+// a lease whose expiry has not been recorded.
+func (s Store) ListAt(ctx context.Context, q Query, now time.Time) (Page, error) {
+	return s.listAt(ctx, q, now)
+}
+
+// CurrentAt is Current judged at now without expiring the due leases first.
+func (s Store) CurrentAt(ctx context.Context, ref string, now time.Time) (Lease, error) {
+	return s.currentAt(ctx, ref, now)
+}
