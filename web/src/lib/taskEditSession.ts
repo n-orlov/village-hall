@@ -1,5 +1,5 @@
 // The task dialog's form model (PRD R9), with no DOM: which fields are dirty, the patch of the changed ones, the plan of tag
-// adds and removes, the save sequence (one PATCH with If-Match, then one PUT or DELETE per tag change, in order), what each
+// adds and removes, the save sequence (one PATCH with If-Match, then one DELETE or PUT per tag change, removes first), what each
 // response or failure leaves in the form, the conflict banner and when the form is read-only. The component only draws.
 import { errorText } from './fetches';
 import { addEditLink, toTaskEditForm, toTaskPatch, type TaskEditForm } from './taskEdit';
@@ -83,11 +83,26 @@ export interface TagStep {
   tag: string;
 }
 
-/** The tag requests that turn the tags `had` into `wanted`: adds in the order typed, then removes in the order held. A tag added and removed again makes none. */
+/**
+ * The tag requests that turn the tags `had` into `wanted`: removes in the order held, then adds in the order typed. Removes go
+ * first so that replacing a tag on a task at the 20-tag limit never asks the server for a 21st. A tag added and removed again
+ * makes none.
+ */
 export function tagSteps(had: readonly string[], wanted: readonly string[]): TagStep[] {
-  const adds = wanted.filter((tag) => !had.includes(tag)).map((tag): TagStep => ({ kind: 'add', tag }));
   const removes = had.filter((tag) => !wanted.includes(tag)).map((tag): TagStep => ({ kind: 'remove', tag }));
-  return [...adds, ...removes];
+  const adds = wanted.filter((tag) => !had.includes(tag)).map((tag): TagStep => ({ kind: 'add', tag }));
+  return [...removes, ...adds];
+}
+
+/**
+ * The tags the person wants, re-based on the tags an answer says the task has: the answer's tags without those the person
+ * still means to remove, then those the person still means to add. A tag someone else added is kept, so no save removes it
+ * unasked; a tag change not yet saved stays wanted.
+ */
+export function rebaseTags(answer: readonly string[], pending: readonly TagStep[]): string[] {
+  const removing = pending.filter((step) => step.kind === 'remove').map((step) => step.tag);
+  const adding = pending.filter((step) => step.kind === 'add' && !answer.includes(step.tag)).map((step) => step.tag);
+  return [...answer.filter((tag) => !removing.includes(tag)), ...adding];
 }
 
 export type TagEdit = { ok: true; session: EditSession } | { ok: false; error: string };
@@ -129,11 +144,17 @@ export interface EditWriter {
 export const CONFLICT_MESSAGE = 'This task changed since you opened it.';
 export const RELOAD_NOTE = 'Reload reads the task again and replaces the form: your edits are lost.';
 
-function answered(session: EditSession, step: SaveStep, task: EditedTask): EditSession {
-  const next = { ...session, etag: task.updated_at, baseTags: [...task.tags], error: '' };
-  // A PATCH sent every changed field, so the form becomes the answer; a tag answer leaves the fields as they are typed.
-  return step.kind === 'patch' ? { ...next, base: toTaskEditForm(task), form: toTaskEditForm(task) } : next;
+/**
+ * The session an answer leaves: every answer is the whole task, so the fields, their baseline, the tags and the If-Match all
+ * become the answer's. The fields hold nothing unsaved by then (the PATCH, which runs first, sent every changed field), and
+ * the tags keep the changes still to be sent (`pending`).
+ */
+function answered(session: EditSession, task: EditedTask, pending: readonly TagStep[]): EditSession {
+  const form = toTaskEditForm(task);
+  return { ...session, base: form, form: toTaskEditForm(task), baseTags: [...task.tags], tags: rebaseTags(task.tags, pending), etag: task.updated_at, error: '' };
 }
+
+const tagPart = (steps: readonly SaveStep[]): TagStep[] => steps.flatMap((step) => (step.kind === 'tag' ? [step.step] : []));
 
 /** Whether a failure is the 409 of `If-Match`, as opposed to another 409 such as a closed task. */
 export function isConflict(error: unknown): boolean {
@@ -160,23 +181,24 @@ export interface SaveResult {
 }
 
 /**
- * Runs a save: a draft link is added first, then the steps in order, each answer re-basing the session (the If-Match of the
- * next request is that answer's `updated_at`). The first failure stops the sequence: the steps that succeeded stay, the
- * fields and tags not yet saved stay in the form as typed, and the failing step's message (or the conflict) is in the session.
+ * Runs a save: a draft link is added first, then the steps in order, each answer re-basing the session (the fields and tags
+ * become the answer's, and the If-Match of the next request is its `updated_at`). The first failure stops the sequence: the
+ * steps that succeeded stay, the fields and tag changes not yet saved stay in the form, and the failing step's message (or
+ * the conflict) is in the session.
  */
 export async function runSave(api: EditWriter, ref: string, start: EditSession): Promise<SaveResult> {
   let session: EditSession = { ...start, form: addEditLink(start.form), error: '', conflict: false };
   const plan = planSave(session);
   if (!plan.ok) return { ok: false, session: { ...session, error: plan.error }, done: [] };
   const done: SaveStep[] = [];
-  for (const step of plan.steps) {
+  for (const [index, step] of plan.steps.entries()) {
     let task: EditedTask;
     try {
       task = await send(api, ref, step);
     } catch (e) {
       return { ok: false, session: failed(session, step, e), done };
     }
-    session = answered(session, step, task);
+    session = answered(session, task, tagPart(plan.steps.slice(index + 1)));
     done.push(step);
   }
   return { ok: true, session, done };

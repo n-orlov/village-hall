@@ -13,6 +13,7 @@ import {
   planSave,
   readOnlyReason,
   reloadSession,
+  rebaseTags,
   removeTag,
   runSave,
   startSession,
@@ -126,13 +127,19 @@ describe('tag add and remove', () => {
     const s = startSession(task());
     expect(addTag(s, 'ALPHA')).toEqual({ ok: true, session: s });
   });
-  it('orders the adds as typed, then the removes as held', () => {
+  it('orders the removes as held, then the adds as typed', () => {
     expect(tagSteps(['a', 'b', 'c'], ['d', 'b', 'e'])).toEqual([
-      { kind: 'add', tag: 'd' },
-      { kind: 'add', tag: 'e' },
       { kind: 'remove', tag: 'a' },
       { kind: 'remove', tag: 'c' },
+      { kind: 'add', tag: 'd' },
+      { kind: 'add', tag: 'e' },
     ]);
+  });
+  it('re-bases the wanted tags on an answer: a tag added elsewhere is kept, and the changes still to send stay wanted', () => {
+    expect(rebaseTags(['alpha', 'gamma'], [])).toEqual(['alpha', 'gamma']);
+    expect(rebaseTags(['alpha', 'old', 'gamma'], [{ kind: 'remove', tag: 'old' }, { kind: 'add', tag: 'beta' }])).toEqual(['alpha', 'gamma', 'beta']);
+    expect(rebaseTags(['alpha', 'beta'], [{ kind: 'add', tag: 'beta' }])).toEqual(['alpha', 'beta']);
+    expect(rebaseTags(['alpha'], [{ kind: 'remove', tag: 'gone' }])).toEqual(['alpha']);
   });
 });
 
@@ -147,9 +154,10 @@ describe('the tag grammar refusal', () => {
     expect(addTag(startSession(task()), `a${'.'.repeat(39)}`).ok).toBe(true);
     expect(addTag(startSession(task()), 'a1._:-').ok).toBe(true);
   });
-  it('refuses a 21st own tag', () => {
+  it('refuses a 21st own tag, and takes a replacement once one of the 20 is removed', () => {
     const tags = Array.from({ length: 20 }, (_, n) => `t${n}`);
     expect(addTag(startSession(task({ tags })), 'more')).toEqual({ ok: false, error: expect.stringContaining('20') });
+    expect(addTag(removeTag(startSession(task({ tags })), 't3'), 'more').ok).toBe(true);
   });
 });
 
@@ -160,8 +168,11 @@ interface Call {
   ifMatch?: string | undefined;
 }
 
-/** A writer that answers each call with the task one tick later, and fails at the call numbers in `failAt`. */
-function writer(failAt: Record<number, Error> = {}, start = task()): { api: EditWriter; calls: Call[] } {
+/**
+ * A writer that answers each call with the task one tick later, fails at the call numbers in `failAt`, applies the change
+ * someone else made just before the call numbers in `elsewhere`, and refuses a 21st tag as the server does.
+ */
+function writer(failAt: Record<number, Error> = {}, start = task(), elsewhere: Record<number, Partial<EditedTask>> = {}): { api: EditWriter; calls: Call[] } {
   const calls: Call[] = [];
   let current = start;
   let tick = 0;
@@ -172,6 +183,7 @@ function writer(failAt: Record<number, Error> = {}, start = task()): { api: Edit
   };
   const run = async (call: Call, change: () => Partial<EditedTask>) => {
     calls.push(call);
+    current = { ...current, ...elsewhere[calls.length] };
     const error = failAt[calls.length];
     if (error !== undefined) throw error;
     return answer(change());
@@ -180,7 +192,11 @@ function writer(failAt: Record<number, Error> = {}, start = task()): { api: Edit
     calls,
     api: {
       patch: (ref, body, ifMatch) => run({ op: 'PATCH', ref, arg: body, ifMatch }, () => ({ title: body.title ?? current.title, description: body.description ?? current.description })),
-      addTag: (ref, tag) => run({ op: 'PUT', ref, arg: tag }, () => ({ tags: [...current.tags, tag].sort() })),
+      addTag: (ref, tag) =>
+        run({ op: 'PUT', ref, arg: tag }, () => {
+          if (current.tags.length >= 20) throw new InitiativesError(409, 'a task carries at most 20 tags');
+          return { tags: [...current.tags, tag].sort() };
+        }),
       removeTag: (ref, tag) => run({ op: 'DELETE', ref, arg: tag }, () => ({ tags: current.tags.filter((t) => t !== tag) })),
     },
   };
@@ -195,10 +211,10 @@ const typedTag = (s: EditSession, tag: string): EditSession => {
 describe('a three-step save', () => {
   const three = () => removeTag(typedTag(edit(startSession(task({ tags: ['alpha', 'old'] })), { title: 'Fresh' }), 'beta'), 'old');
 
-  it('runs the PATCH, then the PUT, then the DELETE, and leaves a clean form', async () => {
+  it('runs the PATCH, then the DELETE, then the PUT, and leaves a clean form', async () => {
     const { api, calls } = writer({}, task({ tags: ['alpha', 'old'] }));
     const result = await runSave(api, 'p-1', three());
-    expect(calls.map((c) => `${c.op} ${String(c.arg && typeof c.arg === 'object' ? 'body' : c.arg)}`)).toEqual(['PATCH body', 'PUT beta', 'DELETE old']);
+    expect(calls.map((c) => `${c.op} ${String(c.arg && typeof c.arg === 'object' ? 'body' : c.arg)}`)).toEqual(['PATCH body', 'DELETE old', 'PUT beta']);
     expect(result.ok).toBe(true);
     expect(result.done).toHaveLength(3);
     expect(isDirty(result.session)).toBe(false);
@@ -208,22 +224,72 @@ describe('a three-step save', () => {
   });
 
   it('stops at a second step that fails: the PATCH stays saved, the failed and later tag changes stay dirty, and the message is shown', async () => {
-    const { api, calls } = writer({ 2: new InitiativesError(400, 'tag beta is refused') }, task({ tags: ['alpha', 'old'] }));
+    const { api, calls } = writer({ 2: new InitiativesError(500, 'Removing the tag failed (HTTP 500).') }, task({ tags: ['alpha', 'old'] }));
     const result = await runSave(api, 'p-1', three());
-    expect(calls.map((c) => c.op)).toEqual(['PATCH', 'PUT']);
+    expect(calls.map((c) => c.op)).toEqual(['PATCH', 'DELETE']);
     expect(result.ok).toBe(false);
     expect(result.done.map((s) => s.kind)).toEqual(['patch']);
-    expect(result.session.error).toBe('tag beta is refused');
+    expect(result.session.error).toBe('Removing the tag failed (HTTP 500).');
     expect(result.session.conflict).toBe(false);
     expect(dirtyFields(result.session)).toEqual(['tags']);
     expect(result.session.form.title).toBe('Fresh');
     expect(fieldDirty(result.session, 'title')).toBe(false);
     expect(result.session.tags).toEqual(['alpha', 'beta']);
+    expect(result.session.etag).toBe('2026-03-01T10:00:01.000Z');
     expect(planSave(result.session)).toEqual({
       ok: true,
       steps: [
-        { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
         { kind: 'tag', step: { kind: 'remove', tag: 'old' } },
+        { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
+      ],
+    });
+  });
+
+  it('replaces a tag on a task at the 20-tag limit: the DELETE runs before the PUT, so the server never sees a 21st', async () => {
+    const tags = Array.from({ length: 20 }, (_, n) => `t${n}`);
+    const { api, calls } = writer({}, task({ tags }));
+    const typed = addTag(removeTag(startSession(task({ tags })), 't3'), 'fresh');
+    if (!typed.ok) throw new Error(typed.error);
+    const result = await runSave(api, 'p-1', typed.session);
+    expect(calls.map((c) => `${c.op} ${String(c.arg)}`)).toEqual(['DELETE t3', 'PUT fresh']);
+    expect(result.ok).toBe(true);
+    expect(result.session.baseTags).toHaveLength(20);
+    expect(result.session.baseTags).toContain('fresh');
+    expect(result.session.baseTags).not.toContain('t3');
+    expect(isDirty(result.session)).toBe(false);
+  });
+
+  it('a tag answer re-bases the fields and their baseline, not only the If-Match', async () => {
+    const { api } = writer({}, task(), { 1: { title: 'Renamed elsewhere', description: 'New body' } });
+    const result = await runSave(api, 'p-1', typedTag(startSession(task()), 'beta'));
+    expect(result.ok).toBe(true);
+    expect(result.session.form.title).toBe('Renamed elsewhere');
+    expect(result.session.base.title).toBe('Renamed elsewhere');
+    expect(result.session.form.description).toBe('New body');
+    expect(isDirty(result.session)).toBe(false);
+    const next = edit(result.session, { title: 'Mine' });
+    expect(planSave(next)).toEqual({ ok: true, steps: [{ kind: 'patch', body: { title: 'Mine' }, ifMatch: '2026-03-01T10:00:01.000Z' }] });
+  });
+
+  it('a tag someone else added, seen in an answer, is kept: the form stays clean and no later save deletes it', async () => {
+    const { api } = writer({}, task(), { 1: { tags: ['alpha', 'gamma'] } });
+    const result = await runSave(api, 'p-1', typedTag(startSession(task()), 'beta'));
+    expect(result.session.baseTags).toEqual(['alpha', 'beta', 'gamma']);
+    expect(result.session.tags).toEqual(['alpha', 'beta', 'gamma']);
+    expect(isDirty(result.session)).toBe(false);
+    expect(planSave(result.session)).toEqual({ ok: true, steps: [] });
+  });
+
+  it('a tag someone else added, seen in a PATCH answer before a tag step fails, is kept while the unsent changes stay wanted', async () => {
+    const { api } = writer({ 2: new InitiativesError(500, 'down') }, task({ tags: ['alpha', 'old'] }), { 1: { tags: ['alpha', 'old', 'gamma'] } });
+    const result = await runSave(api, 'p-1', three());
+    expect(result.session.baseTags).toEqual(['alpha', 'old', 'gamma']);
+    expect(result.session.tags).toEqual(['alpha', 'gamma', 'beta']);
+    expect(planSave(result.session)).toEqual({
+      ok: true,
+      steps: [
+        { kind: 'tag', step: { kind: 'remove', tag: 'old' } },
+        { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
       ],
     });
   });
