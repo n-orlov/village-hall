@@ -1,0 +1,212 @@
+// The task dialog's form model (PRD R9), with no DOM: which fields are dirty, the patch of the changed ones, the plan of tag
+// adds and removes, the save sequence (one PATCH with If-Match, then one PUT or DELETE per tag change, in order), what each
+// response or failure leaves in the form, the conflict banner and when the form is read-only. The component only draws.
+import { errorText } from './fetches';
+import { addEditLink, toTaskEditForm, toTaskPatch, type TaskEditForm } from './taskEdit';
+import { normalizeTag, planAdd } from './taskTags';
+import type { TaskDetail, TaskPatch } from './tasks';
+
+/** What the form edits, one name per field the dialog shows. */
+export type EditField = 'title' | 'description' | 'plannedStart' | 'plannedEnd' | 'links' | 'cadence' | 'nextCheck' | 'tags';
+
+/** The task as the dialog needs it to start and to re-base. */
+export type EditedTask = Pick<TaskDetail, 'title' | 'description' | 'kind' | 'status' | 'updated_at' | 'tags'> &
+  Partial<Pick<TaskDetail, 'planned_start' | 'planned_end' | 'cadence_seconds' | 'next_check_at' | 'external_refs'>>;
+
+/** The form and everything a save needs to know about the task the form is based on. */
+export interface EditSession {
+  kind: 'work' | 'watch';
+  /** The form as of the last answer of the server. */
+  base: TaskEditForm;
+  /** The form as it stands. */
+  form: TaskEditForm;
+  /** The task's own tags as of the last answer. */
+  baseTags: string[];
+  /** The own tags the person wants, in the order they were typed. */
+  tags: string[];
+  /** The `updated_at` of the last answer: what the next PATCH sends as `If-Match`. */
+  etag: string;
+  /** Set when a 409 from `If-Match`, or a stream event on a dirty form, says the task changed under the form. */
+  conflict: boolean;
+  /** The message of the last step that failed, empty when none did. */
+  error: string;
+}
+
+/** The form for a task as it is now. */
+export function startSession(task: EditedTask): EditSession {
+  const base = toTaskEditForm(task);
+  return { kind: task.kind, base, form: toTaskEditForm(task), baseTags: [...task.tags], tags: [...task.tags], etag: task.updated_at, conflict: false, error: '' };
+}
+
+const trimmed = (text: string) => text.trim();
+const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+
+function linkTexts(form: TaskEditForm): string[] {
+  const draft = [form.linkLabel, form.linkUrl].map(trimmed);
+  const all = draft[0] === '' && draft[1] === '' ? form.links : [...form.links, { label: draft[0]!, url: draft[1]! }];
+  return all.map((link) => `${trimmed(link.label)}\n${trimmed(link.url)}`);
+}
+
+const textField = (name: 'title' | 'description') => (s: EditSession) => trimmed(s.form[name]) !== trimmed(s.base[name]);
+const dayField = (name: 'plannedStart' | 'plannedEnd') => (s: EditSession) => trimmed(s.form[name]) !== s.base[name];
+
+/** Per field, whether it differs from the last answer, by the same comparison the patch makes (blanks around text are no change). */
+const DIRTY: Record<EditField, (session: EditSession) => boolean> = {
+  title: textField('title'),
+  description: textField('description'),
+  plannedStart: dayField('plannedStart'),
+  plannedEnd: dayField('plannedEnd'),
+  cadence: (s) => s.kind === 'watch' && trimmed(s.form.cadence) !== trimmed(s.base.cadence),
+  nextCheck: (s) => s.kind === 'watch' && trimmed(s.form.nextCheck) !== s.base.nextCheck,
+  links: (s) => !sameList(linkTexts(s.form), linkTexts({ ...s.base, linkLabel: '', linkUrl: '' })),
+  tags: (s) => tagSteps(s.baseTags, s.tags).length > 0,
+};
+
+export function fieldDirty(session: EditSession, field: EditField): boolean {
+  return DIRTY[field](session);
+}
+
+const FIELDS: readonly EditField[] = ['title', 'description', 'plannedStart', 'plannedEnd', 'cadence', 'nextCheck', 'links', 'tags'];
+
+/** The fields that differ from the last answer, in the order the dialog shows them. */
+export function dirtyFields(session: EditSession): EditField[] {
+  return FIELDS.filter((field) => fieldDirty(session, field));
+}
+
+export function isDirty(session: EditSession): boolean {
+  return dirtyFields(session).length > 0;
+}
+
+/** One request of the tag part of a save. */
+export interface TagStep {
+  kind: 'add' | 'remove';
+  tag: string;
+}
+
+/** The tag requests that turn the tags `had` into `wanted`: adds in the order typed, then removes in the order held. A tag added and removed again makes none. */
+export function tagSteps(had: readonly string[], wanted: readonly string[]): TagStep[] {
+  const adds = wanted.filter((tag) => !had.includes(tag)).map((tag): TagStep => ({ kind: 'add', tag }));
+  const removes = had.filter((tag) => !wanted.includes(tag)).map((tag): TagStep => ({ kind: 'remove', tag }));
+  return [...adds, ...removes];
+}
+
+export type TagEdit = { ok: true; session: EditSession } | { ok: false; error: string };
+
+/** Types a tag into the form: trimmed and lowercased, checked against the SPEC 4.2 grammar; a tag already wanted changes nothing. Nothing is sent. */
+export function addTag(session: EditSession, text: string): TagEdit {
+  const plan = planAdd(session.tags, text);
+  if (plan.kind === 'invalid') return { ok: false, error: plan.message };
+  if (plan.kind === 'duplicate') return { ok: true, session };
+  return { ok: true, session: { ...session, tags: [...session.tags, plan.tag], error: '' } };
+}
+
+/** Takes a tag out of the wanted tags (a tag typed and not yet saved just goes). Nothing is sent. */
+export function removeTag(session: EditSession, tag: string): EditSession {
+  const gone = normalizeTag(tag);
+  return { ...session, tags: session.tags.filter((own) => own !== gone) };
+}
+
+/** What a save sends. */
+export type SaveStep = { kind: 'patch'; body: TaskPatch; ifMatch: string } | { kind: 'tag'; step: TagStep };
+
+export type SavePlan = { ok: true; steps: SaveStep[] } | { ok: false; error: string };
+
+/** The steps a save runs: the PATCH of the changed fields (only when there are any) with `If-Match`, then the tag steps. A form that cannot be sent is an error and no step. */
+export function planSave(session: EditSession): SavePlan {
+  const patch = toTaskPatch(session.form, session.base, session.kind);
+  if (!patch.ok) return patch;
+  const steps: SaveStep[] = Object.keys(patch.body).length === 0 ? [] : [{ kind: 'patch', body: patch.body, ifMatch: session.etag }];
+  return { ok: true, steps: [...steps, ...tagSteps(session.baseTags, session.tags).map((step): SaveStep => ({ kind: 'tag', step }))] };
+}
+
+/** The requests a save makes. */
+export interface EditWriter {
+  patch(ref: string, body: TaskPatch, ifMatch?: string): Promise<EditedTask>;
+  addTag(ref: string, tag: string): Promise<EditedTask>;
+  removeTag(ref: string, tag: string): Promise<EditedTask>;
+}
+
+export const CONFLICT_MESSAGE = 'This task changed since you opened it.';
+export const RELOAD_NOTE = 'Reload reads the task again and replaces the form: your edits are lost.';
+
+function answered(session: EditSession, step: SaveStep, task: EditedTask): EditSession {
+  const next = { ...session, etag: task.updated_at, baseTags: [...task.tags], error: '' };
+  // A PATCH sent every changed field, so the form becomes the answer; a tag answer leaves the fields as they are typed.
+  return step.kind === 'patch' ? { ...next, base: toTaskEditForm(task), form: toTaskEditForm(task) } : next;
+}
+
+/** Whether a failure is the 409 of `If-Match`, as opposed to another 409 such as a closed task. */
+export function isConflict(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 409 && errorText(error).includes('changed since you read it');
+}
+
+function failed(session: EditSession, step: SaveStep, error: unknown): EditSession {
+  if (step.kind === 'patch' && isConflict(error)) return { ...session, conflict: true, error: CONFLICT_MESSAGE };
+  return { ...session, error: errorText(error) };
+}
+
+async function send(api: EditWriter, ref: string, step: SaveStep): Promise<EditedTask> {
+  if (step.kind === 'patch') return api.patch(ref, step.body, step.ifMatch);
+  return step.step.kind === 'add' ? api.addTag(ref, step.step.tag) : api.removeTag(ref, step.step.tag);
+}
+
+/** What a save came to: the session it leaves, and whether every step succeeded (Save and close closes only then). */
+export interface SaveResult {
+  ok: boolean;
+  session: EditSession;
+  /** The steps that ran and succeeded, in order. */
+  done: SaveStep[];
+}
+
+/**
+ * Runs a save: a draft link is added first, then the steps in order, each answer re-basing the session (the If-Match of the
+ * next request is that answer's `updated_at`). The first failure stops the sequence: the steps that succeeded stay, the
+ * fields and tags not yet saved stay in the form as typed, and the failing step's message (or the conflict) is in the session.
+ */
+export async function runSave(api: EditWriter, ref: string, start: EditSession): Promise<SaveResult> {
+  let session: EditSession = { ...start, form: addEditLink(start.form), error: '', conflict: false };
+  const plan = planSave(session);
+  if (!plan.ok) return { ok: false, session: { ...session, error: plan.error }, done: [] };
+  const done: SaveStep[] = [];
+  for (const step of plan.steps) {
+    let task: EditedTask;
+    try {
+      task = await send(api, ref, step);
+    } catch (e) {
+      return { ok: false, session: failed(session, step, e), done };
+    }
+    session = answered(session, step, task);
+    done.push(step);
+  }
+  return { ok: true, session, done };
+}
+
+/** The form after Reload: the task as the server has it now, every edit gone. */
+export function reloadSession(task: EditedTask): EditSession {
+  return startSession(task);
+}
+
+/** What a stream event for the open task does: a clean form takes the task silently, a dirty one only shows the conflict banner. */
+export function onTaskChanged(session: EditSession, task: EditedTask): EditSession {
+  if (task.updated_at === session.etag) return session;
+  return isDirty(session) ? { ...session, conflict: true, error: CONFLICT_MESSAGE } : startSession(task);
+}
+
+/** Why the dialog cannot edit the task, empty when it can: a closed task, or one of a closed initiative. */
+export function readOnlyReason(task: Pick<EditedTask, 'status'>, initiativeClosed: boolean): string {
+  if (task.status === 'closed') return 'This task is closed, so it cannot be edited. Reopen it to edit.';
+  if (initiativeClosed) return "This task's initiative is closed, so the task cannot be edited.";
+  return '';
+}
+
+/** Which buttons can be pressed: Apply and Save and close need a dirty form, no save in flight and a task that can be edited; Cancel always can. */
+export function buttonStates(session: EditSession, saving: boolean, readOnly: string): { apply: boolean; saveAndClose: boolean; cancel: boolean } {
+  const can = !saving && readOnly === '' && isDirty(session);
+  return { apply: can, saveAndClose: can, cancel: true };
+}
+
+/** What closing the dialog does: at once on a clean form (or a read-only one), else ask "Discard changes?". */
+export function closeAction(session: EditSession, readOnly: string): 'close' | 'confirm' {
+  return readOnly === '' && isDirty(session) ? 'confirm' : 'close';
+}

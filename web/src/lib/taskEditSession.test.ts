@@ -1,0 +1,360 @@
+import { describe, expect, it } from 'vitest';
+import { InitiativesError } from './initiatives';
+import {
+  CONFLICT_MESSAGE,
+  addTag,
+  buttonStates,
+  closeAction,
+  dirtyFields,
+  fieldDirty,
+  isConflict,
+  isDirty,
+  onTaskChanged,
+  planSave,
+  readOnlyReason,
+  reloadSession,
+  removeTag,
+  runSave,
+  startSession,
+  tagSteps,
+  type EditField,
+  type EditSession,
+  type EditWriter,
+  type EditedTask,
+} from './taskEditSession';
+
+const task = (extra: Partial<EditedTask> = {}): EditedTask => ({
+  title: 'Title',
+  description: 'Body',
+  kind: 'work',
+  status: 'open',
+  updated_at: '2026-03-01T10:00:00.000Z',
+  tags: ['alpha'],
+  ...extra,
+});
+const watch = (extra: Partial<EditedTask> = {}) => task({ kind: 'watch', cadence_seconds: 900, next_check_at: '2026-03-02T08:30:00Z', ...extra });
+
+const edit = (session: EditSession, form: Partial<EditSession['form']>): EditSession => ({ ...session, form: { ...session.form, ...form } });
+
+describe('a clean form', () => {
+  it('has no dirty field, no tag step and nothing to send', () => {
+    const s = startSession(watch({ planned_start: '2026-03-01T00:00:00Z', external_refs: [{ label: 'PR', url: 'https://example.com/1' }] }));
+    expect(dirtyFields(s)).toEqual([]);
+    expect(isDirty(s)).toBe(false);
+    expect(planSave(s)).toEqual({ ok: true, steps: [] });
+    expect(buttonStates(s, false, '')).toEqual({ apply: false, saveAndClose: false, cancel: true });
+    expect(closeAction(s, '')).toBe('close');
+  });
+});
+
+describe('a field dirtied and restored', () => {
+  const pr = { label: 'PR', url: 'https://example.com/1' };
+  const cases: [EditField, EditedTask, Partial<EditSession['form']>, Partial<EditSession['form']>][] = [
+    ['title', task(), { title: 'Other' }, { title: 'Title' }],
+    ['description', task(), { description: 'Else' }, { description: 'Body' }],
+    ['plannedStart', task({ planned_start: '2026-03-01T00:00:00Z' }), { plannedStart: '2026-03-05' }, { plannedStart: '2026-03-01' }],
+    ['plannedEnd', task({ planned_end: '2026-04-01T00:00:00Z' }), { plannedEnd: '' }, { plannedEnd: '2026-04-01' }],
+    ['links', task({ external_refs: [pr] }), { links: [] }, { links: [{ ...pr }] }],
+    ['cadence', watch(), { cadence: '2h' }, { cadence: '15m' }],
+    ['nextCheck', watch(), { nextCheck: '2026-03-03T09:00' }, { nextCheck: '2026-03-02T08:30' }],
+  ];
+  it.each(cases)('%s is dirty when changed and clean again when restored, and no other field is dirty', (field, from, changed, restored) => {
+    const clean = startSession(from);
+    const dirty = edit(clean, changed);
+    expect(fieldDirty(dirty, field)).toBe(true);
+    expect(dirtyFields(dirty)).toEqual([field]);
+    expect(isDirty(dirty)).toBe(true);
+    const back = edit(dirty, restored);
+    expect(fieldDirty(back, field)).toBe(false);
+    expect(dirtyFields(back)).toEqual([]);
+    expect(planSave(back)).toEqual({ ok: true, steps: [] });
+  });
+
+  it('a half-typed link or one added and removed again is judged by the list that would be saved', () => {
+    const s = startSession(task({ external_refs: [pr] }));
+    expect(fieldDirty(edit(s, { linkLabel: 'x' }), 'links')).toBe(true);
+    expect(fieldDirty(edit(s, { linkLabel: ' ', linkUrl: ' ' }), 'links')).toBe(false);
+    expect(fieldDirty(edit(s, { linkLabel: 'Docs', linkUrl: 'https://example.com/d' }), 'links')).toBe(true);
+  });
+
+  it('blanks around text are no change, and a work task has no cadence or next check to be dirty', () => {
+    const s = startSession(task());
+    expect(isDirty(edit(s, { title: ' Title ', description: 'Body\n' }))).toBe(false);
+    expect(fieldDirty(edit(s, { cadence: '2h', nextCheck: '2026-01-01T00:00' }), 'cadence')).toBe(false);
+    expect(fieldDirty(edit(s, { nextCheck: '2026-01-01T00:00' }), 'nextCheck')).toBe(false);
+  });
+});
+
+describe('the patch of changed fields', () => {
+  it('sends only the fields that changed, with the If-Match of the task it is based on', () => {
+    const s = edit(startSession(watch()), { title: ' New ', cadence: '1d' });
+    expect(planSave(s)).toEqual({
+      ok: true,
+      steps: [{ kind: 'patch', body: { title: 'New', cadence_seconds: 86400 }, ifMatch: '2026-03-01T10:00:00.000Z' }],
+    });
+  });
+  it('refuses a form that cannot be sent and plans no step', () => {
+    const s = edit(startSession(watch()), { cadence: '' });
+    expect(planSave(s)).toEqual({ ok: false, error: expect.stringContaining('cadence') });
+  });
+});
+
+describe('tag add and remove', () => {
+  it('a typed tag is added after the task has its own, trimmed and lowercased, and nothing is sent yet', () => {
+    const typed = addTag(startSession(task()), '  Beta ');
+    expect(typed.ok && typed.session.tags).toEqual(['alpha', 'beta']);
+    if (!typed.ok) throw new Error('refused');
+    expect(dirtyFields(typed.session)).toEqual(['tags']);
+    expect(planSave(typed.session)).toEqual({ ok: true, steps: [{ kind: 'tag', step: { kind: 'add', tag: 'beta' } }] });
+  });
+  it('removing an own tag plans one DELETE', () => {
+    const s = removeTag(startSession(task({ tags: ['alpha', 'beta'] })), 'alpha');
+    expect(s.tags).toEqual(['beta']);
+    expect(planSave(s)).toEqual({ ok: true, steps: [{ kind: 'tag', step: { kind: 'remove', tag: 'alpha' } }] });
+  });
+  it('adding a tag and then removing the same tag makes no request, and removing then re-adding one makes none either', () => {
+    const typed = addTag(startSession(task()), 'beta');
+    if (!typed.ok) throw new Error('refused');
+    const gone = removeTag(typed.session, 'beta');
+    expect(planSave(gone)).toEqual({ ok: true, steps: [] });
+    expect(isDirty(gone)).toBe(false);
+    const re = addTag(removeTag(startSession(task()), 'alpha'), 'alpha');
+    if (!re.ok) throw new Error('refused');
+    expect(planSave(re.session)).toEqual({ ok: true, steps: [] });
+  });
+  it('a tag the form already wants changes nothing', () => {
+    const s = startSession(task());
+    expect(addTag(s, 'ALPHA')).toEqual({ ok: true, session: s });
+  });
+  it('orders the adds as typed, then the removes as held', () => {
+    expect(tagSteps(['a', 'b', 'c'], ['d', 'b', 'e'])).toEqual([
+      { kind: 'add', tag: 'd' },
+      { kind: 'add', tag: 'e' },
+      { kind: 'remove', tag: 'a' },
+      { kind: 'remove', tag: 'c' },
+    ]);
+  });
+});
+
+describe('the tag grammar refusal', () => {
+  it.each(['', '  ', 'Has Space', '-lead', '_lead', 'a'.repeat(41), 'bad/slash', 'ünï'])('refuses %j with a message and leaves the form as it was', (text) => {
+    const s = startSession(task());
+    const got = addTag(s, text);
+    expect(got).toEqual({ ok: false, error: expect.any(String) });
+    expect(planSave(s)).toEqual({ ok: true, steps: [] });
+  });
+  it('accepts the longest tag and every character of the grammar', () => {
+    expect(addTag(startSession(task()), `a${'.'.repeat(39)}`).ok).toBe(true);
+    expect(addTag(startSession(task()), 'a1._:-').ok).toBe(true);
+  });
+  it('refuses a 21st own tag', () => {
+    const tags = Array.from({ length: 20 }, (_, n) => `t${n}`);
+    expect(addTag(startSession(task({ tags })), 'more')).toEqual({ ok: false, error: expect.stringContaining('20') });
+  });
+});
+
+interface Call {
+  op: string;
+  ref: string;
+  arg?: unknown;
+  ifMatch?: string | undefined;
+}
+
+/** A writer that answers each call with the task one tick later, and fails at the call numbers in `failAt`. */
+function writer(failAt: Record<number, Error> = {}, start = task()): { api: EditWriter; calls: Call[] } {
+  const calls: Call[] = [];
+  let current = start;
+  let tick = 0;
+  const answer = (change: Partial<EditedTask>): EditedTask => {
+    tick += 1;
+    current = { ...current, ...change, updated_at: `2026-03-01T10:00:0${tick}.000Z` };
+    return current;
+  };
+  const run = async (call: Call, change: () => Partial<EditedTask>) => {
+    calls.push(call);
+    const error = failAt[calls.length];
+    if (error !== undefined) throw error;
+    return answer(change());
+  };
+  return {
+    calls,
+    api: {
+      patch: (ref, body, ifMatch) => run({ op: 'PATCH', ref, arg: body, ifMatch }, () => ({ title: body.title ?? current.title, description: body.description ?? current.description })),
+      addTag: (ref, tag) => run({ op: 'PUT', ref, arg: tag }, () => ({ tags: [...current.tags, tag].sort() })),
+      removeTag: (ref, tag) => run({ op: 'DELETE', ref, arg: tag }, () => ({ tags: current.tags.filter((t) => t !== tag) })),
+    },
+  };
+}
+
+const typedTag = (s: EditSession, tag: string): EditSession => {
+  const got = addTag(s, tag);
+  if (!got.ok) throw new Error(got.error);
+  return got.session;
+};
+
+describe('a three-step save', () => {
+  const three = () => removeTag(typedTag(edit(startSession(task({ tags: ['alpha', 'old'] })), { title: 'Fresh' }), 'beta'), 'old');
+
+  it('runs the PATCH, then the PUT, then the DELETE, and leaves a clean form', async () => {
+    const { api, calls } = writer({}, task({ tags: ['alpha', 'old'] }));
+    const result = await runSave(api, 'p-1', three());
+    expect(calls.map((c) => `${c.op} ${String(c.arg && typeof c.arg === 'object' ? 'body' : c.arg)}`)).toEqual(['PATCH body', 'PUT beta', 'DELETE old']);
+    expect(result.ok).toBe(true);
+    expect(result.done).toHaveLength(3);
+    expect(isDirty(result.session)).toBe(false);
+    expect(result.session.baseTags).toEqual(['alpha', 'beta']);
+    expect(result.session.form.title).toBe('Fresh');
+    expect(result.session.error).toBe('');
+  });
+
+  it('stops at a second step that fails: the PATCH stays saved, the failed and later tag changes stay dirty, and the message is shown', async () => {
+    const { api, calls } = writer({ 2: new InitiativesError(400, 'tag beta is refused') }, task({ tags: ['alpha', 'old'] }));
+    const result = await runSave(api, 'p-1', three());
+    expect(calls.map((c) => c.op)).toEqual(['PATCH', 'PUT']);
+    expect(result.ok).toBe(false);
+    expect(result.done.map((s) => s.kind)).toEqual(['patch']);
+    expect(result.session.error).toBe('tag beta is refused');
+    expect(result.session.conflict).toBe(false);
+    expect(dirtyFields(result.session)).toEqual(['tags']);
+    expect(result.session.form.title).toBe('Fresh');
+    expect(fieldDirty(result.session, 'title')).toBe(false);
+    expect(result.session.tags).toEqual(['alpha', 'beta']);
+    expect(planSave(result.session)).toEqual({
+      ok: true,
+      steps: [
+        { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
+        { kind: 'tag', step: { kind: 'remove', tag: 'old' } },
+      ],
+    });
+  });
+
+  it('a failing first step keeps every unsaved field and tag', async () => {
+    const { api } = writer({ 1: new InitiativesError(500, 'Saving the task failed (HTTP 500).') });
+    const result = await runSave(api, 'p-1', three());
+    expect(result.done).toEqual([]);
+    expect(dirtyFields(result.session)).toEqual(['title', 'tags']);
+  });
+
+  it('adds a complete draft link before saving, and a half-typed one sends nothing', async () => {
+    const { api, calls } = writer();
+    const ok = await runSave(api, 'p-1', edit(startSession(task()), { linkLabel: 'Docs', linkUrl: 'https://example.com/d' }));
+    expect(calls[0]?.arg).toEqual({ external_refs: [{ label: 'Docs', url: 'https://example.com/d' }] });
+    expect(ok.session.form.linkLabel).toBe('');
+    const bad = await runSave(api, 'p-1', edit(startSession(task()), { linkLabel: 'x' }));
+    expect(bad.ok).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(bad.session.error).toContain('label and a URL');
+  });
+
+  it('a clean form sends nothing and succeeds', async () => {
+    const { api, calls } = writer();
+    const result = await runSave(api, 'p-1', startSession(task()));
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('If-Match', () => {
+  it('is the updated_at the form was based on, and is re-based from each response', async () => {
+    const { api, calls } = writer();
+    const first = await runSave(api, 'p-1', edit(startSession(task()), { title: 'One' }));
+    expect(calls[0]?.ifMatch).toBe('2026-03-01T10:00:00.000Z');
+    expect(first.session.etag).toBe('2026-03-01T10:00:01.000Z');
+    const second = await runSave(api, 'p-1', edit(first.session, { title: 'Two' }));
+    expect(calls[1]?.ifMatch).toBe('2026-03-01T10:00:01.000Z');
+    expect(second.session.etag).toBe('2026-03-01T10:00:02.000Z');
+  });
+  it('is re-based by a tag answer too, and tag requests carry none', async () => {
+    const { api, calls } = writer();
+    const s = typedTag(startSession(task()), 'beta');
+    const result = await runSave(api, 'p-1', s);
+    expect(calls[0]?.ifMatch).toBeUndefined();
+    expect(result.session.etag).toBe('2026-03-01T10:00:01.000Z');
+  });
+  it('stays the old one when the PATCH failed, so a retry is still conditional on what the person saw', async () => {
+    const { api } = writer({ 1: new InitiativesError(500, 'down') });
+    const result = await runSave(api, 'p-1', edit(startSession(task()), { title: 'One' }));
+    expect(result.session.etag).toBe('2026-03-01T10:00:00.000Z');
+  });
+});
+
+describe('409 handling', () => {
+  const stale = new InitiativesError(409, 'task p-1 changed since you read it');
+  it('a stale If-Match shows the conflict and keeps every edit', async () => {
+    const { api } = writer({ 1: stale });
+    const start = typedTag(edit(startSession(task()), { title: 'Mine' }), 'beta');
+    const result = await runSave(api, 'p-1', start);
+    expect(result.ok).toBe(false);
+    expect(result.session.conflict).toBe(true);
+    expect(result.session.error).toBe(CONFLICT_MESSAGE);
+    expect(dirtyFields(result.session)).toEqual(['title', 'tags']);
+  });
+  it('another 409, such as a closed task, is a plain error and not the conflict', async () => {
+    const closed = new InitiativesError(409, 'task p-1 is closed');
+    expect(isConflict(closed)).toBe(false);
+    expect(isConflict(stale)).toBe(true);
+    expect(isConflict(new InitiativesError(500, 'changed since you read it'))).toBe(false);
+    expect(isConflict(null)).toBe(false);
+    const { api } = writer({ 1: closed });
+    const result = await runSave(api, 'p-1', edit(startSession(task()), { title: 'Mine' }));
+    expect(result.session.conflict).toBe(false);
+    expect(result.session.error).toBe('task p-1 is closed');
+  });
+  it('a 409 on a tag step is a plain error', async () => {
+    const { api } = writer({ 1: stale });
+    const result = await runSave(api, 'p-1', typedTag(startSession(task()), 'beta'));
+    expect(result.session.conflict).toBe(false);
+  });
+  it('Reload replaces the form with the task as it is now and drops the edits', () => {
+    const mine = edit(startSession(task()), { title: 'Mine' });
+    const fresh = reloadSession(task({ title: 'Theirs', updated_at: '2026-03-01T11:00:00.000Z', tags: ['alpha', 'zeta'] }));
+    expect(mine.form.title).toBe('Mine');
+    expect(fresh.form.title).toBe('Theirs');
+    expect(fresh.etag).toBe('2026-03-01T11:00:00.000Z');
+    expect(fresh.tags).toEqual(['alpha', 'zeta']);
+    expect(fresh.conflict).toBe(false);
+    expect(isDirty(fresh)).toBe(false);
+  });
+  it('a stream event on a clean form refreshes it silently, and on a dirty form only shows the banner', () => {
+    const changed = task({ title: 'Elsewhere', updated_at: '2026-03-01T11:00:00.000Z' });
+    const clean = onTaskChanged(startSession(task()), changed);
+    expect(clean.form.title).toBe('Elsewhere');
+    expect(clean.conflict).toBe(false);
+    const dirty = edit(startSession(task()), { title: 'Mine' });
+    const banner = onTaskChanged(dirty, changed);
+    expect(banner.conflict).toBe(true);
+    expect(banner.error).toBe(CONFLICT_MESSAGE);
+    expect(banner.form.title).toBe('Mine');
+    expect(banner.etag).toBe('2026-03-01T10:00:00.000Z');
+  });
+  it('a stream event that is the form\'s own last answer changes nothing', () => {
+    const s = edit(startSession(task()), { title: 'Mine' });
+    expect(onTaskChanged(s, task())).toBe(s);
+  });
+});
+
+describe('read-only states', () => {
+  it('a closed task and a task of a closed initiative give a reason, an open one none', () => {
+    expect(readOnlyReason({ status: 'closed' }, false)).toContain('closed');
+    expect(readOnlyReason({ status: 'open' }, true)).toContain('initiative');
+    expect(readOnlyReason({ status: 'done' }, true)).toContain('initiative');
+    expect(readOnlyReason({ status: 'open' }, false)).toBe('');
+    expect(readOnlyReason({ status: 'done' }, false)).toBe('');
+  });
+  it('closed over a closed initiative names the task first', () => {
+    expect(readOnlyReason({ status: 'closed' }, true)).toContain('This task is closed');
+  });
+  it('disables Apply and Save and close when read-only, saving or clean, and never Cancel', () => {
+    const dirty = edit(startSession(task()), { title: 'x' });
+    expect(buttonStates(dirty, false, '')).toEqual({ apply: true, saveAndClose: true, cancel: true });
+    expect(buttonStates(dirty, true, '')).toEqual({ apply: false, saveAndClose: false, cancel: true });
+    expect(buttonStates(dirty, false, 'closed')).toEqual({ apply: false, saveAndClose: false, cancel: true });
+    expect(buttonStates(startSession(task()), false, '')).toEqual({ apply: false, saveAndClose: false, cancel: true });
+  });
+  it('closes at once when read-only or clean, and asks to discard when dirty', () => {
+    const dirty = edit(startSession(task()), { title: 'x' });
+    expect(closeAction(dirty, '')).toBe('confirm');
+    expect(closeAction(dirty, 'closed')).toBe('close');
+    expect(closeAction(startSession(task()), '')).toBe('close');
+  });
+});
