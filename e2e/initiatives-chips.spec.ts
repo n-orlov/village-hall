@@ -132,30 +132,51 @@ for (const vp of viewports) {
       await api.dispose();
     });
 
-    test('Initiatives: the shared sort control renders and reorders the seeded rows, with the chips kept', async ({ page, playwright, baseURL }) => {
+    test('Initiatives: the headers (from 768 px) and the Sort select (below) reorder the seeded rows, with the chips kept', async ({ page, playwright, baseURL }) => {
+      const phone = vp.size.width < 768;
       const api = await apiAs(playwright, baseURL);
       const s = await seedInitiatives(api, `sort-${vp.name}`);
       const { both, onlyB, onlyA, none } = s.slugs;
       await page.goto('/#/initiatives');
       await expect.poll(() => ownRows(page, s.prefix)).toEqual([both, onlyB, onlyA, none]);
-      await expect(select(page)).toBeVisible();
-      await expect(page.locator('th [data-testid^="sort-"]')).toHaveCount(0); // the headers are plain: the control is the one sort
+      // A header sorts from 768 px and the Sort select below it: never both, and no header row on the phone.
+      if (phone) {
+        await expect(select(page)).toBeVisible();
+        await expect(page.locator('th:visible')).toHaveCount(0);
+        await expect(page.locator('th [data-testid^="sort-"]:visible')).toHaveCount(0);
+      } else {
+        await expect(select(page)).toBeHidden();
+        await expect(page.locator('th [data-testid^="sort-"]:visible')).toHaveCount(5);
+      }
+      const sort = async (dir: 'asc' | 'desc' | null) => {
+        if (phone) return select(page).selectOption(dir === null ? '' : `title:${dir}`);
+        const aria = (await page.locator('th', { has: page.getByTestId('sort-title') }).getAttribute('aria-sort')) ?? 'none';
+        const cycle = ['none', 'ascending', 'descending'];
+        const target = cycle.indexOf(dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
+        for (let i = 0; i < (target - cycle.indexOf(aria) + 3) % 3; i++) await page.getByTestId('sort-title').click();
+      };
+      const expectTitle = (dir: 'asc' | 'desc' | null) =>
+        phone
+          ? dir === null
+            ? expect(select(page)).toHaveValue('')
+            : expect(select(page)).toHaveValue(`title:${dir}`)
+          : expect(page.locator('th', { has: page.getByTestId('sort-title') })).toHaveAttribute('aria-sort', dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
 
-      await select(page).selectOption('title:asc');
+      await sort('asc');
       await expect.poll(() => ownRows(page, s.prefix)).toEqual([onlyB, none, both, onlyA]); // apple, cherry, Mango, Zebra
       await expect(page).toHaveURL(endsWith('#/initiatives?sort=title&dir=asc'));
-      await select(page).selectOption('title:desc');
+      await sort('desc');
       await expect.poll(() => ownRows(page, s.prefix)).toEqual([onlyA, both, none, onlyB]);
 
       await page.reload();
-      await expect(select(page)).toHaveValue('title:desc');
+      await expectTitle('desc');
       await expect.poll(() => ownRows(page, s.prefix)).toEqual([onlyA, both, none, onlyB]);
 
       await pickTag(page, s.tagA);
       await expect.poll(() => ownRows(page, s.prefix)).toEqual([onlyA, both]);
       await expect(page).toHaveURL(endsWith(`#/initiatives?tag=${s.tagA}&sort=title&dir=desc`));
       expect(await savedQuery(page, INITIATIVES_KEY)).toBe(`tag=${s.tagA}&sort=title&dir=desc`);
-      await select(page).selectOption('');
+      await sort(null);
       await expect.poll(() => ownRows(page, s.prefix)).toEqual([both, onlyA]);
       await api.dispose();
     });

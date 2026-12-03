@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InitiativeListItem } from './initiatives';
 import { sortRows } from './tableSort';
+import { chooseSort, headerStates, restoreSort, selectChoices, selectValue, sortSurface, sortedHash } from './columnSort';
 import { openView, saveViewQuery, viewKey, type ViewStorage } from './viewState';
 import {
   INITIATIVES_VIEW,
@@ -82,6 +83,31 @@ describe('columns', () => {
     expect(INITIATIVE_SORT_COLUMNS).toEqual(['title', 'status', 'tags', 'tasks', 'created']);
     expect(INITIATIVE_SORT_LABELS.map((l) => l.label)).toEqual(['Title', 'Status', 'Tags', 'Tasks', 'Created']);
     expect(INITIATIVES_VIEW).toBe('initiatives');
+  });
+
+  it('gives every column a sortable header from 768 px and a Sort choice below it, in the table order', () => {
+    const states = headerStates({ column: 'tags', dir: 'desc' }, INITIATIVE_SORT_LABELS);
+    expect(states.map((h) => h.column)).toEqual(['title', 'status', 'tags', 'tasks', 'created']);
+    expect(states.map((h) => h.ariaSort)).toEqual(['none', 'none', 'descending', 'none', 'none']);
+    expect(states.find((h) => h.column === 'tags')).toMatchObject({ mark: '▼', next: null });
+    expect(states.find((h) => h.column === 'tasks')?.next).toEqual({ column: 'tasks', dir: 'asc' });
+    expect(sortSurface(767)).toBe('select');
+    expect(sortSurface(768)).toBe('headers');
+    for (const { column } of INITIATIVE_SORT_LABELS) {
+      for (const dir of ['asc', 'desc'] as const) {
+        expect(chooseSort(`${column}:${dir}`, INITIATIVE_SORT_LABELS)).toEqual({ column, dir });
+        expect(selectValue({ column, dir })).toBe(`${column}:${dir}`);
+      }
+    }
+    expect(selectChoices(INITIATIVE_SORT_LABELS)).toHaveLength(1 + 2 * INITIATIVE_SORT_LABELS.length);
+    expect(chooseSort('', INITIATIVE_SORT_LABELS)).toBeNull();
+  });
+
+  it('writes the header sort into the fragment next to the status and reads it back', () => {
+    expect(sortedHash('#/initiatives', 'status=all', { column: 'tasks', dir: 'desc' })).toBe('#/initiatives?status=all&sort=tasks&dir=desc');
+    expect(sortedHash('#/initiatives', 'status=all&sort=tags&dir=asc', null)).toBe('#/initiatives?status=all');
+    expect(restoreSort('sort=created&dir=desc', INITIATIVE_SORT_LABELS)).toEqual({ column: 'created', dir: 'desc' });
+    expect(restoreSort('sort=slug&dir=desc', INITIATIVE_SORT_LABELS)).toBeNull();
   });
 
   it('sorts titles ignoring case, statuses in lifecycle order and creation times chronologically', () => {

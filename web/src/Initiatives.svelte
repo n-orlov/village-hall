@@ -13,7 +13,8 @@
   import { live } from './lib/live';
   import { currentBrowser } from './lib/session';
   import ChipFilter from './ChipFilter.svelte';
-  import SortControl from './SortControl.svelte';
+  import SortHeader from './SortHeader.svelte';
+  import SortSelect from './SortSelect.svelte';
   import { tagStyle, type ChipState } from './lib/chipFilter';
   import { sortRows, type SortState } from './lib/tableSort';
   import { INITIATIVES_VIEW, INITIATIVE_COLUMNS, INITIATIVE_SORT_LABELS, filterByTags, isCustomised, tagChoices, viewFromQuery, viewHash, viewToQuery, type InitiativesViewState } from './lib/initiativesView';
@@ -115,7 +116,7 @@
   </div>
   <div class="mb-4 flex flex-wrap items-end gap-3">
     <FilterSelect label="Status" options={INITIATIVE_FILTERS} value={view.filter} onchange={filterChanged} testid="initiative-filter" />
-    <SortControl columns={INITIATIVE_SORT_LABELS} {sort} onsort={setSort} />
+    <SortSelect columns={INITIATIVE_SORT_LABELS} {sort} onsort={setSort} />
     {#if isCustomised({ filter: view.filter, tags, sort })}
       <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="clear-filters" onclick={clear}>Clear filters</button>
     {/if}
@@ -152,13 +153,13 @@
   {:else if view.initiatives.length > 0}
     <!-- One table: from 768 px a dense table, below it each row is a card. -->
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
-      <thead class="sr-only md:table-header-group md:not-sr-only">
+      <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">
-          <th scope="col" class="px-3 py-2 text-sm font-medium text-text-muted">Title</th>
-          <th scope="col" class="px-3 py-2 text-sm font-medium text-text-muted md:w-28">Status</th>
-          <th scope="col" class="px-3 py-2 text-sm font-medium text-text-muted md:w-1/5">Tags</th>
-          <th scope="col" class="px-3 py-2 text-sm font-medium text-text-muted md:w-44">Tasks</th>
-          <th scope="col" class="px-3 py-2 text-sm font-medium text-text-muted md:w-32">Created</th>
+          <SortHeader column="title" label="Title" {sort} onsort={setSort} class="px-3 py-2 text-sm font-medium text-text-muted" />
+          <SortHeader column="status" label="Status" {sort} onsort={setSort} class="px-3 py-2 text-sm font-medium text-text-muted md:w-28" />
+          <SortHeader column="tags" label="Tags" {sort} onsort={setSort} class="px-3 py-2 text-sm font-medium text-text-muted md:w-1/5" />
+          <SortHeader column="tasks" label="Tasks" {sort} onsort={setSort} class="px-3 py-2 text-sm font-medium text-text-muted md:w-44" />
+          <SortHeader column="created" label="Created" {sort} onsort={setSort} class="px-3 py-2 text-sm font-medium text-text-muted md:w-32" />
         </tr>
       </thead>
       <tbody class="flex flex-col gap-3 md:table-row-group">
@@ -186,7 +187,7 @@
             <td class="md:table-cell md:px-3 md:py-3" data-testid="initiative-status">
               <span class="inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(initiativeTone(initiative.status))}">{initiative.status}</span>
             </td>
-            <td class="flex min-w-0 flex-wrap gap-1 empty:hidden md:table-cell md:px-3 md:py-3" data-testid="initiative-tags">
+            <td class="flex min-w-0 flex-wrap gap-1 max-md:empty:hidden md:table-cell md:px-3 md:py-3" data-testid="initiative-tags">
               {#each tagLabels(initiative.tags) as tag (tag)}
                 <span class="vh-tag mr-1" style={tagStyle(tag)} data-testid="tag">{tag}</span>
               {/each}

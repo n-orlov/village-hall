@@ -192,7 +192,7 @@ for (const vp of viewports) {
       await page.getByTestId('initiative-filter').selectOption('all');
       await expect.poll(() => own(page), FIVE_SECONDS).toHaveLength(16);
       const byDefault = await own(page);
-      await sortBy(page, true, 'title', 'desc');
+      await sortBy(page, phone, 'title', 'desc');
       await expect(page).toHaveURL((url) => url.hash === '#/initiatives?status=all&sort=title&dir=desc');
       const sorted = await own(page);
       expect(sorted, 'the picked sort must reorder the rows').not.toEqual(byDefault);
@@ -206,7 +206,6 @@ for (const vp of viewports) {
         links: (p) => p.getByTestId('initiative-row').locator('a'),
         landing: /#\/i\//,
         sortColumn: 'title',
-        sharedSort: true,
         // This spec's first row sits 300 px below the top of the window: on a grown store the tag chips push the rows down.
         scrollTo: (p) =>
           p.locator(`[data-testid="initiative-row"][data-slug^="${prefix}-"]`).first().evaluate((row) => Math.max(0, Math.round(row.getBoundingClientRect().top + window.scrollY) - 300)),

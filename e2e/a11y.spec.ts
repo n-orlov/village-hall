@@ -788,7 +788,7 @@ const PHASE3_STATES: Phase3State[] = [
     open: async (page) => {
       await page.goto('/#/initiatives?sort=title&dir=desc');
       await expect(page.locator(`[data-testid=initiative-row][data-slug=${P3_SLUG}]`)).toBeVisible();
-      await expectSorted(page, 'title', 'desc', true);
+      await expectSorted(page, 'title', 'desc');
     },
   },
   {

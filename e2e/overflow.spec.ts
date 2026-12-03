@@ -694,7 +694,9 @@ const PHASE3_STATES: Phase3State[] = [
     open: async (page) => {
       await page.goto('/#/initiatives?sort=title&dir=desc');
       await expect(page.locator('[data-testid=initiative-row][data-slug=ovf-wide-title]')).toBeVisible();
-      await expect(page.getByTestId('sort-select')).toHaveValue('title:desc'); // the shared sort control
+      // The sort is shown by the Sort select on the phone and by the column header from 768 px.
+      if ((page.viewportSize()?.width ?? 0) < 768) await expect(page.getByTestId('sort-select')).toHaveValue('title:desc');
+      else await expect(page.getByTestId('sort-title').locator('xpath=..')).toHaveAttribute('aria-sort', 'descending');
     },
   },
   {
