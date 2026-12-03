@@ -69,5 +69,5 @@ Feature: A refused lease write from a browser session changes nothing
     When the browser sends POST "/api/v1/leases" with body "{'task':'aa-2','intent':'from the browser'}", the session's CSRF token and the board's own Origin
     Then the response status is 201
     And the session was seen within the last minute
-    And the lease "L1" is "expired" in the database
-    And exactly 1 lease_expired event exists for the lease "L1"
+    And the lease "L1" is "live" in the database
+    And exactly 0 lease_expired events exist for the lease "L1"

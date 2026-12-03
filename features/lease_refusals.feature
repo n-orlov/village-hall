@@ -1,8 +1,8 @@
 Feature: A refused lease write changes nothing
   A lease request the board refuses (a closed or unknown task, an ended, expired, live or unknown lease)
-  leaves every row, actor and event as it was, even when an unrelated live lease is past its expiry: the
-  expiry a lease write needs commits only with a request that succeeds. The sweeper and every read still
-  expire a due lease and write exactly one lease_expired event for it. Expiry is made by backdating the
+  leaves every row, actor and event as it was, even when an unrelated live lease is past its expiry. A lease
+  write that succeeds expires only the due leases of the task it holds, never a due lease of another task: that
+  one stays stored live until the sweeper or a read expires it and writes exactly one lease_expired event for it. Expiry is made by backdating the
   row, never by waiting.
 
   Background:
@@ -121,24 +121,36 @@ Feature: A refused lease write changes nothing
     And the counts of tasks, dependencies, events and actors are unchanged
     And the lease rows are unchanged
 
-  Scenario: a successful start expires the unrelated due lease with exactly one event
+  Scenario: a successful start leaves the unrelated due lease to a read, which expires it with exactly one event
     Given the lease "L1" ran out 30 seconds ago
     When I start a lease with body "{'task':'aa-2','intent':'second'}" as actor "codex@laptop"
     Then the response status is 201
+    And the lease "L1" is "live" in the database
+    And exactly 0 lease_expired events exist for the lease "L1"
+    When I request the lease "L1" as actor "claude@laptop"
+    Then the response path "state" is "expired"
     And the lease "L1" is "expired" in the database
     And exactly 1 lease_expired event exists for the lease "L1"
 
-  Scenario: a successful renewal expires the unrelated due lease with exactly one event
+  Scenario: a successful renewal leaves the unrelated due lease to a read, which expires it with exactly one event
     Given the lease "L1" ran out 30 seconds ago
     When I renew the lease "L2" without a body as actor "claude@laptop"
     Then the response status is 200
+    And the lease "L1" is "live" in the database
+    And exactly 0 lease_expired events exist for the lease "L1"
+    When I request the lease "L1" as actor "claude@laptop"
+    Then the response path "state" is "expired"
     And the lease "L1" is "expired" in the database
     And exactly 1 lease_expired event exists for the lease "L1"
 
-  Scenario: a successful end expires the unrelated due lease with exactly one event
+  Scenario: a successful end leaves the unrelated due lease to a read, which expires it with exactly one event
     Given the lease "L1" ran out 30 seconds ago
     When I end the lease "L2" without a body as actor "claude@laptop"
     Then the response status is 200
+    And the lease "L1" is "live" in the database
+    And exactly 0 lease_expired events exist for the lease "L1"
+    When I request the lease "L1" as actor "claude@laptop"
+    Then the response path "state" is "expired"
     And the lease "L1" is "expired" in the database
     And exactly 1 lease_expired event exists for the lease "L1"
 
@@ -207,5 +219,8 @@ Feature: A refused lease write changes nothing
     When I renew the lease "L2" without a body as actor "claude@laptop"
     Then the response status is 200
     And the key "fresh" has been used
-    And the lease "L1" is "expired" in the database
+    And the lease "L1" is "live" in the database
+    And exactly 0 lease_expired events exist for the lease "L1"
+    When I request the lease "L1" as actor "claude@laptop"
+    Then the response path "state" is "expired"
     And exactly 1 lease_expired event exists for the lease "L1"
