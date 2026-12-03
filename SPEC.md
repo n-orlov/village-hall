@@ -513,8 +513,8 @@ is `L<n>`, `data.task` the task's ref). The rules, with the pure parts in `inter
 - **Reads judge a lease at the request instant** (R3b, `Current`, `List`, `internal/leases/list.go`): a lease stored `live` whose
   `expires_at` is before the instant of the request reads as `expired`, whether or not its expiry is recorded yet, so a read
   never shows it live. On PostgreSQL a read never waits for an expiry another transaction has marked and not committed: it
-  answers at once and says `expired`. SQLite has one writer connection (§14), and a read that finds a due lease takes it to
-  record the expiry, so on SQLite that read waits until the transaction holding the writer ends (or the request is
+  answers at once and says `expired`. SQLite has one writer connection (§14), and only a read that finds a due lease takes it to
+  record the expiry (a read that finds none answers at once even while another transaction holds the writer), so on SQLite that read waits until the transaction holding the writer ends (or the request is
   cancelled; a writer of another process is waited for up to the 5 s `busy_timeout`) and then answers the same way. The detail says `expired`;
   `state=live` leaves it out and `state=expired` includes it (a lease counts as expired when it is stored `expired`, or stored
   `live` past its `expires_at`); `state=ended` and `state=all` are unchanged. One instant serves the whole request, so paging
@@ -851,12 +851,15 @@ changes.
 - **Expire**: a sweeper marks `live` leases with `expires_at < now` as `expired` and writes
   `lease_expired`. `vh serve` runs it every `VH_SWEEP_INTERVAL` (default `15s`; any Go duration
   above zero; `off`, `0` or `0s` turns the sweeper off, and any other value makes `vh serve` exit 1
-  naming the variable). It also runs lazily first on every read that returns leases (`GET /leases`,
-  `GET /leases/{ref}`, and the live leases of `GET /tasks/{ref}`), and every such read judges live or expired at the instant
-  of the request, whether or not the expiry is recorded yet (an expiry another transaction has marked but not committed, or
-  a sweeper that is off, changes no answer): a lease stored live with `expires_at` before that instant is shown `expired`
-  and is not in `state=live`. On PostgreSQL such a read does not wait for the uncommitted expiry; on SQLite it waits for the
-  one writer connection first (§4.4). Expiry is idempotent and safe with several replicas (conditional
+  naming the variable). Every read that returns leases (`GET /leases`, `GET /leases/{ref}`, and the live leases of
+  `GET /tasks/{ref}`) also attempts to record the due expiries first, without promising that it did, and judges live or
+  expired at the instant of the request, whether or not the expiry is recorded yet (an expiry another transaction has
+  marked but not committed, an attempt that recorded nothing, or a sweeper that is off, changes no answer): a lease stored
+  live with `expires_at` before that instant is shown `expired` and is not in `state=live`. The read first looks for a due
+  lease on a reader, and only when it finds one does it try to record the expiry. On PostgreSQL that attempt skips a due
+  lease another transaction has locked, without waiting for it. On SQLite it takes the one writer connection, so a read
+  waits for that writer only when it finds a due lease to record; a read that finds none answers at once even while
+  another transaction holds the writer (§4.4). Expiry is idempotent and safe with several replicas (conditional
   update `WHERE state='live' AND expires_at < ?`: of two servers that race, one marks the lease and writes
   its one `lease_expired` event, the other finds it already expired). The same tick deletes expired
   sessions (§4.9) and the Idempotency-Key rows older than 24 hours (§4.12). Each of those two deletes first runs a reader `SELECT 1 … LIMIT 1` probe for a due row and takes the writer only
@@ -1463,7 +1466,7 @@ principal may use them. The server answers 503 problem documents when it runs wi
   `deps` are the tasks it is blocked by and `blocking` the tasks that name it as a blocker, each `{ref, title,
   status, tags, tag_marks}` (the linked task's own tags and marks, §5.5) in creation order, whatever their status. `live_leases` are its leases in state `live` whose `expires_at`
   is not before now, oldest first, each a `Lease` (`{id, ref, task, actor, intent, ttl_seconds, started_at, renewed_at,
-  expires_at, state, resources}`, resources sorted); the read first expires the due leases (§5.1), so a lease past its expiry is not listed. The derived `active` is a non-empty
+  expires_at, state, resources}`, resources sorted); the read first attempts to record the due expiries (§5.1), and a lease past its expiry is not listed whether or not that attempt recorded it. The derived `active` is a non-empty
   `live_leases`, `open_asks` are the task's asks in state `open`, blocking or not, oldest first, each an `Ask` (§6.6); `blocked` is an open dependency or an open blocking ask (§4.3) `ready` is the six-part condition of the `ready` filter above, the same `readySQL`, judged in the statement that reads the task at the time of the read, against the same effective lease state and at the same one instant of the request (§5.3), as `active`, `live_leases`, `attention` and `stranded_lease` of that document (a boolean on the document and on every `TaskListItem`, never absent; a watch, done or closed task, or one with a live lease, an open ask, a stranded lease or an open blocker, is `false`); and `overdue` is §4.6's rule at the time of the read.
   `attention` (also on every `TaskListItem`) is why the task needs a person, derived by the §5.3 rules: `[{reason, blocking?, asker_waiting?}]` with `reason` one of `stranded` (its newest lease ran out and was not acknowledged), `asking` (an open ask) and `done` (done and not closed), always in that order, and `[]` for none and for every closed task. On `asking`, `blocking` is present and `true` when an open ask is blocking and `asker_waiting` present and `true` when an open ask has its asker waiting; neither is ever sent as `false`. A stranded task also carries `stranded_lease: {ref, holder: {handle, way_back?}, intent, renewed_at, expired_at}`, the lease of the §5.3 expired-lease row (`ref` is `L<n>`); every other task omits it. Acknowledging the lease, a later lease, answering or withdrawing the last open ask, closing, and reopening a done task each clear the matching reason on the next read.
 - A PATCH body is read with a three-state field (`internal/server` `Maybe`): left out, `null`, or a value. Fields the
@@ -4269,7 +4272,7 @@ also accepted (§13.1).
 | `VH_OPERATOR_HANDLE` | `operator` | the operator actor a session acts as when its email has no `VH_OIDC_OPERATORS` entry. `serve` seeds its row at start-up when the inbox bootstrap creates the `inbox` initiative (§4), as that initiative's creator; on a database whose `inbox` already exists, or that is not migrated, the row is created by the first write a session makes (§4.1) |
 | `BOARD_LEASE_DEFAULT_TTL` | `2h` | |
 | `BOARD_LEASE_MAX_TTL` | `12h` | |
-| `VH_SWEEP_INTERVAL` | `15s` | how often `vh serve` expires due leases and deletes expired sessions and Idempotency-Key rows older than 24 hours (§5.1). A Go duration above zero; `off` (also `0` or `0s`) turns the sweeper off, and reads still expire leases lazily. Any other value exits 1 |
+| `VH_SWEEP_INTERVAL` | `15s` | how often `vh serve` expires due leases and deletes expired sessions and Idempotency-Key rows older than 24 hours (§5.1). A Go duration above zero; `off` (also `0` or `0s`) turns the sweeper off, and reads still attempt to record due expiries (§5.1). Any other value exits 1 |
 | `VH_SQLITE_CHECKPOINT` | `10m` | how often `vh serve` on SQLite runs `PRAGMA wal_checkpoint(TRUNCATE)` so the `-wal` file shrinks back to nothing, and it runs once more on clean shutdown (SIGINT or SIGTERM), after the sweeper and the change feed stopped. A Go duration; `0` (also `0s` or `off`) turns the timer off, and the shutdown checkpoint still runs. A reader holding the log open leaves it for the next tick. Postgres is unaffected. Any other value exits 1 |
 | `VH_STREAM_POLL` | `10s` | how often the change feed (§7.3) reads new `events` rows, as a backstop for the writes of other replicas; a write through the same server wakes it at once. A Go duration above zero; any other value exits 1 |
 | `VH_NOTIFY_URL` | (unset: alerts off) | where `serve` POSTs an alert (§5.4). Unset, no write enqueues a notification and no row is written. It comes from the environment only |

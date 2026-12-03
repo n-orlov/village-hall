@@ -137,3 +137,37 @@ func TestGeneratedClientCarriesTheEffectiveStateDescriptions(t *testing.T) {
 		t.Error("the generated client still says the read records the due expiries")
 	}
 }
+
+// SPEC.md (4.4, 5.1, 6.5) states the same rule as the published descriptions:
+// a lease read attempts to record the due expiries, PostgreSQL skips a locked
+// due row, and SQLite waits for its writer only when the read finds a due lease.
+// No passage may say a read waits for the writer, or expires leases, first and
+// unconditionally.
+func TestSpecStatesTheConditionalSQLiteLeaseReadWait(t *testing.T) {
+	raw, err := os.ReadFile("../SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := strings.Join(strings.Fields(string(raw)), " ")
+	for _, want := range []string{
+		"also attempts to record the due expiries first, without promising that it did",
+		"On PostgreSQL that attempt skips a due lease another transaction has locked, without waiting for it",
+		"a read waits for that writer only when it finds a due lease to record; a read that finds none answers at once even while another transaction holds the writer",
+		"only a read that finds a due lease takes it to record the expiry (a read that finds none answers at once even while another transaction holds the writer)",
+		"on SQLite a read waits for the one writer connection only when it finds a due lease to record",
+	} {
+		if !strings.Contains(spec, want) {
+			t.Errorf("SPEC.md does not say %q", want)
+		}
+	}
+	for _, stale := range []string{
+		"it waits for the one writer connection first",
+		"It also runs lazily first on every read",
+		"reads still expire leases lazily",
+		"the read first expires the due leases (§5.1)",
+	} {
+		if strings.Contains(spec, stale) {
+			t.Errorf("SPEC.md still describes an unconditional lease-read expiry or writer wait: %q", stale)
+		}
+	}
+}
