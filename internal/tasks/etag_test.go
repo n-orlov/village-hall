@@ -56,6 +56,15 @@ func TestMatchesTakesOnlyTheWholeValueAsTheTagTheBareTimestampOrAStar(t *testing
 		{`"2026-01-01T00:00:00Z", *`, false},
 		{`*, "2026-01-02T03:04:05.123Z"`, false},
 		{`*,*`, false},
+		{"\t2026-01-02T03:04:05.123Z\r\n", true},
+		{"\t\"2026-01-02T03:04:05.123Z\" ", true},
+		{"\t*\n", true},
+		{`W/"2026-01-02T03:04:05.123Z"`, false},
+		{`"*"`, false},
+		{`**`, false},
+		{`2026-01-02T03:04:05.123000Z`, false},
+		{`"2026-01-02T03:04:05.123Z`, false},
+		{`2026-01-02T03:04:05.123Z"`, false},
 	} {
 		if got := Matches(tc.header, at); got != tc.want {
 			t.Errorf("Matches(%q, %v) = %v, want %v", tc.header, at, got, tc.want)
