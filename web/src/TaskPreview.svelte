@@ -5,7 +5,7 @@
   import TaskEditForm from './TaskEditForm.svelte';
   import { InitiativesApi } from './lib/initiatives';
   import { currentBrowser } from './lib/session';
-  import { initiativeClosed, readOnlyReason } from './lib/taskEditSession';
+  import { dialogView, initiativeClosed, readOnlyReason } from './lib/taskEditSession';
   import { affectsTaskPage, taskHref, TaskPageStore, type TaskPageState } from './lib/taskPage';
   import { TasksApi } from './lib/tasks';
   import { live } from './lib/live';
@@ -15,6 +15,9 @@
   // task page does and follows the live stream the same way. A closed task, or one of a closed initiative, shows the editor
   // read-only with the reason.
   // Every way out asks the `guard` first (the host's, so Back is asked too): a form with unsaved changes is asked "Discard changes".
+  // While the form holds something unsaved or shows the conflict banner, the body keeps the task as it was when the hold began: a
+  // live event then shows the banner and changes nothing else. Reload or a save frees it and the body shows the task as it is; a save
+  // that leaves something unsaved (a step failed) shows its own answers in the body and holds from there.
   let { csrf, ref, onclose, guard = new CloseGuard() }: { csrf: string; ref: string; onclose: () => void; guard?: CloseGuard } = $props();
 
   let view: TaskPageState = $state({ task: undefined, events: [], expired: [], live: [], loading: true, error: undefined, actionError: undefined, candidates: [], asks: [], notes: [], bodies: {} });
@@ -25,6 +28,11 @@
   const initiatives = new InitiativesApi(currentBrowser(), () => csrf);
   const store = new TaskPageStore(api, (s) => (view = s));
   const slug = $derived(view.task?.initiative);
+  let held: TaskPageState | undefined = $state(undefined);
+  const shown = $derived(dialogView(held !== undefined, held, view).shown);
+  const hold = (holding: boolean) => (held = dialogView(holding, held, view).held);
+  // The person's own save (or Reload) is shown in the body: a hold that outlives it (a step failed) begins again from the task as read after it.
+  const saved = () => void store.refresh(ref).then(() => (held = dialogView(held !== undefined, undefined, view).held));
 
   $effect(() => {
     void store.load(ref);
@@ -57,12 +65,12 @@
   </div>
   <div class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
     <div class="min-w-0">
-      <TaskBody {view} headingId="preview-heading" testid="task-preview" onexpand={(noteRef) => void store.loadBody(noteRef)} />
+      <TaskBody view={shown} headingId="preview-heading" testid="task-preview" onexpand={(noteRef) => void store.loadBody(noteRef)} />
     </div>
     {#if view.task !== undefined}
       {#key view.task.ref}
         <div class="min-w-0" data-testid="task-dialog-editor">
-          <TaskEditForm task={view.task} {api} {inUse} readOnly={readOnlyReason(view.task, closedInitiative)} onsaved={() => void store.refresh(ref)} oncancel={onclose} {guard} />
+          <TaskEditForm task={view.task} {api} {inUse} readOnly={readOnlyReason(shown.task ?? view.task, closedInitiative)} onsaved={saved} oncancel={onclose} {guard} onhold={hold} />
         </div>
       {/key}
     {/if}

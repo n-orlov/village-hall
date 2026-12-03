@@ -12,6 +12,8 @@ import {
   fieldDirty,
   fieldsLocked,
   hasUnsaved,
+  holdsDialog,
+  dialogView,
   isConflict,
   initiativeClosed,
   isDirty,
@@ -589,6 +591,38 @@ describe('409 handling', () => {
     expect(banner.error).toBe(CONFLICT_MESSAGE);
     expect(banner.form.title).toBe('Mine');
     expect(banner.etag).toBe('2026-03-01T10:00:00.000Z');
+  });
+  it('a tag typed and not yet added makes a stream event show the banner and replace nothing', () => {
+    const changed = task({ title: 'Elsewhere', updated_at: '2026-03-01T11:00:00.000Z' });
+    const s = startSession(task());
+    const banner = onTaskChanged(s, changed, 'typed');
+    expect(banner.conflict).toBe(true);
+    expect(banner.error).toBe(CONFLICT_MESSAGE);
+    expect(banner.form.title).toBe(s.form.title);
+    expect(banner.etag).toBe(s.etag);
+    // Blank typed text is nothing unsaved: the clean form takes the task.
+    expect(onTaskChanged(s, changed, '   ').form.title).toBe('Elsewhere');
+    expect(onTaskChanged(s, changed, '   ').conflict).toBe(false);
+  });
+  it('the form holds the dialog while it has something unsaved or shows the banner, and not while clean', () => {
+    const clean = startSession(task());
+    expect(holdsDialog(clean)).toBe(false);
+    expect(holdsDialog(clean, ' ')).toBe(false);
+    expect(holdsDialog(clean, 'typed')).toBe(true);
+    expect(holdsDialog(edit(clean, { title: 'Mine' }))).toBe(true);
+    expect(holdsDialog({ ...clean, conflict: true })).toBe(true);
+  });
+  it('the dialog shows the live view while free, and the view from when the hold began while held, with live note bodies', () => {
+    const first = { title: 'Before', bodies: { 'N-1': 'one' } as Record<string, string> };
+    const later = { title: 'After', bodies: { 'N-1': 'one', 'N-2': 'two' } as Record<string, string> };
+    expect(dialogView(false, undefined, later)).toEqual({ shown: later, held: undefined });
+    expect(dialogView(false, first, later)).toEqual({ shown: later, held: undefined });
+    const begun = dialogView(true, undefined, first);
+    expect(begun.held).toBe(first);
+    expect(begun.shown).toEqual(first);
+    const kept = dialogView(true, begun.held, later);
+    expect(kept.held).toBe(first);
+    expect(kept.shown).toEqual({ title: 'Before', bodies: later.bodies });
   });
   it('a stream event that is the form\'s own last answer changes nothing', () => {
     const s = edit(startSession(task()), { title: 'Mine' });

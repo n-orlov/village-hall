@@ -237,12 +237,30 @@ function isNewer(seen: string, etag: string): boolean {
 
 /**
  * What a read of the open task does when it is a later state than the form's: a clean form takes the task silently (no banner),
- * a dirty one only shows the conflict banner and changes nothing else. The same task as the form's own last answer, or an older
- * read, changes nothing.
+ * one holding something unsaved (a changed field or tag, or a tag typed and not yet added) only shows the conflict banner and
+ * changes nothing else. The same task as the form's own last answer, or an older read, changes nothing.
  */
-export function onTaskChanged(session: EditSession, task: EditedTask): EditSession {
+export function onTaskChanged(session: EditSession, task: EditedTask, typedTag = ''): EditSession {
   if (!isNewer(task.updated_at, session.etag)) return session;
-  return isDirty(session) ? { ...session, conflict: true, error: CONFLICT_MESSAGE } : startSession(task);
+  return hasUnsaved(session, typedTag) ? { ...session, conflict: true, error: CONFLICT_MESSAGE } : startSession(task);
+}
+
+/**
+ * Whether the form holds the dialog still: while it has something unsaved, or shows the conflict banner, a live read changes
+ * nothing the dialog shows (the body beside the form keeps the task as it was) until Reload or a save re-bases the form.
+ */
+export function holdsDialog(session: EditSession, typedTag = ''): boolean {
+  return session.conflict || hasUnsaved(session, typedTag);
+}
+
+/**
+ * The view the dialog draws: the live one, or while the form holds it, the view as it was when the hold began (`held`), with
+ * only the note bodies the person expanded since taken from the live one. Returns the held view to keep (undefined when free).
+ */
+export function dialogView<V extends { bodies: Record<string, unknown> }>(holding: boolean, held: V | undefined, live: V): { shown: V; held: V | undefined } {
+  if (!holding) return { shown: live, held: undefined };
+  const kept = held ?? live;
+  return { shown: { ...kept, bodies: live.bodies }, held: kept };
 }
 
 /** Why the dialog cannot edit the task, empty when it can: a closed task, or one of a closed initiative. */

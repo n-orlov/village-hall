@@ -285,7 +285,10 @@ for (const vp of viewports) {
 
       await expect(dialog).toBeVisible();
       await expect(dialog.getByLabel('Description')).toHaveValue('Typed while the task changes');
-      await expect(page.getByRole('alert')).toHaveCount(0);
+      // R9: the task changed behind the dirty form, so the one alert is the edit-conflict banner; no error is shown.
+      await expect(dialog.getByTestId('edit-conflict')).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveCount(1);
+      await expect(page.getByTestId('dialog-error')).toHaveCount(0);
       expect(await page.evaluate(() => (window as unknown as { liveMark?: boolean }).liveMark)).toBe(true);
     });
 

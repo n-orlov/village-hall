@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { tagStyle } from './lib/chipFilter';
   import type { CloseGuard } from './lib/closeGuard';
   import { addEditLink, removeEditLink } from './lib/taskEdit';
-  import { addTag, buttonStates, closeAction, fieldsLocked, hasUnsaved, onTaskChanged, reload, removeTag, runSave, shownError, startSession, takeTypedTag, type EditedTask, type EditReader, type EditSession, type EditWriter, CONFLICT_MESSAGE, RELOAD_NOTE } from './lib/taskEditSession';
+  import { addTag, buttonStates, closeAction, fieldsLocked, hasUnsaved, holdsDialog, onTaskChanged, reload, removeTag, runSave, shownError, startSession, takeTypedTag, type EditedTask, type EditReader, type EditSession, type EditWriter, CONFLICT_MESSAGE, RELOAD_NOTE } from './lib/taskEditSession';
   import { removeLabel, suggestTags } from './lib/taskTags';
 
   // The one task editor, in the task dialog beside the body and in the task page's Edit dialog. It holds a session of lib/taskEditSession.ts:
@@ -18,6 +18,8 @@
   // The task prop follows the live stream: a later state of the task than the form's takes a clean form silently, and on a dirty form shows
   // the conflict banner (the same one a 409 from If-Match shows) and changes nothing else. The banner's Reload reads the task again and replaces
   // the form, so the edits are lost; the banner says so. A save in flight is not interrupted: the task is compared when it ends.
+  // A tag typed and not yet added counts as unsaved. `onhold` tells the dialog whether the form holds it still (something unsaved, or
+  // the banner shown): while it does, the dialog keeps its body as it was, so a live event changes nothing but the banner.
   let {
     task,
     api,
@@ -26,6 +28,7 @@
     onsaved,
     oncancel,
     guard,
+    onhold,
   }: {
     task: EditedTask & { ref: string; initiative: string };
     api: EditWriter & EditReader;
@@ -39,6 +42,8 @@
     oncancel: () => void;
     /** The dialog's close guard, which this form attaches to; the dialog and its host ask it before closing. */
     guard?: CloseGuard;
+    /** Told whether the form holds the dialog (lib holdsDialog) each time that changes, and false when the form goes. */
+    onhold?: (holding: boolean) => void;
   } = $props();
 
   // The form is mounted per task, so the session takes its starting values once.
@@ -54,8 +59,14 @@
     const seen = task;
     void seen.updated_at;
     if (busy) return;
-    untrack(() => (session = onTaskChanged(session, seen)));
+    untrack(() => (session = onTaskChanged(session, seen, tagText)));
   });
+  const holding = $derived(holdsDialog(session, tagText));
+  $effect(() => {
+    const now = holding;
+    untrack(() => onhold?.(now));
+  });
+  onDestroy(() => onhold?.(false));
   const states = $derived(buttonStates(session, busy, readOnly, tagText));
   const watch = $derived(session.kind === 'watch');
   const suggestions = $derived(readOnly === '' ? suggestTags(inUse, session.tags, tagText) : []);
