@@ -1,7 +1,8 @@
 <script lang="ts">
   import { replaceHash } from './lib/historyEntry';
   import ChipFilter from './ChipFilter.svelte';
-  import SortControl from './SortControl.svelte';
+  import SortHeader from './SortHeader.svelte';
+  import SortSelect from './SortSelect.svelte';
   import Toast from './Toast.svelte';
   import { ACTORS_VIEW, ACTOR_COLUMNS, ACTOR_SORT_LABELS, ActorsApi, ActorsStore, actorRows, actorTagChoices, actorsHash, affectsActors, copyToast, copyWayBackLabel, filterActors, viewFromQuery, viewToQuery, type ActorRow, type ActorsState } from './lib/actorsView';
   import { copyText } from './lib/clipboard';
@@ -13,7 +14,7 @@
 
   // The Actors view (PRD R7, SPEC 11): who is on the board. Actors with a live lease come first, each lease linking to
   // its task, then the rest by last seen; every actor with a way back has a button that copies it. The shared chip filter (tags only)
-  // keeps the actors whose live leases are on tasks that carry every tag chosen, and the shared sort control orders the rows; both ride in
+  // keeps the actors whose live leases are on tasks that carry every tag chosen, and the column sort (headers from 768 px, the Sort select below) orders the rows; both ride in
   // the fragment query and are saved under vh.view.v1.actors. The data layer is lib/actorsView.ts.
   let { csrf }: { csrf: string; param?: string } = $props();
 
@@ -82,7 +83,7 @@
   {:else if view.loaded && all.length === 0}
     <p class="rounded-md border border-dashed border-border px-4 py-4 text-text-muted" data-testid="actors-empty">No actor has acted on the board yet.</p>
   {:else}
-    <div class="mb-3 flex"><SortControl columns={ACTOR_SORT_LABELS} {sort} onsort={setSort} /></div>
+    <div class="mb-3 flex"><SortSelect columns={ACTOR_SORT_LABELS} {sort} onsort={setSort} /></div>
     {#if choices.length > 0}
       <div class="mb-4">
         <ChipFilter tags={choices} initiatives={[]} withInitiatives={false} value={{ tags, initiatives: [] }} onchange={setChips} />
@@ -94,12 +95,12 @@
   {:else if rows.length > 0}
     <!-- One table: from 768 px a dense table, below it each actor is a card. -->
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
-      <thead class="sr-only md:table-header-group md:not-sr-only">
+      <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">
-          <th scope="col" class="{head} md:w-1/5">Actor</th>
-          <th scope="col" class={head}>Live leases</th>
-          <th scope="col" class="{head} md:w-32">Last seen</th>
-          <th scope="col" class="{head} md:w-1/4">Way back</th>
+          <SortHeader column="actor" label="Actor" {sort} onsort={setSort} class="{head} md:w-1/5" />
+          <SortHeader column="leases" label="Live leases" {sort} onsort={setSort} class={head} />
+          <SortHeader column="seen" label="Last seen" {sort} onsort={setSort} class="{head} md:w-32" />
+          <SortHeader column="wayBack" label="Way back" {sort} onsort={setSort} class="{head} md:w-1/4" />
         </tr>
       </thead>
       <tbody class="flex flex-col gap-3 md:table-row-group">

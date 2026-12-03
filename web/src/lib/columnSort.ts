@@ -95,3 +95,11 @@ export function sortedHash(route: string, query: string, sort: SortState): strin
   const next = queryWithSort(query, sort);
   return next === '' ? route : `${route}?${next}`;
 }
+
+/** The table views: each sorts through column headers from 768 px and the Sort select below it, never through the shared sort control. */
+export const TABLE_VIEW_SOURCES: readonly string[] = ['Tasks', 'Initiatives', 'InitiativePage', 'Archive', 'Actors', 'ApiKeys'].map((name) => `${name}.svelte`);
+
+/** True when a component's source uses the shared sort control: it imports SortControl.svelte or renders `<SortControl`. */
+export function rendersSortControl(source: string): boolean {
+  return /\bSortControl\.svelte\b/.test(source) || /<SortControl\b/.test(source);
+}

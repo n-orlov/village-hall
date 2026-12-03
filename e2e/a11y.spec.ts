@@ -642,9 +642,9 @@ async function seedPhase3(playwright: PlaywrightTestArgs['playwright'], baseURL:
 
 const needsRow = (page: Page, ref: string) => page.locator(`[data-testid=needs-row][data-ref="${ref}"]`);
 
-// The table is sorted as the URL says: on a page that still has the dropdown only (`shared`) and, for a table with headers, at the phone the Sort select holds `<column>:<dir>`, from 768 px the column's th carries aria-sort.
-async function expectSorted(page: Page, column: string, dir: 'asc' | 'desc', shared = false) {
-  if (shared || (page.viewportSize()?.width ?? 0) < 768) {
+// The table is sorted as the URL says: at the phone the Sort select holds `<column>:<dir>`, from 768 px the column's th carries aria-sort.
+async function expectSorted(page: Page, column: string, dir: 'asc' | 'desc') {
+  if ((page.viewportSize()?.width ?? 0) < 768) {
     await expect(page.getByTestId('sort-select')).toHaveValue(`${column}:${dir}`);
   } else {
     await expect(page.getByTestId(`sort-${column}`).locator('xpath=..')).toHaveAttribute('aria-sort', dir === 'asc' ? 'ascending' : 'descending');
@@ -820,7 +820,7 @@ const PHASE3_STATES: Phase3State[] = [
     open: async (page) => {
       await page.goto('/#/actors?sort=seen&dir=asc');
       await expect(page.locator(`[data-testid=actor-row][data-handle="${P3_ACTOR}"]`)).toBeVisible();
-      await expectSorted(page, 'seen', 'asc', true);
+      await expectSorted(page, 'seen', 'asc');
     },
   },
   {

@@ -5,7 +5,7 @@ import { logicViewports } from './viewports';
 
 // R7 on Actors (SPEC 11, "The chip filter on Actors"): the shared chip filter (tags only) keeps the actors whose live leases are on
 // tasks that carry every chosen tag (own, initiative or derived), the filter lives in the fragment and in the saved view state, and the
-// shared sort control reorders the narrowed rows. Each test seeds its own initiatives, tags and actors on the shared board and reads
+// column sort (headers from 768 px, the Sort select below) reorders the narrowed rows. Each test seeds its own initiatives, tags and actors on the shared board and reads
 // only its own rows by handle.
 const KEY = 'vh.view.v1.actors';
 
@@ -103,25 +103,32 @@ for (const vp of logicViewports) {
       await expectTags(page, [s.tagA]);
     });
 
-    test('the shared sort control renders and reorders the seeded actors, with the chosen tag kept', async ({ page, playwright, baseURL }) => {
+    test('the column headers reorder the seeded actors, with the chosen tag kept', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `sort-${vp.name}`);
       await page.goto('/#/actors');
       await expect.poll(() => order(page, s.prefix)).toEqual([s.dora, s.carl, s.idle]);
-      const select = page.getByTestId('sort-select');
-      await expect(select).toBeVisible();
-      await expect(page.locator('th [data-testid^="sort-"]')).toHaveCount(0); // the headers are plain: the control is the one sort
-      await select.selectOption('actor:asc');
+      // Desktop only (logicViewports): the header cycles none -> ascending -> descending -> none; the phone's Sort select is covered by actors-view.spec.ts.
+      const header = page.getByTestId('sort-actor');
+      const cell = page.locator('[data-testid=actors-view] th', { has: header });
+      await expect(page.getByTestId('sort-select')).toBeHidden();
+      const sortActor = async (dir: 'asc' | 'desc') => {
+        const now = (await cell.getAttribute('aria-sort')) ?? 'none';
+        const cycle = ['none', 'ascending', 'descending'];
+        const target = cycle.indexOf(dir === 'asc' ? 'ascending' : 'descending');
+        for (let i = 0; i < (target - cycle.indexOf(now) + 3) % 3; i++) await header.click();
+      };
+      await sortActor('asc');
       await expect.poll(() => order(page, s.prefix)).toEqual([s.carl, s.dora, s.idle]);
-      await select.selectOption('actor:desc');
+      await sortActor('desc');
       await expect.poll(() => order(page, s.prefix)).toEqual([s.idle, s.dora, s.carl]);
       await pickTag(page, s.tagB);
       await expect.poll(() => order(page, s.prefix)).toEqual([s.dora, s.carl]);
       await expect(page).toHaveURL(endsWith(`#/actors?tag=${s.tagB}&sort=actor&dir=desc`));
       expect(await saved(page)).toBe(`tag=${s.tagB}&sort=actor&dir=desc`);
-      await select.selectOption('actor:asc');
+      await sortActor('asc');
       await expect.poll(() => order(page, s.prefix)).toEqual([s.carl, s.dora]);
       await page.reload();
-      await expect(select).toHaveValue('actor:asc');
+      await expect(cell).toHaveAttribute('aria-sort', 'ascending');
       await expect.poll(() => order(page, s.prefix)).toEqual([s.carl, s.dora]);
     });
 

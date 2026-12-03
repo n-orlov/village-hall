@@ -92,8 +92,6 @@ interface Route {
   /** Where the link followed lands. */
   landing: RegExp;
   sortColumn?: string;
-  /** The page sorts through the shared sort control (a select at every width), not through its column headers. */
-  sharedSort?: boolean;
   /** Leaves the page, for a route whose rows hold no link (the API keys table): the page is left by the navigation. */
   leave?: (page: Page) => Promise<void>;
   /** Where to scroll to, when the rows start further down than `SCROLL_TO` reaches (the Tasks view has the Now panel above its table, the Now view its chips). */
@@ -108,7 +106,7 @@ async function backAndForward(page: Page, route: Route, left: Left, phone: boole
     await expect.poll(() => route.rows(page), FIVE_SECONDS).toEqual(left.rows);
     await expect.poll(async () => Math.abs((await scrollY(page)) - left.scrollY), FIVE_SECONDS).toBeLessThanOrEqual(2);
     if (route.sortColumn !== undefined) {
-      expect(await shownSort(page, phone || route.sharedSort === true, route.sortColumn)).toBe(left.sort);
+      expect(await shownSort(page, phone, route.sortColumn)).toBe(left.sort);
       expect(queryOf(page).get('sort')).toBe(route.sortColumn);
       expect(queryOf(page).get('dir')).toBe('desc');
     }
@@ -126,7 +124,7 @@ async function leaveAndReturn(page: Page, route: Route, phone: boolean) {
   await foldChips(page); // a fresh mount folds the filter: measure the page as tall as it comes back
   await scrollDown(page, (await route.scrollTo?.(page)) ?? SCROLL_TO);
   const rows = await route.rows(page);
-  const sort = route.sortColumn === undefined ? undefined : await shownSort(page, phone || route.sharedSort === true, route.sortColumn);
+  const sort = route.sortColumn === undefined ? undefined : await shownSort(page, phone, route.sortColumn);
   const left: Left = { scrollY: await scrollY(page), fragment: fragment(page), rows, sort };
   const before = route.leave === undefined ? await followVisibleLink(page, route.links(page)) : await leaveBy(page, route.leave);
   expect(Math.abs(before - left.scrollY)).toBeLessThanOrEqual(2);
@@ -346,7 +344,7 @@ for (const vp of viewports) {
       await page.goto('/#/actors');
       await expect.poll(() => own(page), FIVE_SECONDS).toHaveLength(names.length);
       const byDefault = await own(page);
-      await sortBy(page, true, 'actor', 'desc'); // the shared sort control is a select at every width
+      await sortBy(page, phone, 'actor', 'desc');
       await expect(page).toHaveURL((url) => url.hash === '#/actors?sort=actor&dir=desc');
       const sorted = await own(page);
       expect(sorted, 'the picked sort must reorder the rows').not.toEqual(byDefault);
@@ -358,7 +356,6 @@ for (const vp of viewports) {
         links: (p) => p.getByTestId('lease-task'),
         landing: /#\/t\//,
         sortColumn: 'actor',
-        sharedSort: true,
       };
       await leaveAndReturn(page, route, phone);
     });

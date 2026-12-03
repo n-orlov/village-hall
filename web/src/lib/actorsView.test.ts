@@ -25,6 +25,7 @@ import {
 } from './actorsView';
 import type { Browser } from './session';
 import { sortRows } from './tableSort';
+import { chooseSort, headerStates, restoreSort, selectChoices, selectValue, sortSurface, sortedHash } from './columnSort';
 import { openView, saveViewQuery, viewKey, type ViewStorage } from './viewState';
 
 const NOW = new Date('2026-03-10T12:00:00Z');
@@ -413,5 +414,34 @@ describe('ActorsApi.leasedTasks', () => {
     expect((await new ActorsApi(browser, () => 't').leasedTasks()).map((t) => t.ref)).toEqual(['aa-3', 'bb-1']);
     expect(urls[0]).toBe('/board/api/v1/tasks?active=true&status=all&limit=1000');
     expect(urls[1]).toBe('/board/api/v1/tasks?active=true&status=all&limit=1000&after=aa-3');
+  });
+});
+
+describe('the headers and the Sort select', () => {
+  it('gives the four columns a sortable header from 768 px and a Sort choice below it, in the table order', () => {
+    const states = headerStates({ column: 'seen', dir: 'desc' }, ACTOR_SORT_LABELS);
+    expect(states.map((h) => h.column)).toEqual(['actor', 'leases', 'seen', 'wayBack']);
+    expect(states.map((h) => h.label)).toEqual(['Actor', 'Live leases', 'Last seen', 'Way back']);
+    expect(states.map((h) => h.ariaSort)).toEqual(['none', 'none', 'descending', 'none']);
+    expect(states.find((h) => h.column === 'seen')).toMatchObject({ mark: '▼', next: null });
+    expect(states.find((h) => h.column === 'leases')?.next).toEqual({ column: 'leases', dir: 'asc' });
+    expect(sortSurface(767)).toBe('select');
+    expect(sortSurface(768)).toBe('headers');
+    for (const { column } of ACTOR_SORT_LABELS) {
+      for (const dir of ['asc', 'desc'] as const) {
+        expect(chooseSort(`${column}:${dir}`, ACTOR_SORT_LABELS)).toEqual({ column, dir });
+        expect(selectValue({ column, dir })).toBe(`${column}:${dir}`);
+      }
+    }
+    expect(selectChoices(ACTOR_SORT_LABELS)).toHaveLength(1 + 2 * ACTOR_SORT_LABELS.length);
+    expect(chooseSort('', ACTOR_SORT_LABELS)).toBeNull();
+    expect(chooseSort('status:asc', ACTOR_SORT_LABELS)).toBeNull();
+  });
+
+  it('writes the header sort into the fragment next to the tag chips and reads it back', () => {
+    expect(sortedHash('#/actors', 'tag=a', { column: 'wayBack', dir: 'desc' })).toBe('#/actors?tag=a&sort=wayBack&dir=desc');
+    expect(sortedHash('#/actors', 'tag=a&sort=actor&dir=asc', null)).toBe('#/actors?tag=a');
+    expect(restoreSort('sort=seen&dir=desc', ACTOR_SORT_LABELS)).toEqual({ column: 'seen', dir: 'desc' });
+    expect(restoreSort('sort=status&dir=desc', ACTOR_SORT_LABELS)).toBeNull();
   });
 });
