@@ -1,16 +1,37 @@
 // The Backlog view's grouping and chips (PRD R5, SPEC 11): the rank-ordered tasks the server returns, grouped by initiative
 // in the order they come, and the chip that says why a tile is not ready.
+import { chipsToParams } from './chipFilter';
 import { errorText, Fetches } from './fetches';
+import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { Live } from './live';
+import type { Tone } from './presentation';
 import { affectsTasks, type TasksApi } from './tasks';
 
 /** The page size of the backlog read: as large as the API allows, so a refresh of a long backlog is one call. */
 const BACKLOG_PAGE = '1000';
 
-/** The read of the Backlog: the open tasks that are ready, in backlog order (initiative creation order, then rank). */
-export function backlogQuery(): URLSearchParams {
-  return new URLSearchParams({ ready: 'true', sort: 'rank', status: 'open', limit: BACKLOG_PAGE });
+/**
+ * The read of the Backlog under a view state: the open tasks that are ready, in backlog order (initiative creation order, then rank),
+ * the chip filter sent to the server. Show not ready asks for `status=open&kind=work&sort=rank` instead (no `ready` limit); Show watch
+ * drops the `kind=work` limit too. Show watch alone cannot ask the server for `ready=true` (a watch task is never ready), so it reads
+ * the open tasks and `shownInBacklog` keeps the ready ones and the watch ones.
+ */
+export function backlogQuery(view: BacklogViewState = DEFAULT_BACKLOG_VIEW): URLSearchParams {
+  const params = new URLSearchParams({ status: 'open', sort: 'rank', limit: BACKLOG_PAGE });
+  if (view.notReady && !view.watch) params.set('kind', 'work');
+  if (!view.notReady && !view.watch) params.set('ready', 'true');
+  chipsToParams(params, view.chips);
+  return params;
+}
+
+/**
+ * Whether a task the read returned is drawn. The server already limited every read but one: Show watch alone reads the open tasks of
+ * either kind, so there only the ready ones and the watch ones are kept.
+ */
+export function shownInBacklog(task: TaskListItem, view: BacklogViewState): boolean {
+  if (!view.watch || view.notReady) return true;
+  return task.ready === true || task.kind === 'watch';
 }
 
 /** The chip on a tile that is not ready: why it is not, or `watch` for a watch task. */
@@ -55,6 +76,13 @@ export function chipOf(task: TaskListItem): BacklogChip | undefined {
   return undefined;
 }
 
+const CHIP_TONES: Record<BacklogChip, Tone> = { active: 'success', asking: 'warning', stranded: 'danger', blocked: 'neutral', watch: 'neutral' };
+
+/** The badge tone of a chip: a live lease is success, an ask a warning, a stranded lease danger, a blocker and a watch task neutral. */
+export function chipTone(chip: BacklogChip): Tone {
+  return CHIP_TONES[chip];
+}
+
 /** What the Backlog view shows: the ready tasks in server order, whether the first read is out, and why a read failed. */
 export interface BacklogState {
   tasks: TaskListItem[];
@@ -71,7 +99,13 @@ export class BacklogStore {
   constructor(
     private readonly api: BacklogApi,
     private readonly onChange: (state: BacklogState) => void,
+    private shown: BacklogViewState = DEFAULT_BACKLOG_VIEW,
   ) {}
+
+  /** The toggles and chips the store reads under. */
+  get view(): BacklogViewState {
+    return this.shown;
+  }
 
   get state(): BacklogState {
     return this.current;
@@ -85,9 +119,11 @@ export class BacklogStore {
   private async read(quiet: boolean): Promise<void> {
     const ticket = this.fetches.begin(quiet);
     if (!quiet) this.set({ loading: true });
+    const view = this.shown;
     let outcome: Partial<BacklogState>;
     try {
-      outcome = { tasks: await this.api.listQuery(backlogQuery()), error: undefined };
+      const tasks = await this.api.listQuery(backlogQuery(view));
+      outcome = { tasks: tasks.filter((task) => shownInBacklog(task, view)), error: undefined };
     } catch (e) {
       outcome = { error: errorText(e) };
     }
@@ -97,6 +133,12 @@ export class BacklogStore {
 
   /** Reads the backlog, showing the skeleton until it lands; of overlapping reads the newest outcome to land is shown. */
   load(): Promise<void> {
+    return this.read(false);
+  }
+
+  /** Reads under another state of the toggles and chips, showing the skeleton; the newest read to land is the one shown. */
+  navigate(view: BacklogViewState): Promise<void> {
+    this.shown = view;
     return this.read(false);
   }
 

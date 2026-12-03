@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { affectsBacklog, BacklogStore, backlogQuery, chipOf, groupByInitiative, watchBacklog, type BacklogState } from './backlog';
+import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, shownInBacklog, watchBacklog, type BacklogState } from './backlog';
+import { DEFAULT_BACKLOG_VIEW } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { BoardEvent } from './live';
 
@@ -82,6 +83,74 @@ describe('the backlog read', () => {
     expect(query.get('status')).toBe('open');
     expect(query.get('limit')).toBe('1000');
     expect(query.has('kind')).toBe(false);
+  });
+});
+
+describe('the backlog read under the toggles', () => {
+  const view = (notReady: boolean, watch: boolean, chips = DEFAULT_BACKLOG_VIEW.chips) => ({ notReady, watch, chips });
+
+  it('Show not ready asks for the open work tasks in rank order with no ready limit', () => {
+    const query = backlogQuery(view(true, false));
+    expect(query.get('status')).toBe('open');
+    expect(query.get('kind')).toBe('work');
+    expect(query.get('sort')).toBe('rank');
+    expect(query.has('ready')).toBe(false);
+  });
+
+  it('Show watch with Show not ready drops the kind=work limit', () => {
+    const query = backlogQuery(view(true, true));
+    expect(query.get('status')).toBe('open');
+    expect(query.get('sort')).toBe('rank');
+    expect(query.has('kind')).toBe(false);
+    expect(query.has('ready')).toBe(false);
+  });
+
+  it('Show watch alone reads the open tasks, as no watch task is ever ready', () => {
+    const query = backlogQuery(view(false, true));
+    expect(query.has('kind')).toBe(false);
+    expect(query.has('ready')).toBe(false);
+    expect(query.get('status')).toBe('open');
+  });
+
+  it('sends the chips as repeated initiative and tag parameters', () => {
+    const query = backlogQuery(view(false, false, { tags: ['a', 'b'], initiatives: ['x'] }));
+    expect(query.getAll('tag')).toEqual(['a', 'b']);
+    expect(query.getAll('initiative')).toEqual(['x']);
+    expect(query.get('ready')).toBe('true');
+  });
+
+  it('draws every task the server returned, but with Show watch alone only the ready and the watch ones', () => {
+    const held = task('aa-1', { ready: false, active: true });
+    const free = task('aa-2', { ready: true });
+    const watch = task('aa-3', { kind: 'watch', ready: false });
+    expect([held, free, watch].filter((t) => shownInBacklog(t, view(true, true))).map((t) => t.ref)).toEqual(['aa-1', 'aa-2', 'aa-3']);
+    expect([held, free, watch].filter((t) => shownInBacklog(t, view(true, false))).map((t) => t.ref)).toEqual(['aa-1', 'aa-2', 'aa-3']);
+    expect([held, free, watch].filter((t) => shownInBacklog(t, view(false, true))).map((t) => t.ref)).toEqual(['aa-2', 'aa-3']);
+    // With neither toggle the server's ready=true already limited the read.
+    expect(shownInBacklog(held, view(false, false))).toBe(true);
+  });
+
+  it('has a tone for every chip', () => {
+    expect(chipTone('active')).toBe('success');
+    expect(chipTone('asking')).toBe('warning');
+    expect(chipTone('stranded')).toBe('danger');
+    expect(chipTone('blocked')).toBe('neutral');
+    expect(chipTone('watch')).toBe('neutral');
+  });
+
+  it('the store reads under its view, and navigate reads under another', async () => {
+    const queries: URLSearchParams[] = [];
+    const store = new BacklogStore(
+      { listQuery: async (q) => (queries.push(q), [task('aa-1', { ready: false }), task('aa-2', { ready: true })]) },
+      () => undefined,
+      view(false, true),
+    );
+    await store.load();
+    expect(store.state.tasks.map((t) => t.ref)).toEqual(['aa-2']);
+    await store.navigate(view(true, true));
+    expect(store.view.notReady).toBe(true);
+    expect(store.state.tasks.map((t) => t.ref)).toEqual(['aa-1', 'aa-2']);
+    expect(queries).toHaveLength(2);
   });
 });
 

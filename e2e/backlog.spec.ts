@@ -121,6 +121,89 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    test('Show not ready and Show watch add the held-up tasks, each with the chip that names why, and both start off', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-toggles`);
+      await page.goto('/#/backlog');
+      await expect(tile(page, s.ready[0]!)).toBeVisible(FIVE_SECONDS);
+      await expect(page.getByTestId('backlog-notready')).not.toBeChecked();
+      await expect(page.getByTestId('backlog-watch')).not.toBeChecked();
+      for (const ref of Object.values(s.absent)) await expect(tile(page, ref)).toHaveCount(0);
+
+      // Show not ready: the work tasks that are held up, each with its reason; a ready task has no chip and the watch task is still out.
+      await page.getByTestId('backlog-notready').check();
+      await expect(tile(page, s.absent.lease)).toBeVisible(FIVE_SECONDS);
+      await expect(tile(page, s.absent.lease).getByTestId('backlog-tile-chip')).toHaveAttribute('data-chip', 'active');
+      await expect(tile(page, s.absent.ask).getByTestId('backlog-tile-chip')).toHaveAttribute('data-chip', 'asking');
+      await expect(tile(page, s.absent.blocked).getByTestId('backlog-tile-chip')).toHaveAttribute('data-chip', 'blocked');
+      await expect(tile(page, s.ready[0]!).getByTestId('backlog-tile-chip')).toHaveCount(0);
+      await expect(tile(page, s.absent.watch)).toHaveCount(0);
+      expect(page.url()).toContain('notready=1');
+
+      // Show watch too: the watch task joins with a watch chip.
+      await page.getByTestId('backlog-watch').check();
+      await expect(tile(page, s.absent.watch)).toBeVisible(FIVE_SECONDS);
+      await expect(tile(page, s.absent.watch).getByTestId('backlog-tile-chip')).toHaveAttribute('data-chip', 'watch');
+      await expect(tile(page, s.absent.lease)).toBeVisible();
+
+      // Show watch alone: the watch task and the ready tasks, but nothing held up.
+      await page.getByTestId('backlog-notready').uncheck();
+      await expect(tile(page, s.absent.lease)).toHaveCount(0, FIVE_SECONDS);
+      await expect(tile(page, s.absent.watch)).toBeVisible();
+      await expect(tile(page, s.ready[0]!)).toBeVisible();
+
+      await page.getByTestId('backlog-watch').uncheck();
+      await expect(tile(page, s.absent.watch)).toHaveCount(0, FIVE_SECONDS);
+      await s.api.dispose();
+    });
+
+    test('the tag and initiative filter and the toggles persist across a nav round trip with one GET /tasks, and Clear filters forgets them', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-persist`);
+      const tag = `e2e-bl-tag-${vp.name}`;
+      const tagged = (await post<{ ref: string }>(s.api, '/api/v1/tasks', { initiative: s.first, title: 'Tagged ready', tags: [tag] })).ref;
+      const taggedLeased = (await post<{ ref: string }>(s.api, '/api/v1/tasks', { initiative: s.first, title: 'Tagged leased', tags: [tag] })).ref;
+      await post(s.api, '/api/v1/leases', { task: taggedLeased, intent: 'working', resources: [`repo:e2e-bl-${vp.name}-persist-t`] });
+      await page.goto('/#/backlog');
+      await expect(tile(page, tagged)).toBeVisible(FIVE_SECONDS);
+      if ((await page.getByTestId('chip-toggle').getAttribute('aria-expanded')) === 'false') await page.getByTestId('chip-toggle').click();
+      await page.locator(`[data-testid=chip-tag][data-tag="${tag}"]`).click();
+      await page.locator(`[data-testid=chip-initiative][data-initiative="${s.first}"]`).click();
+      await page.getByTestId('backlog-notready').check();
+      await expect(tile(page, taggedLeased)).toBeVisible(FIVE_SECONDS);
+      await expect(tile(page, tagged)).toBeVisible();
+      await expect(tile(page, s.ready[0]!)).toHaveCount(0);
+      await expect(groupOf(page, s.second)).toHaveCount(0);
+      const query = `initiative=${s.first}&tag=${tag}&notready=1`;
+      expect(page.url()).toContain(`#/backlog?${query}`);
+      expect(await page.evaluate(() => localStorage.getItem('vh.view.v1.backlog'))).toBe(JSON.stringify({ v: 1, query }));
+
+      // Away to Tasks and back by the bare route: the saved query is restored before the one fetch.
+      await page.evaluate(() => (window.location.hash = '#/tasks'));
+      await expect(page.getByTestId('backlog-view')).toHaveCount(0, FIVE_SECONDS);
+      await expect(page.getByTestId('tasks-view')).toBeVisible(FIVE_SECONDS);
+      const reads: string[] = [];
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === '/api/v1/tasks' && url.searchParams.get('sort') === 'rank') reads.push(url.search);
+      });
+      await page.evaluate(() => (window.location.hash = '#/backlog'));
+      await expect(tile(page, taggedLeased)).toBeVisible(FIVE_SECONDS);
+      await expect(tile(page, tagged)).toBeVisible();
+      await expect(page.getByTestId('backlog-notready')).toBeChecked();
+      expect(page.url()).toContain(`#/backlog?${query}`);
+      expect(reads).toHaveLength(1);
+      expect(new URLSearchParams(reads[0]).getAll('tag')).toEqual([tag]);
+      expect(new URLSearchParams(reads[0]).getAll('initiative')).toEqual([s.first]);
+      expect(new URLSearchParams(reads[0]).has('ready')).toBe(false);
+
+      await page.getByTestId('clear-filters').click();
+      await expect(page.getByTestId('backlog-notready')).not.toBeChecked();
+      await expect(tile(page, s.ready[0]!)).toBeVisible(FIVE_SECONDS);
+      await expect(tile(page, taggedLeased)).toHaveCount(0);
+      expect(page.url()).toMatch(/#\/backlog$/);
+      expect(await page.evaluate(() => localStorage.getItem('vh.view.v1.backlog'))).toBeNull();
+      await s.api.dispose();
+    });
+
     test('tiles are cards: one column on the phone, a grid from 768 px, inside the wide cap, with no horizontal scroll', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-layout`);
       await page.goto('/#/backlog');
