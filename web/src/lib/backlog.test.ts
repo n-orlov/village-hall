@@ -451,6 +451,34 @@ describe('a drag in progress', () => {
     expect(reads.count).toBe(2);
   });
 
+  it('sets aside a refresh begun before the drag that lands mid-drag, and applies a fresh read when the drag ends', async () => {
+    let answers: ((tasks: TaskListItem[]) => void)[] = [];
+    let reads = 0;
+    const backlog = new BacklogStore(
+      {
+        listQuery: () => {
+          reads += 1;
+          return new Promise<TaskListItem[]>((resolve) => answers.push(resolve));
+        },
+      },
+      () => undefined,
+    );
+    const first = backlog.load();
+    answers[0](list);
+    await first;
+    const late = backlog.refresh(); // a live event's read is out when the drag begins
+    backlog.hold(true);
+    answers[1]([task('aa-1'), task('aa-3')]); // it lands mid-drag: aa-2 was done behind the page
+    await late;
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3']); // the tiles under the pointer did not change
+    expect(reads).toBe(2);
+    answers = [];
+    backlog.hold(false);
+    await vi.waitFor(() => expect(reads).toBe(3)); // the drag's end reads again
+    answers[0]([task('aa-1'), task('aa-3')]);
+    await vi.waitFor(() => expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-3']));
+  });
+
   it('makes one read when the drag ends, however many refreshes were held', async () => {
     const reads = { count: 0, answer: list };
     const backlog = store(reads);
@@ -474,7 +502,7 @@ describe('a drag in progress', () => {
     expect(reads.count).toBe(2);
   });
 
-  it('reads again after the drop'+"'"+'s move is answered when the drag ends with that move still out', async () => {
+  it("reads again after the drop's move is answered when the drag ends with that move still out", async () => {
     const reads = { count: 0, answer: list };
     const backlog = store(reads);
     await backlog.load();

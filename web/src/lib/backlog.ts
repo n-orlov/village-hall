@@ -121,7 +121,10 @@ export class BacklogStore {
    * that cannot hold the task, so its outcome gets the task again; the first read begun after it to land replaces it.
    */
   private added: { task: TaskListItem; after: number }[] = [];
-  /** The moves begun, and how many are out: a read that began before a move, or lands while one is out, would show the order from before it. */
+  /**
+   * The moves begun, and how many are out: a read that began before a move, or lands while one is out, would show the order from
+   * before it. A read that lands while a drag is in progress is set aside the same way, so the tiles under the pointer never change.
+   */
   private moves = 0;
   private moving = 0;
   /** A read was set aside for a move or held for a drag; it is made again once the moves are done and the drag is over. */
@@ -164,9 +167,14 @@ export class BacklogStore {
       outcome = { error: errorText(e) };
     }
     const newest = this.fetches.end(ticket);
-    const overtaken = during || moves !== this.moves || this.moving > 0;
+    const overtaken = during || this.setAside(moves);
     if (overtaken) this.stale = true;
     this.set({ ...(newest && !overtaken ? outcome : {}), loading: this.fetches.busy });
+  }
+
+  /** Whether a read that landed now must not be drawn: a move began since it began or is out, or a drag is in progress. */
+  private setAside(moves: number): boolean {
+    return moves !== this.moves || this.moving > 0 || this.holding;
   }
 
   /**
@@ -236,7 +244,8 @@ export class BacklogStore {
   /**
    * Reads it again for a live event: the tiles stay on screen (no `loading`, so scroll and focus hold), a task that left the
    * backlog just goes, and a failed read keeps what was shown and says why in the inline error. While a drag is in progress
-   * (`hold`) nothing is read: the refresh waits, and one read is made when the drag ends however many events came.
+   * (`hold`) nothing is read and a read already out is set aside when it lands: the refresh waits, and one read is made when the
+   * drag ends however many events came.
    */
   refresh(): Promise<void> {
     if (this.holding) {

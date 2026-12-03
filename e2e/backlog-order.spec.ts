@@ -419,6 +419,50 @@ for (const vp of layoutViewports) {
       expect(sent).toEqual([]);
     });
 
+    test('a live refresh already out when a drag begins is set aside if it lands during the drag', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-drag-late`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      // The read the done event brings is sent before the drag begins, and its answer is kept at the network until the drag is on.
+      let open: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      await page.route('**/api/v1/tasks?*', async (route) => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      });
+      const asked = page.waitForRequest((r) => r.method() === 'GET' && r.url().includes('/api/v1/tasks?'));
+      const api = await apiAs(playwright, baseURL, `backlog-order-${vp.name}-drag-late`);
+      await post(api, `/api/v1/tasks/${b}/done`, {}, 200);
+      await api.dispose();
+      await asked;
+      const handle = tile(page, a).getByTestId('backlog-tile-handle');
+      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await expect(tile(page, a)).toHaveAttribute('data-dragging', 'true');
+      const landed = page.waitForResponse((r) => r.url().includes('/api/v1/tasks?'));
+      open();
+      await landed;
+      // The answer landed mid-drag without the drag ending: the done task stays under the pointer (the check fails the moment it goes).
+      const vanished = await expect(async () => expect(await tile(page, b).count()).toBe(0))
+        .toPass({ timeout: 1000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      expect(vanished, 'the done task left the page during the drag').toBe(false);
+      await expect(tile(page, a)).toHaveAttribute('data-dragging', 'true');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      // The drag ends: a fresh read is applied.
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await expectOrder(page, s.slug, [a, c, d]);
+      expect(sent).toEqual([]);
+      await page.unroute('**/api/v1/tasks?*');
+    });
+
     test('a release outside the group sends nothing even when the last move was inside it', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-drag-release-outside`);
       const [a, b, c, d] = s.refs as [string, string, string, string];
