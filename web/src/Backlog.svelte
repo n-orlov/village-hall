@@ -2,7 +2,14 @@
   import { onMount, untrack } from 'svelte';
   import ChipFilter from './ChipFilter.svelte';
   import { BacklogStore, chipOf, chipTone, groupByInitiative, watchBacklog, type BacklogState } from './lib/backlog';
-  import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, queryOfHash, viewFromQuery, viewToQuery, type BacklogViewState } from './lib/backlogView';
+  import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, openBacklog, queryOfHash, viewFromQuery, viewToQuery, withoutTask, type BacklogViewState } from './lib/backlogView';
+  import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
+  import { copyText } from './lib/clipboard';
+  import { absoluteTime, relativeTime } from './lib/format';
+  import { TaskDialogHost, taskFromQuery } from './lib/taskDialogHost';
+  import TagChips from './TagChips.svelte';
+  import TaskPreview from './TaskPreview.svelte';
+  import Toast from './Toast.svelte';
   import type { ChipState, TagChoice } from './lib/chipFilter';
   import { replaceHash } from './lib/historyEntry';
   import { InitiativesApi } from './lib/initiatives';
@@ -21,10 +28,16 @@
   // saved; a bare one restores the saved query (in place, before the first fetch). The data layer is lib/backlog.ts, the state
   // lib/backlogView.ts.
   const viewEnv = currentViewEnv();
-  const opened = viewFromQuery(openView(viewEnv, BACKLOG_VIEW, '#/backlog', queryOfHash(window.location.hash)));
+  const found = openBacklog(viewEnv, window.location.hash);
+  const opened = found.state;
   const browser = currentBrowser();
   let view: BacklogState = $state({ tasks: [], loading: true, error: undefined });
   let shown: BacklogViewState = $state(opened);
+  // The task dialog (`task` in the fragment) opens on a new history entry, so Back closes it; its history is lib/taskDialogHost.ts's,
+  // the same host the Timeline's preview uses, so the Backlog and the Timeline open the same dialog.
+  let preview: string | undefined = $state(found.task);
+  const dialog = new TaskDialogHost({ hashFor: (task) => backlogViewHash(shown, task), changed: (task) => (preview = task) }, found.task);
+  let toast = $state('');
   const store = new BacklogStore(new TasksApi(browser, () => csrf ?? ''), (s) => (view = s), opened);
   const initiativesApi = new InitiativesApi(browser, () => csrf ?? '');
   // The chips on offer: the initiatives of the board, and every tag seen so far (tasks, initiatives) plus the chosen ones.
@@ -61,10 +74,18 @@
   // The fragment edited by hand, or Back after a link with another query. A bare '#/backlog' restores the saved query.
   function hashChanged() {
     if (hashPath(window.location.hash) !== '#/backlog') return;
-    const next = viewFromQuery(openView(viewEnv, BACKLOG_VIEW, '#/backlog', queryOfHash(window.location.hash)));
+    const query = queryOfHash(window.location.hash);
+    dialog.follow(taskFromQuery(query)); // Back from the dialog's entry closes it; Forward opens it again
+    const next = viewFromQuery(openView(viewEnv, BACKLOG_VIEW, '#/backlog', withoutTask(query)));
     if (viewToQuery(next) === viewToQuery(shown)) return;
     shown = next;
     void store.navigate(next);
+  }
+
+  // Copy vh start: the command for the task, on the clipboard, and the outcome in a toast.
+  async function copyStart(task: { ref: string; title: string }) {
+    const command = startCommand(task.ref, task.title);
+    toast = startCopyToast(command, await copyText(navigator.clipboard, command));
   }
 
   onMount(() => {
@@ -133,12 +154,23 @@
           <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
             {#each group.tasks as task (task.id)}
               {@const chip = chipOf(task)}
+              {@const hint = tileHint(task.description)}
               <li class="min-w-0 rounded-md border border-border bg-surface-raised p-4" data-testid="backlog-tile" data-ref={task.ref}>
-                <p class="font-medium wrap-anywhere" data-testid="backlog-tile-title">{task.title}</p>
+                <button type="button" class="min-h-11 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
                 {#if chip !== undefined}
                   <span class="mt-1 inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(chipTone(chip))}" data-testid="backlog-tile-chip" data-chip={chip}>{chip}</span>
                 {/if}
-                <a class="inline-flex min-h-11 min-w-11 items-center font-mono text-sm text-accent hover:underline" href={taskHref(task.ref)} data-testid="backlog-tile-ref">{task.ref}</a>
+                {#if hint !== ''}
+                  <p class="mt-1 text-sm text-text-muted wrap-anywhere" data-testid="backlog-tile-hint">{hint}</p>
+                {/if}
+                {#if task.tags.length > 0}
+                  <div class="mt-2" data-testid="backlog-tile-tags"><TagChips marks={ownMarks(task.tag_marks)} ref={task.ref} /></div>
+                {/if}
+                <div class="mt-1 flex flex-wrap items-center gap-x-4">
+                  <a class="inline-flex min-h-11 min-w-11 items-center font-mono text-sm text-accent hover:underline" href={taskHref(task.ref)} data-testid="backlog-tile-ref">{task.ref}</a>
+                  <time class="text-sm text-text-muted" datetime={task.created_at} title={absoluteTime(task.created_at)} data-testid="backlog-tile-age">{relativeTime(task.created_at, new Date())}</time>
+                  <button type="button" class="min-h-11 rounded-md border border-border px-3 text-sm font-medium text-text" data-testid="backlog-tile-copy" onclick={() => copyStart(task)}>Copy vh start</button>
+                </div>
               </li>
             {/each}
           </ul>
@@ -147,3 +179,8 @@
     </div>
   {/if}
 </section>
+
+{#if preview !== undefined}
+  <TaskPreview csrf={csrf ?? ''} ref={preview} onclose={() => dialog.close()} />
+{/if}
+<Toast message={toast} onclear={() => (toast = '')} />

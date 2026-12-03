@@ -5,9 +5,11 @@ import {
   backlogTagChoices,
   backlogViewHash,
   DEFAULT_BACKLOG_VIEW,
+  openBacklog,
   queryOfHash,
   viewFromQuery,
   viewToQuery,
+  withoutTask,
 } from './backlogView';
 import { clearViewQuery, openView, viewKey, type ViewEnv, type ViewStorage } from './viewState';
 
@@ -133,5 +135,41 @@ describe('the saved Backlog view', () => {
     expect(storage.data[KEY]).toBeUndefined();
     const { e } = env(storage);
     expect(openView(e, BACKLOG_VIEW, '#/backlog', '')).toBe('');
+  });
+});
+
+describe('the task dialog in the Backlog fragment', () => {
+  it('backlogViewHash appends task last, and leaves the state alone without one', () => {
+    expect(backlogViewHash(DEFAULT_BACKLOG_VIEW, 'aa-1')).toBe('#/backlog?task=aa-1');
+    expect(backlogViewHash(viewFromQuery('notready=1&tag=x'), 'aa-1')).toBe('#/backlog?tag=x&notready=1&task=aa-1');
+    expect(backlogViewHash(viewFromQuery('notready=1'))).toBe('#/backlog?notready=1');
+  });
+
+  it('withoutTask drops only the task key', () => {
+    expect(withoutTask('tag=x&task=aa-1&watch=1')).toBe('tag=x&watch=1');
+  });
+
+  it('a fragment that names only a task is the default state and restores nothing', () => {
+    const storage = fakeStorage({ [KEY]: JSON.stringify({ v: 1, query: QUERY }) });
+    const { e, replaceHash } = env(storage);
+    expect(openBacklog(e, '#/backlog?task=aa-1')).toEqual({ state: DEFAULT_BACKLOG_VIEW, task: 'aa-1' });
+    expect(replaceHash).not.toHaveBeenCalled();
+  });
+
+  it('a task beside a state query keeps the state, saves it without the task, and names the task', () => {
+    const storage = fakeStorage();
+    const { e } = env(storage);
+    const opened = openBacklog(e, '#/backlog?watch=1&task=aa-2');
+    expect(opened.task).toBe('aa-2');
+    expect(opened.state.watch).toBe(true);
+    expect(JSON.parse(storage.data[KEY]!)).toEqual({ v: 1, query: 'watch=1' });
+  });
+
+  it('a fragment without a task has none, and a bare one still restores the saved query', () => {
+    const { e, replaceHash } = env(fakeStorage({ [KEY]: JSON.stringify({ v: 1, query: QUERY }) }));
+    const opened = openBacklog(e, '#/backlog');
+    expect(opened.task).toBeUndefined();
+    expect(opened.state.notReady).toBe(true);
+    expect(replaceHash).toHaveBeenCalledWith(`#/backlog?${QUERY}`);
   });
 });

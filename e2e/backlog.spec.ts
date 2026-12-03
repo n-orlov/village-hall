@@ -59,7 +59,7 @@ const refsIn = (page: Page, slug: string) => groupOf(page, slug).locator('[data-
 
 for (const vp of layoutViewports) {
   test.describe(`Backlog at ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
-    test.use({ viewport: vp.size });
+    test.use({ viewport: vp.size, permissions: ['clipboard-read', 'clipboard-write'] });
 
     test('shows the ready tasks grouped by initiative in rank order and leaves out the ones that are not ready', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-groups`);
@@ -80,6 +80,67 @@ for (const vp of layoutViewports) {
       // A live lease, an open ask, an open dependency and a watch task are not drawn.
       for (const ref of Object.values(s.absent)) await expect(tile(page, ref)).toHaveCount(0);
       await s.api.dispose();
+    });
+
+    // A task with a description, own tags and an initiative tag, in its own initiative.
+    async function richTask(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, name: string, title: string, description: string) {
+      const api = await apiAs(playwright, baseURL, `backlog-${name}`);
+      const slug = `e2e-bl-${name}`;
+      await post(api, '/api/v1/initiatives', { slug, title: `Backlog ${name}`, tags: ['from-initiative'] });
+      const { ref } = await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title, description, tags: ['alpha', 'beta'] });
+      await api.dispose();
+      return { slug, ref };
+    }
+
+    test('a tile shows its title as a button, the ref, its own tags, its age and the hint', async ({ page, playwright, baseURL }) => {
+      const s = await richTask(playwright, baseURL, `${vp.name}-tile`, 'Tile details', '\n## The **first** line with [a link](https://example.com)\nSecond line');
+      await page.goto('/#/backlog');
+      const t = tile(page, s.ref);
+      await expect(t).toBeVisible(FIVE_SECONDS);
+      await expect(t.getByRole('button', { name: 'Tile details' })).toBeVisible();
+      await expect(t.getByTestId('backlog-tile-ref')).toHaveText(s.ref);
+      await expect(t.getByTestId('backlog-tile-hint')).toHaveText('The first line with a link');
+      await expect(t.getByTestId('backlog-tile-age')).toHaveText(/just now|minutes? ago/);
+      // The task's own tags only: the initiative's tag is not a chip of the tile.
+      await expect(t.getByTestId('task-tag')).toHaveText([/^alpha/, /^beta/]);
+      await expect(t.getByTestId('backlog-tile-copy')).toHaveText('Copy vh start');
+    });
+
+    test('a task without a description has no hint', async ({ page, playwright, baseURL }) => {
+      const s = await richTask(playwright, baseURL, `${vp.name}-nohint`, 'No hint here', '');
+      await page.goto('/#/backlog');
+      await expect(tile(page, s.ref)).toBeVisible(FIVE_SECONDS);
+      await expect(tile(page, s.ref).getByTestId('backlog-tile-hint')).toHaveCount(0);
+    });
+
+    test('clicking the title opens the task dialog on a new history entry, and Back closes it', async ({ page, playwright, baseURL }) => {
+      const s = await richTask(playwright, baseURL, `${vp.name}-dialog`, 'Open me', 'Body');
+      await page.goto('/#/backlog');
+      await expect(tile(page, s.ref)).toBeVisible(FIVE_SECONDS);
+      const before = await page.evaluate(() => history.length);
+      await tile(page, s.ref).getByTestId('backlog-tile-title').click();
+      const dialog = page.getByRole('dialog', { name: `Task ${s.ref}` });
+      await expect(dialog.getByTestId('task-title')).toHaveText('Open me', FIVE_SECONDS);
+      expect(await page.evaluate(() => history.length)).toBe(before + 1);
+      expect(await page.evaluate(() => (history.state as { preview?: boolean } | null)?.preview === true)).toBe(true);
+      expect(page.url()).toContain(`task=${s.ref}`);
+      await page.goBack();
+      await expect(dialog).toHaveCount(0);
+      expect(page.url()).not.toContain('task=');
+      await expect(page.getByTestId('backlog-view')).toBeVisible();
+      await page.goForward();
+      await expect(dialog).toBeVisible(FIVE_SECONDS);
+    });
+
+    test('Copy vh start puts the exact command on the clipboard, escaping quotes and backslashes, and toasts it', async ({ page, playwright, baseURL }) => {
+      const title = 'Say "hi" in C:\\tmp';
+      const s = await richTask(playwright, baseURL, `${vp.name}-copy`, title, '');
+      await page.goto('/#/backlog');
+      await expect(tile(page, s.ref)).toBeVisible(FIVE_SECONDS);
+      await tile(page, s.ref).getByTestId('backlog-tile-copy').click();
+      const command = `vh start ${s.ref} "Say \\"hi\\" in C:\\\\tmp"`;
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+      await expect(page.getByTestId('toast')).toHaveText(`Copied: ${command}`, FIVE_SECONDS);
     });
 
     test('a task changed through the API appears or leaves within 5 s, with no skeleton and the tiles kept', async ({ page, playwright, baseURL }) => {

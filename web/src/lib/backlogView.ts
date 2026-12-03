@@ -3,6 +3,8 @@
 // restores under `vh.view.v1.backlog`. Only what differs from the defaults (both toggles off, no chip) is written.
 import { chipsFromQuery, chipsToParams, mergeChoices, NO_CHIPS, type ChipState, type TagChoice } from './chipFilter';
 import type { TaskListItem } from './initiatives';
+import { TASK_PARAM, taskFromQuery, withTaskParam } from './taskDialogHost';
+import { openView, type ViewEnv } from './viewState';
 
 /** The name of the view's saved state: the key is `vh.view.v1.backlog`. */
 export const BACKLOG_VIEW = 'backlog';
@@ -38,10 +40,37 @@ export function viewToQuery(state: BacklogViewState): string {
   return params.toString();
 }
 
-/** The fragment of the view for a state: `#/backlog`, or `#/backlog?...`. */
-export function backlogViewHash(state: BacklogViewState): string {
-  const query = viewToQuery(state);
+/** The fragment of the view for a state: `#/backlog`, or `#/backlog?...`, with `task=<ref>` last while a task dialog is open (never saved). */
+export function backlogViewHash(state: BacklogViewState, task?: string): string {
+  const query = withTaskParam(new URLSearchParams(viewToQuery(state)), task).toString();
   return query === '' ? '#/backlog' : `#/backlog?${query}`;
+}
+
+/** A query without the dialog's `task` key: what the view's state is, and what is saved. */
+export function withoutTask(query: string): string {
+  const params = new URLSearchParams(query);
+  params.delete(TASK_PARAM);
+  return params.toString();
+}
+
+/** What opening the view finds in its fragment: the state, and the task whose dialog the fragment asks for. */
+export interface OpenedBacklog {
+  state: BacklogViewState;
+  task?: string;
+}
+
+/**
+ * Opens the view for the fragment it is on, before its first fetch. A fragment with a state query wins and is saved; a bare one
+ * restores the saved query in place. A fragment that names only a task (a deep link, or Back to the dialog's entry) is the
+ * default state: nothing saved replaces it.
+ */
+export function openBacklog(env: ViewEnv, hash: string): OpenedBacklog {
+  const full = queryOfHash(hash);
+  const own = withoutTask(full);
+  const task = taskFromQuery(full);
+  const named = task === undefined ? {} : { task };
+  if (task !== undefined && own === '') return { state: viewFromQuery(''), ...named };
+  return { state: viewFromQuery(openView(env, BACKLOG_VIEW, '#/backlog', own)), ...named };
 }
 
 /** The query a fragment carries: everything after its first `?`. */
