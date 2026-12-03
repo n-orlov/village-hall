@@ -359,6 +359,66 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, c, d]);
     });
 
+    test('a move refused because the task was marked done behind the page puts the order back and toasts', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-refused`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      // The live refresh that the done event brings is kept waiting at the network, so the page still shows the done task: the refusal,
+      // not the refresh, is what takes it out of the way.
+      let open: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (open = resolve));
+      await page.route('**/api/v1/tasks?*', async (route) => {
+        await gate;
+        await route.fallback();
+      });
+      const api = await apiAs(playwright, baseURL, `backlog-order-${vp.name}-refused`);
+      await post(api, `/api/v1/tasks/${c}/done`, {}, 200);
+      await api.dispose();
+      const answered = page.waitForResponse((r) => r.url().endsWith('/move'));
+      await tile(page, c).getByRole('button', { name: 'To top' }).click();
+      expect((await answered).status()).toBe(409);
+      expect(sent).toEqual(['{"top":true}']);
+      // The new order showed at once, and the refusal put the previous order back and toasted the reason.
+      await expect(page.getByTestId('toast')).toBeVisible(FIVE_SECONDS);
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await expect(tile(page, c)).toHaveCount(1);
+      open();
+      await expectOrder(page, s.slug, [a, b, d]); // and the refresh the done event brought then takes the task away
+      await page.unroute('**/api/v1/tasks?*');
+    });
+
+    test('a live refresh that arrives during a drag is held, and applied when the drag ends', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-drag-held`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      const handle = tile(page, a).getByTestId('backlog-tile-handle');
+      await mouseDrag(page, handle, await inside(tile(page, c), 0.25, 0.25), false);
+      await expect(placeholder(page, s.slug)).toHaveCount(1);
+      const api = await apiAs(playwright, baseURL, `backlog-order-${vp.name}-drag-held`);
+      await post(api, `/api/v1/tasks/${b}/done`, {}, 200);
+      await api.dispose();
+      // Held: the done task stays under the pointer for longer than the stream's debounce plus a read (the check fails the moment it goes).
+      const vanished = await expect(async () => expect(await tile(page, b).count()).toBe(0))
+        .toPass({ timeout: 2000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      expect(vanished, 'the done task left the page during the drag').toBe(false);
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      // The drag ends: the held refresh is applied.
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await expectOrder(page, s.slug, [a, c, d]);
+      expect(sent).toEqual([]);
+    });
+
     test('a release outside the group sends nothing even when the last move was inside it', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-drag-release-outside`);
       const [a, b, c, d] = s.refs as [string, string, string, string];

@@ -124,6 +124,8 @@ export interface DragEnv {
   show(view: DragView | undefined): void;
   /** The task `ref` is dropped at index `to` of its group. */
   drop(ref: string, to: number): void;
+  /** A drag began (`true`) or is over (`false`, after any drop was handed over): the page holds its live refreshes in between. */
+  hold(on: boolean): void;
 }
 
 /** A press on a handle. */
@@ -174,6 +176,7 @@ export class DragController {
     if (!this.active) {
       if (!movedEnough(press.point, point)) return;
       this.active = true;
+      this.env.hold(true);
       this.schedule();
     }
     this.update();
@@ -197,12 +200,15 @@ export class DragController {
       const to = slotIndex(press.index, slot);
       if (to !== press.index) this.env.drop(press.ref, to);
     }
+    if (wasDragging) this.env.hold(false); // after the drop, so a held refresh waits for the move it sent as well
     return wasDragging;
   }
 
   /** Escape, a cancelled pointer or a lost capture: nothing is sent and the order stays. */
   cancel(): void {
+    const wasDragging = this.active;
     this.end();
+    if (wasDragging) this.env.hold(false);
   }
 
   private end(): void {

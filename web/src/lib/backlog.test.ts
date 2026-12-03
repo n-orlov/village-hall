@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, shownInBacklog, watchBacklog, withAdded, type BacklogState } from './backlog';
 import { DEFAULT_BACKLOG_VIEW } from './backlogView';
 import type { TaskListItem } from './initiatives';
@@ -418,5 +418,74 @@ describe('moving a tile', () => {
     expect(reads).toBe(3); // the set-aside read is made again
     releases[2]!();
     await Promise.resolve();
+  });
+});
+
+describe('a drag in progress', () => {
+  const list = [task('aa-1'), task('aa-2'), task('aa-3')];
+  const refs = (tasks: TaskListItem[]) => tasks.map((t) => t.ref);
+
+  function store(reads: { count: number; answer: TaskListItem[] }) {
+    return new BacklogStore(
+      {
+        listQuery: async () => {
+          reads.count += 1;
+          return reads.answer.slice();
+        },
+      },
+      () => undefined,
+    );
+  }
+
+  it('holds a refresh that arrives mid-drag, and applies it when the drag ends', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    backlog.hold(true);
+    reads.answer = [task('aa-3'), task('aa-1')]; // changed elsewhere: aa-2 is done, aa-3 moved to the top
+    await backlog.refresh();
+    expect(reads.count).toBe(1); // nothing was read
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3']); // the tiles under the pointer did not change
+    backlog.hold(false);
+    await vi.waitFor(() => expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1']));
+    expect(reads.count).toBe(2);
+  });
+
+  it('makes one read when the drag ends, however many refreshes were held', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    backlog.hold(true);
+    await Promise.all([backlog.refresh(), backlog.refresh(), backlog.refresh()]);
+    expect(reads.count).toBe(1);
+    backlog.hold(false);
+    await vi.waitFor(() => expect(reads.count).toBe(2));
+  });
+
+  it('reads nothing when the drag ends with no refresh held', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    backlog.hold(true);
+    backlog.hold(false);
+    await Promise.resolve();
+    expect(reads.count).toBe(1);
+    await backlog.refresh(); // and a refresh after the drag reads at once
+    expect(reads.count).toBe(2);
+  });
+
+  it('reads again after the drop'+"'"+'s move is answered when the drag ends with that move still out', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    backlog.hold(true);
+    await backlog.refresh();
+    let release: () => void = () => undefined;
+    const pending = backlog.move('aa-3', 0, () => new Promise<void>((resolve) => (release = resolve))); // the drop
+    backlog.hold(false); // the drag ends after the drop was handed over
+    expect(reads.count).toBe(1); // not while the move is out
+    release();
+    await pending;
+    await vi.waitFor(() => expect(reads.count).toBe(2));
   });
 });

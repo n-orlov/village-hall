@@ -124,8 +124,10 @@ export class BacklogStore {
   /** The moves begun, and how many are out: a read that began before a move, or lands while one is out, would show the order from before it. */
   private moves = 0;
   private moving = 0;
-  /** A read was set aside for a move; it is made again once the moves are done. */
+  /** A read was set aside for a move or held for a drag; it is made again once the moves are done and the drag is over. */
   private stale = false;
+  /** A drag is in progress: live refreshes are held, and one is made when it ends. */
+  private holding = false;
 
   constructor(
     private readonly api: BacklogApi,
@@ -233,10 +235,26 @@ export class BacklogStore {
 
   /**
    * Reads it again for a live event: the tiles stay on screen (no `loading`, so scroll and focus hold), a task that left the
-   * backlog just goes, and a failed read keeps what was shown and says why in the inline error.
+   * backlog just goes, and a failed read keeps what was shown and says why in the inline error. While a drag is in progress
+   * (`hold`) nothing is read: the refresh waits, and one read is made when the drag ends however many events came.
    */
   refresh(): Promise<void> {
+    if (this.holding) {
+      this.stale = true;
+      return Promise.resolve();
+    }
     return this.read(true);
+  }
+
+  /**
+   * A drag began (`true`) or ended (`false`): the tiles under the pointer must not change meanwhile. When it ends, the refreshes
+   * that came meanwhile are applied with one read, unless a move is still out (its end makes that read).
+   */
+  hold(on: boolean): void {
+    this.holding = on;
+    if (on || !this.stale || this.moving > 0) return;
+    this.stale = false;
+    void this.refresh();
   }
 }
 

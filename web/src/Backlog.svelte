@@ -185,6 +185,7 @@
     },
     show: (view) => (drag = view),
     drop: (ref, to) => void dropped(ref, to),
+    hold: (on) => store.hold(on),
   });
 
   function pressHandle(event: PointerEvent, task: { ref: string; initiative: string }, index: number) {

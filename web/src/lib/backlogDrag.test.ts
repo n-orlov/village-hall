@@ -138,6 +138,7 @@ function page(geometry: Geometry | undefined = list) {
     scrolls: [] as number[],
     frames: [] as (() => void)[],
     cancelled: 0,
+    holds: [] as string[],
     geometry: geometry as Geometry | undefined,
     height: 800,
   };
@@ -157,7 +158,11 @@ function page(geometry: Geometry | undefined = list) {
       };
     },
     show: (view) => log.shown.push(view),
-    drop: (ref, to) => log.drops.push([ref, to]),
+    drop: (ref, to) => {
+      log.drops.push([ref, to]);
+      log.holds.push(`drop ${ref}`);
+    },
+    hold: (on) => log.holds.push(on ? 'hold' : 'release'),
   };
   return { log, controller: new DragController(env) };
 }
@@ -286,6 +291,37 @@ describe('DragController', () => {
     expect(controller.up(1, { x: 50, y: 300 })).toBe(false);
     expect(log.drops).toEqual([]);
     expect(log.frames).toHaveLength(0);
+  });
+
+  it('holds the page'+"'"+'s live refreshes from the first move past 4 px to the end of the drag, after the drop is handed over', () => {
+    const { log, controller } = page();
+    controller.down(press(0));
+    controller.move(1, { x: 52, y: 52 });
+    expect(log.holds).toEqual([]); // a press that has not become a drag holds nothing
+    controller.move(1, { x: 50, y: 170 });
+    controller.move(1, { x: 50, y: 171 });
+    expect(log.holds).toEqual(['hold']);
+    controller.up(1, { x: 50, y: 170 });
+    expect(log.holds).toEqual(['hold', 'drop t-0', 'release']);
+  });
+
+  it('releases the hold on Escape, on a drop outside the group and on a release in place, and never for a press that did not move', () => {
+    const escaped = page();
+    escaped.controller.down(press(0));
+    escaped.controller.move(1, { x: 50, y: 170 });
+    escaped.controller.cancel();
+    expect(escaped.log.holds).toEqual(['hold', 'release']);
+    const outside = page();
+    outside.controller.down(press(0));
+    outside.controller.move(1, { x: 500, y: 170 });
+    outside.controller.up(1, { x: 500, y: 170 });
+    expect(outside.log.holds).toEqual(['hold', 'release']);
+    const still = page();
+    still.controller.down(press(0));
+    still.controller.up(1, { x: 50, y: 50 });
+    still.controller.down(press(0));
+    still.controller.cancel();
+    expect(still.log.holds).toEqual([]);
   });
 
   it('cancelling a press that never moved shows nothing', () => {
