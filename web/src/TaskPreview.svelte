@@ -1,5 +1,6 @@
 <script lang="ts">
   import Dialog from './Dialog.svelte';
+  import { CloseGuard } from './lib/closeGuard';
   import TaskBody from './TaskBody.svelte';
   import TaskEditForm from './TaskEditForm.svelte';
   import { InitiativesApi } from './lib/initiatives';
@@ -13,7 +14,8 @@
   // (no action buttons), with the shared editor beside it (a bottom sheet on the phone, one column). It reads the task like the
   // task page does and follows the live stream the same way. A closed task, or one of a closed initiative, shows the editor
   // read-only with the reason.
-  let { csrf, ref, onclose }: { csrf: string; ref: string; onclose: () => void } = $props();
+  // Every way out asks the `guard` first (the host's, so Back is asked too): a form with unsaved changes is asked "Discard changes".
+  let { csrf, ref, onclose, guard = new CloseGuard() }: { csrf: string; ref: string; onclose: () => void; guard?: CloseGuard } = $props();
 
   let view: TaskPageState = $state({ task: undefined, events: [], expired: [], live: [], loading: true, error: undefined, actionError: undefined, candidates: [], asks: [], notes: [], bodies: {} });
   let closedInitiative = $state(false);
@@ -48,10 +50,10 @@
   const bar = 'inline-flex min-h-11 items-center rounded-md border border-border bg-surface-raised px-3 text-sm font-medium';
 </script>
 
-<Dialog label="Task {view.task?.ref ?? ref}" {onclose} initialFocus="[data-testid=preview-close]" wide wider>
+<Dialog label="Task {view.task?.ref ?? ref}" {onclose} {guard} initialFocus="[data-testid=preview-close]" wide wider>
   <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
     <a class="{bar} text-accent hover:underline" href={taskHref(view.task?.ref ?? ref)} data-testid="preview-open">Open full page</a>
-    <button type="button" class="{bar} text-text" data-testid="preview-close" onclick={onclose}>Close</button>
+    <button type="button" class="{bar} text-text" data-testid="preview-close" onclick={() => guard.request(onclose)}>Close</button>
   </div>
   <div class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
     <div class="min-w-0">
@@ -60,7 +62,7 @@
     {#if view.task !== undefined}
       {#key view.task.ref}
         <div class="min-w-0" data-testid="task-dialog-editor">
-          <TaskEditForm task={view.task} {api} {inUse} readOnly={readOnlyReason(view.task, closedInitiative)} onsaved={() => void store.refresh(ref)} oncancel={onclose} />
+          <TaskEditForm task={view.task} {api} {inUse} readOnly={readOnlyReason(view.task, closedInitiative)} onsaved={() => void store.refresh(ref)} oncancel={onclose} {guard} />
         </div>
       {/key}
     {/if}

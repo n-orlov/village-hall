@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
+  import type { CloseGuard } from './lib/closeGuard';
   import { initialFocusIndex, keyAction, returnFocusTarget } from './lib/focustrap';
 
   // The one dialog/sheet: mounted while open (the parent wraps it in {#if}). Below 768 px it is a
@@ -11,6 +12,7 @@
     initialFocus,
     wide = false,
     wider = false,
+    guard,
     children,
   }: {
     label: string;
@@ -21,8 +23,12 @@
     wide?: boolean;
     /** From 768 px the widest dialog: a whole task beside its editor. */
     wider?: boolean;
+    /** A form's close guard: Escape and the backdrop ask it first, so a dirty form is asked "Discard changes" rather than lost. */
+    guard?: CloseGuard;
     children: Snippet;
   } = $props();
+
+  const requestClose = () => (guard === undefined ? onclose() : void guard.request(onclose));
 
   const FOCUSABLE =
     'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -39,7 +45,7 @@
     const action = keyAction(event.key, event.shiftKey, items.indexOf(document.activeElement as HTMLElement), items.length);
     if (action.kind === 'close') {
       event.preventDefault();
-      onclose();
+      requestClose();
     } else if (action.kind === 'focus') {
       event.preventDefault();
       (action.index < 0 ? panel : items[action.index]).focus();
@@ -82,7 +88,7 @@
     tabindex="-1"
     aria-hidden="true"
     data-testid="dialog-backdrop"
-    onclick={onclose}
+    onclick={requestClose}
   ></button>
   <div
     bind:this={panel}

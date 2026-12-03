@@ -378,6 +378,6 @@
 </section>
 
 {#if preview !== undefined}
-  <TaskPreview csrf={csrf ?? ''} ref={preview} onclose={() => dialog.close()} />
+  <TaskPreview csrf={csrf ?? ''} ref={preview} onclose={() => dialog.close()} guard={dialog.guard} />
 {/if}
 <Toast message={toast} onclear={() => (toast = '')} />

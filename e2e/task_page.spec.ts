@@ -179,13 +179,13 @@ for (const vp of viewports) {
       // A refusal (an empty title) shows inline, keeps the dialog open and the other input.
       await edit.getByLabel('Title').fill('');
       await edit.getByLabel('Description').fill('Kept words.');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit.getByTestId('dialog-error')).toBeVisible();
       await expect(edit.getByLabel('Description')).toHaveValue('Kept words.');
 
       await edit.getByLabel('Title').fill('Write the final plan');
       await edit.getByLabel('Planned end').fill('2026-03-09');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('toast')).toContainText(`Task ${ref} saved`);
       await expect(page.getByTestId('task-title')).toHaveText('Write the final plan');
@@ -207,10 +207,10 @@ for (const vp of viewports) {
       const edit = dialog(page, 'Edit task');
       await expect(edit.getByLabel('Cadence')).toHaveValue('15m');
       await edit.getByLabel('Cadence').fill('soon');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit.getByTestId('dialog-error')).toContainText('15m');
       await edit.getByLabel('Cadence').fill('2h');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('task-kind')).toHaveText('watch, every 2 hours');
       await expect(events(page).first().getByTestId('event-summary')).toHaveText(`task ${ref} updated: cadence_seconds`);
@@ -234,7 +234,7 @@ for (const vp of viewports) {
       await edit.getByLabel('URL of link 1').fill('ftp://example.com/pr/12');
       await edit.getByLabel('New link label').fill('Docs');
       await edit.getByLabel('New link URL').fill('https://example.com/docs');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit.getByTestId('dialog-error')).toBeVisible();
       await expect(edit.getByLabel('URL of link 1')).toHaveValue('ftp://example.com/pr/12');
       // The typed link was added to the list before the save was sent, so it is still in the form, as link 3.
@@ -246,7 +246,7 @@ for (const vp of viewports) {
       await edit.getByLabel('Label of link 1').fill('PR 13');
       await edit.getByLabel('URL of link 1').fill('https://example.com/pr/13');
       await edit.getByRole('button', { name: 'Remove link 2' }).click();
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('toast')).toContainText(`Task ${ref} saved`);
       const links = page.getByTestId('task-links').getByRole('link');
@@ -263,10 +263,10 @@ for (const vp of viewports) {
       await edit.getByRole('button', { name: 'Remove link 1' }).click();
       await edit.getByRole('button', { name: 'Remove link 1' }).click();
       await edit.getByLabel('New link label').fill('Half');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit.getByTestId('dialog-error')).toContainText('label and a URL');
       await edit.getByLabel('New link label').fill('');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('no-links')).toBeVisible();
       await expect(eventTypes(page)).resolves.toEqual(['task_updated', 'task_updated', 'task_created']);
@@ -283,7 +283,7 @@ for (const vp of viewports) {
       const edit = dialog(page, 'Edit task');
       await expect(edit.getByLabel('Next check (UTC)')).toHaveValue('2099-01-02T03:04');
       await edit.getByLabel('Next check (UTC)').fill('2099-02-03T10:20');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('task-next-check').locator('time')).toHaveAttribute('datetime', '2099-02-03T10:20:00Z');
       await expect(events(page).first().getByTestId('event-summary')).toHaveText(`task ${ref} updated: next_check_at`);
@@ -292,7 +292,7 @@ for (const vp of viewports) {
       // A check time in the past makes the watch task overdue.
       await actions(page).getByRole('button', { name: 'Edit' }).click();
       await edit.getByLabel('Next check (UTC)').fill('2020-01-01T00:00');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('task-next-check')).toContainText('overdue');
       await expect(page.getByTestId('flag-overdue')).toBeVisible();
@@ -300,7 +300,7 @@ for (const vp of viewports) {
       // Clearing the field clears the check time.
       await actions(page).getByRole('button', { name: 'Edit' }).click();
       await edit.getByLabel('Next check (UTC)').fill('');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('task-next-check')).toHaveCount(0);
       await expect(eventTypes(page)).resolves.toEqual(['task_updated', 'task_updated', 'task_updated', 'task_created']);

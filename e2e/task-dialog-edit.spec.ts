@@ -46,6 +46,23 @@ async function openFromBacklog(page: Page, ref: string) {
   return dialog;
 }
 
+// The dialog is opened from the Backlog's tile or from the Timeline's row label: both open the same task dialog on a pushed history entry.
+type Source = 'backlog' | 'timeline';
+async function openFrom(page: Page, source: Source, s: Seed) {
+  if (source === 'backlog') return openFromBacklog(page, s.ref);
+  await page.goto('/#/tasks');
+  await page.goto(`/#/timeline?initiative=${s.slug}`);
+  const row = page.locator('.vis-label.tl-task', { hasText: s.ref });
+  await expect(row).toBeVisible(FIVE_SECONDS);
+  await row.click();
+  const dialog = dialogOf(page, s.ref);
+  await expect(dialog.getByTestId('edit-task-form')).toBeVisible(FIVE_SECONDS);
+  return dialog;
+}
+const titleOf = async (api: APIRequestContext, ref: string) => (await call<{ title: string }>(api, 'get', `/api/v1/tasks/${ref}`, undefined, 200)).title;
+const behind = (page: Page, source: Source, ref: string) =>
+  source === 'backlog' ? page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`).getByTestId('backlog-tile-title') : page.locator('.vis-label.tl-task', { hasText: ref });
+
 for (const vp of layoutViewports) {
   test.describe(`${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
     test.use({ viewport: vp.size });
@@ -69,7 +86,7 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
-    test('a tag typed in the dialog is sent on Save as one PUT, and the body shows the chip', async ({ page, playwright, baseURL }) => {
+    test('a tag typed in the dialog is sent on Apply as one PUT, and the body shows the chip', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `add-${vp.name}`);
       const dialog = await openFromBacklog(page, s.ref);
       const puts: string[] = [];
@@ -80,8 +97,8 @@ for (const vp of layoutViewports) {
       await form.getByTestId('edit-tag-input').fill('  TDE-New ');
       await form.getByTestId('edit-tag-add').click();
       await expect(form.getByTestId('edit-tag')).toHaveText([/^tde-new/]);
-      expect(await tagsOf(s.api, s.ref), 'nothing is sent before Save').toEqual([]);
-      await form.getByRole('button', { name: 'Save' }).click();
+      expect(await tagsOf(s.api, s.ref), 'nothing is sent before Apply').toEqual([]);
+      await form.getByRole('button', { name: 'Apply', exact: true }).click();
       await expect(dialog.getByTestId('task-tags-block').getByTestId('task-tag')).toHaveText([/^tde-new/], FIVE_SECONDS);
       expect(puts).toEqual([`/api/v1/tasks/${s.ref}/tags/tde-new`]);
       expect(await tagsOf(s.api, s.ref)).toEqual(['tde-new']);
@@ -104,7 +121,7 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
-    test('a tag removed in the dialog is sent on Save as one DELETE, and the chip leaves the body', async ({ page, playwright, baseURL }) => {
+    test('a tag removed in the dialog is sent on Apply as one DELETE, and the chip leaves the body', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `remove-${vp.name}`, { tags: ['tde-keep', 'tde-drop'] });
       const dialog = await openFromBacklog(page, s.ref);
       const deletes: string[] = [];
@@ -114,7 +131,7 @@ for (const vp of layoutViewports) {
       const form = dialog.getByTestId('edit-task-form');
       await form.locator('[data-testid=edit-tag][data-tag=tde-drop]').getByTestId('edit-tag-remove').click();
       await expect(form.getByTestId('edit-tag')).toHaveText([/^tde-keep/]);
-      await form.getByRole('button', { name: 'Save' }).click();
+      await form.getByRole('button', { name: 'Apply', exact: true }).click();
       await expect(dialog.getByTestId('task-tags-block').getByTestId('task-tag')).toHaveText([/^tde-keep/], FIVE_SECONDS);
       expect(deletes).toEqual([`/api/v1/tasks/${s.ref}/tags/tde-drop`]);
       expect(await tagsOf(s.api, s.ref)).toEqual(['tde-keep']);
@@ -132,7 +149,8 @@ for (const vp of layoutViewports) {
       await expect(form.getByTestId('edit-tag-input')).toBeDisabled();
       await expect(form.getByTestId('edit-tag-add')).toBeDisabled();
       await expect(form.getByTestId('edit-tag-remove')).toBeDisabled();
-      await expect(form.getByRole('button', { name: 'Save' })).toHaveCount(0);
+      await expect(form.getByRole('button', { name: /^(Apply|Save and close)$/ })).toHaveCount(0);
+      await expect(form.getByRole('button', { name: 'Cancel' })).toBeEnabled();
       await s.api.dispose();
     });
 
@@ -148,7 +166,8 @@ for (const vp of layoutViewports) {
       const form = dialogOf(page, s.ref).getByTestId('edit-task-form');
       await expect(form.getByTestId('edit-readonly')).toContainText('initiative is closed', FIVE_SECONDS);
       await expect(form.getByLabel('Title')).toBeDisabled();
-      await expect(form.getByRole('button', { name: 'Save' })).toHaveCount(0);
+      await expect(form.getByRole('button', { name: /^(Apply|Save and close)$/ })).toHaveCount(0);
+      await expect(form.getByRole('button', { name: 'Cancel' })).toBeEnabled();
       await s.api.dispose();
     });
 
@@ -164,7 +183,7 @@ for (const vp of layoutViewports) {
       await edit.getByTestId('edit-tag-input').fill('tde-added');
       await edit.getByTestId('edit-tag-add').click();
       await edit.locator('[data-testid=edit-tag][data-tag=tde-old]').getByTestId('edit-tag-remove').click();
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close' }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('task-title')).toHaveText('Edited on the page', FIVE_SECONDS);
       await expect(page.getByTestId('task-tags-block').getByTestId('task-tag')).toHaveText([/^tde-added/], FIVE_SECONDS);
@@ -176,9 +195,193 @@ for (const vp of layoutViewports) {
       await expect(watchEdit.getByLabel('Cadence')).toHaveValue('15m');
       await expect(watchEdit.getByTestId('edit-kind')).toHaveText('watch');
       await watchEdit.getByLabel('Cadence').fill('2h');
-      await watchEdit.getByRole('button', { name: 'Save' }).click();
+      await watchEdit.getByRole('button', { name: 'Save and close' }).click();
       await expect(watchEdit).toHaveCount(0);
       expect((await call<{ cadence_seconds: number }>(s.api, 'get', `/api/v1/tasks/${watch}`, undefined, 200)).cadence_seconds).toBe(7200);
+      await s.api.dispose();
+    });
+
+    for (const source of ['backlog', 'timeline'] as const) {
+      const where = `${source} ${vp.name}`;
+
+      test(`${where}: Apply saves and stays open on the re-based form, the tile and the page behind update live, and Apply and Save and close are disabled while clean`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `apply-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        const apply = form.getByRole('button', { name: 'Apply', exact: true });
+        const saveClose = form.getByRole('button', { name: 'Save and close' });
+        await expect(form.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+        await expect(apply).toBeDisabled();
+        await expect(saveClose).toBeDisabled();
+        const patches: string[] = [];
+        page.on('request', (request) => {
+          if (request.method() === 'PATCH') patches.push(request.url());
+        });
+        await form.getByLabel('Title').fill('Applied title');
+        await expect(apply).toBeEnabled();
+        await expect(saveClose).toBeEnabled();
+        await apply.click();
+        await expect(dialog.getByTestId('task-title')).toHaveText('Applied title', FIVE_SECONDS);
+        await expect(behind(page, source, s.ref)).toContainText('Applied title', FIVE_SECONDS);
+        await expect(dialog).toBeVisible();
+        await expect(form.getByLabel('Title')).toHaveValue('Applied title');
+        await expect(apply).toBeDisabled();
+        await expect(saveClose).toBeDisabled();
+        expect(patches).toHaveLength(1);
+        expect(await titleOf(s.api, s.ref)).toBe('Applied title');
+        // The form is re-based: a second edit is sent on top of the first, and Cancel on the re-based clean form closes at once.
+        await form.getByLabel('Title').fill('Applied twice');
+        await apply.click();
+        await expect(dialog.getByTestId('task-title')).toHaveText('Applied twice', FIVE_SECONDS);
+        expect(patches).toHaveLength(2);
+        await form.getByRole('button', { name: 'Cancel' }).click();
+        await expect(dialog).toHaveCount(0);
+        await s.api.dispose();
+      });
+
+      test(`${where}: Save and close closes after the save, and the title is saved`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `saveclose-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        await form.getByLabel('Title').fill('Saved and closed');
+        await form.getByRole('button', { name: 'Save and close' }).click();
+        await expect(dialog).toHaveCount(0, FIVE_SECONDS);
+        expect(await titleOf(s.api, s.ref)).toBe('Saved and closed');
+        await expect(behind(page, source, s.ref)).toContainText('Saved and closed', FIVE_SECONDS);
+        await s.api.dispose();
+      });
+
+      test(`${where}: Cancel on a clean form closes at once without asking`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `cancelclean-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        await dialog.getByTestId('edit-task-form').getByRole('button', { name: 'Cancel' }).click();
+        await expect(dialog).toHaveCount(0);
+        await s.api.dispose();
+      });
+
+      test(`${where}: Cancel on a dirty form asks Discard changes inside the dialog, Keep editing returns to the form, Discard closes and saves nothing`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `canceldirty-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        await form.getByLabel('Title').fill('Typed, not saved');
+        await form.getByRole('button', { name: 'Cancel' }).click();
+        const ask = dialog.getByRole('group', { name: 'Discard changes' });
+        await expect(ask).toBeVisible();
+        await expect(ask.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+        await expect(ask.getByRole('button', { name: 'Discard' })).toBeVisible();
+        await ask.getByRole('button', { name: 'Keep editing' }).click();
+        await expect(ask).toHaveCount(0);
+        await expect(dialog).toBeVisible();
+        await expect(form.getByLabel('Title')).toHaveValue('Typed, not saved');
+        await form.getByRole('button', { name: 'Cancel' }).click();
+        await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(await titleOf(s.api, s.ref)).toBe('Edit me');
+        await s.api.dispose();
+      });
+
+      test(`${where}: Escape, the backdrop and the close button on a dirty form ask, and on a clean form close at once`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `ways-${where.replace(' ', '-')}`);
+        let dialog = await openFrom(page, source, s);
+        const ask = () => dialog.getByRole('group', { name: 'Discard changes' });
+        const dirty = () => dialog.getByLabel('Title').fill('Dirty');
+        await dirty();
+        await page.keyboard.press('Escape');
+        await expect(ask()).toBeVisible();
+        await ask().getByRole('button', { name: 'Keep editing' }).click();
+        await page.getByTestId('dialog-backdrop').click({ position: { x: 5, y: 5 } });
+        await expect(ask()).toBeVisible();
+        await expect(dialog).toBeVisible();
+        await ask().getByRole('button', { name: 'Keep editing' }).click();
+        await dialog.getByTestId('preview-close').click();
+        await expect(ask()).toBeVisible();
+        await expect(dialog).toBeVisible();
+        await expect(dialog.getByLabel('Title')).toHaveValue('Dirty');
+        await ask().getByRole('button', { name: 'Discard', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        // Clean: each way closes at once.
+        for (const how of ['Escape', 'backdrop', 'close'] as const) {
+          dialog = await openFrom(page, source, s);
+          if (how === 'Escape') await page.keyboard.press('Escape');
+          else if (how === 'backdrop') await page.getByTestId('dialog-backdrop').click({ position: { x: 5, y: 5 } });
+          else await dialog.getByTestId('preview-close').click();
+          await expect(dialog).toHaveCount(0);
+        }
+        expect(await titleOf(s.api, s.ref)).toBe('Edit me');
+        await s.api.dispose();
+      });
+
+      test(`${where}: Back on a dirty form asks and the dialog stays open on its entry, and on a clean form Back closes it`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `back-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        await form.getByLabel('Title').fill('Dirty before Back');
+        await page.goBack();
+        const ask = dialog.getByRole('group', { name: 'Discard changes' });
+        await expect(ask).toBeVisible(FIVE_SECONDS);
+        await expect(dialog).toBeVisible();
+        expect(page.url()).toContain(`task=${s.ref}`);
+        await ask.getByRole('button', { name: 'Keep editing' }).click();
+        await expect(form.getByLabel('Title')).toHaveValue('Dirty before Back');
+        expect(await page.evaluate(() => (history.state as { preview?: boolean } | null)?.preview === true)).toBe(true);
+        // Discard goes Back for real.
+        await form.getByRole('button', { name: 'Cancel' }).click();
+        await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        expect(page.url()).not.toContain('task=');
+        // Clean: Back closes at once.
+        const again = await openFrom(page, source, s);
+        await page.goBack();
+        await expect(again).toHaveCount(0);
+        expect(await titleOf(s.api, s.ref)).toBe('Edit me');
+        await s.api.dispose();
+      });
+
+      test(`${where}: a failing save shows its message and keeps the unsaved fields, and the dialog stays open`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `fail-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        await page.route(`**/api/v1/tasks/${s.ref}`, async (route) => {
+          if (route.request().method() !== 'PATCH') return route.continue();
+          return route.fulfill({ status: 422, contentType: 'application/problem+json', body: JSON.stringify({ type: 'about:blank', title: 'Unprocessable', status: 422, detail: 'The title was refused for the test' }) });
+        });
+        await form.getByLabel('Title').fill('Refused title');
+        await form.getByLabel('Description').fill('Refused body');
+        await form.getByRole('button', { name: 'Save and close' }).click();
+        await expect(form.getByTestId('dialog-error')).toContainText('The title was refused for the test', FIVE_SECONDS);
+        await expect(dialog).toBeVisible();
+        await expect(form.getByLabel('Title')).toHaveValue('Refused title');
+        await expect(form.getByLabel('Description')).toHaveValue('Refused body');
+        await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+        expect(await titleOf(s.api, s.ref)).toBe('Edit me');
+        await s.api.dispose();
+      });
+    }
+
+    test('the task page\'s Edit dialog shows Apply, Save and close and Cancel, and Apply keeps it open while Cancel on a dirty form asks', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `pagebuttons-${vp.name}`);
+      await page.goto(`/#/t/${s.ref}`);
+      await page.getByRole('group', { name: 'Task actions' }).getByRole('button', { name: 'Edit' }).click();
+      const edit = page.getByRole('dialog', { name: 'Edit task' });
+      await expect(edit.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+      await expect(edit.getByRole('button', { name: 'Save and close' })).toBeDisabled();
+      await expect(edit.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+      await edit.getByLabel('Title').fill('Applied on the page');
+      await edit.getByRole('button', { name: 'Apply', exact: true }).click();
+      await expect(page.getByTestId('task-title')).toHaveText('Applied on the page', FIVE_SECONDS);
+      await expect(edit).toBeVisible();
+      await expect(edit.getByLabel('Title')).toHaveValue('Applied on the page');
+      await edit.getByLabel('Title').fill('Dirty again');
+      await edit.getByRole('button', { name: 'Cancel' }).click();
+      await expect(edit.getByRole('group', { name: 'Discard changes' })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(edit).toBeVisible();
+      await edit.getByRole('button', { name: 'Keep editing' }).click();
+      await expect(edit.getByLabel('Title')).toHaveValue('Dirty again');
+      await edit.getByRole('button', { name: 'Cancel' }).click();
+      await edit.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(edit).toHaveCount(0);
+      expect(await titleOf(s.api, s.ref)).toBe('Applied on the page');
       await s.api.dispose();
     });
   });

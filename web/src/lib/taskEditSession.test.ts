@@ -10,6 +10,7 @@ import {
   closeAction,
   dirtyFields,
   fieldDirty,
+  hasUnsaved,
   isConflict,
   initiativeClosed,
   isDirty,
@@ -614,6 +615,17 @@ describe('read-only states', () => {
     expect(closeAction(dirty, '')).toBe('confirm');
     expect(closeAction(dirty, 'closed')).toBe('close');
     expect(closeAction(startSession(task()), '')).toBe('close');
+  });
+  it('counts a tag typed and not yet added as unsaved, but a blank one not', () => {
+    const clean = startSession(task());
+    expect(hasUnsaved(clean)).toBe(false);
+    expect(hasUnsaved(clean, '   ')).toBe(false);
+    expect(hasUnsaved(clean, 'urgent')).toBe(true);
+    expect(buttonStates(clean, false, '', 'urgent')).toEqual({ apply: true, saveAndClose: true, cancel: true });
+    expect(buttonStates(clean, false, '', ' ')).toEqual({ apply: false, saveAndClose: false, cancel: true });
+    expect(buttonStates(clean, false, 'closed', 'urgent').apply).toBe(false);
+    expect(closeAction(clean, '', 'urgent')).toBe('confirm');
+    expect(closeAction(clean, 'closed', 'urgent')).toBe('close');
   });
 });
 

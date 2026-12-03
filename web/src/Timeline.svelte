@@ -547,7 +547,7 @@
 
 {#if preview !== undefined}
   {#key preview}
-    <TaskPreview {csrf} ref={preview} onclose={() => dialog.close()} />
+    <TaskPreview {csrf} ref={preview} onclose={() => dialog.close()} guard={dialog.guard} />
   {/key}
 {/if}
 

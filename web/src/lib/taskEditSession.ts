@@ -232,13 +232,18 @@ export async function initiativeClosed(api: InitiativeReader, slug: string): Pro
   }
 }
 
-/** Which buttons can be pressed: Apply and Save and close need a dirty form, no save in flight and a task that can be edited; Cancel always can. */
-export function buttonStates(session: EditSession, saving: boolean, readOnly: string): { apply: boolean; saveAndClose: boolean; cancel: boolean } {
-  const can = !saving && readOnly === '' && isDirty(session);
+/** Whether the form holds something unsaved: a changed field or tag, or a tag typed in the tag field and not yet added (a save adds it). */
+export function hasUnsaved(session: EditSession, typedTag = ''): boolean {
+  return isDirty(session) || typedTag.trim() !== '';
+}
+
+/** Which buttons can be pressed: Apply and Save and close need unsaved changes, no save in flight and a task that can be edited; Cancel always can. */
+export function buttonStates(session: EditSession, saving: boolean, readOnly: string, typedTag = ''): { apply: boolean; saveAndClose: boolean; cancel: boolean } {
+  const can = !saving && readOnly === '' && hasUnsaved(session, typedTag);
   return { apply: can, saveAndClose: can, cancel: true };
 }
 
 /** What closing the dialog does: at once on a clean form (or a read-only one), else ask "Discard changes?". */
-export function closeAction(session: EditSession, readOnly: string): 'close' | 'confirm' {
-  return readOnly === '' && isDirty(session) ? 'confirm' : 'close';
+export function closeAction(session: EditSession, readOnly: string, typedTag = ''): 'close' | 'confirm' {
+  return readOnly === '' && hasUnsaved(session, typedTag) ? 'confirm' : 'close';
 }

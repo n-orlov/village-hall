@@ -16,6 +16,7 @@ function fakeWindow(state: unknown = null) {
       log.push(`push ${url ?? ''}`);
     },
     back: () => log.push('back'),
+    forward: () => log.push('forward'),
   };
   const win: HostWindow = {
     history,
@@ -117,5 +118,41 @@ describe('the task parameter', () => {
     expect(dialogPushed({ boardEntry: 'k' })).toBe(false);
     expect(dialogPushed(null)).toBe(false);
     expect(dialogPushed('preview')).toBe(false);
+  });
+
+  it('Back on a dirty form is undone with Forward, the dialog stays and the form is asked; Back on a clean one closes', () => {
+    const t = setup();
+    t.host.open('board-3');
+    const ask = vi.fn();
+    let dirty = true;
+    t.host.guard.attach({ dirty: () => dirty, ask });
+    t.log.length = 0;
+    t.changed.mockClear();
+    t.host.follow(undefined);
+    expect(t.log).toEqual(['forward']);
+    expect(ask).toHaveBeenCalledOnce();
+    expect(t.host.current).toBe('board-3');
+    expect(t.changed).not.toHaveBeenCalled();
+    t.host.follow('board-3'); // the Forward's own hashchange
+    expect(t.changed).not.toHaveBeenCalled();
+    dirty = false;
+    t.host.follow(undefined);
+    expect(t.host.current).toBeUndefined();
+    expect(t.changed).toHaveBeenCalledWith(undefined);
+    expect(ask).toHaveBeenCalledOnce();
+  });
+
+  it('a close after Discard goes Back without asking again, though the form is still dirty', () => {
+    const t = setup();
+    t.host.open('board-3');
+    const ask = vi.fn();
+    t.host.guard.attach({ dirty: () => true, ask });
+    t.log.length = 0;
+    t.host.close();
+    expect(t.log).toEqual(['back']);
+    t.host.follow(undefined);
+    expect(t.log).toEqual(['back']);
+    expect(ask).not.toHaveBeenCalled();
+    expect(t.host.current).toBeUndefined();
   });
 });

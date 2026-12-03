@@ -1,13 +1,18 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import { tagStyle } from './lib/chipFilter';
+  import type { CloseGuard } from './lib/closeGuard';
   import { addEditLink, removeEditLink } from './lib/taskEdit';
-  import { addTag, removeTag, runSave, startSession, type EditedTask, type EditSession, type EditWriter } from './lib/taskEditSession';
+  import { addTag, buttonStates, closeAction, hasUnsaved, removeTag, runSave, startSession, type EditedTask, type EditSession, type EditWriter } from './lib/taskEditSession';
   import { removeLabel, suggestTags } from './lib/taskTags';
 
   // The one task editor, in the task dialog beside the body and in the task page's Edit dialog. It holds a session of lib/taskEditSession.ts:
   // the fields, the task's own tags as chips, the If-Match of the last answer. A save sends one PATCH of the changed fields and then one
   // PUT or DELETE per tag change; each answer re-bases the form, and a failure stays in the form with the steps that succeeded. The cadence
   // and the next check are for a watch task only; the links are replaced as a whole; the initiative and the kind are shown, never edited.
+  // Three buttons: Apply saves and stays open on the re-based form, Save and close closes only when every step succeeded, Cancel closes.
+  // Apply and Save and close are disabled while the form is clean or a save is in flight. Every way out of the dialog (Cancel, the close
+  // button, Escape, the backdrop, Back) goes through the `guard`: a dirty form is asked "Discard changes" (Keep editing, Discard) here.
   // A `readOnly` reason (a closed task, or one of a closed initiative) disables every field and says why.
   let {
     task,
@@ -16,6 +21,7 @@
     readOnly,
     onsaved,
     oncancel,
+    guard,
   }: {
     task: EditedTask & { ref: string; initiative: string };
     api: EditWriter;
@@ -23,9 +29,12 @@
     inUse: readonly string[];
     /** Why the task cannot be edited; empty when it can. */
     readOnly: string;
-    /** Runs after a save whose every step succeeded, with the session it left. */
+    /** Runs after a save of which at least one step succeeded (the task changed), whether or not the rest did. */
     onsaved: () => void;
+    /** Closes the dialog, after the form let it (clean, or Discard). */
     oncancel: () => void;
+    /** The dialog's close guard, which this form attaches to; the dialog and its host ask it before closing. */
+    guard?: CloseGuard;
   } = $props();
 
   // The form is mounted per task, so the session takes its starting values once.
@@ -34,6 +43,9 @@
   let busy = $state(false);
   let tagText = $state('');
   let tagError = $state('');
+  let confirming = $state(false);
+  let keepEditing: HTMLButtonElement | undefined = $state(undefined);
+  const states = $derived(buttonStates(session, busy, readOnly, tagText));
   const watch = $derived(session.kind === 'watch');
   const suggestions = $derived(readOnly === '' ? suggestTags(inUse, session.tags, tagText) : []);
 
@@ -41,21 +53,41 @@
   const button = 'min-h-11 rounded-md border px-4 text-sm font-medium disabled:opacity-60';
   const small = 'min-h-11 rounded-md border border-border bg-surface-raised px-3 text-sm font-medium text-text disabled:opacity-60';
 
-  async function submit(event: Event) {
-    event.preventDefault();
+  async function save(close: boolean) {
     if (busy || readOnly !== '') return;
     // A tag typed and not yet added is part of the form: add it first, and stop on a refusal.
     if (tagText.trim() !== '') typeTag(tagText);
     if (tagError !== '') return;
+    confirming = false;
     busy = true;
     try {
       const result = await runSave(api, task.ref, session);
       session = result.session;
-      if (result.ok) onsaved();
+      if (result.done.length > 0) onsaved();
+      if (result.ok && close) oncancel();
     } finally {
       busy = false;
     }
   }
+
+  // Enter in a field applies (the form's default button is Apply, which a clean form disables).
+  function submit(event: Event) {
+    event.preventDefault();
+    void save(false);
+  }
+
+  function cancel() {
+    if (closeAction(session, readOnly, tagText) === 'confirm') void ask();
+    else oncancel();
+  }
+
+  async function ask() {
+    confirming = true;
+    await tick();
+    keepEditing?.focus();
+  }
+
+  onMount(() => guard?.attach({ dirty: () => readOnly === '' && hasUnsaved(session, tagText), ask: () => void ask() }));
 
   function typeTag(text: string) {
     const typed = addTag(session, text);
@@ -172,10 +204,21 @@
     </fieldset>
   </fieldset>
 
-  <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-    <button type="button" class="{button} border-border text-text" onclick={oncancel}>Cancel</button>
-    {#if readOnly === ''}
-      <button type="submit" class="{button} border-accent text-accent" disabled={busy}>Save</button>
-    {/if}
-  </div>
+  {#if confirming}
+    <div role="group" aria-label="Discard changes" class="flex flex-col gap-2 rounded-md border border-warning px-3 py-2" data-testid="discard-confirm">
+      <p class="text-sm font-medium" data-testid="discard-message">Discard changes? What you changed in this task is not saved.</p>
+      <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <button type="button" class="{button} border-danger text-danger" data-testid="discard" onclick={oncancel}>Discard</button>
+        <button type="button" bind:this={keepEditing} class="{button} border-accent text-accent" data-testid="keep-editing" onclick={() => (confirming = false)}>Keep editing</button>
+      </div>
+    </div>
+  {:else}
+    <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <button type="button" class="{button} border-border text-text" data-testid="edit-cancel" onclick={cancel}>Cancel</button>
+      {#if readOnly === ''}
+        <button type="submit" class="{button} border-accent text-accent" data-testid="edit-apply" disabled={!states.apply}>Apply</button>
+        <button type="button" class="{button} border-accent text-accent" data-testid="edit-save-close" disabled={!states.saveAndClose} onclick={() => void save(true)}>Save and close</button>
+      {/if}
+    </div>
+  {/if}
 </form>

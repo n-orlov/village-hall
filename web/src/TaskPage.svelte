@@ -1,6 +1,7 @@
 <script lang="ts">
   import AnswerForm from './AnswerForm.svelte';
   import Dialog from './Dialog.svelte';
+  import { CloseGuard } from './lib/closeGuard';
   import InitiativeConfirm from './InitiativeConfirm.svelte';
   import NoteForm from './NoteForm.svelte';
   import TaskBody, { type TaskBodyActions } from './TaskBody.svelte';
@@ -83,9 +84,10 @@
   // Done over another actor's live lease asks first and then sends `force`; a task nobody else holds is marked done at once.
   const pressDone = () => (leaseHolders(view.task ?? { live_leases: [] }).length > 0 ? openNote('force-done') : done());
   const reopen = () => finish(store.reopen(ref), `Task ${ref} reopened`);
+  // The Edit dialog's guard: Escape, the backdrop and Cancel on a form with unsaved changes ask "Discard changes".
+  const editGuard = new CloseGuard();
   const saved = () => {
     void store.refresh(param);
-    dialog = undefined;
     toast = `Task ${ref} saved`;
   };
   const closeIt = (resolution: Resolution) => finish(store.close(ref, resolution), `Task ${ref} closed as ${resolution}`);
@@ -153,8 +155,8 @@
 {#if dialog !== undefined && view.task !== undefined}
   {@const task = view.task}
   {#if dialog === 'edit'}
-    <Dialog label="Edit task" onclose={() => (dialog = undefined)} initialFocus="input[name=title]">
-      <TaskEditForm {task} {api} {inUse} {readOnly} onsaved={saved} oncancel={() => (dialog = undefined)} />
+    <Dialog label="Edit task" onclose={() => (dialog = undefined)} guard={editGuard} initialFocus="input[name=title]">
+      <TaskEditForm {task} {api} {inUse} {readOnly} onsaved={saved} oncancel={() => (dialog = undefined)} guard={editGuard} />
     </Dialog>
   {:else if dialog === 'dep'}
     <Dialog label="Add dependency" onclose={() => (dialog = undefined)} initialFocus="input[name=blocker_search]">

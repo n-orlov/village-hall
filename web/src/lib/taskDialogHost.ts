@@ -8,6 +8,7 @@
 // A view builds its fragment with `withTaskParam` / reads it with `taskFromQuery`, and routes open, close and the
 // fragment's changes through a `TaskDialogHost`; it keeps none of this itself.
 
+import { CloseGuard } from './closeGuard';
 import { pushHash, replaceHash, type EntryHistory, type PushWindow } from './historyEntry';
 
 /** The fragment parameter that names the task the dialog shows. */
@@ -36,7 +37,7 @@ export function dialogPushed(state: unknown): boolean {
 
 /** The slice of `Window` the host uses: tests pass a fake. */
 export interface HostWindow extends PushWindow {
-  readonly history: PushWindow['history'] & { back: () => void };
+  readonly history: PushWindow['history'] & { back: () => void; forward: () => void };
 }
 
 /** What a view gives its host. */
@@ -51,6 +52,10 @@ export interface HostOptions {
 
 export class TaskDialogHost {
   private task: string | undefined;
+  /** Set by `close`, so the Back it makes is not asked about again. */
+  private leaving = false;
+  /** The dialog's form attaches here: Back on a dirty form is undone and asks "Discard changes" instead of closing. */
+  readonly guard = new CloseGuard();
 
   constructor(
     private readonly options: HostOptions,
@@ -77,6 +82,7 @@ export class TaskDialogHost {
   /** Closes the dialog: Back from a pushed entry, or the parameter dropped in place from a deep-linked one. */
   close(): void {
     if (dialogPushed(this.win.history.state)) {
+      this.leaving = true;
       this.win.history.back();
       return;
     }
@@ -88,6 +94,13 @@ export class TaskDialogHost {
   /** The fragment changed (Back, Forward, a hand edit): the dialog follows the task it names. */
   follow(task: string | undefined): void {
     if (task === this.task) return;
+    if (task === undefined && !this.leaving && this.guard.blocks()) {
+      // Back from a dirty form: go forward to the dialog's entry again and ask, rather than lose what was typed.
+      this.win.history.forward();
+      this.guard.request(() => undefined);
+      return;
+    }
+    this.leaving = false;
     this.task = task;
     this.options.changed(task);
   }
