@@ -1,7 +1,7 @@
 <script lang="ts">
   import AnswerForm from './AnswerForm.svelte';
   import Dialog from './Dialog.svelte';
-  import { CloseGuard } from './lib/closeGuard';
+  import { DialogEntry } from './lib/dialogEntry';
   import InitiativeConfirm from './InitiativeConfirm.svelte';
   import NoteForm from './NoteForm.svelte';
   import TaskBody, { type TaskBodyActions } from './TaskBody.svelte';
@@ -54,7 +54,7 @@
   async function openEdit(task: TaskDetail) {
     store.clearActionError();
     readOnly = readOnlyReason(task, await initiativeClosed(new InitiativesApi(currentBrowser(), () => csrf), task.initiative));
-    dialog = 'edit';
+    editEntry.show();
   }
 
   function openClose() {
@@ -84,8 +84,12 @@
   // Done over another actor's live lease asks first and then sends `force`; a task nobody else holds is marked done at once.
   const pressDone = () => (leaseHolders(view.task ?? { live_leases: [] }).length > 0 ? openNote('force-done') : done());
   const reopen = () => finish(store.reopen(ref), `Task ${ref} reopened`);
-  // The Edit dialog's guard: Escape, the backdrop and Cancel on a form with unsaved changes ask "Discard changes".
-  const editGuard = new CloseGuard();
+  // The Edit dialog opens on a history entry of its own (lib/dialogEntry.ts), so Back closes it. Its guard: Escape, the backdrop,
+  // Cancel and Back on a form with unsaved changes ask "Discard changes"; every close goes through `editEntry.close`.
+  const editEntry = new DialogEntry('edit', (open) => {
+    if (open) dialog = 'edit';
+    else if (dialog === 'edit') dialog = undefined;
+  });
   const saved = () => {
     void store.refresh(param);
     toast = `Task ${ref} saved`;
@@ -152,11 +156,13 @@
 
 <Toast message={toast} onclear={() => (toast = '')} />
 
+<svelte:window onpopstate={() => editEntry.follow()} />
+
 {#if dialog !== undefined && view.task !== undefined}
   {@const task = view.task}
   {#if dialog === 'edit'}
-    <Dialog label="Edit task" onclose={() => (dialog = undefined)} guard={editGuard} initialFocus="input[name=title]">
-      <TaskEditForm {task} {api} {inUse} {readOnly} onsaved={saved} oncancel={() => (dialog = undefined)} guard={editGuard} />
+    <Dialog label="Edit task" onclose={() => editEntry.close()} guard={editEntry.guard} initialFocus="input[name=title]">
+      <TaskEditForm {task} {api} {inUse} {readOnly} onsaved={saved} oncancel={() => editEntry.close()} guard={editEntry.guard} />
     </Dialog>
   {:else if dialog === 'dep'}
     <Dialog label="Add dependency" onclose={() => (dialog = undefined)} initialFocus="input[name=blocker_search]">

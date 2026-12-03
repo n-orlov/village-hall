@@ -358,6 +358,59 @@ for (const vp of layoutViewports) {
       });
     }
 
+    test('Back on the task page\'s Edit dialog asks on a dirty form and stays on the task page, and on a clean form closes the dialog only', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `pageback-${vp.name}`);
+      // Reached the way a person does: the Backlog's task dialog, then Open full page.
+      const preview = await openFromBacklog(page, s.ref);
+      await preview.getByTestId('preview-open').click();
+      await expect(page).toHaveURL(new RegExp(`#/t/${s.ref}$`));
+      const openEdit = async () => {
+        await page.getByRole('group', { name: 'Task actions' }).getByRole('button', { name: 'Edit' }).click();
+        const dialog = page.getByRole('dialog', { name: 'Edit task' });
+        await expect(dialog.getByLabel('Title')).toHaveValue('Edit me', FIVE_SECONDS);
+        return dialog;
+      };
+      let edit = await openEdit();
+      const ask = () => edit.getByRole('group', { name: 'Discard changes' });
+      await edit.getByLabel('Title').fill('Dirty before Back');
+      await page.goBack();
+      await expect(ask()).toBeVisible(FIVE_SECONDS);
+      await expect(edit).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`#/t/${s.ref}$`));
+      await ask().getByRole('button', { name: 'Keep editing' }).click();
+      await expect(edit.getByLabel('Title')).toHaveValue('Dirty before Back');
+      // Escape on the same dirty form asks too.
+      await page.keyboard.press('Escape');
+      await expect(ask()).toBeVisible();
+      await ask().getByRole('button', { name: 'Keep editing' }).click();
+      // A second Back asks again; Discard then closes the dialog and leaves the person on the task page.
+      await page.goBack();
+      await expect(ask()).toBeVisible(FIVE_SECONDS);
+      await ask().getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('task-title')).toHaveText('Edit me');
+      await expect(page).toHaveURL(new RegExp(`#/t/${s.ref}$`));
+      // Clean: Back closes the dialog at once and stays on the task page; the next Back leaves it for the Backlog.
+      edit = await openEdit();
+      await page.goBack();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('task-title')).toHaveText('Edit me');
+      await expect(page).toHaveURL(new RegExp(`#/t/${s.ref}$`));
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`#/backlog\\?task=${s.ref}$`));
+      // Save and close goes Back off the dialog's entry too: the next Back leaves the task page, not a stale dialog entry.
+      await page.goto(`/#/t/${s.ref}`);
+      edit = await openEdit();
+      await edit.getByLabel('Title').fill('Saved from the page');
+      await edit.getByRole('button', { name: 'Save and close' }).click();
+      await expect(edit).toHaveCount(0, FIVE_SECONDS);
+      await expect(page.getByTestId('task-title')).toHaveText('Saved from the page', FIVE_SECONDS);
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`#/backlog\\?task=${s.ref}$`));
+      expect(await titleOf(s.api, s.ref)).toBe('Saved from the page');
+      await s.api.dispose();
+    });
+
     test('the task page\'s Edit dialog shows Apply, Save and close and Cancel, and Apply keeps it open while Cancel on a dirty form asks', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `pagebuttons-${vp.name}`);
       await page.goto(`/#/t/${s.ref}`);
