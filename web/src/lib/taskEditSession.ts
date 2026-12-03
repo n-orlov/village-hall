@@ -210,9 +210,38 @@ export function reloadSession(task: EditedTask): EditSession {
   return startSession(task);
 }
 
-/** What a stream event for the open task does: a clean form takes the task silently, a dirty one only shows the conflict banner. */
+/** The one read Reload makes. */
+export interface EditReader {
+  get(ref: string): Promise<EditedTask>;
+}
+
+/** Reload: reads the task again and replaces the form (every edit is lost, the banner goes). A failed read keeps the form and the banner and says why. */
+export async function reload(api: EditReader, ref: string, session: EditSession): Promise<EditSession> {
+  try {
+    return reloadSession(await api.get(ref));
+  } catch (e) {
+    return { ...session, error: errorText(e) };
+  }
+}
+
+/** The message the form shows above its fields: the conflict has its own banner, so its message is not shown twice. */
+export function shownError(session: EditSession): string {
+  return session.conflict && session.error === CONFLICT_MESSAGE ? '' : session.error;
+}
+
+/** Whether `seen` is a later state of the task than the `etag` the form is based on (a read that began before the form's own last answer is not). */
+function isNewer(seen: string, etag: string): boolean {
+  const [a, b] = [Date.parse(seen), Date.parse(etag)];
+  return Number.isNaN(a) || Number.isNaN(b) ? seen !== etag : a > b;
+}
+
+/**
+ * What a read of the open task does when it is a later state than the form's: a clean form takes the task silently (no banner),
+ * a dirty one only shows the conflict banner and changes nothing else. The same task as the form's own last answer, or an older
+ * read, changes nothing.
+ */
 export function onTaskChanged(session: EditSession, task: EditedTask): EditSession {
-  if (task.updated_at === session.etag) return session;
+  if (!isNewer(task.updated_at, session.etag)) return session;
   return isDirty(session) ? { ...session, conflict: true, error: CONFLICT_MESSAGE } : startSession(task);
 }
 

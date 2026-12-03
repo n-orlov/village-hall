@@ -18,10 +18,12 @@ import {
   onTaskChanged,
   planSave,
   readOnlyReason,
+  reload,
   reloadSession,
   rebaseTags,
   removeTag,
   runSave,
+  shownError,
   startSession,
   tagSteps,
   takeTypedTag,
@@ -591,6 +593,56 @@ describe('409 handling', () => {
   it('a stream event that is the form\'s own last answer changes nothing', () => {
     const s = edit(startSession(task()), { title: 'Mine' });
     expect(onTaskChanged(s, task())).toBe(s);
+  });
+  it('a read older than the form\'s own last answer changes nothing, clean or dirty', () => {
+    const older = task({ title: 'Stale', updated_at: '2026-03-01T09:59:59.999Z' });
+    const clean = startSession(task());
+    expect(onTaskChanged(clean, older)).toBe(clean);
+    const dirty = edit(startSession(task()), { title: 'Mine' });
+    expect(onTaskChanged(dirty, older)).toBe(dirty);
+  });
+  it('a read one millisecond later is a change', () => {
+    const later = task({ title: 'Later', updated_at: '2026-03-01T10:00:00.001Z' });
+    expect(onTaskChanged(startSession(task()), later).form.title).toBe('Later');
+    expect(onTaskChanged(edit(startSession(task()), { title: 'Mine' }), later).conflict).toBe(true);
+  });
+  it('a timestamp that does not parse is a change when it differs from the form\'s', () => {
+    const odd = task({ title: 'Odd', updated_at: 'not a time' });
+    expect(onTaskChanged(startSession(task()), odd).form.title).toBe('Odd');
+    const same = startSession(odd);
+    expect(onTaskChanged(same, odd)).toBe(same);
+  });
+  it('a dirty form that shows the banner keeps the banner and every edit through a second event', () => {
+    const first = onTaskChanged(edit(startSession(task()), { title: 'Mine' }), task({ updated_at: '2026-03-01T11:00:00.000Z' }));
+    const second = onTaskChanged(first, task({ title: 'Again', updated_at: '2026-03-01T12:00:00.000Z' }));
+    expect(second.conflict).toBe(true);
+    expect(second.form.title).toBe('Mine');
+    expect(second.etag).toBe('2026-03-01T10:00:00.000Z');
+  });
+  it('Reload reads the task and replaces the form, the banner and the tags', async () => {
+    const banner = onTaskChanged(edit(startSession(task()), { title: 'Mine' }), task({ updated_at: '2026-03-01T11:00:00.000Z' }));
+    const get = vi.fn().mockResolvedValue(task({ title: 'Theirs', updated_at: '2026-03-01T11:00:00.000Z', tags: ['zeta'] }));
+    const fresh = await reload({ get }, 'p-1', banner);
+    expect(get).toHaveBeenCalledWith('p-1');
+    expect(fresh.form.title).toBe('Theirs');
+    expect(fresh.tags).toEqual(['zeta']);
+    expect(fresh.etag).toBe('2026-03-01T11:00:00.000Z');
+    expect(fresh.conflict).toBe(false);
+    expect(fresh.error).toBe('');
+  });
+  it('a Reload that cannot read keeps the form and the banner and says why', async () => {
+    const banner = onTaskChanged(edit(startSession(task()), { title: 'Mine' }), task({ updated_at: '2026-03-01T11:00:00.000Z' }));
+    const kept = await reload({ get: () => Promise.reject(new InitiativesError(500, 'boom')) }, 'p-1', banner);
+    expect(kept.conflict).toBe(true);
+    expect(kept.form.title).toBe('Mine');
+    expect(kept.error).toBe('boom');
+    expect(shownError(kept)).toBe('boom');
+  });
+  it('the conflict message is shown once, in the banner, and any other message in the error line', () => {
+    const banner = onTaskChanged(edit(startSession(task()), { title: 'Mine' }), task({ updated_at: '2026-03-01T11:00:00.000Z' }));
+    expect(shownError(banner)).toBe('');
+    expect(shownError({ ...startSession(task()), error: CONFLICT_MESSAGE })).toBe(CONFLICT_MESSAGE);
+    expect(shownError({ ...startSession(task()), error: 'nope' })).toBe('nope');
   });
 });
 

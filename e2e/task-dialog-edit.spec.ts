@@ -431,6 +431,68 @@ for (const vp of layoutViewports) {
         expect((await call<{ description: string }>(s.api, 'get', `/api/v1/tasks/${s.ref}`, undefined, 200)).description).toBe('Typed after the refusal');
         await s.api.dispose();
       });
+
+      test(`${where}: the task changed through the API behind a dirty dialog shows the banner, keeps the edits, and Reload replaces the form`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `dirtylive-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        await form.getByLabel('Description').fill('My unsaved description');
+        expect((await s.api.patch(`/api/v1/tasks/${s.ref}`, { data: { title: 'Changed elsewhere' } })).status()).toBe(200);
+        const banner = form.getByTestId('edit-conflict');
+        await expect(banner).toContainText('This task changed since you opened it', FIVE_SECONDS);
+        await expect(banner).toContainText('your edits are lost');
+        await expect(dialog.getByTestId('task-title')).toHaveText('Changed elsewhere', FIVE_SECONDS);
+        // Nothing else in the form changed: not the title field, not the typed description.
+        await expect(form.getByLabel('Title')).toHaveValue('Edit me');
+        await expect(form.getByLabel('Description')).toHaveValue('My unsaved description');
+        await expect(form.getByTestId('dialog-error')).toHaveCount(0);
+        await banner.getByRole('button', { name: 'Reload' }).click();
+        await expect(form.getByTestId('edit-conflict')).toHaveCount(0, FIVE_SECONDS);
+        await expect(form.getByLabel('Title')).toHaveValue('Changed elsewhere');
+        await expect(form.getByLabel('Description')).toHaveValue('Body text');
+        await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+        expect(await titleOf(s.api, s.ref)).toBe('Changed elsewhere');
+        await s.api.dispose();
+      });
+
+      test(`${where}: the task changed through the API behind a clean dialog updates the form with no banner`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `cleanlive-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        expect((await s.api.patch(`/api/v1/tasks/${s.ref}`, { data: { title: 'Changed elsewhere', description: 'New body' } })).status()).toBe(200);
+        await expect(form.getByLabel('Title')).toHaveValue('Changed elsewhere', FIVE_SECONDS);
+        await expect(form.getByLabel('Description')).toHaveValue('New body');
+        await expect(form.getByTestId('edit-conflict')).toHaveCount(0);
+        await expect(form.getByTestId('dialog-error')).toHaveCount(0);
+        await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+        await s.api.dispose();
+      });
+
+      test(`${where}: a save refused with 409 by If-Match shows the banner, and Reload replaces the form with the task as it is`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `ifmatch-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        // The form's If-Match is made stale on the wire, as if the task had changed between the read and the save.
+        await page.route(`**/api/v1/tasks/${s.ref}`, async (route) => {
+          const request = route.request();
+          if (request.method() !== 'PATCH') return route.continue();
+          return route.continue({ headers: { ...request.headers(), 'if-match': '2001-01-01T00:00:00.000Z' } });
+        });
+        await form.getByLabel('Title').fill('Refused by If-Match');
+        await form.getByRole('button', { name: 'Apply', exact: true }).click();
+        const banner = form.getByTestId('edit-conflict');
+        await expect(banner).toContainText('This task changed since you opened it', FIVE_SECONDS);
+        await expect(banner).toContainText('your edits are lost');
+        await expect(form.getByLabel('Title')).toHaveValue('Refused by If-Match');
+        await expect(form.getByTestId('dialog-error')).toHaveCount(0);
+        expect(await titleOf(s.api, s.ref)).toBe('Edit me');
+        await page.unroute(`**/api/v1/tasks/${s.ref}`);
+        await banner.getByRole('button', { name: 'Reload' }).click();
+        await expect(form.getByTestId('edit-conflict')).toHaveCount(0, FIVE_SECONDS);
+        await expect(form.getByLabel('Title')).toHaveValue('Edit me');
+        await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+        await s.api.dispose();
+      });
     }
 
     test('the task page\'s Edit dialog: a tag step failing after the PATCH succeeded keeps the unsaved tag and the Description, with the fields locked while it is in flight', async ({ page, playwright, baseURL }) => {
@@ -501,6 +563,28 @@ for (const vp of layoutViewports) {
       await page.goBack();
       await expect(page).toHaveURL(new RegExp(`#/backlog\\?task=${s.ref}$`));
       expect(await titleOf(s.api, s.ref)).toBe('Saved from the page');
+      await s.api.dispose();
+    });
+
+    test('the task page\'s Edit dialog: a change through the API shows the banner on a dirty form, and updates a clean form silently', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `pagelive-${vp.name}`);
+      await page.goto(`/#/t/${s.ref}`);
+      await page.getByRole('group', { name: 'Task actions' }).getByRole('button', { name: 'Edit' }).click();
+      const edit = page.getByRole('dialog', { name: 'Edit task' });
+      const form = edit.getByTestId('edit-task-form');
+      await expect(form.getByLabel('Title')).toHaveValue('Edit me', FIVE_SECONDS);
+      expect((await s.api.patch(`/api/v1/tasks/${s.ref}`, { data: { title: 'Clean change' } })).status()).toBe(200);
+      await expect(form.getByLabel('Title')).toHaveValue('Clean change', FIVE_SECONDS);
+      await expect(form.getByTestId('edit-conflict')).toHaveCount(0);
+      await form.getByLabel('Description').fill('Mine');
+      expect((await s.api.patch(`/api/v1/tasks/${s.ref}`, { data: { title: 'Dirty change' } })).status()).toBe(200);
+      await expect(form.getByTestId('edit-conflict')).toContainText('This task changed since you opened it', FIVE_SECONDS);
+      await expect(form.getByLabel('Title')).toHaveValue('Clean change');
+      await expect(form.getByLabel('Description')).toHaveValue('Mine');
+      await form.getByRole('button', { name: 'Reload' }).click();
+      await expect(form.getByTestId('edit-conflict')).toHaveCount(0, FIVE_SECONDS);
+      await expect(form.getByLabel('Title')).toHaveValue('Dirty change');
+      await expect(form.getByLabel('Description')).toHaveValue('Body text');
       await s.api.dispose();
     });
 

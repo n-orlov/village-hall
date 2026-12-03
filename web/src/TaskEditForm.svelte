@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { tagStyle } from './lib/chipFilter';
   import type { CloseGuard } from './lib/closeGuard';
   import { addEditLink, removeEditLink } from './lib/taskEdit';
-  import { addTag, buttonStates, closeAction, fieldsLocked, hasUnsaved, removeTag, runSave, startSession, takeTypedTag, type EditedTask, type EditSession, type EditWriter } from './lib/taskEditSession';
+  import { addTag, buttonStates, closeAction, fieldsLocked, hasUnsaved, onTaskChanged, reload, removeTag, runSave, shownError, startSession, takeTypedTag, type EditedTask, type EditReader, type EditSession, type EditWriter, CONFLICT_MESSAGE, RELOAD_NOTE } from './lib/taskEditSession';
   import { removeLabel, suggestTags } from './lib/taskTags';
 
   // The one task editor, in the task dialog beside the body and in the task page's Edit dialog. It holds a session of lib/taskEditSession.ts:
@@ -15,6 +15,9 @@
   // button, Escape, the backdrop, Back) goes through the `guard`: a dirty form is asked "Discard changes" (Keep editing, Discard) here.
   // A `readOnly` reason (a closed task, or one of a closed initiative) disables every field and says why. While a save is in flight
   // the fields are locked too, so nothing is typed into a form the save's answers then replace; focus comes back when it ends.
+  // The task prop follows the live stream: a later state of the task than the form's takes a clean form silently, and on a dirty form shows
+  // the conflict banner (the same one a 409 from If-Match shows) and changes nothing else. The banner's Reload reads the task again and replaces
+  // the form, so the edits are lost; the banner says so. A save in flight is not interrupted: the task is compared when it ends.
   let {
     task,
     api,
@@ -25,7 +28,7 @@
     guard,
   }: {
     task: EditedTask & { ref: string; initiative: string };
-    api: EditWriter;
+    api: EditWriter & EditReader;
     /** The tags in use anywhere, for the suggestions typing a tag offers. */
     inUse: readonly string[];
     /** Why the task cannot be edited; empty when it can. */
@@ -46,6 +49,13 @@
   let tagError = $state('');
   let confirming = $state(false);
   let keepEditing: HTMLButtonElement | undefined = $state(undefined);
+  // The task as the stream reads it again: compared with the form's last answer once no save is in flight (the save's own answers re-base the form).
+  $effect(() => {
+    const seen = task;
+    void seen.updated_at;
+    if (busy) return;
+    untrack(() => (session = onTaskChanged(session, seen)));
+  });
   const states = $derived(buttonStates(session, busy, readOnly, tagText));
   const watch = $derived(session.kind === 'watch');
   const suggestions = $derived(readOnly === '' ? suggestTags(inUse, session.tags, tagText) : []);
@@ -53,6 +63,22 @@
   const input = 'mt-1 block min-h-11 w-full rounded-md border border-border bg-surface px-3 py-2 text-base text-text';
   const button = 'min-h-11 rounded-md border px-4 text-sm font-medium disabled:opacity-60';
   const small = 'min-h-11 rounded-md border border-border bg-surface-raised px-3 text-sm font-medium text-text disabled:opacity-60';
+
+  async function reloadForm() {
+    if (busy) return;
+    busy = true;
+    try {
+      session = await reload(api, task.ref, session);
+      if (!session.conflict) {
+        tagText = '';
+        tagError = '';
+        confirming = false;
+        onsaved();
+      }
+    } finally {
+      busy = false;
+    }
+  }
 
   async function save(close: boolean) {
     if (busy || readOnly !== '') return;
@@ -135,8 +161,15 @@
   {#if readOnly !== ''}
     <p role="status" class="rounded-md border border-warning px-3 py-2 text-sm text-warning" data-testid="edit-readonly">{readOnly}</p>
   {/if}
-  {#if session.error !== ''}
-    <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="dialog-error">{session.error}</p>
+  {#if session.conflict}
+    <div role="alert" class="flex flex-col gap-2 rounded-md border border-warning px-3 py-2 text-sm" data-testid="edit-conflict">
+      <p class="font-medium" data-testid="edit-conflict-message">{CONFLICT_MESSAGE}</p>
+      <p class="text-text-muted">{RELOAD_NOTE}</p>
+      <button type="button" class="{button} self-start border-warning text-text" data-testid="edit-reload" disabled={busy} onclick={() => void reloadForm()}>Reload</button>
+    </div>
+  {/if}
+  {#if shownError(session) !== ''}
+    <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="dialog-error">{shownError(session)}</p>
   {/if}
 
   <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
