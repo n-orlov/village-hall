@@ -169,7 +169,7 @@ func (s Store) transitInTx(ctx context.Context, tx *sql.Tx, actor audit.Actor, p
 // leases and returns the actor's row id and the actor the event is on behalf of.
 func (s Store) settle(ctx context.Context, tx *sql.Tx, cur Task, actor audit.Actor, principal string, now time.Time, tr transition) (string, string, error) {
 	// both actor rows, in handle order, come before the lease rows the lease
-	// rule takes (see leases' expireDue)
+	// rule takes (see leases' expireDueOn)
 	actorID, onBehalf, err := audit.UpsertActorAndBehalf(ctx, tx, s.Store.Dialect(), actor, behalfOf(actor, tr), now)
 	if err != nil {
 		return "", "", err

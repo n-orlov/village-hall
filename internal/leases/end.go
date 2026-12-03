@@ -44,7 +44,8 @@ func (s Store) end(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal
 		return Lease{}, ConflictError{Msg: "cannot end lease " + cur.Ref + ": it is " + stateAt(cur, now),
 			Next: "Only a live lease can be ended."}
 	}
-	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
+	// the lease is the only lease row this write takes, after the actor row
+	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -186,15 +187,15 @@ func (s Store) upsertAndAck(ctx context.Context, tx *sql.Tx, actor audit.Actor, 
 	return s.writeAck(ctx, tx, actorID, principal, cur, now, data)
 }
 
-// expireForAck expires the due leases once the acknowledging actor's row is
-// held (lease rows come last, see expireDue), and then cur itself, waiting for
-// a transaction that is expiring it, so the acknowledgement finds it expired.
-// A close's acknowledgement (AckExpiredOnTaskIn) has expired them already.
+// expireForAck expires cur, once the acknowledging actor's row is held (lease
+// rows come last, see expireDueOn), waiting for a transaction that is expiring
+// it, so the acknowledgement finds it expired. It locks no other lease.
 func (s Store) expireForAck(ctx context.Context, tx *sql.Tx, cur Lease, now time.Time) error {
 	if cur.State != domain.LeaseLive {
 		return nil
 	}
-	return s.expireAllOn(ctx, tx, now, "l.id", cur.ID)
+	_, err := s.expireDueOn(ctx, tx, now, "l.id", cur.ID)
+	return err
 }
 
 // writeAck acknowledges the expired lease cur with one statement that takes

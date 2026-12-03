@@ -18,7 +18,7 @@ import (
 // keeps its acknowledger and time, gets no second event, and is not counted.
 // It returns how many it acknowledged.
 func (s Store) AckExpiredOnTaskIn(ctx context.Context, tx *sql.Tx, actorID, principal, taskID string, now time.Time) (int, error) {
-	if err := s.expireAllOn(ctx, tx, now, "l.task_id", taskID); err != nil {
+	if _, err := s.expireDueOn(ctx, tx, now, "l.task_id", taskID); err != nil {
 		return 0, err
 	}
 	rows, err := tx.QueryContext(ctx, s.Store.Dialect().Rebind(selectLease+` WHERE l.task_id = ? AND l.state = 'expired' AND l.acked_at IS NULL ORDER BY l.n`), taskID)

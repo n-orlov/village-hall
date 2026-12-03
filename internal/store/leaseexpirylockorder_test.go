@@ -16,13 +16,13 @@ import (
 )
 
 // The due-lease lock-order tests are the expiry side of leaselockorder_test.go. Expiring a lease that ran out writes
-// its row, so the expiring transaction holds that row until it ends. A write that expired the due leases first and
-// then waited for a task, initiative or actor row held the due lease's row all that while; a write holding that task
-// row that went on to expire the due leases itself then waited for it: a lock cycle, which Postgres ends by failing
-// one of them. Every lease write now expires the due leases only once it holds every task, initiative and actor row
-// it takes, and an expiry skips (SKIP LOCKED) a due lease another transaction is expiring, so neither half of such a
-// cycle exists. Only a write that must see one lease expired (a close acknowledging its task's leases, a manual
-// acknowledgement) waits for that lease alone.
+// its row, so the expiring transaction holds that row until it ends. A write that expired the due leases of the whole
+// board held another task's lease row while it waited for a task, initiative or actor row, or for its own lease, and
+// two such writes waited on each other in a lock cycle, which Postgres ends by failing one of them. A lease write now
+// locks only the lease rows of the tasks whose rows it holds (and the one lease it ends or acknowledges), after every
+// task, initiative and actor row it takes; the due leases of the rest are the expiry's, which skips (SKIP LOCKED) a
+// lease another transaction holds and holds no task, initiative or actor row. A write that must see one lease
+// expired (a close, an acknowledgement) waits for that task's or that lease's rows alone.
 
 var leaseOther = audit.Actor{Handle: "other@host"}
 
@@ -65,6 +65,33 @@ func (w *leaseWorld) appended(before, want map[string]int) {
 	}
 }
 
+// leftToTheExpiry asserts that no write took the due lease on the task: it is still stored live, no write expired it,
+// and the expiry (the sweeper's call, ExpireDue) then expires it once, with one lease_expired.
+func (w *leaseWorld) leftToTheExpiry(before map[string]int, task string) {
+	w.t.Helper()
+	ctx := context.Background()
+	stored := func() string {
+		var state string
+		n, ok := domain.ParseLeaseRef(w.leases[task])
+		if !ok {
+			w.t.Fatalf("lease ref %q", w.leases[task])
+		}
+		mustOK(w.t, w.st.Reader().QueryRowContext(ctx, `SELECT state FROM leases WHERE n = $1`, n).Scan(&state))
+		return state
+	}
+	if got := stored(); got != domain.LeaseLive {
+		w.t.Errorf("the due lease on %s is stored %s after the writes, want live: a write locks no lease of a task it does not hold", task, got)
+	}
+	expired, err := (leases.Store{Store: w.st, Now: func() time.Time { return leaseFree }}).ExpireDue(ctx)
+	mustOK(w.t, err)
+	if expired != 1 || stored() != domain.LeaseExpired {
+		w.t.Errorf("the expiry expired %d leases and the lease on %s is stored %s, want 1 and expired", expired, task, stored())
+	}
+	if d := w.events()[leases.EventExpired] - before[leases.EventExpired]; d != 1 {
+		w.t.Errorf("lease_expired events appended: %d, want 1", d)
+	}
+}
+
 // TestABlockAMoveAndAPingBesideADueLeaseAllCommitOnPostgres is the three-way cycle review found: a block holding its
 // task row (aa-2) is paused before its actor; a move renumbering the initiative queues on that row holding the
 // initiative; a ping by the same actor, whose other lease (on aa-1) ran out, queues on the initiative. A ping that
@@ -93,13 +120,11 @@ func TestABlockAMoveAndAPingBesideADueLeaseAllCommitOnPostgres(t *testing.T) {
 		awaitDone(t, "the block", blocker)
 		awaitDone(t, "the move", mover)
 		awaitDone(t, "the ping", pinger)
-		w.appended(before, map[string]int{asks.EventRaised: 1, tasks.EventMoved: 1, leases.EventExpired: 1, leases.EventRenewed: 1})
+		w.appended(before, map[string]int{asks.EventRaised: 1, tasks.EventMoved: 1, leases.EventRenewed: 1})
 		if o := w.order(); o != "aa-1 aa-3 aa-2 aa-4" {
 			t.Errorf("final order %q, want aa-1 aa-3 aa-2 aa-4", o)
 		}
-		if l := w.lease("aa-1"); l.State != domain.LeaseExpired {
-			t.Errorf("the due lease on aa-1 is %s, want expired", l.State)
-		}
+		w.leftToTheExpiry(before, "aa-1")
 		renewedAt("aa-2")(w, leaseFree)
 	})
 }
@@ -150,14 +175,12 @@ func TestALeaseWriteThatQueuesOnABlockExpiringTheDueLeasesBothCommitOnPostgres(t
 				release()
 				awaitDone(t, "the block", blocker)
 				awaitDone(t, "the lease write", writer)
-				want := map[string]int{asks.EventRaised: 1, leases.EventEnded: 1, leases.EventExpired: 1}
+				want := map[string]int{asks.EventRaised: 1, leases.EventEnded: 1}
 				for typ, n := range c.events {
 					want[typ] += n
 				}
 				w.appended(before, want)
-				if l := w.lease("aa-1"); l.State != domain.LeaseExpired {
-					t.Errorf("the due lease on aa-1 is %s, want expired", l.State)
-				}
+				w.leftToTheExpiry(before, "aa-1")
 				endedAt("aa-2")(w, leaseFree)
 			})
 		})

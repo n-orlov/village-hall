@@ -71,19 +71,22 @@ func (s Store) anyDue(ctx context.Context, now time.Time) (bool, error) {
 	return true, nil
 }
 
-// expireDue expires every due lease and records it, in a number of statements that
-// does not depend on how many are due: one read that locks them, one update, one
-// INSERT of the events and, with stranded alerts on, one of the notifications,
-// run even when no expired lease is the newest on its task. The read holds the
-// rows, so the update finds the very leases the read listed.
+// expireDue expires every due lease of the board and records it, in a number of
+// statements that does not depend on how many are due: one read that locks them,
+// one update, one INSERT of the events and, with stranded alerts on, one of the
+// notifications, run even when no expired lease is the newest on its task. The
+// read holds the rows, so the update finds the very leases the read listed.
+//
+// It is for a transaction that holds no task, initiative or actor row and
+// writes nothing else: the sweeper and the reads (expireAt). A write never calls
+// it: a write locks only the lease rows of the tasks whose rows it already holds
+// (expireDueOn, expireDueOfTasks) and of the one lease it changes, so no
+// transaction holds one task's lease row while it waits for another's.
 //
 // On Postgres the read skips a due lease another transaction has locked (SKIP
-// LOCKED): only an expiry locks a lease that is live and due, so that other
-// transaction is expiring it, and waiting for it could close a lock cycle (it
-// may itself wait on a task, initiative or actor row this transaction holds).
-// The skipped lease is that transaction's to expire, and every read of live
-// leases leaves it out by its expires_at either way; a write that must see it
-// expired waits for it on its own, narrowly (expireDueOn).
+// LOCKED): only an expiry or a write holding that lease's task locks a lease
+// that is live and due, and the skipped lease is that transaction's to expire.
+// Every read of live leases leaves it out by its expires_at either way.
 func (s Store) expireDue(ctx context.Context, tx *sql.Tx, now time.Time) (int, error) {
 	return s.expireWhere(ctx, tx, now, "", "", s.Store.Dialect().LockRowSkipLocked("l"))
 }
@@ -91,22 +94,24 @@ func (s Store) expireDue(ctx context.Context, tx *sql.Tx, now time.Time) (int, e
 // expireDueOn is expireDue for the due leases of one task (column "l.task_id")
 // or one lease (column "l.id") alone, and it waits for a transaction that holds
 // one of them instead of skipping it, so a lease that ran out is expired when it
-// returns: by this call, or by the transaction it waited for. Only a write that
-// already holds every task, initiative and actor row it takes calls it, so the
-// expiring transaction it waits for never waits on it in turn.
+// returns: by this call, or by the transaction it waited for. A write calls it
+// only for a task whose row it holds (or the one lease it changes), after every
+// task, initiative and actor row it takes. The transactions that can hold such a
+// lease are an expiry (expireDue), which never waits for a row of any task,
+// initiative or actor, and a write holding the same task row, which cannot be
+// running at the same time as this one, so the wait never closes a cycle.
 func (s Store) expireDueOn(ctx context.Context, tx *sql.Tx, now time.Time, column, value string) (int, error) {
 	return s.expireWhere(ctx, tx, now, " AND "+column+" = ?", value, s.Store.Dialect().LockRow("l"))
 }
 
-// expireAllOn expires the due leases, skipping those another transaction is
-// expiring, and then waits for those of the one task or lease column names
-// (expireDueOn), so every due lease of it is expired when it returns.
-func (s Store) expireAllOn(ctx context.Context, tx *sql.Tx, now time.Time, column, value string) error {
-	if _, err := s.expireDue(ctx, tx, now); err != nil {
-		return err
+// expireDueOfTasks is expireDueOn for the due leases of the tasks taskIDs, whose
+// rows the write holds, in one statement.
+func (s Store) expireDueOfTasks(ctx context.Context, tx *sql.Tx, now time.Time, taskIDs []string) (int, error) {
+	set, err := json.Marshal(taskIDs)
+	if err != nil {
+		return 0, fmt.Errorf("expire leases: %w", err)
 	}
-	_, err := s.expireDueOn(ctx, tx, now, column, value)
-	return err
+	return s.expireWhere(ctx, tx, now, " AND l.task_id IN ("+s.Store.Dialect().InSet()+")", string(set), s.Store.Dialect().LockRow("l"))
 }
 
 // expireWhere expires the due leases the extra condition (with its one
@@ -149,15 +154,16 @@ func (s Store) markExpired(ctx context.Context, tx *sql.Tx, now time.Time, list 
 	return wonAll(res, len(list))
 }
 
-// actorThenExpire upserts the actor of a lease write and then expires the
-// leases that are due: lease rows come last, after every task, initiative and
-// actor row the write takes (see expireDue). It returns the actor's row id.
-func (s Store) actorThenExpire(ctx context.Context, tx *sql.Tx, actor audit.Actor, now time.Time) (string, error) {
+// actorThenExpire upserts the actor of a lease write and then expires the due
+// leases of the task whose row the write holds: lease rows come last, after every
+// task, initiative and actor row the write takes (see expireDueOn). It returns
+// the actor's row id.
+func (s Store) actorThenExpire(ctx context.Context, tx *sql.Tx, actor audit.Actor, taskID string, now time.Time) (string, error) {
 	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
 	if err != nil {
 		return "", err
 	}
-	_, err = s.expireDue(ctx, tx, now)
+	_, err = s.expireDueOn(ctx, tx, now, "l.task_id", taskID)
 	return actorID, err
 }
 

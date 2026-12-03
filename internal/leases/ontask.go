@@ -13,11 +13,12 @@ import (
 )
 
 // LiveOnTaskIn lists the live leases on the task taskID inside the transaction
-// tx, oldest first, after expiring the ones that are due (each with its one
-// lease_expired event), so a lease past its expiry is never listed. It is for
-// a task transition that must see, and end, the leases in its own transaction.
+// tx, oldest first, after expiring the ones of that task that are due (each with
+// its one lease_expired event), so a lease past its expiry is never listed. It
+// is for a task transition that holds the task's row and must see, and end, the
+// leases in its own transaction. It locks no lease of another task.
 func (s Store) LiveOnTaskIn(ctx context.Context, tx *sql.Tx, taskID string, now time.Time) ([]Lease, error) {
-	if _, err := s.expireDue(ctx, tx, now); err != nil {
+	if _, err := s.expireDueOn(ctx, tx, now, "l.task_id", taskID); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, s.Store.Dialect().Rebind(selectLease+` WHERE l.task_id = ? AND l.state = 'live' AND l.expires_at >= ? ORDER BY l.n`),
@@ -113,7 +114,7 @@ func (s Store) heldBy(ctx context.Context, tx *sql.Tx, handle string, now time.T
 // with the outcome and appends its lease_ended event. It commits nothing.
 func (s Store) EndHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, l Lease, outcome string) error {
 	now := s.now()
-	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
+	actorID, err := s.actorThenExpire(ctx, tx, actor, l.TaskID, now)
 	if err != nil {
 		return err
 	}
@@ -143,8 +144,12 @@ func (s Store) RenewHeldIn(ctx context.Context, tx *sql.Tx, actor audit.Actor, p
 	if err != nil {
 		return nil, err
 	}
-	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
+	actorID, err := audit.UpsertActor(ctx, tx, s.Store.Dialect(), actor, now)
 	if err != nil {
+		return nil, err
+	}
+	// the due leases of the tasks the write holds, and no other
+	if _, err := s.expireDueOfTasks(ctx, tx, now, sortedKeys(locked)); err != nil {
 		return nil, err
 	}
 	return s.renewEach(ctx, tx, actorID, principal, held, locked, now)
@@ -217,4 +222,14 @@ func (s Store) renewEach(ctx context.Context, tx *sql.Tx, actorID string, princi
 		}
 	}
 	return out, nil
+}
+
+// sortedKeys is the keys of m in order.
+func sortedKeys(m map[string]taskRow) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

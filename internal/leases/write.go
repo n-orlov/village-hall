@@ -171,10 +171,10 @@ func (s Store) start(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 		return Result{}, err
 	}
 	now := s.now()
-	// lease rows come last: the due leases are expired once the task and actor
-	// rows are held, so this start never holds a due lease's row while it waits
-	// for one of those
-	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
+	// lease rows come last: the task's due leases are expired once the task and
+	// actor rows are held, so this start never holds a due lease's row while it
+	// waits for one of those, and it locks no lease of another task
+	actorID, err := s.actorThenExpire(ctx, tx, actor, task.ID, now)
 	if err != nil {
 		return Result{}, err
 	}
@@ -399,7 +399,7 @@ func (s Store) renewRef(ctx context.Context, tx *sql.Tx, actor audit.Actor, prin
 	if err := renewable(cur, now); err != nil {
 		return Result{}, err
 	}
-	actorID, err := s.actorThenExpire(ctx, tx, actor, now)
+	actorID, err := s.actorThenExpire(ctx, tx, actor, task.ID, now)
 	if err != nil {
 		return Result{}, err
 	}

@@ -776,33 +776,65 @@ func TestRefusedWritesChangeNothingWhileAnUnrelatedLeaseIsDue(t *testing.T) {
 	}
 }
 
-func TestEverySuccessfulLeaseWriteCommitsTheExpiryOfADueLeaseOnce(t *testing.T) {
+// A write that holds a task's row expires that task's due leases in its own transaction, once (SPEC 4.3): bob's lease
+// on aa-2 ran out, and a start, a renewal and a finish of me's live lease on aa-2 each commit its expiry.
+func TestASuccessfulLeaseWriteCommitsTheExpiryOfADueLeaseOnItsOwnTaskOnce(t *testing.T) {
 	writes := map[string]func(e env, held leases.Lease) error{
 		"start": func(e env, _ leases.Lease) error {
-			_, err := e.S.Start(ctx, bob, "key:b", leases.Start{Task: "aa-2", Intent: "x"})
+			_, err := e.S.Start(ctx, me, "key:c", leases.Start{Task: "aa-2", Intent: "x"})
 			return err
 		},
 		"renew": func(e env, held leases.Lease) error {
 			_, err := e.S.Renew(ctx, me, "key:c", held.Ref, leases.Renew{})
 			return err
 		},
-		"end": func(e env, held leases.Lease) error { _, err := e.S.End(ctx, me, "key:c", held.Ref, ""); return err },
 	}
 	for name, write := range writes {
 		e := newEnv(t)
-		due := e.start(t, me, "aa-1", secs(60)).Lease
+		due := e.start(t, bob, "aa-2", secs(60)).Lease
 		held := e.start(t, me, "aa-2", nil).Lease
 		e.Clock.add(2 * time.Minute)
 		if err := write(e, held); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got, _ := e.S.Get(ctx, due.Ref); got.State != "expired" {
-			t.Errorf("%s: due lease is %s", name, got.State)
+		if got := e.stored(t, due.ID); got != "expired" {
+			t.Errorf("%s: due lease is %s", name, got)
 		}
 		if evs := e.events(t, leases.EventExpired); len(evs) != 1 || evs[0].RefID != due.ID {
 			t.Errorf("%s: lease_expired events = %+v", name, evs)
 		}
 	}
+}
+
+// A write locks no lease of a task it does not hold (SPEC 4.3): ending me's live lease on aa-2 leaves the due lease
+// on aa-1 as stored and writes no lease_expired; the sweeper or a read expires it.
+func TestEndingALeaseExpiresNoLeaseOfAnotherTask(t *testing.T) {
+	e := newEnv(t)
+	due := e.start(t, me, "aa-1", secs(60)).Lease
+	held := e.start(t, me, "aa-2", nil).Lease
+	e.Clock.add(2 * time.Minute)
+	if _, err := e.S.End(ctx, me, "key:c", held.Ref, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.stored(t, due.ID); got != "live" {
+		t.Errorf("the due lease on aa-1 is stored %s, want live", got)
+	}
+	if evs := e.events(t, leases.EventExpired); len(evs) != 0 {
+		t.Errorf("lease_expired events = %+v, want none", evs)
+	}
+	if n, err := e.S.ExpireDue(ctx); err != nil || n != 1 {
+		t.Fatalf("ExpireDue = %d, %v, want 1", n, err)
+	}
+}
+
+// stored is the state column of the lease with the id, as stored.
+func (e env) stored(t *testing.T, id string) string {
+	t.Helper()
+	var state string
+	if err := e.S.Store.Reader().QueryRowContext(ctx, e.S.Store.Dialect().Rebind(`SELECT state FROM leases WHERE id = ?`), id).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
 }
 
 func notifications(t *testing.T, e env) (kinds []string) {
