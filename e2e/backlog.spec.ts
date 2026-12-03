@@ -1,6 +1,7 @@
 import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test } from './fixtures';
 import { layoutViewports } from './viewports';
+import { pickInitiative, pickTag } from './chips';
 
 // The Backlog view (PRD R5, SPEC 11): the open tasks that are ready, grouped by initiative in the server's rank order, with
 // the initiative's slug linking to its page and the group's count. A task with a live lease, an open ask, an open
@@ -233,9 +234,9 @@ for (const vp of layoutViewports) {
       await post(s.api, '/api/v1/leases', { task: taggedLeased, intent: 'working', resources: [`repo:e2e-bl-${vp.name}-persist-t`] });
       await page.goto('/#/backlog');
       await expect(tile(page, tagged)).toBeVisible(FIVE_SECONDS);
-      if ((await page.getByTestId('chip-toggle').getAttribute('aria-expanded')) === 'false') await page.getByTestId('chip-toggle').click();
-      await page.locator(`[data-testid=chip-tag][data-tag="${tag}"]`).click();
-      await page.locator(`[data-testid=chip-initiative][data-initiative="${s.first}"]`).click();
+      // The shared helpers open the phone's folded filter and the list folded behind "more" (a worker's board holds many initiatives).
+      await pickTag(page, tag);
+      await pickInitiative(page, s.first);
       await page.getByTestId('backlog-notready').check();
       await expect(tile(page, taggedLeased)).toBeVisible(FIVE_SECONDS);
       await expect(tile(page, tagged)).toBeVisible();
