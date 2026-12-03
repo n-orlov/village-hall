@@ -184,8 +184,10 @@
                 "whoami.go"
             ],
             "internal/initiatives": [
+                "close.go",
                 "inbox.go",
-                "initiatives.go"
+                "initiatives.go",
+                "patch.go"
             ],
             "internal/tasks": [
                 "counts.go",
