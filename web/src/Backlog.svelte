@@ -189,7 +189,7 @@
   }
 
   const moveHandle = (event: PointerEvent) => dragger.move(event.pointerId, { x: event.clientX, y: event.clientY });
-  const releaseHandle = (event: PointerEvent) => dragger.up(event.pointerId);
+  const releaseHandle = (event: PointerEvent) => dragger.up(event.pointerId, { x: event.clientX, y: event.clientY });
 
   // Escape ends a drag with the order as it was.
   function escape(event: KeyboardEvent) {

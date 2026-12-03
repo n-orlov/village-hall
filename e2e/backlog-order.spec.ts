@@ -323,6 +323,30 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, c, d]);
     });
 
+    test('a release outside the group sends nothing even when the last move was inside it', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-drag-release-outside`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await showGroup(page, s.slug);
+      const list = (await group(page, s.slug).getByTestId('backlog-tiles').boundingBox())!;
+      expect(list.x).toBeGreaterThan(4);
+      // The last pointermove is 1 px inside the list's left edge, at the gap above the first tile: the placeholder shows there.
+      const first = await inside(tile(page, a), 0, 0.2);
+      await mouseDrag(page, tile(page, b).getByTestId('backlog-tile-handle'), { x: list.x + 1, y: first.y }, false);
+      await expect(placeholder(page, s.slug)).toHaveCount(1);
+      // The release comes 2 px outside the list with no move before it, through the browser's own input path (a trusted pointerup).
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: list.x - 2, y: first.y, button: 'left', buttons: 0, clickCount: 1 });
+      await expect(placeholder(page, s.slug)).toHaveCount(0);
+      await expect(tile(page, b)).not.toHaveAttribute('data-dragging', 'true');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      expect(sent).toEqual([]);
+      await page.reload();
+      await expectOrder(page, s.slug, [a, b, c, d]);
+    });
+
     // The 44 px floor is the phone's (the desktop's dense layout is smaller by design).
     if (vp.name === 'phone') {
       test('the handle and the four buttons are 44 px or more', async ({ page, playwright, baseURL }) => {

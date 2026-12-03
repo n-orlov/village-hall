@@ -171,7 +171,7 @@ describe('DragController', () => {
     controller.move(1, { x: 50, y: 170 });
     expect(controller.dragging).toBe(true);
     expect(log.shown.at(-1)).toEqual({ ref: 't-0', group: 'g', placeholder: { left: 0, top: 212, width: 300, height: 4 } });
-    expect(controller.up(1)).toBe(true);
+    expect(controller.up(1, { x: 50, y: 170 })).toBe(true);
     expect(log.drops).toEqual([['t-0', 1]]);
     expect(log.shown.at(-1)).toBeUndefined();
     expect(controller.following).toBe(false);
@@ -181,12 +181,12 @@ describe('DragController', () => {
     const top = page();
     top.controller.down(press(2));
     top.controller.move(1, { x: 50, y: 5 });
-    top.controller.up(1);
+    top.controller.up(1, { x: 50, y: 5 });
     expect(top.log.drops).toEqual([['t-2', 0]]);
     const bottom = page();
     bottom.controller.down(press(1));
     bottom.controller.move(1, { x: 50, y: 428 });
-    bottom.controller.up(1);
+    bottom.controller.up(1, { x: 50, y: 428 });
     expect(bottom.log.drops).toEqual([['t-1', 3]]);
   });
 
@@ -194,10 +194,10 @@ describe('DragController', () => {
     const { log, controller } = page();
     controller.down(press(1));
     controller.move(1, { x: 50, y: 112 });
-    controller.up(1);
+    controller.up(1, { x: 50, y: 112 });
     controller.down(press(1));
     controller.move(1, { x: 50, y: 205 });
-    controller.up(1);
+    controller.up(1, { x: 50, y: 205 });
     expect(log.drops).toEqual([]);
   });
 
@@ -209,7 +209,7 @@ describe('DragController', () => {
     expect(controller.following).toBe(true);
     expect(log.shown).toEqual([]);
     expect(log.frames).toHaveLength(0);
-    expect(controller.up(1)).toBe(false);
+    expect(controller.up(1, { x: 52, y: 52 })).toBe(false);
     expect(log.drops).toEqual([]);
     expect(controller.following).toBe(false);
   });
@@ -220,12 +220,49 @@ describe('DragController', () => {
     controller.move(1, { x: 50, y: 170 });
     controller.move(1, { x: 500, y: 170 });
     expect(log.shown.at(-1)).toEqual({ ref: 't-0', group: 'g', placeholder: undefined });
-    controller.up(1);
+    controller.up(1, { x: 500, y: 170 });
     expect(log.drops).toEqual([]);
     controller.down(press(0));
     controller.move(1, { x: 50, y: 900 });
-    controller.up(1);
+    controller.up(1, { x: 50, y: 900 });
     expect(log.drops).toEqual([]);
+  });
+
+  it('judges a drop where the pointer is released, not where it last moved: a release just outside the group sends nothing', () => {
+    const { log, controller } = page();
+    controller.down(press(1));
+    // The last move is 1 px inside the group's left edge, at the gap above the first card ...
+    controller.move(1, { x: 1, y: 5 });
+    expect(log.shown.at(-1)?.placeholder).toBeDefined();
+    // ... and the release is 2 px outside it.
+    expect(controller.up(1, { x: -2, y: 5 })).toBe(true);
+    expect(log.drops).toEqual([]);
+    expect(log.shown.at(-1)).toBeUndefined();
+    expect(controller.following).toBe(false);
+  });
+
+  it('drops at the gap the pointer is released at when it differs from the last move', () => {
+    const { log, controller } = page();
+    controller.down(press(0));
+    controller.move(1, { x: 50, y: 170 });
+    controller.up(1, { x: 50, y: 428 });
+    expect(log.drops).toEqual([['t-0', 3]]);
+    // A drag whose last move was outside the group still drops when it is released inside it.
+    controller.down(press(3));
+    controller.move(1, { x: 500, y: 170 });
+    controller.up(1, { x: 50, y: 5 });
+    expect(log.drops).toEqual([
+      ['t-0', 3],
+      ['t-3', 0],
+    ]);
+  });
+
+  it('a release far from the press that never became a drag sends nothing', () => {
+    const { log, controller } = page();
+    controller.down(press(0));
+    expect(controller.up(1, { x: 50, y: 428 })).toBe(false);
+    expect(log.drops).toEqual([]);
+    expect(log.shown).toEqual([]);
   });
 
   it('sends nothing when the group is gone from the page', () => {
@@ -234,7 +271,7 @@ describe('DragController', () => {
     controller.move(1, { x: 50, y: 170 });
     log.geometry = undefined;
     controller.move(1, { x: 50, y: 180 });
-    controller.up(1);
+    controller.up(1, { x: 50, y: 180 });
     expect(log.drops).toEqual([]);
   });
 
@@ -246,7 +283,7 @@ describe('DragController', () => {
     expect(log.shown.at(-1)).toBeUndefined();
     expect(controller.following).toBe(false);
     controller.move(1, { x: 50, y: 300 });
-    expect(controller.up(1)).toBe(false);
+    expect(controller.up(1, { x: 50, y: 300 })).toBe(false);
     expect(log.drops).toEqual([]);
     expect(log.frames).toHaveLength(0);
   });
@@ -266,16 +303,16 @@ describe('DragController', () => {
     controller.move(2, { x: 50, y: 300 });
     expect(controller.dragging).toBe(false);
     controller.move(1, { x: 50, y: 170 });
-    expect(controller.up(2)).toBe(false);
+    expect(controller.up(2, { x: 50, y: 170 })).toBe(false);
     expect(controller.dragging).toBe(true);
-    controller.up(1);
+    controller.up(1, { x: 50, y: 170 });
     expect(log.drops).toEqual([['t-0', 1]]);
   });
 
   it('ignores moves and releases with no press', () => {
     const { log, controller } = page();
     controller.move(1, { x: 50, y: 170 });
-    expect(controller.up(1)).toBe(false);
+    expect(controller.up(1, { x: 50, y: 170 })).toBe(false);
     expect(log.shown).toEqual([]);
   });
 
@@ -297,7 +334,7 @@ describe('DragController', () => {
     expect(log.scrolls).toHaveLength(scrolled);
     expect(log.shown).toHaveLength(shown);
     // Ending the drag cancels the frame.
-    controller.up(1);
+    controller.up(1, { x: 50, y: 300 });
     expect(log.frames).toHaveLength(0);
     expect(log.cancelled).toBeGreaterThan(0);
   });
@@ -325,7 +362,7 @@ describe('DragController', () => {
     const { log, controller } = page(grid);
     controller.down({ pointerId: 1, point: { x: 50, y: 50 }, ref: 'a', group: 'g', index: 0 });
     controller.move(1, { x: 290, y: 50 });
-    controller.up(1);
+    controller.up(1, { x: 290, y: 50 });
     expect(log.drops).toEqual([['a', 2]]);
   });
 });

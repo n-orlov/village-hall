@@ -179,12 +179,18 @@ export class DragController {
     this.update();
   }
 
-  /** The pointer was released. A drop inside the group, after a drag, moves the task; anything else sends nothing. Returns whether it was a drag. */
-  up(pointerId: number): boolean {
+  /**
+   * The pointer was released at `point`. The drop is judged where the pointer is released, never where it last moved: a release inside
+   * the group, after a drag, moves the task to the gap at `point`; anything else sends nothing. Returns whether it was a drag.
+   */
+  up(pointerId: number, point: Point): boolean {
     const press = this.press;
     if (press === undefined || press.pointerId !== pointerId) return false;
     const wasDragging = this.active;
-    if (wasDragging) this.update();
+    if (wasDragging) {
+      this.point = point;
+      this.update();
+    }
     const slot = this.slot;
     this.end();
     if (wasDragging && slot !== undefined) {
