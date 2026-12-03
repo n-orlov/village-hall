@@ -978,6 +978,200 @@ for (const theme of themes) {
   });
 }
 
+// ---- R13: the Backlog, the edit dialogs and the sorted tables ---------------------------------------------------------------
+
+const P4_SLUG = 'e2e-a11y-p4';
+const P4_ACTOR = 'a11y-p4-a';
+const wideViewport = { name: 'wide', size: { width: 2560, height: 1080 } } as const;
+const allViewports = [viewports[0], viewports[1], wideViewport] as const;
+
+type Seed4 = { refs: string[]; blocked: string };
+let seeded4: Promise<Seed4> | undefined;
+
+// One initiative with four ready work tasks (a description, tags, a link) and a fifth that depends on the first, so it is not
+// ready: Show not ready adds it with the chip that names why.
+async function seedPhase4(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined): Promise<Seed4> {
+  const api = await actorApi(playwright, baseURL, P4_ACTOR);
+  const created = await api.post('/api/v1/initiatives', {
+    data: { slug: P4_SLUG, title: 'A11y Backlog sweep', description: 'Words with [a link](https://example.com/docs).', tags: ['a11y'] },
+  });
+  expect([201, 409], `seed ${P4_SLUG}: ${created.status()}`).toContain(created.status());
+  const refs: string[] = [];
+  for (const title of ['A11y p4 a', 'A11y p4 b', 'A11y p4 c', 'A11y p4 d']) {
+    const description = `First line of ${title}\n\nMore words, with [a link](https://example.com/x).`;
+    refs.push((await send(api, '/api/v1/tasks', { initiative: P4_SLUG, title, description, tags: ['alpha', 'beta'] }, 201)).ref as string);
+  }
+  const blocked = (await send(api, '/api/v1/tasks', { initiative: P4_SLUG, title: 'A11y p4 not ready', description: 'Waits for the first task.' }, 201)).ref as string;
+  await send(api, `/api/v1/tasks/${blocked}/deps/${refs[0]}`, {}, 200);
+  await api.dispose();
+  return { refs, blocked };
+}
+
+const p4Group = (page: Page) => page.locator(`[data-testid=backlog-group][data-initiative="${P4_SLUG}"]`);
+const p4Tile = (page: Page, ref: string) => page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`);
+
+const openP4Backlog = async (page: Page, seed: Seed4) => {
+  await page.goto('/#/backlog');
+  await expect(p4Tile(page, seed.refs[0]!)).toBeVisible();
+};
+
+/** Opens the task dialog on the first Backlog tile; the editor is on show beside the body. */
+const openP4TaskDialog = async (page: Page, seed: Seed4) => {
+  await openP4Backlog(page, seed);
+  await p4Tile(page, seed.refs[0]!).getByTestId('backlog-tile-title').click();
+  const dialog = await openDialog(page, `Task ${seed.refs[0]}`);
+  await expect(dialog.getByTestId('edit-task-form')).toBeVisible();
+  return dialog;
+};
+
+const openP4InitiativeEdit = async (page: Page) => {
+  await page.goto(`/#/i/${P4_SLUG}`);
+  await expect(page.getByTestId('initiative-title')).toHaveText('A11y Backlog sweep');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  return openDialog(page, 'Edit initiative');
+};
+
+type Phase4State = { name: string; widths: readonly string[]; open: (page: Page, seed: Seed4) => Promise<void> };
+
+// The finite list of the R13 states this spec adds: the Backlog (Show not ready on, a drag in progress, empty, with the task
+// dialog open) at the phone, the desktop and the wide viewport; the task dialog clean and dirty at the phone and the desktop; the
+// initiative edit dialog, clean and dirty, at the desktop.
+const PHASE4_STATES: Phase4State[] = [
+  {
+    name: 'Backlog with Show not ready on',
+    widths: ['phone', 'desktop', 'wide'],
+    open: async (page, seed) => {
+      await openP4Backlog(page, seed);
+      await page.getByTestId('backlog-notready').check();
+      await expect(p4Tile(page, seed.blocked)).toBeVisible();
+      await expect(p4Tile(page, seed.blocked).getByTestId('backlog-tile-chip')).toHaveCount(1);
+    },
+  },
+  {
+    name: 'Backlog with a drag in progress',
+    widths: ['phone', 'desktop', 'wide'],
+    open: async (page, seed) => {
+      await openP4Backlog(page, seed);
+      await p4Group(page).evaluate((el) => el.scrollIntoView());
+      await page.evaluate(() => window.scrollBy(0, -140));
+      const handle = (await p4Tile(page, seed.refs[0]!).getByTestId('backlog-tile-handle').boundingBox())!;
+      const target = (await p4Tile(page, seed.refs[2]!).boundingBox())!;
+      const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 6, from.y + 6, { steps: 3 });
+      await page.mouse.move(target.x + target.width * 0.25, target.y + target.height * 0.25, { steps: 12 });
+      // The button stays down for the scan: the tile is lifted and the placeholder shows the drop position.
+      await expect(p4Tile(page, seed.refs[0]!)).toHaveAttribute('data-dragging', 'true');
+      await expect(p4Group(page).getByTestId('backlog-drop-placeholder')).toHaveCount(1);
+    },
+  },
+  {
+    name: 'empty Backlog',
+    widths: ['phone', 'desktop', 'wide'],
+    open: async (page) => {
+      // Every ready task of the board is hidden by a route that answers an empty page, so the view needs no empty board.
+      await page.route('**/api/v1/tasks?*', (route) => route.fulfill({ json: { items: [] } }));
+      await page.goto('/#/backlog');
+      await expect(page.getByTestId('backlog-empty')).toBeVisible();
+    },
+  },
+  {
+    name: 'Backlog with the task dialog open',
+    widths: ['phone', 'desktop', 'wide'],
+    open: async (page, seed) => {
+      await openP4TaskDialog(page, seed);
+    },
+  },
+  {
+    name: 'task dialog, clean',
+    widths: ['phone', 'desktop'],
+    open: async (page, seed) => {
+      const dialog = await openP4TaskDialog(page, seed);
+      await expect(dialog.getByTestId('edit-task-form').getByLabel('Title')).toHaveValue('A11y p4 a');
+    },
+  },
+  {
+    name: 'task dialog, dirty with the Discard changes prompt shown',
+    widths: ['phone', 'desktop'],
+    open: async (page, seed) => {
+      const dialog = await openP4TaskDialog(page, seed);
+      const form = dialog.getByTestId('edit-task-form');
+      await form.getByLabel('Title').fill('Typed, not saved');
+      await form.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog.getByRole('group', { name: 'Discard changes' })).toBeVisible();
+    },
+  },
+  {
+    name: 'initiative edit dialog, clean',
+    widths: ['desktop'],
+    open: async (page) => {
+      const dialog = await openP4InitiativeEdit(page);
+      await expect(dialog.getByLabel('Title')).toHaveValue('A11y Backlog sweep');
+    },
+  },
+  {
+    name: 'initiative edit dialog, dirty with the Discard changes prompt shown',
+    widths: ['desktop'],
+    open: async (page) => {
+      const dialog = await openP4InitiativeEdit(page);
+      await dialog.getByLabel('Title').fill('Typed, not saved');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(dialog.getByRole('group', { name: 'Discard changes' })).toBeVisible();
+    },
+  },
+];
+
+for (const vp of allViewports) {
+  for (const theme of themes) {
+    test.describe(`R13 states at ${vp.name} ${vp.size.width}x${vp.size.height}, ${theme} theme`, () => {
+      test.use({ viewport: vp.size, colorScheme: theme });
+
+      for (const state of PHASE4_STATES.filter((s) => s.widths.includes(vp.name))) {
+        test(`${state.name} has no serious or critical axe violation`, async ({ page, playwright, baseURL }) => {
+          seeded4 ??= seedPhase4(playwright, baseURL);
+          await state.open(page, await seeded4);
+          await scan(page, theme);
+        });
+      }
+    });
+  }
+}
+
+// The five sorted tables (Tasks, Initiatives, the initiative page, Archive, Actors), with their header buttons from 768 px and their
+// SortSelect card layout below it. The phone and desktop scans are PHASE3_STATES' (they run in the viewport loops above) and expectSorted
+// checks the header button or the Sort select of each; the wide scans are these.
+const SORTED_TABLES = ['sorted Tasks table', 'sorted Initiatives table', 'sorted initiative page Tasks table', 'sorted Archive table', 'sorted Actors table'];
+const sortedStates = SORTED_TABLES.map((name) => PHASE3_STATES.find((s) => s.name === name)!);
+
+for (const theme of themes) {
+  test.describe(`sorted tables at wide 2560x1080, ${theme} theme`, () => {
+    test.use({ viewport: wideViewport.size, colorScheme: theme });
+
+    for (const state of sortedStates) {
+      test(`${state.name} has no serious or critical axe violation`, async ({ page, playwright, baseURL }) => {
+        seeded3 ??= seedPhase3(playwright, baseURL);
+        await state.open(page, await seeded3);
+        await scan(page, theme);
+      });
+    }
+  });
+}
+
+test('the R13 lists name the Backlog, dialog and sorted-table states at their viewports', () => {
+  expect(PHASE4_STATES.map((s) => [s.name, s.widths.join('+')])).toEqual([
+    ['Backlog with Show not ready on', 'phone+desktop+wide'],
+    ['Backlog with a drag in progress', 'phone+desktop+wide'],
+    ['empty Backlog', 'phone+desktop+wide'],
+    ['Backlog with the task dialog open', 'phone+desktop+wide'],
+    ['task dialog, clean', 'phone+desktop'],
+    ['task dialog, dirty with the Discard changes prompt shown', 'phone+desktop'],
+    ['initiative edit dialog, clean', 'desktop'],
+    ['initiative edit dialog, dirty with the Discard changes prompt shown', 'desktop'],
+  ]);
+  expect(sortedStates.map((s) => s.name)).toEqual(SORTED_TABLES);
+});
+
 test.describe('the Now-panel open at the phone', () => {
   test.use({ viewport: viewports[0].size });
 

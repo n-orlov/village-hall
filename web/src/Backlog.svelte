@@ -318,7 +318,7 @@
               {@const chip = chipOf(task)}
               {@const hint = tileHint(task.description)}
               {@const controls = moveControls(index, group.tasks.length)}
-              <li class="min-w-0 rounded-md border border-border bg-surface-raised p-4 {drag?.ref === task.ref ? 'opacity-50' : ''}" data-testid="backlog-tile" data-ref={task.ref} data-dragging={drag?.ref === task.ref ? 'true' : undefined}>
+              <li class="min-w-0 rounded-md border bg-surface-raised p-4 {drag?.ref === task.ref ? 'border-dashed border-accent shadow-lg' : 'border-border'}" data-testid="backlog-tile" data-ref={task.ref} data-dragging={drag?.ref === task.ref ? 'true' : undefined}>
                 <button type="button" class="min-h-11 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
                 {#if chip !== undefined}
                   <span class="mt-1 inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(chipTone(chip))}" data-testid="backlog-tile-chip" data-chip={chip}>{chip}</span>
