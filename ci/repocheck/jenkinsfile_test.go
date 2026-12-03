@@ -820,7 +820,7 @@ func TestMutationGateProblemsRejectsWrongGating(t *testing.T) {
 
 // fullMutationLanes reads the lane lists of the Jenkinsfile's FULL_MUTATION
 // units, in order: each `lanes: '<lane>,<lane>'` entry, split on commas.
-var fullMutationLaneRE = regexp.MustCompile(`\[name: '([^']+)', dir: '([^']+)', lanes: '([^']+)'\]`)
+var fullMutationLaneRE = regexp.MustCompile(`\[name: '([^']+)', dir: '([^']+)', lanes: '([^']+)'(?:, waitFor: '[^']+')?\]`)
 
 func fullMutationLanes(jf string) [][]string {
 	start := strings.Index(jf, "@Field final List FULL_MUTATION = [")
@@ -844,8 +844,8 @@ func fullMutationLanes(jf string) [][]string {
 // base, whose unit runs Stryker, is one of them.
 func fullLaneProblems(units [][]string, lanes map[string][]string) []string {
 	var problems []string
-	if len(units) != 3 {
-		problems = append(problems, "full mode has "+strconv.Itoa(len(units))+" units, want 3")
+	if len(units) != 4 {
+		problems = append(problems, "full mode has "+strconv.Itoa(len(units))+" units, want 4")
 	}
 	seen := map[string]int{}
 	for _, u := range units {
@@ -887,8 +887,8 @@ func groovyFunction(jf, decl string) (string, bool) {
 // fullMutationProblems: full mode (MUTATION_FULL, MUTATION_MODE=full, or a
 // nightly that cannot be incremental) is runFullMutation(null): the
 // FULL_MUTATION units side by side, each `ci/mutation.sh` over its lanes into
-// its own outdir, 110 minutes and a single attempt, nproc/3 gremlins workers
-// (nproc/2 when at most two units run) at GOMAXPROCS 2 (nice 10 is
+// its own outdir, 110 minutes and a single attempt, nproc/4 gremlins workers
+// (nproc/3 with three units, nproc/2 when at most two run) at GOMAXPROCS 2 (nice 10 is
 // ci/mutation.sh's) under the hard memory cap MUTATION_MEMORY, then the
 // Mutation gate unit that merges and judges them with ci/mutation-merge.sh and
 // fails the build when red.
@@ -905,11 +905,11 @@ func fullMutationProblems(jf string) []string {
 		return []string{"there is no runFullMutation(Map plan)"}
 	}
 	for _, want := range []string{
-		"String share = selected.size() > 2 ? '3' : '2'",
+		"String share = selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'",
 		"String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +\n                    ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'",
 		"selected.each { m ->",
 		"String lanes = plan == null ? m.lanes : plan['group.' + m.dir]",
-		"def u = [name: m.name, minutes: 110, maxAttempts: 1,",
+		"def u = [name: m.name, minutes: 110, maxAttempts: 1, waitFor: m.waitFor,",
 		"body: { unitSh(script: fullTune + \" ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'\") }]",
 		"parallel branches",
 		"def gate = [name: 'Mutation gate', minutes: 15,",
@@ -923,6 +923,20 @@ func fullMutationProblems(jf string) []string {
 	}
 	if p, g := strings.Index(fn, "parallel branches"), strings.Index(fn, "def gate ="); p < 0 || g < p {
 		problems = append(problems, "the Mutation gate does not run after the full-mode units")
+	}
+	// The fourth unit starts after Stability: it waits for Stability's
+	// signal, without an executor, only in a build that runs Stability.
+	if mark, ok := groovyFunction(jf, "def unitMarkingStage(Map u)"); !ok {
+		problems = append(problems, "there is no unitMarkingStage(Map u)")
+	} else if !strings.Contains(mark, "if (u.waitFor && env.CI_NIGHTLY == 'true') {") ||
+		!strings.Contains(mark, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }") {
+		problems = append(problems, "unitMarkingStage does not wait for u.waitFor's signal when Stability runs")
+	}
+	if !strings.Contains(jf, "def u = [name: 'Stability runs', minutes: 40, signal: 'Stability',") {
+		problems = append(problems, "the Stability unit sends no signal for the fourth mutation unit to wait for")
+	}
+	if n := strings.Count(jf, "waitFor: 'Stability']"); n != 1 || !strings.Contains(jf, "dir: 'base', lanes: 'base', waitFor: 'Stability']") {
+		problems = append(problems, "exactly the unit of lane base (Stryker) must wait for Stability, found "+strconv.Itoa(n)+" waiting units")
 	}
 	if !mutationMemoryRE.MatchString(jf) {
 		problems = append(problems, "MUTATION_MEMORY sets no BOARD_CI_MEMORY cap in gigabytes")
@@ -939,22 +953,26 @@ func fullMutationProblems(jf string) []string {
 	return problems
 }
 
-// TestFullMutationIsThreeUnitsOverEveryPackage: full mode is three parallel
+// TestFullMutationIsFourUnitsOverEveryPackage: full mode is four parallel
 // units whose lanes cover ci/quality.json's mutation_go.lanes exactly once,
 // Stryker (lane base) included, judged together by one gate over lane all;
 // the lanes in turn cover every package, so the union is every package.
-func TestFullMutationIsThreeUnitsOverEveryPackage(t *testing.T) {
+func TestFullMutationIsFourUnitsOverEveryPackage(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, fullMutationProblems, map[string]string{
-		"a shorter limit":            replaceOnce(t, jf, "minutes: 110, maxAttempts: 1", "minutes: 30, maxAttempts: 1"),
-		"a longer limit":             replaceOnce(t, jf, "minutes: 110, maxAttempts: 1", "minutes: 360, maxAttempts: 1"),
-		"more attempts":              replaceOnce(t, jf, "minutes: 110, maxAttempts: 1", "minutes: 110, maxAttempts: 3"),
-		"a different worker split":   replaceOnce(t, jf, "selected.size() > 2 ? '3' : '2'", "selected.size() > 2 ? '6' : '2'"),
+		"a shorter limit":            replaceOnce(t, jf, "minutes: 110, maxAttempts: 1, waitFor", "minutes: 30, maxAttempts: 1, waitFor"),
+		"a longer limit":             replaceOnce(t, jf, "minutes: 110, maxAttempts: 1, waitFor", "minutes: 360, maxAttempts: 1, waitFor"),
+		"more attempts":              replaceOnce(t, jf, "minutes: 110, maxAttempts: 1, waitFor", "minutes: 110, maxAttempts: 3, waitFor"),
+		"a different worker split":   replaceOnce(t, jf, "selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'", "selected.size() > 3 ? '6' : selected.size() > 2 ? '3' : '2'"),
 		"Stryker on every thread":    replaceOnce(t, jf, "STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'", "STRYKER_CONCURRENCY=$(( $(nproc) / 1 ))'"),
 		"no memory cap":              replaceOnce(t, jf, "String fullTune = MUTATION_MEMORY + ' BOARD", "String fullTune = ' BOARD"),
 		"an empty memory cap":        replaceOnce(t, jf, "MUTATION_MEMORY = 'BOARD_CI_MEMORY=", "MUTATION_MEMORY = 'BOARD_CI_NOTHING="),
 		"diff mode uncapped":         replaceOnce(t, jf, "String tune = MUTATION_MEMORY + ' BOARD", "String tune = ' BOARD"),
 		"a different per-worker CPU": replaceOnce(t, jf, "+ share + ' )) BOARD_MUTATION_TEST_CPU=2'", "+ share + ' )) BOARD_MUTATION_TEST_CPU=1'"),
+		"no wait for Stability":      replaceOnce(t, jf, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }", "echo 'no wait'"),
+		"a wait without Stability":   replaceOnce(t, jf, "if (u.waitFor && env.CI_NIGHTLY == 'true') {", "if (u.waitFor) {"),
+		"Stability sends no signal":  replaceOnce(t, jf, "minutes: 40, signal: 'Stability',", "minutes: 40,"),
+		"the wrong unit waits":       replaceOnce(t, replaceOnce(t, jf, "lanes: 'base', waitFor: 'Stability']", "lanes: 'base']"), "lanes: 'logic']", "lanes: 'logic', waitFor: 'Stability']"),
 		"units in series":            replaceOnce(t, jf, "    parallel branches\n", "    branches.each { k, v -> v.call() }\n"),
 		"no gate":                    replaceOnce(t, jf, "ci/run.sh ci/mutation-merge.sh ci-results/mutation", "ci/run.sh true ci-results/mutation"),
 		"a red gate that passes":     replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    runUnit(gate)"),
@@ -976,11 +994,11 @@ func TestFullMutationIsThreeUnitsOverEveryPackage(t *testing.T) {
 		t.Error(p)
 	}
 	for name, doctored := range map[string]string{
-		"a lane left out":       replaceOnce(t, jf, "lanes: 'server-ops,logic'", "lanes: 'server-ops'"),
-		"a lane twice":          replaceOnce(t, jf, "lanes: 'server-ops,logic'", "lanes: 'server-ops,logic,base'"),
-		"Stryker skipped":       replaceOnce(t, jf, "dir: 'base', lanes: 'server-core,base'", "dir: 'base', lanes: 'server-core,nope'"),
-		"an unknown lane":       replaceOnce(t, jf, "lanes: 'server-ops,logic'", "lanes: 'server-ops,logic,extra'"),
-		"a fourth unit":         replaceOnce(t, jf, "  [name: 'Mutation core+base+Stryker', dir: 'base', lanes: 'server-core,base'],", "  [name: 'Mutation core', dir: 'server-core', lanes: 'server-core'],\n  [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base'],"),
+		"a lane left out":       replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"),
+		"a lane twice":          replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,base'"),
+		"Stryker skipped":       replaceOnce(t, jf, "dir: 'base', lanes: 'base'", "dir: 'base', lanes: 'nope'"),
+		"an unknown lane":       replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,extra'"),
+		"a fifth unit":          replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],\n  [name: 'Mutation base+Stryker',"),
 		"no FULL_MUTATION list": replaceOnce(t, jf, "@Field final List FULL_MUTATION = [", "@Field final List OTHER = ["),
 	} {
 		if len(fullLaneProblems(fullMutationLanes(doctored), lanes)) == 0 {

@@ -431,7 +431,7 @@ minutes with full mutation, Core about 33 of them:
 |---|---|---|
 | Core | Lint (`ci/run.sh ci/lint.sh`), Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), Suite (`BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh`: everything but Playwright), E2E (`BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh`: Playwright alone), Image (`ci/image-build.sh` then `ci/image-check.sh`, then the release dry run `ci/release-check.sh`), Allure smoke (the Godog formatter fixture, then `ci/allure-smoke.sh`), and Quality (`ci/run.sh ci/quality.sh ci-results ci/quality.json --mutation-deferred`, then `ci/run.sh ci/goexec.sh ./ci/pkgtime`), which waits for Suite (its coverage), E2E (Playwright's results) and Image (the tar) without holding an executor; Suite, E2E and Image wait for Web UI the same way, and Suite, E2E, Image and Quality unstash `web-dist` | every build |
 | Stability | one unit (one executor) running `ci/stability.sh 1` three times side by side, each run in its own clone of the checkout and its own stage (`Stability 1` to `3`), beside Mutation | `EXTENDED=true` or the nightly timer |
-| Mutation | one unit (diff), three units and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
+| Mutation | one unit (diff), four units and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
 | Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), alone, when the Stability unit passed | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
@@ -554,36 +554,44 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     only if `web/src/lib` changed.
   - *full* (`MUTATION_FULL=true`, `MUTATION_MODE=full`, Sunday's nightly, or a
     nightly that cannot be incremental): every package
-    plus Stryker in three parallel units (`FULL_MUTATION` in the Jenkinsfile), each
+    plus Stryker in four units (`FULL_MUTATION` in the Jenkinsfile), each
     `ci/run.sh ci/mutation.sh ci-results/mutation-units/<dir> ci/quality.json
     <lane>,<lane>` over its own lanes of `mutation_go.lanes` (every lane in exactly
     one unit, Stryker with lane `base`), then the Mutation gate unit,
     `ci/mutation-merge.sh`, which merges their reports into `ci-results/mutation`
-    and judges every package once. The three units start together beside the
-    Stability unit (1 + 3 of the 4 executors), each `internal/server` part in a
-    unit of its own. The split is
-    `server-ops,logic`, `server-streams,cli,cli-core` and `server-core,base`
-    (with Stryker), predicted at about 69, 66 and 68 minutes against the
-    95-minute budget. The prediction is a committed table of minutes per lane
-    measured in #325, a full run of the old split (`server-core,logic`,
-    `server-ops,cli,cli-core`, `server-streams,base`: 65.8, 74.8 and 59.4
-    minutes), in `ci/repocheck/testdata/mutation_lane_minutes.json`: a lane is
+    and judges every package once. Three units start together beside the
+    Stability unit (1 + 3 of the 4 executors). The fourth (`base`, with
+    Stryker) has `waitFor: 'Stability'`: it waits for the Stability unit's
+    signal without holding an executor, then takes the one Stability freed, so
+    no build asks for a fifth executor (the 30-minute queue cap would end it);
+    a build without Stability (`CI_NIGHTLY` not set) does not wait. The split is
+    `logic`, `server-ops,cli`, `server-core,server-streams,cli-core` and `base`
+    (with Stryker), predicted at about 88, 76, 83 and 83 minutes, each at most
+    90 against the 110-minute bound; no unit holds all three `internal/server`
+    parts. History: #325's three units (65.8, 74.8 and 59.4 minutes) were
+    balanced from a per-lane table; #638 (EXTENDED, the first full run of the
+    Backlog phase) took 108 (cut at the bound, `internal/server#ops`
+    unfinished, six small packages never run, so the gate failed on seven
+    missing reports), 95 and 106 minutes, because the work had grown to about
+    320 unit-minutes (`internal/tasks` 27, Stryker 59), more than three units
+    of 110. The prediction is the committed table of minutes per lane measured
+    in #638, in `ci/repocheck/testdata/mutation_lane_minutes.json`: a lane is
     the sum over its packages of `ci/mutation.sh`'s covered run plus
     gremlins' `elapsed_time` in the package's archived report, Stryker its own
-    run, and every unit is charged the largest unit overhead #325 showed (its
-    run minutes less its lanes', 2.7). Its per-lane minutes: server-core 17.7,
-    server-ops 20.4, server-streams 9.8, logic 45.5, cli 24.0, cli-core 29.0,
-    base 13.8, Stryker 34.2. That run came after the `internal/server` and
-    `internal/cli` test speed-ups and SQLite-only mutants, so they are inside
-    its minutes. The consoles of main 265, 271 and 272 are gone from Jenkins,
-    so their per-lane split cannot be read. `TestFullMutationUnitsAreBalancedFromTheLaneTable`
-    sums the table over `FULL_MUTATION`, and fails on a unit over 90 minutes,
-    a lane in no unit or two, other than three units, or two parts of
-    `internal/server` in one unit. An EXTENDED, MUTATION_FULL build re-measures it. Each runs `nproc / 3` gremlins workers at GOMAXPROCS 2 per
-    worker (`BOARD_MUTATION_WORKERS`, `BOARD_MUTATION_TEST_CPU`; `nproc / 2`
-    when at most two units run), 12 workers on `int21h-ws`, at `nice 10`, under
-    a 110-minute limit and a single attempt; Stryker, at the end of the unit
-    with lane `base`, runs `nproc / 2` test processes at `nice 10`
+    run, and every unit is charged 2.7 minutes of overhead. Two rows are not
+    fully measured and say so in their basis: `server-ops` (cut, extrapolated
+    from 28 minutes) and `logic` (six packages estimated). Its per-lane
+    minutes: server-core 24.5, server-ops 36, server-streams 22.5, logic 85,
+    cli 37.1, cli-core 33.4, base 20.5, Stryker 59.4.
+    `TestFullMutationUnitsAreBalancedFromTheLaneTable` sums the table over
+    `FULL_MUTATION`, and fails on a unit over 90 minutes, a lane in no unit or
+    two, other than four units, or all three parts of `internal/server` in one
+    unit. An EXTENDED build re-measures it. Each runs `nproc / 4` gremlins
+    workers at GOMAXPROCS 2 per worker (`BOARD_MUTATION_WORKERS`,
+    `BOARD_MUTATION_TEST_CPU`; `nproc / 3` with three units, `nproc / 2` when
+    at most two run), `nproc` workers in all on `int21h-ws`, at `nice 10`,
+    under a 110-minute limit and a single attempt; Stryker, at the end of the
+    unit with lane `base`, runs `nproc / 2` test processes at `nice 10`
     (`BOARD_MUTATION_STRYKER_CONCURRENCY`, read by `web/stryker.config.mjs` as
     `STRYKER_CONCURRENCY`; Stryker's own default is one per CPU less one).
     Stryker's Vitest config (`web/vitest.mutation.config.ts`) leaves out
@@ -596,7 +604,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     units took 72 to 85 minutes. #244 tried `nproc / (2 × units)`, 2 workers
     per unit: the CPU fell to 30 to 45 % busy (load 5 to 8), each package of
     the streams+cli unit took about 1.4 times as long, and that unit hit its
-    110-minute limit, so the split went back to `nproc / 3`.
+    110-minute limit, so the split went back to `nproc / 3` (and, with four units, `nproc / 4`: the host's total stays `nproc`).
     Every mutation unit (diff mode's too) runs under a hard memory cap of 12 GB
     (`MUTATION_MEMORY` in the Jenkinsfile: `ci/run.sh`'s `BOARD_CI_MEMORY`,
     `docker run --memory=12g --memory-swap=12g`). A mutant that allocates
@@ -973,7 +981,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   every file outside the part excluded, with its own report
   (`internal-server-ops.json`) and its own judgement against the same floor.
   `mutation_go.lanes` partitions the packages' units into lanes (a unit in no
-  lane, or two, fails `ci/mutationgate`). Jenkins' full mode runs three units,
+  lane, or two, fails `ci/mutationgate`). Jenkins' full mode runs four units,
   each over a comma-separated list of lanes; a list may also name single units
   (`internal/server#core`), which is how incremental mode runs only the stale
   ones (`ci/mutationgate -stale <ref>` lists them, exit 3 when every unit must

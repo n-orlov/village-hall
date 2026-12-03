@@ -163,38 +163,32 @@
 //      - Mutation (MUTATION, MUTATION_FULL, or the nightly of main: the
 //        timer, or EXTENDED=true on main), in one of three modes:
 //        - full (MUTATION_FULL=true, MUTATION_MODE=full, Sunday's nightly,
-//          or a nightly that cannot be incremental): three units in
-//          parallel (FULL_MUTATION below), each ci/mutation.sh over its own
-//          lanes of ci/quality.json into its own outdir, every lane in
-//          exactly one unit and Stryker in the unit with lane base; then the
-//          Mutation gate unit merges their reports and judges every package
-//          once (ci/mutation-merge.sh, lane all). The three units start
-//          together, beside the Stability unit: 1 + 3 units fit the 4
-//          executors. Each gremlins runs nproc/3 workers at GOMAXPROCS 2
-//          (nproc/2 when at most two units run), 12 workers in all on
-//          int21h-ws, beside the stability runs for their first 21 minutes
-//          (nice 10 leaves them ahead); Stryker, at the end of its unit, runs
-//          nproc/2 test processes. A worker is busy about half the time
-//          (compiling, waiting for its Postgres testcontainers), so 12
-//          workers keep about nproc threads busy: #242 ran the CPU 81-99%
-//          busy at load 20-30 and its units took 72-85 minutes. #244 halved
-//          the workers to nproc/6: the CPU fell to 30-45% busy, and the
-//          streams+cli unit (internal/server#streams, internal/cli#core and
-//          #views, about 1.4 x slower each) hit its 110-minute limit. Each
-//          unit has one attempt under 110 minutes and a hard memory cap
-//          (MUTATION_MEMORY). ci/mutation.sh caps a mutant at about 5
-//          minutes (its header), which a hanging internal/server mutant
-//          used to hold for an hour: the one full unit of #233 took 3 h 56
-//          min. #235 (four units, three of them
-//          waiting for the stability units, Stryker on 11 processes) ended
-//          mutation 80 minutes after Core, at 128 minutes in all.
-//          The three units' lanes are balanced from a committed table of
-//          per-lane minutes measured in #325 (see FULL_MUTATION), whose
-//          old split (server-core,logic / server-ops,cli,cli-core /
-//          server-streams,base) ran 65.8, 74.8 and 59.4 minutes: the split
-//          server-ops,logic / server-streams,cli,cli-core / server-core,base
-//          (with Stryker) is predicted at about 69, 66 and 68 minutes, each
-//          at most 90, against the 95-minute budget.
+//          or a nightly that cannot be incremental): four units (FULL_MUTATION
+//          below), each ci/mutation.sh over its own lanes of ci/quality.json
+//          into its own outdir, every lane in exactly one unit and Stryker in
+//          the unit with lane base; then the Mutation gate unit merges their
+//          reports and judges every package once (ci/mutation-merge.sh, lane
+//          all). Three units start together, beside the Stability unit: 1 + 3
+//          units fit the 4 executors. The fourth (base+Stryker, waitFor
+//          Stability) waits for Stability's signal without holding an
+//          executor and then takes the one Stability freed, so no build asks
+//          for a fifth executor (the 30-minute queue cap would end it).
+//          Each gremlins runs nproc/4 workers at GOMAXPROCS 2 (nproc/3 with
+//          three units, nproc/2 with at most two), nproc workers in all on
+//          int21h-ws once Stability has ended; Stryker, at the end of the
+//          fourth unit, runs nproc/2 test processes. Each unit has one attempt
+//          under 110 minutes and a hard memory cap (MUTATION_MEMORY).
+//          History: #242 ran 12 workers at 81-99% CPU and its three units took
+//          72-85 minutes; #244 halved the workers and a unit hit the
+//          110-minute limit; #325's three units (65.8, 74.8 and 59.4 minutes)
+//          were balanced from a per-lane table. #638 (EXTENDED, 0c78522) was
+//          the first full run of the Backlog phase: the three units took 108
+//          (cut at the limit, internal/server#ops unfinished), 95 and 106
+//          minutes, the work having grown to about 320 unit-minutes
+//          (internal/tasks 27, Stryker 59), more than three units of 110. So
+//          the work is split in four units of at most 90 predicted minutes
+//          each (testdata/mutation_lane_minutes.json, re-measured from #638),
+//          with no bound or worker total raised.
 //        - incremental (the nightly's default, MUTATION_MODE=incremental):
 //          the reference is the last successful build of this job whose
 //          description says mutation(full). The Mutation plan unit copies
@@ -232,7 +226,7 @@ import groovy.transform.Field
 // Units' results and attempts, shared by the parallel branches.
 @Field def results = [:]        // unit -> 'pass' | 'fail'
 @Field def attemptLog = [:]     // unit -> [attempt maps]
-@Field def signals = [:]        // 'Suite' / 'E2E' / 'Image' -> true once the unit ended (pass or fail)
+@Field def signals = [:]        // 'Suite' / 'E2E' / 'Image' / 'Stability' -> true once the unit ended (pass or fail)
 @Field def stashedUnits = [:]   // unit -> true once an attempt stashed its results
 @Field String commitSha = ''
 @Field String imageVersion = ''
@@ -256,19 +250,19 @@ import groovy.transform.Field
 // gremlins. Balanced from the per-lane minutes table
 // ci/repocheck/testdata/mutation_lane_minutes.json (TestFullMutationUnitsAre
 // BalancedFromTheLaneTable sums it over these units and fails past 90 a unit).
-// Minutes per lane, measured in #325 (a full run of the old split, 65.8, 74.8
-// and 59.4 minutes a unit; each lane its covered runs plus gremlins'
-// elapsed_time, after the internal/server and internal/cli speed-ups and
-// SQLite-only mutants had landed): server-core 17.7, server-ops 20.4,
-// server-streams 9.8, logic 45.5, cli 24.0, cli-core 29.0, base 13.8, Stryker
-// 34.2, plus 2.7 a unit of overhead, so about 69 + 66 + 68 minutes in the
-// three units below (the old split's 74.8-minute unit held server-ops, cli and
-// cli-core). The consoles of #265, #271 and #272 are gone from Jenkins. Each
-// internal/server part sits in a unit of its own, so an incremental run with
-// internal/server changed runs its three parts side by side. All three start
-// together beside the one Stability unit (4 executors); dir is its outdir
-// under ci-results/mutation-units/. The prediction is re-measured by an
-// EXTENDED, MUTATION_FULL build (task 014).
+// Minutes per lane, measured in #638 (EXTENDED, 0c78522; three units side by
+// side beside Stability, each lane its covered runs plus gremlins'
+// elapsed_time): server-core 24.5, server-ops 36 (extrapolated: the run was
+// cut at 28 minutes), server-streams 22.5, logic 85 (80 measured over 16
+// packages, 5 estimated for the 6 that never ran), cli 37.1, cli-core 33.4,
+// base 20.5, Stryker 59.4, plus 2.7 a unit of overhead: 87.7, 75.8, 83.1 and
+// 82.6 minutes in the four units below, each at most 90, against the
+// 110-minute bound. Internal/server's parts are spread over the units (at
+// most two in one unit), so an incremental run with internal/server changed
+// runs them side by side where it can. The first three start together beside
+// the one Stability unit (4 executors); the fourth waits for Stability to end
+// (waitFor). dir is its outdir under ci-results/mutation-units/. The
+// prediction is re-measured by an EXTENDED build.
 // Every mutation unit's hard memory cap (ci/run.sh's BOARD_CI_MEMORY, see the
 // header): its container's cgroup, swap included, so a mutant that runs away
 // is OOM-killed alone (go test exits 1: gremlins counts it KILLED) instead of
@@ -276,7 +270,7 @@ import groovy.transform.Field
 // cli.test of #242 reached 54 GB (about 20 global OOMs since 10 Nov, every
 // full cli run). A normal unit peaks near 5.5 GB with 2 workers, nearly all
 // of it page cache of gremlins' work copies (anonymous memory under 0.5 GB,
-// and the cgroup reclaims page cache before it kills); 3 x 12 GB beside
+// and the cgroup reclaims page cache before it kills); 4 x 12 GB beside
 // Stability and the Postgres testcontainers (outside the cap) leave the 64 GB
 // host headroom. A probe of internal/cli under 12g reproduced the runaway:
 // the cgroup OOM killer took that cli.test alone within 15 s
@@ -285,9 +279,10 @@ import groovy.transform.Field
 // global OOM on the host.
 @Field final String MUTATION_MEMORY = 'BOARD_CI_MEMORY=12g'
 @Field final List FULL_MUTATION = [
-  [name: 'Mutation ops+logic', dir: 'server-ops', lanes: 'server-ops,logic'],
-  [name: 'Mutation streams+cli', dir: 'cli', lanes: 'server-streams,cli,cli-core'],
-  [name: 'Mutation core+base+Stryker', dir: 'base', lanes: 'server-core,base'],
+  [name: 'Mutation logic', dir: 'logic', lanes: 'logic'],
+  [name: 'Mutation ops+cli', dir: 'server-ops', lanes: 'server-ops,cli'],
+  [name: 'Mutation core+streams+cli-core', dir: 'server-core', lanes: 'server-core,server-streams,cli-core'],
+  [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base', waitFor: 'Stability'],
 ]
 
 // @NonCPS: timingReport (@NonCPS) calls it for an attempt still running, and a
@@ -746,19 +741,21 @@ Map mutationPlan() {
 // lane list it names, and the gate also merges the reports it reused.
 def runFullMutation(Map plan) {
   def selected = FULL_MUTATION.findAll { plan == null || plan['group.' + it.dir] }
-  // Thread budget (see the header): nproc/3 workers per unit, nproc/2 when
-  // at most two run. Stryker (lane base's unit, after its gremlins) gets half
+  // Thread budget (see the header): nproc/4 workers per unit with four units
+  // (the whole host's workers stay nproc), nproc/3 with three, nproc/2 with
+  // at most two. Stryker (lane base's unit, after its gremlins) gets half
   // the threads, beside the other units' gremlins.
-  String share = selected.size() > 2 ? '3' : '2'
+  String share = selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'
   String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +
                     ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'
   def branches = [:]
   selected.each { m ->
     String lanes = plan == null ? m.lanes : plan['group.' + m.dir]
-    def u = [name: m.name, minutes: 110, maxAttempts: 1,
+    def u = [name: m.name, minutes: 110, maxAttempts: 1, waitFor: m.waitFor,
              needs: ['web-dist'],
              body: { unitSh(script: fullTune + " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") }]
-    // 4 executors: Stability holds one, the three units the rest.
+    // 4 executors: Stability holds one, the three units without waitFor the rest;
+    // the fourth unit waits for Stability's signal (no executor held) and takes its.
     branches[u.name] = unitBranch(u)
   }
   if (branches) {
@@ -806,6 +803,14 @@ def unitBranch(Map u) {
 def unitMarkingStage(Map u) {
   catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
     try {
+      if (u.waitFor && env.CI_NIGHTLY == 'true') {
+        // A unit that starts only once another has ended, pass or fail: it
+        // waits for the signal without holding an executor, so the node
+        // request it then makes is not queued behind the one it waits for
+        // (the queue cap would end it). Without that unit in the build
+        // (CI_NIGHTLY is not set) there is no signal and nothing to wait for.
+        waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }
+      }
       if (u.after) {
         // A unit that needs another's stash waits for it without holding an
         // executor, and does not run when that unit left no build to use.
@@ -1033,7 +1038,7 @@ pipeline {
               // its own stage and log (ci-results/stability/run-<i>/). The
               // unit fails when any run fails, with no rerun of the three runs;
               // stability.sh prints only at the end (11 min each).
-              def u = [name: 'Stability runs', minutes: 40,
+              def u = [name: 'Stability runs', minutes: 40, signal: 'Stability',
                        needs: ['web-dist'],
                        body: {
                          sh '''

@@ -1,12 +1,14 @@
 // mutationlanes_test.go pins the balance of the Jenkinsfile's full-mutation
-// units (task 012, R2): the three FULL_MUTATION units, summed over the
+// units (task 012, R2; four units since task 035, after #638's third unit hit
+// its bound): the four FULL_MUTATION units, summed over the
 // per-lane minutes measured in a full run (testdata/mutation_lane_minutes.json)
 // plus a unit's own overhead, each predict at most
 // the table's limit (90 minutes, under the 95-minute budget and the 110-minute
 // bound), every lane of ci/quality.json's mutation_go.lanes sits in exactly one
-// unit, Stryker rides with lane base, and no two parts of internal/server share
-// a unit (so an incremental run with internal/server changed runs its three
-// parts side by side). The prediction is a pure function of the Jenkinsfile
+// unit, Stryker rides with lane base, and the three parts of internal/server
+// are not all in one unit (at most two share a unit: with Stryker's unit at
+// about 80 minutes and logic at about 85, three units are left for three
+// parts and the heaviest other lanes, so one unit holds two). The prediction is a pure function of the Jenkinsfile
 // text and the table, fed the committed file and doctored copies.
 package repocheck
 
@@ -38,6 +40,10 @@ func (tb laneTable) predicted(lane string) float64 {
 // end of the unit holding lane base and which is no lane of quality.json.
 const strykerLane = "stryker"
 
+// maxServerPartsPerUnit: internal/server has three parts, so a unit with all
+// three would run internal/server's whole mutation run alone.
+const maxServerPartsPerUnit = 2
+
 // unitMinutes sums a unit's lanes, plus Stryker when it holds lane base, plus
 // the unit's own overhead.
 func (tb laneTable) unitMinutes(unit []string) float64 {
@@ -51,9 +57,9 @@ func (tb laneTable) unitMinutes(unit []string) float64 {
 	return sum
 }
 
-// laneBalanceProblems: exactly 3 units, every lane of quality.json in exactly
+// laneBalanceProblems: exactly 4 units, every lane of quality.json in exactly
 // one of them, the table covering exactly those lanes (and Stryker), each
-// unit's predicted minutes within the limit, and no two internal/server parts
+// unit's predicted minutes within the limit, and no three internal/server parts
 // in one unit.
 func laneBalanceProblems(units [][]string, lanes map[string][]string, tb laneTable) []string {
 	problems := fullLaneProblems(units, lanes)
@@ -95,8 +101,8 @@ func laneBalanceProblems(units [][]string, lanes map[string][]string, tb laneTab
 				parts++
 			}
 		}
-		if parts > 1 {
-			problems = append(problems, fmt.Sprintf("unit %d (%s) holds %d parts of internal/server, want at most 1", i+1, strings.Join(u, ","), parts))
+		if parts > maxServerPartsPerUnit {
+			problems = append(problems, fmt.Sprintf("unit %d (%s) holds %d parts of internal/server, want at most %d", i+1, strings.Join(u, ","), parts, maxServerPartsPerUnit))
 		}
 		if m := tb.unitMinutes(u); m > tb.Limit {
 			problems = append(problems, fmt.Sprintf("unit %d (%s) is predicted at %.1f minutes, over the %.0f limit", i+1, strings.Join(u, ","), m, tb.Limit))
@@ -130,7 +136,7 @@ func readMutationLanes(t *testing.T) map[string][]string {
 
 // TestFullMutationUnitsAreBalancedFromTheLaneTable: the committed
 // FULL_MUTATION predicts at most 90 minutes a unit; the same check fails on a
-// Jenkinsfile that puts server-core and server-ops in one unit, on a unit
+// Jenkinsfile that puts all three internal/server parts in one unit, on a unit
 // holding all the heavy lanes, and on a table that drops a lane or grows one.
 func TestFullMutationUnitsAreBalancedFromTheLaneTable(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
@@ -147,16 +153,16 @@ func TestFullMutationUnitsAreBalancedFromTheLaneTable(t *testing.T) {
 	// A table that has not been read as a whole proves nothing about the
 	// units: the units' own lane lists are read from the Jenkinsfile text.
 	merged := replaceOnce(t,
-		replaceOnce(t, jf, "lanes: 'server-ops,logic'", "lanes: 'server-core,server-ops,logic'"),
-		"lanes: 'server-core,base'", "lanes: 'base'")
+		replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,server-core,server-streams,cli'"),
+		"lanes: 'server-core,server-streams,cli-core'", "lanes: 'cli-core'")
 	if got := laneBalanceProblems(fullMutationLanes(merged), lanes, tb); len(got) == 0 {
-		t.Error("server-core and server-ops in one unit passes the balance check")
+		t.Error("all three internal/server parts in one unit pass the balance check")
 	} else if !strings.Contains(strings.Join(got, "\n"), "parts of internal/server") {
-		t.Errorf("server-core and server-ops in one unit is not named as two server parts: %v", got)
+		t.Errorf("three server parts in one unit are not named as such: %v", got)
 	}
 	overloaded := replaceOnce(t,
-		replaceOnce(t, jf, "lanes: 'server-ops,logic'", "lanes: 'server-ops,logic,cli,cli-core'"),
-		"lanes: 'server-streams,cli,cli-core'", "lanes: 'server-streams'")
+		replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,cli-core'"),
+		"lanes: 'server-core,server-streams,cli-core'", "lanes: 'server-core,server-streams'")
 	if got := laneBalanceProblems(fullMutationLanes(overloaded), lanes, tb); !strings.Contains(strings.Join(got, "\n"), "over the 90 limit") {
 		t.Errorf("a unit over the limit is not named: %v", got)
 	}
@@ -201,8 +207,8 @@ func TestFullMutationUnitsAreBalancedFromTheLaneTable(t *testing.T) {
 		}
 	}
 	for name, doctored := range map[string]string{
-		"a lane left out": replaceOnce(t, jf, "lanes: 'server-ops,logic'", "lanes: 'server-ops'"),
-		"a fourth unit":   replaceOnce(t, jf, "  [name: 'Mutation core+base+Stryker', dir: 'base', lanes: 'server-core,base'],", "  [name: 'Mutation core', dir: 'server-core', lanes: 'server-core'],\n  [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base'],"),
+		"a lane left out": replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"),
+		"a fifth unit":    replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],\n  [name: 'Mutation base+Stryker',"),
 	} {
 		if len(laneBalanceProblems(fullMutationLanes(doctored), lanes, tb)) == 0 {
 			t.Errorf("%s passes the balance check", name)
