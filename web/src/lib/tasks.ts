@@ -103,8 +103,8 @@ export class TasksApi {
   }
 
   /** A write: JSON in (when there is a body), the answer out. */
-  private async write<T = TaskDetail>(method: string, path: string, what: string, body?: object): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json', 'X-CSRF-Token': this.csrf() };
+  private async write<T = TaskDetail>(method: string, path: string, what: string, body?: object, extra: Record<string, string> = {}): Promise<T> {
+    const headers: Record<string, string> = { Accept: 'application/json', 'X-CSRF-Token': this.csrf(), ...extra };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await this.call(path, what, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return (await response.json()) as T;
@@ -137,8 +137,9 @@ export class TasksApi {
     return items;
   }
 
-  patch(ref: string, body: TaskPatch): Promise<TaskDetail> {
-    return this.write('PATCH', `/api/v1/tasks/${encodeURIComponent(ref)}`, 'Saving the task', body);
+  /** Edits the task; given `ifMatch` (the ETag a read of it answered, or `*`) the edit is made only if the task is unchanged since, else 409. */
+  patch(ref: string, body: TaskPatch, ifMatch?: string): Promise<TaskDetail> {
+    return this.write('PATCH', `/api/v1/tasks/${encodeURIComponent(ref)}`, 'Saving the task', body, ifMatch === undefined ? {} : { 'If-Match': ifMatch });
   }
 
   /** Marks the task done; with `force` every live lease on it is ended first (what the operator confirms over another actor's lease). */

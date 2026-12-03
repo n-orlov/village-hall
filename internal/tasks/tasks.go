@@ -80,6 +80,9 @@ type Patch struct {
 	CadenceSeconds Field[int64]
 	NextCheckAt    Field[time.Time]
 	ExternalRefs   Field[[]domain.ExternalRef]
+	// IfMatch, when set, makes the patch conditional: the task must have the
+	// updated_at it names (see Matches), else Patch returns a StaleError.
+	IfMatch *string
 }
 
 func timeField(cur *time.Time, f Field[time.Time]) *time.Time {
@@ -446,7 +449,8 @@ func (s Store) insertBlockers(ctx context.Context, tx *sql.Tx, actorID, principa
 // data.changed names the changed fields, in one transaction. A patch that
 // changes nothing writes nothing, not even an actor. It returns ErrNotFound for
 // an unknown task, ErrClosed for a closed one, ErrInitiativeClosed when its
-// initiative is closed and ErrInvalid for a value that is wrong.
+// initiative is closed, ErrInvalid for a value that is wrong and ErrStale when
+// p.IfMatch names another updated_at than the task has, whatever the patch says.
 func (s Store) Patch(ctx context.Context, actor audit.Actor, principal, ref string, p Patch) (Task, error) {
 	var out Task
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -465,7 +469,7 @@ func (s Store) patch(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 	if err != nil {
 		return Task{}, err
 	}
-	if err := s.writable(ctx, tx, cur); err != nil {
+	if err := s.admits(ctx, tx, p, cur); err != nil {
 		return Task{}, err
 	}
 	next, err := p.apply(cur.fields())
@@ -484,6 +488,24 @@ func (s Store) patch(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 		return Task{}, err
 	}
 	return s.find(ctx, tx, cur.ID)
+}
+
+// admits is the error that stops the patch p of cur before it is applied: its
+// If-Match is stale, or the task or its initiative is not open for edits.
+func (s Store) admits(ctx context.Context, tx *sql.Tx, p Patch, cur Task) error {
+	if err := p.precondition(cur); err != nil {
+		return err
+	}
+	return s.writable(ctx, tx, cur)
+}
+
+// precondition is a StaleError when the patch is conditional and cur no longer
+// has the updated_at it names, else nil.
+func (p Patch) precondition(cur Task) error {
+	if p.IfMatch != nil && !Matches(*p.IfMatch, cur.UpdatedAt) {
+		return StaleError{Ref: cur.Ref}
+	}
+	return nil
 }
 
 // writable returns an error unless the task and its initiative are open for

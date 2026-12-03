@@ -191,6 +191,7 @@
             ],
             "internal/tasks": [
                 "counts.go",
+                "etag.go",
                 "initiative.go",
                 "leaseend.go",
                 "links.go",

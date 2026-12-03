@@ -2965,6 +2965,9 @@ type EventLimit = int
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
 
+// IfMatch defines model for IfMatch.
+type IfMatch = string
+
 // LeaseRef defines model for LeaseRef.
 type LeaseRef = string
 
@@ -3424,6 +3427,12 @@ type GetTagSourcesParams struct {
 // GetTagSourcesParamsStatus defines parameters for GetTagSources.
 type GetTagSourcesParamsStatus string
 
+// PatchTaskParams defines parameters for PatchTask.
+type PatchTaskParams struct {
+	// IfMatch Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was.
+	IfMatch *IfMatch `json:"If-Match,omitempty"`
+}
+
 // RecordTaskCheckParams defines parameters for RecordTaskCheck.
 type RecordTaskCheckParams struct {
 	// IdempotencyKey Makes the write safe to retry. 1 to 255 printable ASCII characters (anything else is 400), scoped to the caller's principal. Within 24 hours the same method, path, query, actor and body sent again with the key is answered with the first request's status and body plus the header `Idempotent-Replayed: true`, and writes nothing. The same key with a different request is 422. A duplicate that arrives while the first is still running is 409. A key older than 24 hours counts as new. A 5xx answer is not stored, so the retry runs again. Without the header the request runs as it always did.
@@ -3725,7 +3734,7 @@ type ServerInterface interface {
 	GetTask(w http.ResponseWriter, r *http.Request, ref TaskRef)
 	// PatchTask Edit a task
 	// (PATCH /api/v1/tasks/{ref})
-	PatchTask(w http.ResponseWriter, r *http.Request, ref TaskRef)
+	PatchTask(w http.ResponseWriter, r *http.Request, ref TaskRef, params PatchTaskParams)
 	// RecordTaskCheck Record a check on a watch task
 	// (POST /api/v1/tasks/{ref}/checks)
 	RecordTaskCheck(w http.ResponseWriter, r *http.Request, ref TaskRef, params RecordTaskCheckParams)
@@ -5644,8 +5653,32 @@ func (siw *ServerInterfaceWrapper) PatchTask(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params PatchTaskParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.PatchTask(w, r, ref)
+		siw.Handler.PatchTask(w, r, ref, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -10463,15 +10496,25 @@ type CreateTaskResponseObject interface {
 	VisitCreateTaskResponse(w http.ResponseWriter) error
 }
 
-type CreateTask201JSONResponse TaskDetail
+type CreateTask201ResponseHeaders struct {
+	ETag *string
+}
+
+type CreateTask201JSONResponse struct {
+	Body    TaskDetail
+	Headers CreateTask201ResponseHeaders
+}
 
 func (response CreateTask201JSONResponse) VisitCreateTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
@@ -10737,15 +10780,25 @@ type GetTaskResponseObject interface {
 	VisitGetTaskResponse(w http.ResponseWriter) error
 }
 
-type GetTask200JSONResponse TaskDetail
+type GetTask200ResponseHeaders struct {
+	ETag *string
+}
+
+type GetTask200JSONResponse struct {
+	Body    TaskDetail
+	Headers GetTask200ResponseHeaders
+}
 
 func (response GetTask200JSONResponse) VisitGetTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -10816,23 +10869,34 @@ func (response GetTask503ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 }
 
 type PatchTaskRequestObject struct {
-	Ref  TaskRef `json:"ref"`
-	Body *PatchTaskJSONRequestBody
+	Ref    TaskRef `json:"ref"`
+	Params PatchTaskParams
+	Body   *PatchTaskJSONRequestBody
 }
 
 type PatchTaskResponseObject interface {
 	VisitPatchTaskResponse(w http.ResponseWriter) error
 }
 
-type PatchTask200JSONResponse TaskDetail
+type PatchTask200ResponseHeaders struct {
+	ETag *string
+}
+
+type PatchTask200JSONResponse struct {
+	Body    TaskDetail
+	Headers PatchTask200ResponseHeaders
+}
 
 func (response PatchTask200JSONResponse) VisitPatchTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -10928,15 +10992,25 @@ type RecordTaskCheckResponseObject interface {
 	VisitRecordTaskCheckResponse(w http.ResponseWriter) error
 }
 
-type RecordTaskCheck200JSONResponse TaskDetail
+type RecordTaskCheck200ResponseHeaders struct {
+	ETag *string
+}
+
+type RecordTaskCheck200JSONResponse struct {
+	Body    TaskDetail
+	Headers RecordTaskCheck200ResponseHeaders
+}
 
 func (response RecordTaskCheck200JSONResponse) VisitRecordTaskCheckResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11048,15 +11122,25 @@ type CloseTaskResponseObject interface {
 	VisitCloseTaskResponse(w http.ResponseWriter) error
 }
 
-type CloseTask200JSONResponse TaskDetail
+type CloseTask200ResponseHeaders struct {
+	ETag *string
+}
+
+type CloseTask200JSONResponse struct {
+	Body    TaskDetail
+	Headers CloseTask200ResponseHeaders
+}
 
 func (response CloseTask200JSONResponse) VisitCloseTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11167,15 +11251,25 @@ type RemoveTaskDepResponseObject interface {
 	VisitRemoveTaskDepResponse(w http.ResponseWriter) error
 }
 
-type RemoveTaskDep200JSONResponse TaskDetail
+type RemoveTaskDep200ResponseHeaders struct {
+	ETag *string
+}
+
+type RemoveTaskDep200JSONResponse struct {
+	Body    TaskDetail
+	Headers RemoveTaskDep200ResponseHeaders
+}
 
 func (response RemoveTaskDep200JSONResponse) VisitRemoveTaskDepResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11255,15 +11349,25 @@ type AddTaskDepResponseObject interface {
 	VisitAddTaskDepResponse(w http.ResponseWriter) error
 }
 
-type AddTaskDep200JSONResponse TaskDetail
+type AddTaskDep200ResponseHeaders struct {
+	ETag *string
+}
+
+type AddTaskDep200JSONResponse struct {
+	Body    TaskDetail
+	Headers AddTaskDep200ResponseHeaders
+}
 
 func (response AddTaskDep200JSONResponse) VisitAddTaskDepResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11375,15 +11479,25 @@ type DoneTaskResponseObject interface {
 	VisitDoneTaskResponse(w http.ResponseWriter) error
 }
 
-type DoneTask200JSONResponse TaskDetail
+type DoneTask200ResponseHeaders struct {
+	ETag *string
+}
+
+type DoneTask200JSONResponse struct {
+	Body    TaskDetail
+	Headers DoneTask200ResponseHeaders
+}
 
 func (response DoneTask200JSONResponse) VisitDoneTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11582,15 +11696,25 @@ type RecordTaskMilestoneResponseObject interface {
 	VisitRecordTaskMilestoneResponse(w http.ResponseWriter) error
 }
 
-type RecordTaskMilestone200JSONResponse TaskDetail
+type RecordTaskMilestone200ResponseHeaders struct {
+	ETag *string
+}
+
+type RecordTaskMilestone200JSONResponse struct {
+	Body    TaskDetail
+	Headers RecordTaskMilestone200ResponseHeaders
+}
 
 func (response RecordTaskMilestone200JSONResponse) VisitRecordTaskMilestoneResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11702,15 +11826,25 @@ type MoveTaskResponseObject interface {
 	VisitMoveTaskResponse(w http.ResponseWriter) error
 }
 
-type MoveTask200JSONResponse TaskDetail
+type MoveTask200ResponseHeaders struct {
+	ETag *string
+}
+
+type MoveTask200JSONResponse struct {
+	Body    TaskDetail
+	Headers MoveTask200ResponseHeaders
+}
 
 func (response MoveTask200JSONResponse) VisitMoveTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11805,15 +11939,25 @@ type ReopenTaskResponseObject interface {
 	VisitReopenTaskResponse(w http.ResponseWriter) error
 }
 
-type ReopenTask200JSONResponse TaskDetail
+type ReopenTask200ResponseHeaders struct {
+	ETag *string
+}
+
+type ReopenTask200JSONResponse struct {
+	Body    TaskDetail
+	Headers ReopenTask200ResponseHeaders
+}
 
 func (response ReopenTask200JSONResponse) VisitReopenTaskResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -11924,15 +12068,25 @@ type RemoveTaskTagResponseObject interface {
 	VisitRemoveTaskTagResponse(w http.ResponseWriter) error
 }
 
-type RemoveTaskTag200JSONResponse TaskDetail
+type RemoveTaskTag200ResponseHeaders struct {
+	ETag *string
+}
+
+type RemoveTaskTag200JSONResponse struct {
+	Body    TaskDetail
+	Headers RemoveTaskTag200ResponseHeaders
+}
 
 func (response RemoveTaskTag200JSONResponse) VisitRemoveTaskTagResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -12027,15 +12181,25 @@ type AddTaskTagResponseObject interface {
 	VisitAddTaskTagResponse(w http.ResponseWriter) error
 }
 
-type AddTaskTag200JSONResponse TaskDetail
+type AddTaskTag200ResponseHeaders struct {
+	ETag *string
+}
+
+type AddTaskTag200JSONResponse struct {
+	Body    TaskDetail
+	Headers AddTaskTag200ResponseHeaders
+}
 
 func (response AddTaskTag200JSONResponse) VisitAddTaskTagResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.ETag != nil {
+		w.Header().Set("ETag", fmt.Sprint(*response.Headers.ETag))
+	}
 	w.WriteHeader(200)
 	_, err := buf.WriteTo(w)
 	return err
@@ -14229,10 +14393,11 @@ func (sh *strictHandler) GetTask(w http.ResponseWriter, r *http.Request, ref Tas
 }
 
 // PatchTask operation middleware
-func (sh *strictHandler) PatchTask(w http.ResponseWriter, r *http.Request, ref TaskRef) {
+func (sh *strictHandler) PatchTask(w http.ResponseWriter, r *http.Request, ref TaskRef, params PatchTaskParams) {
 	var request PatchTaskRequestObject
 
 	request.Ref = ref
+	request.Params = params
 
 	var body PatchTaskJSONRequestBody
 	if err := runtime.BindJSONBody(r, &body); err != nil {

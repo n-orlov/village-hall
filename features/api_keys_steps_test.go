@@ -64,6 +64,8 @@ type apiState struct {
 	// scenario kept to compare a later answer with.
 	respHeader http.Header
 	remembered []byte
+	// etag is the ETag a scenario remembered to send back as If-Match.
+	etag string
 }
 
 // sendKeyed sends one request to the running server with the given key and actor

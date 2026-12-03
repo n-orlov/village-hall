@@ -86,7 +86,11 @@ func taskFailure(err error, missing string) (problemResponse, bool) {
 // false when err is not one of the task store's refusals.
 func taskConflict(err error) (problemResponse, bool) {
 	var held tasks.LeaseHeldError
+	var stale tasks.StaleError
 	switch {
+	case errors.As(err, &stale):
+		return failure(http.StatusConflict, stale.Error()).
+			withNext("Read the task again with GET /api/v1/tasks/" + stale.Ref + ", then send the edit with the new ETag as If-Match."), true
 	case errors.As(err, &held):
 		return failure(http.StatusConflict, held.Error()).withNext(held.Next()), true
 	case errors.Is(err, tasks.ErrInitiativeClosed):
@@ -396,6 +400,12 @@ func newTask(b *TaskCreate) tasks.New {
 }
 
 // nonNil is list, or an empty list for nil, so a JSON array is never null.
+// etagOf is the ETag a task document is answered with: its updated_at, quoted.
+func etagOf(d TaskDetail) *string {
+	tag := tasks.ETag(d.UpdatedAt)
+	return &tag
+}
+
 func nonNil(list []string) []string {
 	if list == nil {
 		return []string{}
@@ -441,7 +451,7 @@ func (o taskOps) CreateTask(ctx context.Context, req CreateTaskRequestObject) (C
 	if err != nil {
 		return nil, err
 	}
-	return CreateTask201JSONResponse(doc), nil
+	return CreateTask201JSONResponse{Body: doc, Headers: CreateTask201ResponseHeaders{ETag: etagOf(doc)}}, nil
 }
 
 // taskResult answers a failed task operation: the problem it maps to, or the
@@ -472,7 +482,7 @@ func (o taskOps) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 		if err != nil {
 			return nil, err
 		}
-		return GetTask200JSONResponse(doc), nil
+		return GetTask200JSONResponse{Body: doc, Headers: GetTask200ResponseHeaders{ETag: etagOf(doc)}}, nil
 	})
 }
 
@@ -517,7 +527,9 @@ func (o taskOps) PatchTask(ctx context.Context, req PatchTaskRequestObject) (Pat
 	if refusal := patchRefusal(req.Body); refusal != nil {
 		return *refusal, nil
 	}
-	got, err := o.tasks.Patch(ctx, who.AuditActor(), who.Principal, req.Ref, taskPatch(req.Body))
+	patch := taskPatch(req.Body)
+	patch.IfMatch = req.Params.IfMatch
+	got, err := o.tasks.Patch(ctx, who.AuditActor(), who.Principal, req.Ref, patch)
 	if err != nil {
 		return taskResult[PatchTaskResponseObject](err, "there is no task ")
 	}
@@ -525,7 +537,7 @@ func (o taskOps) PatchTask(ctx context.Context, req PatchTaskRequestObject) (Pat
 	if err != nil {
 		return nil, err
 	}
-	return PatchTask200JSONResponse(doc), nil
+	return PatchTask200JSONResponse{Body: doc, Headers: PatchTask200ResponseHeaders{ETag: etagOf(doc)}}, nil
 }
 
 // transitioned answers a transition's result: the task document, or the problem.
@@ -558,7 +570,9 @@ func (o taskOps) DoneTask(ctx context.Context, req DoneTaskRequestObject) (DoneT
 		opt.Force = ptrOr(req.Body.Force, false)
 	}
 	got, err := o.tasks.Done(ctx, who.AuditActor(), who.Principal, req.Ref, opt)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) DoneTaskResponseObject { return DoneTask200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) DoneTaskResponseObject {
+		return DoneTask200JSONResponse{Body: d, Headers: DoneTask200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // ReopenTask moves a done or closed task back to open.
@@ -568,7 +582,9 @@ func (o taskOps) ReopenTask(ctx context.Context, req ReopenTaskRequestObject) (R
 		return *bad, nil
 	}
 	got, err := o.tasks.Reopen(ctx, who.AuditActor(), who.Principal, req.Ref)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) ReopenTaskResponseObject { return ReopenTask200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) ReopenTaskResponseObject {
+		return ReopenTask200JSONResponse{Body: d, Headers: ReopenTask200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // CloseTask closes an open or done task with the resolution in the body. The
@@ -583,7 +599,9 @@ func (o taskOps) CloseTask(ctx context.Context, req CloseTaskRequestObject) (Clo
 		resolution = req.Body.Resolution
 	}
 	got, err := o.tasks.Close(ctx, who.AuditActor(), who.Principal, req.Ref, resolution)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) CloseTaskResponseObject { return CloseTask200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) CloseTaskResponseObject {
+		return CloseTask200JSONResponse{Body: d, Headers: CloseTask200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 const nextMoveBody = "Send exactly one of {\"top\": true}, {\"bottom\": true}, {\"before\": \"<ref>\"} or {\"after\": \"<ref>\"}."
@@ -703,7 +721,9 @@ func (o taskOps) MoveTask(ctx context.Context, req MoveTaskRequestObject) (MoveT
 		return *refusal, nil
 	}
 	got, err := o.tasks.Move(ctx, who.AuditActor(), who.Principal, req.Ref, m)
-	return answered(ctx, o.quietDetail, got, err, func(d TaskDetail) MoveTaskResponseObject { return MoveTask200JSONResponse(d) })
+	return answered(ctx, o.quietDetail, got, err, func(d TaskDetail) MoveTaskResponseObject {
+		return MoveTask200JSONResponse{Body: d, Headers: MoveTask200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // AddTaskDep makes a task blocked by another, or leaves it as it is when it
@@ -714,7 +734,9 @@ func (o taskOps) AddTaskDep(ctx context.Context, req AddTaskDepRequestObject) (A
 		return *bad, nil
 	}
 	got, err := o.tasks.AddDep(ctx, who.AuditActor(), who.Principal, req.Ref, req.BlockedByRef)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) AddTaskDepResponseObject { return AddTaskDep200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) AddTaskDepResponseObject {
+		return AddTaskDep200JSONResponse{Body: d, Headers: AddTaskDep200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // RemoveTaskDep removes the dependency of a task on another.
@@ -724,7 +746,9 @@ func (o taskOps) RemoveTaskDep(ctx context.Context, req RemoveTaskDepRequestObje
 		return *bad, nil
 	}
 	got, err := o.tasks.RemoveDep(ctx, who.AuditActor(), who.Principal, req.Ref, req.BlockedByRef)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) RemoveTaskDepResponseObject { return RemoveTaskDep200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) RemoveTaskDepResponseObject {
+		return RemoveTaskDep200JSONResponse{Body: d, Headers: RemoveTaskDep200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // AddTaskTag gives a task one tag, or leaves it as it is when it has it.
@@ -734,7 +758,9 @@ func (o taskOps) AddTaskTag(ctx context.Context, req AddTaskTagRequestObject) (A
 		return *bad, nil
 	}
 	got, err := o.tasks.AddTag(ctx, who.AuditActor(), who.Principal, req.Ref, req.Tag)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) AddTaskTagResponseObject { return AddTaskTag200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) AddTaskTagResponseObject {
+		return AddTaskTag200JSONResponse{Body: d, Headers: AddTaskTag200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // RemoveTaskTag takes one tag off a task, or leaves it as it is when it lacks it.
@@ -744,7 +770,9 @@ func (o taskOps) RemoveTaskTag(ctx context.Context, req RemoveTaskTagRequestObje
 		return *bad, nil
 	}
 	got, err := o.tasks.RemoveTag(ctx, who.AuditActor(), who.Principal, req.Ref, req.Tag)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) RemoveTaskTagResponseObject { return RemoveTaskTag200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) RemoveTaskTagResponseObject {
+		return RemoveTaskTag200JSONResponse{Body: d, Headers: RemoveTaskTag200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // RecordTaskCheck records a check on a watch task and moves its next_check_at.
@@ -757,7 +785,9 @@ func (o taskOps) RecordTaskCheck(ctx context.Context, req RecordTaskCheckRequest
 		return failure(http.StatusBadRequest, "the request needs a JSON body with a summary").withNext(nextSummaryBody), nil
 	}
 	got, err := o.tasks.Check(ctx, who.AuditActor(), who.Principal, req.Ref, req.Body.Summary, req.Body.NextCheckAt)
-	return transitioned(ctx, o, got, err, func(d TaskDetail) RecordTaskCheckResponseObject { return RecordTaskCheck200JSONResponse(d) })
+	return transitioned(ctx, o, got, err, func(d TaskDetail) RecordTaskCheckResponseObject {
+		return RecordTaskCheck200JSONResponse{Body: d, Headers: RecordTaskCheck200ResponseHeaders{ETag: etagOf(d)}}
+	})
 }
 
 // RecordTaskMilestone records a milestone on a task.
@@ -775,7 +805,7 @@ func (o taskOps) RecordTaskMilestone(ctx context.Context, req RecordTaskMileston
 	}
 	got, err := o.tasks.Milestone(ctx, who.AuditActor(), who.Principal, req.Ref, req.Body.Summary, data)
 	return transitioned(ctx, o, got, err, func(d TaskDetail) RecordTaskMilestoneResponseObject {
-		return RecordTaskMilestone200JSONResponse(d)
+		return RecordTaskMilestone200JSONResponse{Body: d, Headers: RecordTaskMilestone200ResponseHeaders{ETag: etagOf(d)}}
 	})
 }
 

@@ -719,6 +719,9 @@ paths:
       responses:
         "201":
           description: The task was created.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -908,6 +911,9 @@ paths:
       responses:
         "200":
           description: The task.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -930,12 +936,13 @@ paths:
         and `external_refs` replaces the list. `kind` and `initiative` are
         immutable, and sending either is 400. A patch that changes nothing answers 200 and writes no row, event or
         actor. A change appends `task_updated` whose `data.changed` names the changed fields. A closed task, or a
-        task of a closed initiative, is 409.
+        task of a closed initiative, is 409. With `If-Match` (the task's `ETag`, or `*`), a task that changed since is 409, `task <ref> changed since you read it`, and nothing changes, a patch that changes nothing included.
       security:
         - bearerAuth: []
         - cookieAuth: []
       parameters:
         - $ref: "#/components/parameters/TaskRef"
+        - $ref: "#/components/parameters/IfMatch"
       requestBody:
         required: true
         content:
@@ -945,6 +952,9 @@ paths:
       responses:
         "200":
           description: The task after the edit.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -987,6 +997,9 @@ paths:
       responses:
         "200":
           description: The task after the transition.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1021,6 +1034,9 @@ paths:
       responses:
         "200":
           description: The task after the transition.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1065,6 +1081,9 @@ paths:
       responses:
         "200":
           description: The task after the transition.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1111,6 +1130,9 @@ paths:
       responses:
         "200":
           description: The task after the move.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1146,6 +1168,9 @@ paths:
       responses:
         "200":
           description: The dependent task, with its `deps`, `blocking` and derived `blocked`.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1179,6 +1204,9 @@ paths:
       responses:
         "200":
           description: The dependent task after the removal.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1212,6 +1240,9 @@ paths:
       responses:
         "200":
           description: The task with its `tags` after the change.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1244,6 +1275,9 @@ paths:
       responses:
         "200":
           description: The task with its `tags` after the change.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1282,6 +1316,9 @@ paths:
       responses:
         "200":
           description: The task, with its new `next_check_at` and derived `overdue`.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -1322,6 +1359,9 @@ paths:
       responses:
         "200":
           description: The task.
+          headers:
+            ETag:
+              $ref: "#/components/headers/TaskETag"
           content:
             application/json:
               schema:
@@ -3003,7 +3043,24 @@ components:
       in: cookie
       name: board_session
       description: The operator's browser session.
+  headers:
+    TaskETag:
+      description: >-
+        The task's `updated_at` exactly as the document carries it, quoted (`"2026-01-02T03:04:05.123456789Z"`). Send it as
+        `If-Match` on `PATCH /api/v1/tasks/{ref}` to change the task only if nobody changed it since.
+      schema:
+        type: string
   parameters:
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: >-
+        Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted
+        `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes
+        nothing. Left out, the edit is unconditional, as it always was.
+      schema:
+        type: string
     IdempotencyKey:
       name: Idempotency-Key
       in: header

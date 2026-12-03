@@ -424,6 +424,17 @@ describe('TasksApi task page calls', () => {
     expect(init!.headers).toMatchObject({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-1' });
   });
 
+  it('sends If-Match with a patch only when given one', async () => {
+    const { api: a, fetchFn } = api(async () => json({ ref: 'aa-1' }));
+    await a.patch('aa-1', { title: 'N' });
+    await a.patch('aa-1', { title: 'N' }, '"2026-01-02T03:04:05.123Z"');
+    await a.patch('aa-1', { title: 'N' }, '*');
+    const sent = fetchFn.mock.calls.map((c) => (c[1] as RequestInit).headers as Record<string, string>);
+    expect(sent[0]).not.toHaveProperty('If-Match');
+    expect(sent[1]).toMatchObject({ 'If-Match': '"2026-01-02T03:04:05.123Z"', 'X-CSRF-Token': 'csrf-1', 'Content-Type': 'application/json' });
+    expect(sent[2]).toMatchObject({ 'If-Match': '*' });
+  });
+
   it('posts done and reopen without a body, and close with its resolution', async () => {
     const { api: a, fetchFn } = api(async () => json({ ref: 'aa-1' }));
     await a.done('aa-1');

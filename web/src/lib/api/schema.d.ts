@@ -339,7 +339,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a task
-         * @description Changes the fields sent. A field left out keeps its value, `null` clears `planned_start`, `planned_end` and `next_check_at`, a watch task's `cadence_seconds` cannot be cleared (`null` is 400) and stays 60 to 31536000, and `external_refs` replaces the list. `kind` and `initiative` are immutable, and sending either is 400. A patch that changes nothing answers 200 and writes no row, event or actor. A change appends `task_updated` whose `data.changed` names the changed fields. A closed task, or a task of a closed initiative, is 409.
+         * @description Changes the fields sent. A field left out keeps its value, `null` clears `planned_start`, `planned_end` and `next_check_at`, a watch task's `cadence_seconds` cannot be cleared (`null` is 400) and stays 60 to 31536000, and `external_refs` replaces the list. `kind` and `initiative` are immutable, and sending either is 400. A patch that changes nothing answers 200 and writes no row, event or actor. A change appends `task_updated` whose `data.changed` names the changed fields. A closed task, or a task of a closed initiative, is 409. With `If-Match` (the task's `ETag`, or `*`), a task that changed since is 409, `task <ref> changed since you read it`, and nothing changes, a patch that changes nothing included.
          */
         patch: operations["patchTask"];
         trace?: never;
@@ -2545,6 +2545,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was. */
+        IfMatch: string;
         /** @description Makes the write safe to retry. 1 to 255 printable ASCII characters (anything else is 400), scoped to the caller's principal. Within 24 hours the same method, path, query, actor and body sent again with the key is answered with the first request's status and body plus the header `Idempotent-Replayed: true`, and writes nothing. The same key with a different request is 422. A duplicate that arrives while the first is still running is 409. A key older than 24 hours counts as new. A 5xx answer is not stored, so the retry runs again. Without the header the request runs as it always did. */
         IdempotencyKey: string;
         /** @description The task's ref (`<initiative slug>-<seq>`) or ULID, in either letter case. */
@@ -2565,7 +2567,10 @@ export interface components {
         EventAfter: string;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description The task's `updated_at` exactly as the document carries it, quoted (`"2026-01-02T03:04:05.123456789Z"`). Send it as `If-Match` on `PATCH /api/v1/tasks/{ref}` to change the task only if nobody changed it since. */
+        TaskETag: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -3066,6 +3071,7 @@ export interface operations {
             /** @description The task was created. */
             201: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3170,6 +3176,7 @@ export interface operations {
             /** @description The task. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3185,7 +3192,10 @@ export interface operations {
     patchTask: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was. */
+                "If-Match"?: components["parameters"]["IfMatch"];
+            };
             path: {
                 /** @description The task's ref (`<initiative slug>-<seq>`) or ULID, in either letter case. */
                 ref: components["parameters"]["TaskRef"];
@@ -3201,6 +3211,7 @@ export interface operations {
             /** @description The task after the edit. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3236,6 +3247,7 @@ export interface operations {
             /** @description The task after the transition. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3268,6 +3280,7 @@ export interface operations {
             /** @description The task after the transition. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3304,6 +3317,7 @@ export interface operations {
             /** @description The task after the transition. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3340,6 +3354,7 @@ export interface operations {
             /** @description The task after the move. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3373,6 +3388,7 @@ export interface operations {
             /** @description The dependent task, with its `deps`, `blocking` and derived `blocked`. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3404,6 +3420,7 @@ export interface operations {
             /** @description The dependent task after the removal. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3433,6 +3450,7 @@ export interface operations {
             /** @description The task with its `tags` after the change. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3463,6 +3481,7 @@ export interface operations {
             /** @description The task with its `tags` after the change. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3498,6 +3517,7 @@ export interface operations {
             /** @description The task, with its new `next_check_at` and derived `overdue`. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -3534,6 +3554,7 @@ export interface operations {
             /** @description The task. */
             200: {
                 headers: {
+                    ETag: components["headers"]["TaskETag"];
                     [name: string]: unknown;
                 };
                 content: {

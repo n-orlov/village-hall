@@ -676,6 +676,7 @@ func registerSteps(sc *godog.ScenarioContext, h *harness) {
 	registerTaskBacklogRankUpgradeSteps(sc, h)
 	registerTaskRankSteps(sc, h)
 	registerTaskMoveSteps(sc, h)
+	registerTaskIfMatchSteps(sc, h)
 	registerInitiativeInboxSteps(sc, h)
 	registerNotificationSteps(sc, h)
 	registerHelpAgentSteps(sc, h)
