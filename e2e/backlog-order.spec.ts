@@ -118,6 +118,7 @@ for (const vp of layoutViewports) {
       await expect(handle).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await expectOrder(page, s.slug, [a, b, c, d]);
+      await expect(handle).toBeFocused();
       await page.keyboard.press('Home');
       await expectOrder(page, s.slug, [c, a, b, d]);
       await expect(handle).toBeFocused();
@@ -134,6 +135,50 @@ for (const vp of layoutViewports) {
       await expectOrder(page, s.slug, [a, b, d, c]);
       expect(sent).toHaveLength(4);
 
+      await page.reload();
+      await expectOrder(page, s.slug, [a, b, d, c]);
+    });
+
+    test('the handle has the focus back as soon as the new order is drawn, while its requests are still out', async ({
+      page,
+      playwright,
+      baseURL,
+    }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-held`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      // Each move reaches the server in the order sent, but every answer is held until the last key has been pressed: each next key
+      // must still reach the handle, whichever tile the list moved to draw the new order.
+      let release: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let served: Promise<unknown> = Promise.resolve();
+      await page.route('**/move', async (route) => {
+        const response = served.then(() => route.fetch());
+        served = response;
+        const answer = await response;
+        await released;
+        await route.fulfill({ response: answer });
+      });
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      const handle = tile(page, c).getByTestId('backlog-tile-handle');
+      await handle.focus();
+      await page.keyboard.press('ArrowUp');
+      await expectOrder(page, s.slug, [a, c, b, d]);
+      await expect(handle).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await expect(handle).toBeFocused();
+      await page.keyboard.press('Home');
+      await expectOrder(page, s.slug, [c, a, b, d]);
+      await expect(handle).toBeFocused();
+      await page.keyboard.press('End');
+      await expectOrder(page, s.slug, [a, b, d, c]);
+      await expect(handle).toBeFocused();
+      release();
+      await expect.poll(() => sent.length, FIVE_SECONDS).toBe(4);
+      expect(sent).toEqual([JSON.stringify({ before: b }), JSON.stringify({ before: d }), '{"top":true}', '{"bottom":true}']);
+      await expect(handle).toBeFocused();
       await page.reload();
       await expectOrder(page, s.slug, [a, b, d, c]);
     });

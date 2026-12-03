@@ -125,15 +125,25 @@
     if (failure !== undefined) toast = failure;
   }
 
-  // ArrowUp, ArrowDown, Home and End on the handle move its task; the handle keeps the focus though the tile moves in the list.
+  // The handle of the tile `ref`, focused again: moving a tile in the list takes the focus off it.
+  function focusHandle(ref: string) {
+    document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`)?.focus();
+  }
+
+  // ArrowUp, ArrowDown, Home and End on the handle move its task; the handle keeps the focus though the tile moves in the list. The
+  // focus comes back as soon as the new order is drawn, not when the request answers, so the next key reaches the handle; and again
+  // once it answers, in case a refusal put the old order back.
   async function handleKey(event: KeyboardEvent, ref: string, index: number, count: number) {
     const to = keyTarget(event.key, index, count);
     if (keyAction(event.key) === undefined) return;
     event.preventDefault();
     if (to === undefined) return;
-    await moveTo(ref, to);
+    const moved = moveTo(ref, to);
     await tick();
-    document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`)?.focus();
+    focusHandle(ref);
+    await moved;
+    await tick();
+    focusHandle(ref);
   }
 
   // The open initiatives the quick-add select offers; a failed read leaves the inbox and the chosen one.
