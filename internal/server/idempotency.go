@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -109,8 +110,7 @@ func serveIdempotent(next http.Handler, st *idempotency.Store, principal, actor,
 		writeProblemNext(w, http.StatusConflict, "the request with this Idempotency-Key is still running",
 			"Wait a moment, then send the same request with the same Idempotency-Key again.")
 	case outcome == idempotency.Replay:
-		w.Header().Set(ReplayedHeader, "true")
-		deliver(w, answer.Status, answer.ContentType, answer.Body)
+		replay(w, r.URL.Path, answer)
 	default:
 		runClaimed(next, st, req, w, r)
 	}
@@ -150,7 +150,44 @@ func runClaimed(next http.Handler, st *idempotency.Store, req idempotency.Reques
 			return
 		}
 	}
+	keepHeaders(w.Header(), held.header)
 	deliver(w, answer.Status, answer.ContentType, answer.Body)
+}
+
+// keepHeaders copies the headers the handler set, such as a task document's
+// ETag, onto the response that delivers its held answer.
+func keepHeaders(dst, src http.Header) {
+	for name, values := range src {
+		dst[name] = values
+	}
+}
+
+// replay delivers an answer stored for the key, marked as a replay and with the
+// ETag a task document's answer was first sent with.
+func replay(w http.ResponseWriter, path string, answer idempotency.Answer) {
+	w.Header().Set(ReplayedHeader, "true")
+	if tag := replayedETag(path, answer); tag != "" {
+		w.Header().Set("ETag", tag)
+	}
+	deliver(w, answer.Status, answer.ContentType, answer.Body)
+}
+
+// replayedETag is the ETag of an answer replayed from its Idempotency-Key: the
+// stored answer keeps no headers, so a 2xx answer of a POST under
+// /api/v1/tasks, each of which carries a task document, gets the quoted
+// updated_at of its stored body back, the ETag it was first sent with. Any
+// other answer gets none ("").
+func replayedETag(path string, a idempotency.Answer) string {
+	if a.Status/100 != 2 || !strings.HasPrefix(path+"/", "/api/v1/tasks/") {
+		return ""
+	}
+	var doc struct {
+		UpdatedAt *string `json:"updated_at"`
+	}
+	if json.Unmarshal(a.Body, &doc) != nil || doc.UpdatedAt == nil {
+		return ""
+	}
+	return `"` + *doc.UpdatedAt + `"`
 }
 
 // settle stores the answer in the unit and commits the unit with it, and

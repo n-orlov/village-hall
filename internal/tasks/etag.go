@@ -27,13 +27,17 @@ func ETag(t time.Time) string {
 }
 
 // Matches reports whether an If-Match header value names a task last updated
-// at t: `*`, or any of its comma-separated tags equal to the task's ETag, with
-// or without the quotes.
+// at t: `*` standing alone as the whole value, or a comma-separated list of tags
+// one of which equals the task's ETag, with or without the quotes. A `*` inside
+// a list is not a tag and matches nothing.
 func Matches(ifMatch string, t time.Time) bool {
+	if strings.TrimSpace(ifMatch) == "*" {
+		return true
+	}
 	tag := ETag(t)
 	for _, token := range strings.Split(ifMatch, ",") {
 		token = strings.TrimSpace(token)
-		if token == "*" || token == tag || token == strings.Trim(tag, `"`) {
+		if token == tag || token == strings.Trim(tag, `"`) {
 			return true
 		}
 	}

@@ -3057,8 +3057,9 @@ components:
       required: false
       description: >-
         Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted
-        `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes
-        nothing. Left out, the edit is unconditional, as it always was.
+        `updated_at`), or `*` standing alone as the whole value, proceeds. Any other value, a `*` inside a list
+        included, is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is
+        unconditional, as it always was.
       schema:
         type: string
     IdempotencyKey:

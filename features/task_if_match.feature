@@ -156,3 +156,31 @@ Feature: ETag on task documents and If-Match on PATCH /api/v1/tasks/{ref}
     Then the response ETag is the quoted response path "updated_at"
     When I close the task "aa-1" with body "{'resolution':'dropped'}" as actor "claude@laptop"
     Then the response ETag is the quoted response path "updated_at"
+
+  Scenario Outline: a task-document write sent with an Idempotency-Key and its replay send the ETag
+    When I send POST "<path>" with body "<body>" as actor "claude@laptop" with the idempotency key "etag-1"
+    Then the response status is <status>
+    And the response has no header "Idempotent-Replayed"
+    And the response ETag is the quoted response path "updated_at"
+    When I send POST "<path>" with body "<body>" as actor "claude@laptop" with the idempotency key "etag-1"
+    Then the response status is <status>
+    And the response header "Idempotent-Replayed" is "true"
+    And the response ETag is the quoted response path "updated_at"
+
+    Examples:
+      | path                            | body                                | status |
+      | /api/v1/tasks                   | {'initiative':'aa','title':'Again'} | 201    |
+      | /api/v1/tasks/aa-1/deps/aa-2    | {}                                  | 200    |
+      | /api/v1/tasks/aa-3/checks       | {'summary':'still red'}             | 200    |
+      | /api/v1/tasks/aa-1/milestones   | {'summary':'tests are green'}       | 200    |
+      | /api/v1/tasks/aa-2/move         | {'top':true}                        | 200    |
+      | /api/v1/tasks/aa-1/done         | {}                                  | 200    |
+
+  Scenario: If-Match with * inside a list of tags is 409 and changes nothing
+    Given I note the backlog_rank and updated_at of the task "aa-1"
+    When I patch the task "aa-1" with body "{'title':'Mine'}" as actor "claude@laptop" with If-Match "nonsense, *"
+    Then the response status is 409
+    And the response path "detail" is "task aa-1 changed since you read it"
+    And the backlog_rank and updated_at of the task "aa-1" are unchanged
+    When I request the task "aa-1" as actor "claude@laptop"
+    Then the response path "title" is "One"

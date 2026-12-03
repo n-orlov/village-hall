@@ -981,3 +981,35 @@ func TestAKeyedWriteWakesTheStreamOnceItHasCommitted(t *testing.T) {
 		}
 	})
 }
+
+func TestAReplayedTaskDocumentGetsTheETagItWasFirstSentWith(t *testing.T) {
+	doc := []byte(`{"ref":"aa-1","updated_at":"2026-01-02T03:04:05.123Z"}`)
+	for _, tc := range []struct {
+		path   string
+		answer idempotency.Answer
+		want   string
+	}{
+		{"/api/v1/tasks", idempotency.Answer{Status: 201, Body: doc}, `"2026-01-02T03:04:05.123Z"`},
+		{"/api/v1/tasks/aa-1/move", idempotency.Answer{Status: 200, Body: doc}, `"2026-01-02T03:04:05.123Z"`},
+		{"/api/v1/tasks/aa-1/deps/aa-2", idempotency.Answer{Status: 299, Body: doc}, `"2026-01-02T03:04:05.123Z"`},
+		{"/api/v1/tasks/aa-1/done", idempotency.Answer{Status: 300, Body: doc}, ""},
+		{"/api/v1/tasks/aa-1/done", idempotency.Answer{Status: 199, Body: doc}, ""},
+		{"/api/v1/tasks/aa-1/close", idempotency.Answer{Status: 409, Body: []byte(`{"detail":"closed"}`)}, ""},
+		{"/api/v1/tasksx", idempotency.Answer{Status: 201, Body: doc}, ""},
+		{"/api/v1/notes", idempotency.Answer{Status: 201, Body: doc}, ""},
+		{"/api/v1/tasks", idempotency.Answer{Status: 201, Body: []byte(`{"ref":"aa-1"}`)}, ""},
+		{"/api/v1/tasks", idempotency.Answer{Status: 201, Body: []byte(`not json`)}, ""},
+	} {
+		if got := replayedETag(tc.path, tc.answer); got != tc.want {
+			t.Errorf("replayedETag(%s, %d %s) = %q, want %q", tc.path, tc.answer.Status, tc.answer.Body, got, tc.want)
+		}
+	}
+}
+
+func TestTheFirstAnswerOfAKeyedWriteKeepsTheHandlersHeaders(t *testing.T) {
+	dst := http.Header{"Content-Type": {"application/json"}}
+	keepHeaders(dst, http.Header{"Etag": {`"2026-01-02T03:04:05.123Z"`}, "Location": {"/x"}})
+	if dst.Get("ETag") != `"2026-01-02T03:04:05.123Z"` || dst.Get("Location") != "/x" || dst.Get("Content-Type") != "application/json" {
+		t.Errorf("headers after keepHeaders: %v", dst)
+	}
+}

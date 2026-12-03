@@ -2545,7 +2545,7 @@ export interface components {
         };
     };
     parameters: {
-        /** @description Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was. */
+        /** @description Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`), or `*` standing alone as the whole value, proceeds. Any other value, a `*` inside a list included, is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was. */
         IfMatch: string;
         /** @description Makes the write safe to retry. 1 to 255 printable ASCII characters (anything else is 400), scoped to the caller's principal. Within 24 hours the same method, path, query, actor and body sent again with the key is answered with the first request's status and body plus the header `Idempotent-Replayed: true`, and writes nothing. The same key with a different request is 422. A duplicate that arrives while the first is still running is 409. A key older than 24 hours counts as new. A 5xx answer is not stored, so the retry runs again. Without the header the request runs as it always did. */
         IdempotencyKey: string;
@@ -3193,7 +3193,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`) or `*` proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was. */
+                /** @description Makes the edit conditional on the task not having changed since it was read. The task's `ETag` (its quoted `updated_at`), or `*` standing alone as the whole value, proceeds. Any other value, a `*` inside a list included, is 409 (`task <ref> changed since you read it`) and changes nothing. Left out, the edit is unconditional, as it always was. */
                 "If-Match"?: components["parameters"]["IfMatch"];
             };
             path: {

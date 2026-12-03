@@ -31,7 +31,7 @@ func TestETagIsTheQuotedTimestampAsTheDocumentCarriesIt(t *testing.T) {
 	}
 }
 
-func TestMatchesAcceptsTheTagTheBareTimestampAndStar(t *testing.T) {
+func TestMatchesAcceptsTheTagTheBareTimestampAndAStandaloneStar(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 123000000, time.UTC)
 	other := at.Add(time.Millisecond)
 	for _, tc := range []struct {
@@ -48,6 +48,10 @@ func TestMatchesAcceptsTheTagTheBareTimestampAndStar(t *testing.T) {
 		{``, false},
 		{`nonsense`, false},
 		{`"`, false},
+		{`nonsense,*`, false},
+		{`"2026-01-01T00:00:00Z", *`, false},
+		{`*, "2026-01-02T03:04:05.123Z"`, true},
+		{`*,*`, false},
 	} {
 		if got := Matches(tc.header, at); got != tc.want {
 			t.Errorf("Matches(%q, %v) = %v, want %v", tc.header, at, got, tc.want)
