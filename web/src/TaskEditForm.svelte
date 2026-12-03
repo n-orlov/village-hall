@@ -1,72 +1,181 @@
 <script lang="ts">
-  import { addEditLink, removeEditLink, type TaskEditForm } from './lib/taskEdit';
+  import { tagStyle } from './lib/chipFilter';
+  import { addEditLink, removeEditLink } from './lib/taskEdit';
+  import { addTag, removeTag, runSave, startSession, type EditedTask, type EditSession, type EditWriter } from './lib/taskEditSession';
+  import { removeLabel, suggestTags } from './lib/taskTags';
 
-  // The edit form inside the dialog/sheet. It starts from the task as it is now; a refusal comes in as `error` and the
-  // input stays so it can be corrected. The cadence and the next check are for a watch task only; the links are replaced
-  // as a whole.
+  // The one task editor, in the task dialog beside the body and in the task page's Edit dialog. It holds a session of lib/taskEditSession.ts:
+  // the fields, the task's own tags as chips, the If-Match of the last answer. A save sends one PATCH of the changed fields and then one
+  // PUT or DELETE per tag change; each answer re-bases the form, and a failure stays in the form with the steps that succeeded. The cadence
+  // and the next check are for a watch task only; the links are replaced as a whole; the initiative and the kind are shown, never edited.
+  // A `readOnly` reason (a closed task, or one of a closed initiative) disables every field and says why.
   let {
-    initial,
-    watch,
-    error,
-    onsave,
+    task,
+    api,
+    inUse,
+    readOnly,
+    onsaved,
     oncancel,
-  }: { initial: TaskEditForm; watch: boolean; error: string | undefined; onsave: (form: TaskEditForm) => Promise<void>; oncancel: () => void } = $props();
+  }: {
+    task: EditedTask & { ref: string; initiative: string };
+    api: EditWriter;
+    /** The tags in use anywhere, for the suggestions typing a tag offers. */
+    inUse: readonly string[];
+    /** Why the task cannot be edited; empty when it can. */
+    readOnly: string;
+    /** Runs after a save whose every step succeeded, with the session it left. */
+    onsaved: () => void;
+    oncancel: () => void;
+  } = $props();
 
-  // The dialog is mounted per open, so the form takes its starting values once.
+  // The form is mounted per task, so the session takes its starting values once.
   // svelte-ignore state_referenced_locally
-  let form: TaskEditForm = $state({ ...initial, links: initial.links.map((link) => ({ ...link })) });
+  let session: EditSession = $state(startSession(task));
   let busy = $state(false);
+  let tagText = $state('');
+  let tagError = $state('');
+  const watch = $derived(session.kind === 'watch');
+  const suggestions = $derived(readOnly === '' ? suggestTags(inUse, session.tags, tagText) : []);
 
   const input = 'mt-1 block min-h-11 w-full rounded-md border border-border bg-surface px-3 py-2 text-base text-text';
   const button = 'min-h-11 rounded-md border px-4 text-sm font-medium disabled:opacity-60';
+  const small = 'min-h-11 rounded-md border border-border bg-surface-raised px-3 text-sm font-medium text-text disabled:opacity-60';
 
   async function submit(event: Event) {
     event.preventDefault();
+    if (busy || readOnly !== '') return;
+    // A tag typed and not yet added is part of the form: add it first, and stop on a refusal.
+    if (tagText.trim() !== '') typeTag(tagText);
+    if (tagError !== '') return;
     busy = true;
     try {
-      await onsave({ ...form });
+      const result = await runSave(api, task.ref, session);
+      session = result.session;
+      if (result.ok) onsaved();
     } finally {
       busy = false;
     }
+  }
+
+  function typeTag(text: string) {
+    const typed = addTag(session, text);
+    if (typed.ok) {
+      session = typed.session;
+      tagText = '';
+      tagError = '';
+    } else {
+      tagError = typed.error;
+    }
+  }
+
+  function dropTag(tag: string) {
+    session = removeTag(session, tag);
+    tagError = '';
+  }
+
+  function onTagKey(event: KeyboardEvent) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    typeTag(tagText);
   }
 </script>
 
 <form onsubmit={submit} class="flex flex-col gap-4" data-testid="edit-task-form">
   <h2 class="text-lg font-bold">Edit task</h2>
 
-  {#if error !== undefined}
-    <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="dialog-error">{error}</p>
+  {#if readOnly !== ''}
+    <p role="status" class="rounded-md border border-warning px-3 py-2 text-sm text-warning" data-testid="edit-readonly">{readOnly}</p>
+  {/if}
+  {#if session.error !== ''}
+    <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="dialog-error">{session.error}</p>
   {/if}
 
-  <label class="block text-sm font-medium">Title <input name="title" class={input} bind:value={form.title} /></label>
-  <label class="block text-sm font-medium">Description <textarea name="description" rows="5" class={input} bind:value={form.description}></textarea></label>
-  {#if watch}
-    <label class="block text-sm font-medium"
-      >Cadence <input name="cadence" class={input} bind:value={form.cadence} placeholder="15m, 2h or 1d" autocomplete="off" spellcheck="false" />
-    </label>
-    <label class="block text-sm font-medium">Next check (UTC) <input name="next_check_at" type="datetime-local" class={input} bind:value={form.nextCheck} /></label>
-  {/if}
-  <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-    <label class="block text-sm font-medium">Planned start <input name="planned_start" type="date" class={input} bind:value={form.plannedStart} /></label>
-    <label class="block text-sm font-medium">Planned end <input name="planned_end" type="date" class={input} bind:value={form.plannedEnd} /></label>
-  </div>
+  <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+    <dt class="text-text-muted">Initiative</dt>
+    <dd class="font-medium wrap-anywhere" data-testid="edit-initiative">{task.initiative}</dd>
+    <dt class="text-text-muted">Kind</dt>
+    <dd class="font-medium" data-testid="edit-kind">{task.kind}</dd>
+  </dl>
 
-  <fieldset class="flex flex-col gap-2">
-    <legend class="text-sm font-medium">Links</legend>
-    {#each form.links as link, n (n)}
-      <div class="flex flex-col gap-2 sm:flex-row sm:items-end" data-testid="edit-link">
-        <input name="link_label_{n}" class={input} bind:value={link.label} aria-label="Label of link {n + 1}" autocomplete="off" />
-        <input name="link_url_{n}" type="url" class={input} bind:value={link.url} aria-label="URL of link {n + 1}" autocomplete="off" spellcheck="false" />
-        <button type="button" class="{button} shrink-0 border-border text-text" aria-label="Remove link {n + 1}" onclick={() => (form = removeEditLink(form, n))}>Remove</button>
+  <fieldset disabled={readOnly !== ''} class="flex min-w-0 flex-col gap-4">
+    <label class="block text-sm font-medium">Title <input name="title" class={input} bind:value={session.form.title} /></label>
+    <label class="block text-sm font-medium">Description <textarea name="description" rows="5" class={input} bind:value={session.form.description}></textarea></label>
+    {#if watch}
+      <label class="block text-sm font-medium"
+        >Cadence <input name="cadence" class={input} bind:value={session.form.cadence} placeholder="15m, 2h or 1d" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="block text-sm font-medium">Next check (UTC) <input name="next_check_at" type="datetime-local" class={input} bind:value={session.form.nextCheck} /></label>
+    {/if}
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <label class="block text-sm font-medium">Planned start <input name="planned_start" type="date" class={input} bind:value={session.form.plannedStart} /></label>
+      <label class="block text-sm font-medium">Planned end <input name="planned_end" type="date" class={input} bind:value={session.form.plannedEnd} /></label>
+    </div>
+
+    <div class="flex flex-col gap-2" role="group" aria-labelledby="edit-tags-label" data-testid="edit-tags">
+      <span id="edit-tags-label" class="text-sm font-medium">Tags</span>
+      <div class="flex min-w-0 flex-wrap items-center gap-1">
+        {#each session.tags as tag (tag)}
+          <span class="vh-tag" style={tagStyle(tag)} data-tag={tag} data-testid="edit-tag">
+            {tag}
+            <button
+              type="button"
+              class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full"
+              aria-label={removeLabel(tag, task.ref)}
+              data-testid="edit-tag-remove"
+              onclick={() => dropTag(tag)}><span aria-hidden="true">×</span></button
+            >
+          </span>
+        {:else}
+          <span class="text-sm text-text-muted" data-testid="edit-tags-none">No tags of its own</span>
+        {/each}
       </div>
-    {/each}
-    <input name="link_label" class={input} bind:value={form.linkLabel} placeholder="Label" aria-label="New link label" autocomplete="off" />
-    <input name="link_url" type="url" class={input} bind:value={form.linkUrl} placeholder="https://" aria-label="New link URL" autocomplete="off" spellcheck="false" />
-    <button type="button" class="{button} self-start border-border text-text" onclick={() => (form = addEditLink(form))}>Add link</button>
+      <div class="flex flex-wrap items-center gap-1">
+        <input
+          type="text"
+          class="min-h-11 w-40 max-w-full rounded-md border border-border bg-surface px-3 text-base text-text"
+          aria-label="New tag for {task.ref}"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          data-testid="edit-tag-input"
+          bind:value={tagText}
+          onkeydown={onTagKey}
+        />
+        <button type="button" class={small} data-testid="edit-tag-add" onclick={() => typeTag(tagText)}>Add tag</button>
+      </div>
+      {#if suggestions.length > 0}
+        <ul class="flex flex-wrap gap-1" aria-label="Suggested tags" data-testid="edit-tag-suggestions">
+          {#each suggestions as tag (tag)}
+            <li>
+              <button type="button" class="vh-tag min-h-11 cursor-pointer" style={tagStyle(tag)} data-testid="edit-tag-suggestion" data-tag={tag} onclick={() => typeTag(tag)}>{tag}</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if tagError !== ''}
+        <p role="alert" class="text-sm text-danger" data-testid="edit-tag-error">{tagError}</p>
+      {/if}
+    </div>
+
+    <fieldset class="flex flex-col gap-2">
+      <legend class="text-sm font-medium">Links</legend>
+      {#each session.form.links as link, n (n)}
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-end" data-testid="edit-link">
+          <input name="link_label_{n}" class={input} bind:value={link.label} aria-label="Label of link {n + 1}" autocomplete="off" />
+          <input name="link_url_{n}" type="url" class={input} bind:value={link.url} aria-label="URL of link {n + 1}" autocomplete="off" spellcheck="false" />
+          <button type="button" class="{button} shrink-0 border-border text-text" aria-label="Remove link {n + 1}" onclick={() => (session.form = removeEditLink(session.form, n))}>Remove</button>
+        </div>
+      {/each}
+      <input name="link_label" class={input} bind:value={session.form.linkLabel} placeholder="Label" aria-label="New link label" autocomplete="off" />
+      <input name="link_url" type="url" class={input} bind:value={session.form.linkUrl} placeholder="https://" aria-label="New link URL" autocomplete="off" spellcheck="false" />
+      <button type="button" class="{button} self-start border-border text-text" onclick={() => (session.form = addEditLink(session.form))}>Add link</button>
+    </fieldset>
   </fieldset>
 
   <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
     <button type="button" class="{button} border-border text-text" onclick={oncancel}>Cancel</button>
-    <button type="submit" class="{button} border-accent text-accent" disabled={busy}>Save</button>
+    {#if readOnly === ''}
+      <button type="submit" class="{button} border-accent text-accent" disabled={busy}>Save</button>
+    {/if}
   </div>
 </form>

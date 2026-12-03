@@ -10,6 +10,7 @@
     onclose,
     initialFocus,
     wide = false,
+    wider = false,
     children,
   }: {
     label: string;
@@ -18,6 +19,8 @@
     initialFocus?: string;
     /** From 768 px a wider dialog (a whole task to read) than the forms' one. */
     wide?: boolean;
+    /** From 768 px the widest dialog: a whole task beside its editor. */
+    wider?: boolean;
     children: Snippet;
   } = $props();
 
@@ -83,7 +86,7 @@
   ></button>
   <div
     bind:this={panel}
-    class="dialog-panel relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-md border border-border bg-surface-raised p-4 text-text shadow-lg md:rounded-md {wide ? 'md:max-w-2xl' : 'md:max-w-lg'}"
+    class="dialog-panel relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-md border border-border bg-surface-raised p-4 text-text shadow-lg md:rounded-md {wider ? 'md:max-w-5xl' : wide ? 'md:max-w-2xl' : 'md:max-w-lg'}"
     role="dialog"
     aria-modal="true"
     aria-label={label}

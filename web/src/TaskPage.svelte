@@ -13,9 +13,10 @@
   import { copyText } from './lib/clipboard';
   import { type NoteForm as PostForm } from './lib/notes';
   import { currentBrowser } from './lib/session';
-  import { toTaskEditForm, type TaskEditForm as EditForm } from './lib/taskEdit';
+  import { initiativeClosed, readOnlyReason } from './lib/taskEditSession';
+  import { InitiativesApi } from './lib/initiatives';
   import { ACK_BODY, affectsTaskPage, forceDoneBody, leaseHolders, TaskPageStore, type TaskPageState } from './lib/taskPage';
-  import { TasksApi, type Resolution } from './lib/tasks';
+  import { TasksApi, type Resolution, type TaskDetail } from './lib/tasks';
   import { tagEditor } from './lib/taskTags';
   import { live } from './lib/live';
 
@@ -23,7 +24,7 @@
 
   let view: TaskPageState = $state({ task: undefined, events: [], expired: [], live: [], loading: true, error: undefined, actionError: undefined, candidates: [], asks: [], notes: [], bodies: {} });
   let dialog: 'edit' | 'close' | 'dep' | 'milestone' | 'check' | 'note' | { endLease: string } | { answer: Ask } | { withdraw: string } | { ack: string } | 'force-done' | undefined = $state(undefined);
-  let editInitial: EditForm | undefined = $state(undefined);
+  let readOnly = $state('');
   let toast = $state('');
 
   const api = new TasksApi(currentBrowser(), () => csrf);
@@ -48,9 +49,10 @@
   // The refs of the task page are written in either letter case; the API answers with the canonical ref.
   const ref = $derived(view.task?.ref ?? param);
 
-  function openEdit(initial: EditForm) {
+  // The Edit dialog is the shared editor; a task of a closed initiative opens it read-only with the reason (a closed task has no Edit button).
+  async function openEdit(task: TaskDetail) {
     store.clearActionError();
-    editInitial = initial;
+    readOnly = readOnlyReason(task, await initiativeClosed(new InitiativesApi(currentBrowser(), () => csrf), task.initiative));
     dialog = 'edit';
   }
 
@@ -81,7 +83,11 @@
   // Done over another actor's live lease asks first and then sends `force`; a task nobody else holds is marked done at once.
   const pressDone = () => (leaseHolders(view.task ?? { live_leases: [] }).length > 0 ? openNote('force-done') : done());
   const reopen = () => finish(store.reopen(ref), `Task ${ref} reopened`);
-  const save = (form: EditForm, kind: string) => finish(store.edit(ref, form, editInitial ?? form, kind), `Task ${ref} saved`);
+  const saved = () => {
+    void store.refresh(param);
+    dialog = undefined;
+    toast = `Task ${ref} saved`;
+  };
   const closeIt = (resolution: Resolution) => finish(store.close(ref, resolution), `Task ${ref} closed as ${resolution}`);
 
   const addDep = (blocker: string) => finish(store.addDep(ref, blocker), `Task ${ref} is now blocked by ${blocker}`);
@@ -102,7 +108,7 @@
 
   // The body's buttons open the page's dialogs; the timeline's preview draws the same body without them.
   const on: TaskBodyActions = {
-    edit: (task) => openEdit(toTaskEditForm(task)),
+    edit: (task) => void openEdit(task),
     done: () => void pressDone(),
     reopen: () => void reopen(),
     close: openClose,
@@ -146,9 +152,9 @@
 
 {#if dialog !== undefined && view.task !== undefined}
   {@const task = view.task}
-  {#if dialog === 'edit' && editInitial !== undefined}
+  {#if dialog === 'edit'}
     <Dialog label="Edit task" onclose={() => (dialog = undefined)} initialFocus="input[name=title]">
-      <TaskEditForm initial={editInitial} watch={task.kind === 'watch'} error={view.actionError} onsave={(form) => save(form, task.kind)} oncancel={() => (dialog = undefined)} />
+      <TaskEditForm {task} {api} {inUse} {readOnly} onsaved={saved} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if dialog === 'dep'}
     <Dialog label="Add dependency" onclose={() => (dialog = undefined)} initialFocus="input[name=blocker_search]">

@@ -11,6 +11,7 @@ import {
   dirtyFields,
   fieldDirty,
   isConflict,
+  initiativeClosed,
   isDirty,
   onTaskChanged,
   planSave,
@@ -613,5 +614,20 @@ describe('read-only states', () => {
     expect(closeAction(dirty, '')).toBe('confirm');
     expect(closeAction(dirty, 'closed')).toBe('close');
     expect(closeAction(startSession(task()), '')).toBe('close');
+  });
+});
+
+describe('initiativeClosed', () => {
+  it.each([
+    ['closed', true],
+    ['open', false],
+  ])('an initiative that is %s answers %s', async (status, closed) => {
+    const get = vi.fn().mockResolvedValue({ status });
+    expect(await initiativeClosed({ get }, 'aa')).toBe(closed);
+    expect(get).toHaveBeenCalledWith('aa');
+  });
+
+  it('leaves the task editable when the initiative cannot be read, so the server decides', async () => {
+    expect(await initiativeClosed({ get: vi.fn().mockRejectedValue(new InitiativesError(500, 'down')) }, 'aa')).toBe(false);
   });
 });

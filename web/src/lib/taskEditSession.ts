@@ -215,6 +215,23 @@ export function readOnlyReason(task: Pick<EditedTask, 'status'>, initiativeClose
   return '';
 }
 
+/** The one read the dialog makes of an initiative: whether it is closed. */
+export interface InitiativeReader {
+  get(slug: string): Promise<{ status: string }>;
+}
+
+/**
+ * Whether the initiative `slug` is closed. A read that fails says no: the dialog stays editable and the server's refusal of
+ * a write to a closed initiative is what the person then sees.
+ */
+export async function initiativeClosed(api: InitiativeReader, slug: string): Promise<boolean> {
+  try {
+    return (await api.get(slug)).status === 'closed';
+  } catch {
+    return false;
+  }
+}
+
 /** Which buttons can be pressed: Apply and Save and close need a dirty form, no save in flight and a task that can be edited; Cancel always can. */
 export function buttonStates(session: EditSession, saving: boolean, readOnly: string): { apply: boolean; saveAndClose: boolean; cancel: boolean } {
   const can = !saving && readOnly === '' && isDirty(session);

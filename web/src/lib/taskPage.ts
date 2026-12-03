@@ -5,7 +5,6 @@ import { cadenceText, expiresIn } from './durations';
 import { errorText } from './fetches';
 import { absoluteTime, relativeTime } from './format';
 import { viaOrigin } from './origin';
-import { toTaskPatch, type TaskEditForm } from './taskEdit';
 import { targetsText } from './initiativePage';
 import { answerProblem, reasonProblem, type Ask } from './asks';
 import { pickerOptions } from './newTask';
@@ -276,16 +275,6 @@ export class TaskPageStore {
     this.set({ actionError: undefined });
     await this.read(ref);
     return true;
-  }
-
-  /** Saves the edit form against the task as it was shown; a form that cannot be sent is a refusal too. */
-  edit(ref: string, form: TaskEditForm, initial: TaskEditForm, kind: string): Promise<boolean> {
-    const patch = toTaskPatch(form, initial, kind);
-    if (!patch.ok) {
-      this.set({ actionError: patch.error });
-      return Promise.resolve(false);
-    }
-    return this.write(ref, () => this.api.patch(ref, patch.body));
   }
 
   /** Marks the task done; `force` ends the leases of other actors with it. */

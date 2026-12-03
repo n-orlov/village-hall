@@ -127,8 +127,6 @@ function harness(overrides: Record<string, ReturnType<typeof vi.fn>> = {}) {
   return { api, store, states };
 }
 
-const initial = { title: 'T', description: '', plannedStart: '', plannedEnd: '', cadence: '', nextCheck: '', links: [], linkLabel: '', linkUrl: '' };
-
 describe('TaskPageStore', () => {
   it('starts loading, then holds the task and its events', async () => {
     const { store, states } = harness();
@@ -185,22 +183,6 @@ describe('TaskPageStore', () => {
     expect(api.get).toHaveBeenCalledTimes(1);
     store.clearActionError();
     expect(store.state.actionError).toBeUndefined();
-  });
-
-  it('saves only the fields of the edit form that changed', async () => {
-    const { api, store } = harness();
-    await store.load('aa-1');
-    expect(await store.edit('aa-1', { ...initial, title: 'New' }, initial, 'work')).toBe(true);
-    expect(api.patch).toHaveBeenCalledWith('aa-1', { title: 'New' });
-    expect(api.get).toHaveBeenCalledTimes(2);
-  });
-
-  it('refuses an edit form that cannot be sent without a request', async () => {
-    const { api, store } = harness();
-    await store.load('aa-1');
-    expect(await store.edit('aa-1', { ...initial, cadence: 'soon' }, { ...initial, cadence: '5m' }, 'watch')).toBe(false);
-    expect(store.state.actionError).toContain('15m');
-    expect(api.patch).not.toHaveBeenCalled();
   });
 });
 

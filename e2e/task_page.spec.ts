@@ -237,10 +237,12 @@ for (const vp of viewports) {
       await edit.getByRole('button', { name: 'Save' }).click();
       await expect(edit.getByTestId('dialog-error')).toBeVisible();
       await expect(edit.getByLabel('URL of link 1')).toHaveValue('ftp://example.com/pr/12');
-      await expect(edit.getByLabel('New link label')).toHaveValue('Docs');
+      // The typed link was added to the list before the save was sent, so it is still in the form, as link 3.
+      await expect(edit.getByLabel('Label of link 3')).toHaveValue('Docs');
+      await expect(edit.getByLabel('URL of link 3')).toHaveValue('https://example.com/docs');
       await expect(page.getByTestId('task-links').getByRole('link')).toHaveText(['PR 12', 'CI run']); // nothing was saved
 
-      // Replace the first link, remove the second, and the typed Docs link is added by Save.
+      // Replace the first link, remove the second, and the Docs link stays in the list that Save sends.
       await edit.getByLabel('Label of link 1').fill('PR 13');
       await edit.getByLabel('URL of link 1').fill('https://example.com/pr/13');
       await edit.getByRole('button', { name: 'Remove link 2' }).click();
