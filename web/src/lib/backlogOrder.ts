@@ -115,15 +115,23 @@ export interface MoveControl {
   target: number | undefined;
 }
 
-/** The index the control `action` takes the task at `index` of a group of `count` to, or `undefined` when it is disabled. */
+/** Where each control would take the task at `index` of a group of `count`, before the check that it moves inside the group. */
+const DESTINATIONS: Record<MoveAction, (index: number, count: number) => number> = {
+  top: () => 0,
+  up: (index) => index - 1,
+  down: (index) => index + 1,
+  bottom: (index, count) => count - 1,
+};
+
+/**
+ * The index the control `action` takes the task at `index` of a group of `count` to, or `undefined` when it is disabled: when the
+ * task would stay where it is (the first tile's To top, the last tile's To bottom) or leave the group (the first tile's Move up,
+ * the last tile's Move down).
+ */
 export function moveTarget(action: MoveAction, index: number, count: number): number | undefined {
-  if (count < 2 || !inside(index, count)) return undefined;
-  const first = index === 0;
-  const last = index === count - 1;
-  if (action === 'top') return first ? undefined : 0;
-  if (action === 'bottom') return last ? undefined : count - 1;
-  if (action === 'up') return first ? undefined : index - 1;
-  return last ? undefined : index + 1;
+  if (!inside(index, count)) return undefined;
+  const to = DESTINATIONS[action](index, count);
+  return to === index || !inside(to, count) ? undefined : to;
 }
 
 /** The four controls of the tile at `index` in a group of `count`: To top and Move up are disabled on the first, To bottom and Move down on the last, all four in a group of one. */
