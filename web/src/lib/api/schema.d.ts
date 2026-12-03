@@ -623,7 +623,7 @@ export interface paths {
         };
         /**
          * List leases
-         * @description A page of leases, oldest first, after expiring the leases that are due. Filters combine: `state` is `live` (the default), `ended`, `expired` or `all`; `actor` keeps the leases of one handle, `task` (ref or ULID) those on one task and `resource` those holding that resource; `notice=true` keeps the notices and `notice=false` the ordinary leases. `limit` is 1 to 1000, default 100. `after` is the `L<n>` ref or id of the last lease of the previous page; `next_after` is the value to send, absent on the last page. A `task` that names nothing is 404.
+         * @description A page of leases, oldest first, each judged live or expired at the instant of the request: a lease stored `live` whose `expires_at` has passed says `expired` and is not in `state=live`, whether or not its expiry is recorded yet. The read records the due expiries too, but its answer never depends on that record, so an expiry another transaction has marked and not committed, or a sweeper that is off, changes nothing. On PostgreSQL it does not wait for that uncommitted expiry; on SQLite it waits for the one writer connection first. Filters combine: `state` is `live` (the default), `ended`, `expired` or `all`; `actor` keeps the leases of one handle, `task` (ref or ULID) those on one task and `resource` those holding that resource; `notice=true` keeps the notices and `notice=false` the ordinary leases. `limit` is 1 to 1000, default 100. `after` is the `L<n>` ref or id of the last lease of the previous page; `next_after` is the value to send, absent on the last page. A `task` that names nothing is 404.
          */
         get: operations["listLeases"];
         put?: never;
@@ -647,7 +647,7 @@ export interface paths {
         };
         /**
          * Read a lease
-         * @description Reads one lease by `L<n>` ref (either letter case) or ULID, after expiring the leases that are due. 404 for none.
+         * @description Reads one lease by `L<n>` ref (either letter case) or ULID, judged live or expired at the instant of the request: a lease stored `live` whose `expires_at` has passed says `expired`, whether or not its expiry is recorded yet. The read records the due expiry too, but its answer never depends on that record. On PostgreSQL it does not wait for an expiry another transaction has marked and not committed; on SQLite it waits for the one writer connection first. 404 for none.
          */
         get: operations["getLease"];
         put?: never;
@@ -1376,7 +1376,10 @@ export interface components {
             renewed_at: string;
             /** Format: date-time */
             expires_at: string;
-            /** @enum {string} */
+            /**
+             * @description Judged at the instant of the request: a lease stored `live` whose `expires_at` has passed is `expired`, whether or not its expiry is recorded yet.
+             * @enum {string}
+             */
             state: "live" | "ended" | "expired";
             /** @description The resources it holds, sorted. */
             resources: string[];

@@ -1933,16 +1933,18 @@ type Lease struct {
 	RenewedAt time.Time `json:"renewed_at"`
 
 	// Resources The resources it holds, sorted.
-	Resources []string   `json:"resources"`
-	StartedAt time.Time  `json:"started_at"`
-	State     LeaseState `json:"state"`
+	Resources []string  `json:"resources"`
+	StartedAt time.Time `json:"started_at"`
+
+	// State Judged at the instant of the request: a lease stored `live` whose `expires_at` has passed is `expired`, whether or not its expiry is recorded yet.
+	State LeaseState `json:"state"`
 
 	// Task The ref of the task it is on.
 	Task       string `json:"task"`
 	TtlSeconds int64  `json:"ttl_seconds"`
 }
 
-// LeaseState defines model for Lease.State.
+// LeaseState Judged at the instant of the request: a lease stored `live` whose `expires_at` has passed is `expired`, whether or not its expiry is recorded yet.
 type LeaseState string
 
 // LeaseConflict A live lease of another that holds a resource of the one asked about.
@@ -2235,9 +2237,11 @@ type NowLease struct {
 	RenewedAt time.Time `json:"renewed_at"`
 
 	// Resources The resources it holds, sorted.
-	Resources []string      `json:"resources"`
-	StartedAt time.Time     `json:"started_at"`
-	State     NowLeaseState `json:"state"`
+	Resources []string  `json:"resources"`
+	StartedAt time.Time `json:"started_at"`
+
+	// State Judged at the instant of the request: a lease stored `live` whose `expires_at` has passed is `expired`, whether or not its expiry is recorded yet.
+	State NowLeaseState `json:"state"`
 
 	// Task The ref of the task it is on.
 	Task string `json:"task"`
@@ -2247,7 +2251,7 @@ type NowLease struct {
 	TtlSeconds int64  `json:"ttl_seconds"`
 }
 
-// NowLeaseState defines model for NowLease.State.
+// NowLeaseState Judged at the instant of the request: a lease stored `live` whose `expires_at` has passed is `expired`, whether or not its expiry is recorded yet.
 type NowLeaseState string
 
 // NowRecent A task with no live lease whose last event is within the window.

@@ -1504,7 +1504,7 @@ uncommitted expiry; on SQLite a read that finds a due lease waits for the one wr
   `acked_by`, and appends `lease_acked`. Answers **200** with the lease; acknowledging again changes nothing and
   writes no event. A lease that has not expired, live or ended, is **409** (`cannot acknowledge lease L1: it is
   live`). A later lease on the same task also counts as acknowledged (derived, §5.3).
-- **`GET /api/v1/leases/{ref}`** reads one lease; a lease stored `live` past its `expires_at` says `state` `expired` (§4.4).
+- **`GET /api/v1/leases/{ref}`** reads one lease; a lease stored `live` past its `expires_at` says `state` `expired` (§4.4). The published description of this route, of `GET /api/v1/leases` and of the `Lease` schema's `state` (`api/openapi.yaml`, and the generated Go and TypeScript) says the answer is judged at the request instant whether or not the expiry is recorded yet, never that the read expires the due leases before it answers, and that PostgreSQL does not wait for an uncommitted expiry while SQLite waits for the one writer connection (`api/leasereads_test.go`).
 - **`GET /api/v1/leases`** answers `{items, next_after?}`, items ordered by lease number (oldest first). Filters
   combine with AND: `state` is `live` (the default, also when empty), `ended`, `expired` or `all` (anything else is
   **400** with a `next`; `live` and `expired` are judged at the request instant, so a lease stored `live` past its `expires_at` is in `expired` and not in `live`); `actor` keeps one holder's handle; `task` (ref or ULID) one task's leases, **404** for a task that
