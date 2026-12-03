@@ -58,7 +58,6 @@ import {
   timelineViewHash,
   windowFromQuery,
   withoutWindow,
-  taskFromQuery,
 } from './timelineView';
 
 const NOW = new Date('2026-03-10T12:00:00Z');
@@ -495,13 +494,6 @@ describe('gestureTracker', () => {
 });
 
 describe('the previewed task in the fragment', () => {
-  it('reads a ref, and nothing for a missing, blank or overlong one', () => {
-    expect(taskFromQuery('tag=x&task=board-3')).toBe('board-3');
-    expect(taskFromQuery('task=%20T-1%20')).toBe('T-1');
-    expect(taskFromQuery('tag=x')).toBeUndefined();
-    expect(taskFromQuery('task=')).toBeUndefined();
-    expect(taskFromQuery(`task=${'x'.repeat(129)}`)).toBeUndefined();
-  });
   it('is stripped from the filter query and written after the window', () => {
     expect(withoutWindow('tag=x&task=T-1')).toBe('tag=x');
     const w = { from: new Date('2026-03-01T00:00:00Z'), to: new Date('2026-03-15T00:00:00Z') };

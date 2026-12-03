@@ -10,6 +10,7 @@ import { apiQuery, buildTimeline, filterFromQuery, filterToQuery, taskOfGroup, t
 import { drawArrows, type ArrowSurface } from './timelineArrows';
 import { activeFirst, needsActiveSet, refsOf } from './timelineActive';
 import { DEFAULT_WINDOW, type NowWindow } from './nowFlight';
+import { TASK_PARAM, taskFromQuery, withTaskParam } from './taskDialogHost';
 import { clearViewQuery, openView, saveViewQuery, type ViewEnv, type ViewStorage } from './viewState';
 
 export const HOUR_MS = 3_600_000;
@@ -1039,10 +1040,7 @@ export interface OpenedTimeline {
  * The query keys that are the view's state rather than its filter: the window and the previewed task. They go in the
  * fragment (a link or Back shows the same range) but are never saved.
  */
-const VIEW_KEYS = ['from', 'to', 'task'] as const;
-
-/** The longest task ref the fragment's `task` is taken for: anything longer is not a ref. */
-const TASK_REF_MAX = 128;
+const VIEW_KEYS = ['from', 'to', TASK_PARAM] as const;
 
 /** A window time in the fragment: ISO to the second, UTC. */
 function windowTime(d: Date): string {
@@ -1058,12 +1056,6 @@ export function windowFromQuery(query: string): TimeWindow | undefined {
   const span = to - from;
   if (span < ZOOM_MIN_MS / 2 || span > ZOOM_MAX_MS * 2) return undefined;
   return { from: new Date(from), to: new Date(to) };
-}
-
-/** The task a query previews, or undefined when `task` is missing, blank or too long to be a ref. */
-export function taskFromQuery(query: string): string | undefined {
-  const task = new URLSearchParams(query).get('task')?.trim() ?? '';
-  return task === '' || task.length > TASK_REF_MAX ? undefined : task;
 }
 
 /** A query without the window's and the task's keys: what the filter is, and what is saved. */
@@ -1083,8 +1075,7 @@ export function timelineViewHash(filter: TimelineFilter, window?: TimeWindow, ta
     params.set('from', windowTime(window.from));
     params.set('to', windowTime(window.to));
   }
-  if (task !== undefined) params.set('task', task);
-  const query = params.toString();
+  const query = withTaskParam(params, task).toString();
   return query === '' ? '#/timeline' : `#/timeline?${query}`;
 }
 

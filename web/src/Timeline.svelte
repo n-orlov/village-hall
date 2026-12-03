@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { pushHash, replaceHash } from './lib/historyEntry';
+  import { replaceHash } from './lib/historyEntry';
+  import { TaskDialogHost } from './lib/taskDialogHost';
   import { TimelineEntry } from './lib/timelineEntry';
   import { onDestroy, tick, untrack } from 'svelte';
   import { DataSet } from 'vis-data/peer';
@@ -81,6 +82,15 @@
    * a reload or a link opens it again over the same window.
    */
   let preview: string | undefined = $state(opened.task);
+  // The dialog's history (the `task` parameter, the entry Back closes, deep link or pushed) is lib/taskDialogHost.ts's.
+  const dialog = new TaskDialogHost(
+    {
+      hashFor: (task) => timelineViewHash(view.filter, windowInHash ? view.window : undefined, task),
+      changed: (task) => (preview = task),
+      beforePush: () => entry.leaving(), // the entry pushed starts as a copy of this one's saved state: save the latest first
+    },
+    opened.task,
+  );
   let view: TimelineViewState = $state.raw(store.state);
   let frame: HTMLDivElement | undefined = $state();
   let section: HTMLElement | undefined = $state();
@@ -245,7 +255,7 @@
   async function hashChanged() {
     if (resolveRoute(window.location.hash, ROUTES).id !== 'timeline') return;
     const next = openTimeline(viewEnv, window.location.hash);
-    preview = next.task; // Back from a preview's entry closes it; Forward opens it again
+    dialog.follow(next.task); // Back from a preview's entry closes it; Forward opens it again
     const current = turns.begin();
     // The chips' initiative sources (and the restore check) use the catalog as it is now, not as it was on opening.
     if (next.filter.tags.length > 0) readCatalog();
@@ -285,7 +295,7 @@
     if (target === undefined || !view.loaded) return;
     untrack(() => {
       const hooks = {
-        open: openPreview,
+        open: (ref: string) => dialog.open(ref),
         arrows,
         onSpan: (ms: number) => (span = ms),
         onRange: (range: TimeWindow) => store.panTo(range),
@@ -327,25 +337,6 @@
     windowInHash = true;
     untrack(() => replaceHash(timelineViewHash(view.filter, window, preview)));
   });
-
-  // A tap on a bar previews its task in a dialog, on a new history entry of the same view.
-  function openPreview(ref: string) {
-    if (preview !== undefined) return;
-    entry.leaving(); // the entry pushed starts as a copy of this one's saved state: save the latest first
-    pushHash(timelineViewHash(view.filter, windowInHash ? view.window : undefined, ref), { preview: true });
-  }
-
-  // Closing goes Back when the preview is on an entry the page pushed for it (its history.state flag, which a reload keeps);
-  // a deep-linked preview, whose entry has no flag, is dropped from the fragment in place, so Back still leaves the view.
-  function closePreview() {
-    const state: unknown = window.history.state;
-    if (typeof state === 'object' && state !== null && (state as { preview?: unknown }).preview === true) {
-      window.history.back();
-      return;
-    }
-    preview = undefined;
-    replaceHash(timelineViewHash(view.filter, windowInHash ? view.window : undefined));
-  }
 
   // The rows follow the density preference and the viewport: tight in Compact from 768 px, roomy otherwise. A change is
   // drawn into the frame's custom properties first, then vis-timeline measures the labels again.
@@ -556,7 +547,7 @@
 
 {#if preview !== undefined}
   {#key preview}
-    <TaskPreview {csrf} ref={preview} onclose={closePreview} />
+    <TaskPreview {csrf} ref={preview} onclose={() => dialog.close()} />
   {/key}
 {/if}
 
