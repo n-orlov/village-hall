@@ -116,15 +116,33 @@ export function removeEditLink(form: TaskEditForm, index: number): TaskEditForm 
 export const LINK_INCOMPLETE = 'A link needs both a label and a URL.';
 export const TOO_MANY_LINKS = `A task holds at most ${MAX_LINKS} links.`;
 
-const sameLinks = (a: readonly ExternalRef[], b: readonly ExternalRef[]) => a.length === b.length && a.every((link, i) => link.label === b[i]!.label && link.url === b[i]!.url);
+const trimLink = (link: ExternalRef): ExternalRef => ({ label: link.label.trim(), url: link.url.trim() });
+const sameLink = (a: ExternalRef, b: ExternalRef) => a.label === b.label && a.url === b.url;
+const sameLinks = (a: readonly ExternalRef[], b: readonly ExternalRef[]) => a.length === b.length && a.every((link, i) => sameLink(link, b[i]!));
 
-/** The links: the list as typed (a draft counts as added, labels and URLs trimmed), sent whole when it differs from before. */
+/**
+ * The list to send: a link that, blanks aside, is one the task already held keeps that link's exact text (so an untouched
+ * link is never rewritten, padded or not); a new or changed link is sent trimmed.
+ */
+function keepHeldLinks(typed: readonly ExternalRef[], held: readonly ExternalRef[]): ExternalRef[] {
+  const unused = [...held];
+  return typed.map((link) => {
+    const at = unused.findIndex((was) => sameLink(trimLink(was), link));
+    return at < 0 ? link : unused.splice(at, 1)[0]!;
+  });
+}
+
+/**
+ * The links: the list as typed (a draft counts as added), compared with the old list with blanks around labels and URLs
+ * ignored on both sides, and sent whole when it differs.
+ */
 function linksPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatchResult {
   const draft = draftLink(form);
   if (draft === null) return { ok: false, error: LINK_INCOMPLETE };
-  const typed = [...form.links, ...(draft === undefined ? [] : [draft])].map((link) => ({ label: link.label.trim(), url: link.url.trim() }));
+  const typed = [...form.links, ...(draft === undefined ? [] : [draft])].map(trimLink);
   if (typed.length > MAX_LINKS) return { ok: false, error: TOO_MANY_LINKS };
-  return sameLinks(typed, initial.links) ? { ok: true, body: {} } : { ok: true, body: { external_refs: typed } };
+  if (sameLinks(typed, initial.links.map(trimLink))) return { ok: true, body: {} };
+  return { ok: true, body: { external_refs: keepHeldLinks(typed, initial.links) } };
 }
 
 function fieldsPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatch {

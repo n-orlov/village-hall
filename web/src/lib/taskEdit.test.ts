@@ -156,6 +156,22 @@ describe('links in toTaskPatch', () => {
     expect(toTaskPatch(form({ links: [] }), was, 'work')).toEqual({ ok: true, body: { external_refs: [] } });
     expect(toTaskPatch(form({ links: [ci, pr] }), was, 'work')).toEqual({ ok: true, body: { external_refs: [ci, pr] } });
   });
+  it('compares with a stored padded link blanks aside, and keeps its exact text when the list is sent', () => {
+    const padded = { label: ' PR ', url: ' https://example.com/pr/1 ' };
+    const held = form({ links: [padded, ci] });
+    expect(toTaskPatch(form({ links: [{ ...padded }, { ...ci }] }), held, 'work')).toEqual({ ok: true, body: {} });
+    expect(toTaskPatch(form({ links: [pr, ci] }), held, 'work')).toEqual({ ok: true, body: {} });
+    expect(toTaskPatch(form({ title: 'New', links: [{ ...padded }, { ...ci }] }), held, 'work')).toEqual({ ok: true, body: { title: 'New' } });
+    const added = { label: 'Docs', url: 'https://example.com/docs' };
+    expect(toTaskPatch(form({ links: [{ ...padded }, { ...ci }, added] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [padded, ci, added] } });
+    expect(toTaskPatch(form({ links: [{ ...ci }, { ...padded }] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [ci, padded] } });
+    expect(toTaskPatch(form({ links: [{ label: ' PR ', url: ' https://example.com/pr/2 ' }, { ...ci }] }), held, 'work')).toEqual({
+      ok: true,
+      body: { external_refs: [{ label: 'PR', url: 'https://example.com/pr/2' }, ci] },
+    });
+    const twice = form({ links: [padded, padded] });
+    expect(toTaskPatch(form({ links: [{ ...padded }, pr, added] }), twice, 'work')).toEqual({ ok: true, body: { external_refs: [padded, padded, added] } });
+  });
   it('refuses a half-typed link', () => {
     expect(toTaskPatch(form({ links: [pr, ci], linkLabel: 'x' }), was, 'work')).toEqual({ ok: false, error: LINK_INCOMPLETE });
     expect(toTaskPatch(form({ links: [pr, ci], linkUrl: 'https://x.example' }), was, 'work')).toEqual({ ok: false, error: LINK_INCOMPLETE });

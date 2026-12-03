@@ -94,6 +94,15 @@ describe('the patch of changed fields', () => {
       steps: [{ kind: 'patch', body: { title: 'New', cadence_seconds: 86400 }, ifMatch: '2026-03-01T10:00:00.000Z' }],
     });
   });
+  it('never sends an untouched link whose stored label or URL carries blanks', () => {
+    const padded = { label: ' PR ', url: ' https://example.com/1 ' };
+    const s = startSession(task({ external_refs: [padded] }));
+    expect(dirtyFields(s)).toEqual([]);
+    expect(planSave(s)).toEqual({ ok: true, steps: [] });
+    const titled = edit(s, { title: 'New' });
+    expect(dirtyFields(titled)).toEqual(['title']);
+    expect(planSave(titled)).toEqual({ ok: true, steps: [{ kind: 'patch', body: { title: 'New' }, ifMatch: '2026-03-01T10:00:00.000Z' }] });
+  });
   it('refuses a form that cannot be sent and plans no step', () => {
     const s = edit(startSession(watch()), { cadence: '' });
     expect(planSave(s)).toEqual({ ok: false, error: expect.stringContaining('cadence') });
