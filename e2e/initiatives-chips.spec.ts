@@ -5,7 +5,7 @@ import { openChips, pickTag, tagChip } from './chips';
 
 // R7 on Initiatives and on an initiative's page (SPEC 11, "The chip filter on Initiatives and on an initiative's page"): the
 // shared chip filter offers tags only (no initiative chips: an initiative is not in an initiative), tags narrow with AND, the
-// filter lives in the fragment and in the saved view state, the shared sort control replaces the page's own sort, and a tag has
+// filter lives in the fragment and in the saved view state, the column headers (from 768 px) and the Sort select (below) sort the rows, and a tag has
 // the one colour wherever it is drawn. Each test seeds initiatives and tags of its own on the shared board and reads only its rows.
 const viewports = [
   { name: 'phone', size: { width: 390, height: 844 } },
@@ -231,29 +231,50 @@ for (const vp of viewports) {
       await api.dispose();
     });
 
-    test('an initiative page: the shared sort control renders and reorders the seeded tasks, with the chips kept', async ({ page, playwright, baseURL }) => {
+    test('an initiative page: the headers (from 768 px) and the Sort select (below) reorder the seeded tasks, with the chips kept', async ({ page, playwright, baseURL }) => {
+      const phone = vp.size.width < 768;
       const api = await apiAs(playwright, baseURL);
       const s = await seedPage(api, `sort-${vp.name}`);
       const { both, onlyB, onlyA, none } = s.refs;
       await page.goto(`/#/i/${s.slug}`);
       await expect.poll(() => tableRefs(page)).toEqual([both, onlyB, onlyA, none]);
-      await expect(select(page)).toBeVisible();
-      await expect(page.locator('th [data-testid^="sort-"]')).toHaveCount(0);
+      // A header sorts from 768 px and the Sort select below it: never both, and no header row on the phone.
+      if (phone) {
+        await expect(select(page)).toBeVisible();
+        await expect(page.locator('th:visible')).toHaveCount(0);
+        await expect(page.locator('th [data-testid^="sort-"]:visible')).toHaveCount(0);
+      } else {
+        await expect(select(page)).toBeHidden();
+        await expect(page.locator('th [data-testid^="sort-"]:visible')).toHaveCount(6);
+      }
+      const sort = async (dir: 'asc' | 'desc' | null) => {
+        if (phone) return select(page).selectOption(dir === null ? '' : `title:${dir}`);
+        const aria = (await page.locator('th', { has: page.getByTestId('sort-title') }).getAttribute('aria-sort')) ?? 'none';
+        const cycle = ['none', 'ascending', 'descending'];
+        const target = cycle.indexOf(dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
+        for (let i = 0; i < (target - cycle.indexOf(aria) + 3) % 3; i++) await page.getByTestId('sort-title').click();
+      };
+      const expectTitle = (dir: 'asc' | 'desc' | null) =>
+        phone
+          ? expect(select(page)).toHaveValue(dir === null ? '' : `title:${dir}`)
+          : expect(page.locator('th', { has: page.getByTestId('sort-title') })).toHaveAttribute('aria-sort', dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
 
-      await select(page).selectOption('title:asc');
+      await sort('asc');
+      await expectTitle('asc');
       await expect.poll(() => tableRefs(page)).toEqual([onlyB, none, both, onlyA]); // apple, cherry, Mango, Zebra
       await expect(page).toHaveURL(endsWith(`#/i/${s.slug}?sort=title&dir=asc`));
-      await select(page).selectOption('title:desc');
+      await sort('desc');
       await expect.poll(() => tableRefs(page)).toEqual([onlyA, both, none, onlyB]);
 
       await page.reload();
-      await expect(select(page)).toHaveValue('title:desc');
+      await expectTitle('desc');
       await expect.poll(() => tableRefs(page)).toEqual([onlyA, both, none, onlyB]);
 
       await pickTag(page, s.tagA);
       await expect.poll(() => tableRefs(page)).toEqual([onlyA, both]);
       expect(await savedQuery(page, PAGE_KEY)).toBe(`tag=${s.tagA}&sort=title&dir=desc`);
-      await select(page).selectOption('');
+      await sort(null);
+      await expectTitle(null);
       await expect.poll(() => tableRefs(page)).toEqual([both, onlyA]);
       await api.dispose();
     });

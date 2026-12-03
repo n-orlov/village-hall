@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskRow } from './initiativePage';
 import { sortRows } from './tableSort';
+import { chooseSort, headerStates, restoreSort, selectChoices, selectValue, sortSurface, sortedHash } from './columnSort';
 import { openView, saveViewQuery, viewKey, type ViewStorage } from './viewState';
 import {
   INITIATIVE_VIEW,
@@ -154,6 +155,35 @@ describe('the Flags column, whole label lists', () => {
     ];
     expect(ids(rows, 'asc')).toEqual(['2', '1', '3']);
     expect(ids(rows, 'desc')).toEqual(['1', '3', '2']);
+  });
+});
+
+describe('the headers and the Sort select', () => {
+  it('gives every column a sortable header from 768 px and a Sort choice below it, in the table order', () => {
+    const states = headerStates({ column: 'flags', dir: 'desc' }, PAGE_TASK_SORT_LABELS);
+    expect(states.map((h) => h.column)).toEqual(['ref', 'title', 'kind', 'status', 'flags', 'holder']);
+    expect(states.map((h) => h.label)).toEqual(['Ref', 'Title', 'Kind', 'Status', 'Flags', 'Lease holder']);
+    expect(states.map((h) => h.ariaSort)).toEqual(['none', 'none', 'none', 'none', 'descending', 'none']);
+    expect(states.find((h) => h.column === 'flags')).toMatchObject({ mark: '▼', next: null });
+    expect(states.find((h) => h.column === 'holder')?.next).toEqual({ column: 'holder', dir: 'asc' });
+    expect(sortSurface(767)).toBe('select');
+    expect(sortSurface(768)).toBe('headers');
+    for (const { column } of PAGE_TASK_SORT_LABELS) {
+      for (const dir of ['asc', 'desc'] as const) {
+        expect(chooseSort(`${column}:${dir}`, PAGE_TASK_SORT_LABELS)).toEqual({ column, dir });
+        expect(selectValue({ column, dir })).toBe(`${column}:${dir}`);
+      }
+    }
+    expect(selectChoices(PAGE_TASK_SORT_LABELS)).toHaveLength(1 + 2 * PAGE_TASK_SORT_LABELS.length);
+    expect(chooseSort('', PAGE_TASK_SORT_LABELS)).toBeNull();
+    expect(chooseSort('slug:asc', PAGE_TASK_SORT_LABELS)).toBeNull();
+  });
+
+  it('writes the header sort into the fragment next to the status and reads it back', () => {
+    expect(sortedHash('#/i/a', 'status=all', { column: 'holder', dir: 'desc' })).toBe('#/i/a?status=all&sort=holder&dir=desc');
+    expect(sortedHash('#/i/a', 'status=all&sort=ref&dir=asc', null)).toBe('#/i/a?status=all');
+    expect(restoreSort('sort=flags&dir=desc', PAGE_TASK_SORT_LABELS)).toEqual({ column: 'flags', dir: 'desc' });
+    expect(restoreSort('sort=slug&dir=desc', PAGE_TASK_SORT_LABELS)).toBeNull();
   });
 });
 

@@ -30,7 +30,8 @@
   import { currentBrowser } from './lib/session';
   import ChipFilter from './ChipFilter.svelte';
   import TagChips from './TagChips.svelte';
-  import SortControl from './SortControl.svelte';
+  import SortHeader from './SortHeader.svelte';
+  import SortSelect from './SortSelect.svelte';
   import { tagStyle, type ChipState } from './lib/chipFilter';
   import { sortRows, type SortState } from './lib/tableSort';
   import { clearViewQuery, currentViewEnv, openView, saveViewQuery } from './lib/viewState';
@@ -266,7 +267,7 @@
       <h3 class="text-lg font-bold">Tasks</h3>
       <div class="flex min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-2">
         <FilterSelect label="Tasks" options={TASK_FILTERS} value={view.filter} onchange={filterChanged} testid="task-filter" />
-        <SortControl columns={PAGE_TASK_SORT_LABELS} {sort} onsort={setSort} />
+        <SortSelect columns={PAGE_TASK_SORT_LABELS} {sort} onsort={setSort} />
         {#if isCustomised({ filter: view.filter, tags, sort })}
           <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="clear-filters" onclick={clear}>Clear filters</button>
         {/if}
@@ -286,14 +287,14 @@
     {:else}
       <!-- One table: from 768 px a dense table, below it each row is a card. -->
       <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
-        <thead class="sr-only max-md:[&_th]:block max-md:[&_tr]:block md:table-header-group md:not-sr-only">
+        <thead class="hidden md:table-header-group">
           <tr class="md:border-b md:border-border">
-            <th scope="col" class="{head} md:w-32">Ref</th>
-            <th scope="col" class={head}>Title</th>
-            <th scope="col" class="{head} md:w-20">Kind</th>
-            <th scope="col" class="{head} md:w-24">Status</th>
-            <th scope="col" class="{head} md:w-1/5">Flags</th>
-            <th scope="col" class="{head} md:w-32">Lease holder</th>
+            <SortHeader column="ref" label="Ref" {sort} onsort={setSort} class="{head} md:w-32" />
+            <SortHeader column="title" label="Title" {sort} onsort={setSort} class={head} />
+            <SortHeader column="kind" label="Kind" {sort} onsort={setSort} class="{head} md:w-20" />
+            <SortHeader column="status" label="Status" {sort} onsort={setSort} class="{head} md:w-24" />
+            <SortHeader column="flags" label="Flags" {sort} onsort={setSort} class="{head} md:w-1/5" />
+            <SortHeader column="holder" label="Lease holder" {sort} onsort={setSort} class="{head} md:w-32" />
           </tr>
         </thead>
         <tbody class="flex flex-col gap-3 md:table-row-group">
@@ -314,7 +315,7 @@
               <td class={cell} data-testid="task-status">
                 <span class="{badge} border-border text-text-muted">{row.status}</span>
               </td>
-              <td class="flex flex-wrap gap-1 empty:hidden {cell}" data-testid="task-flags">
+              <td class="flex flex-wrap gap-1 max-md:empty:hidden {cell}" data-testid="task-flags">
                 {#each row.attention as reason (reason.reason)}
                   <span class="{badge} {toneClasses(reason.tone)}" data-testid="attention-{reason.reason}">
                     <span aria-hidden="true">{reason.label}</span><span class="sr-only">{reason.name}</span>
@@ -324,7 +325,7 @@
                   <span class="{badge} {toneClasses(flag.tone)}" data-testid="flag-{flag.key}">{flag.label}</span>
                 {/each}
               </td>
-              <td class="text-sm empty:hidden {cell}" data-testid="task-holder">{row.holder}</td>
+              <td class="text-sm max-md:empty:hidden {cell}" data-testid="task-holder">{row.holder}</td>
             </tr>
           {/each}
         </tbody>

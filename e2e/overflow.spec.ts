@@ -716,7 +716,9 @@ const PHASE3_STATES: Phase3State[] = [
     open: async (page, seed) => {
       await page.goto(`/#/i/${P3_SLUG}?sort=holder&dir=desc`);
       await expect(page.locator(`[data-testid=task-row][data-ref=${seed.forced}]`)).toBeVisible();
-      await expect(page.getByTestId('sort-select')).toHaveValue('holder:desc'); // the shared sort control
+      // The sort is shown by the Sort select on the phone and by the column header from 768 px.
+      if ((page.viewportSize()?.width ?? 0) < 768) await expect(page.getByTestId('sort-select')).toHaveValue('holder:desc');
+      else await expect(page.getByTestId('sort-holder').locator('xpath=..')).toHaveAttribute('aria-sort', 'descending');
     },
   },
   {
