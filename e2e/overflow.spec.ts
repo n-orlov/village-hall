@@ -745,7 +745,7 @@ const PHASE3_STATES: Phase3State[] = [
     open: async (page, seed) => {
       await page.goto('/#/archive?window=7&sort=item&dir=desc');
       await expect(page.locator(`[data-testid=archive-row][data-ref="${seed.closed}"]`)).toBeVisible();
-      await expect(page.getByTestId('sort-select')).toHaveValue('item:desc'); // the shared sort control
+      if ((page.viewportSize()?.width ?? 0) < 768) await expect(page.getByTestId('sort-select')).toHaveValue('item:desc');
     },
   },
 ];

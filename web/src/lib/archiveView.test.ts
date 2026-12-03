@@ -14,6 +14,7 @@ import {
 } from './archiveView';
 import { NO_CHIPS } from './chipFilter';
 import { sortRows } from './tableSort';
+import { chooseSort, headerStates, restoreSort, selectChoices, selectValue, sortSurface, sortedHash } from './columnSort';
 import { openView, saveViewQuery, viewKey, type ViewStorage } from './viewState';
 
 function row(over: Partial<ArchiveRow>): ArchiveRow {
@@ -196,5 +197,34 @@ describe('the chip filter in the view state', () => {
   it('keeps the chips already on offer when a filtered read holds fewer tasks', () => {
     const known = [{ tag: 'b', sources: ['task' as const] }];
     expect(archiveTagChoices(known, [], [], []).map((c) => c.tag)).toEqual(['b']);
+  });
+});
+
+describe('the headers and the Sort select', () => {
+  it('gives the four data columns a sortable header from 768 px and a Sort choice below it, in the table order', () => {
+    const states = headerStates({ column: 'closed', dir: 'desc' }, ARCHIVE_SORT_LABELS);
+    expect(states.map((h) => h.column)).toEqual(['item', 'kind', 'resolution', 'closed']);
+    expect(states.map((h) => h.label)).toEqual(['Item', 'Kind', 'Resolution', 'Closed']);
+    expect(states.map((h) => h.ariaSort)).toEqual(['none', 'none', 'none', 'descending']);
+    expect(states.find((h) => h.column === 'closed')).toMatchObject({ mark: '▼', next: null });
+    expect(states.find((h) => h.column === 'kind')?.next).toEqual({ column: 'kind', dir: 'asc' });
+    expect(sortSurface(767)).toBe('select');
+    expect(sortSurface(768)).toBe('headers');
+    for (const { column } of ARCHIVE_SORT_LABELS) {
+      for (const dir of ['asc', 'desc'] as const) {
+        expect(chooseSort(`${column}:${dir}`, ARCHIVE_SORT_LABELS)).toEqual({ column, dir });
+        expect(selectValue({ column, dir })).toBe(`${column}:${dir}`);
+      }
+    }
+    expect(selectChoices(ARCHIVE_SORT_LABELS)).toHaveLength(1 + 2 * ARCHIVE_SORT_LABELS.length);
+    expect(chooseSort('', ARCHIVE_SORT_LABELS)).toBeNull();
+    expect(chooseSort('action:asc', ARCHIVE_SORT_LABELS)).toBeNull();
+  });
+
+  it('writes the header sort into the fragment next to the window and reads it back', () => {
+    expect(sortedHash('#/archive', 'window=90', { column: 'resolution', dir: 'desc' })).toBe('#/archive?window=90&sort=resolution&dir=desc');
+    expect(sortedHash('#/archive', 'window=90&sort=item&dir=asc', null)).toBe('#/archive?window=90');
+    expect(restoreSort('sort=closed&dir=desc', ARCHIVE_SORT_LABELS)).toEqual({ column: 'closed', dir: 'desc' });
+    expect(restoreSort('sort=action&dir=desc', ARCHIVE_SORT_LABELS)).toBeNull();
   });
 });

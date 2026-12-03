@@ -6,7 +6,7 @@ import { logicViewports } from './viewports';
 
 // R7 on Archive (SPEC 11, "The chip filter on Archive"): the shared chip filter (tags AND, initiatives OR) narrows the closed
 // list on the server (`GET /tasks?status=closed&tag=..&initiative=..`), the filter lives in the fragment and in the saved view
-// state, and the shared sort control reorders the narrowed rows. Each test seeds two initiatives of its own with closed tasks and
+// state, and the column headers reorder the narrowed rows. Each test seeds two initiatives of its own with closed tasks and
 // reads only those rows by ref, so the shared board's other closed items do not matter.
 const KEY = 'vh.view.v1.archive';
 
@@ -132,33 +132,40 @@ for (const vp of logicViewports) {
       await expectTags(page, [s.tagA]);
     });
 
-    test('the shared sort control reorders the narrowed rows, with the chips kept in the fragment and the saved view', async ({ page, playwright, baseURL }) => {
+    test('the column headers reorder the narrowed rows, with the chips kept in the fragment and the saved view', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `sort-${vp.name}`);
       const { mango, apple, zebra, cherry } = s.refs;
       await page.goto('/#/archive');
       await expect.poll(() => rows(page, s.all)).toEqual([mango, apple, zebra, cherry]);
-      const select = page.getByTestId('sort-select');
-      await expect(select).toBeVisible();
-      await expect(page.locator('th [data-testid^="sort-"]')).toHaveCount(0); // the headers are plain: the control is the one sort
+      // The column headers sort (a click cycles ascending, descending, default); the phone's Sort select is hidden at this width.
+      await expect(page.getByTestId('sort-select')).toBeHidden();
+      await expect(page.locator('th [data-testid^="sort-"]:visible')).toHaveCount(4);
+      const th = (column: string) => page.locator('th', { has: page.getByTestId(`sort-${column}`) });
+      const sort = async (column: string, dir: 'asc' | 'desc' | null) => {
+        const cycle = ['none', 'ascending', 'descending'];
+        const now = cycle.indexOf((await th(column).getAttribute('aria-sort')) ?? 'none');
+        const target = cycle.indexOf(dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
+        for (let i = 0; i < (target - now + 3) % 3; i++) await page.getByTestId(`sort-${column}`).click();
+      };
 
-      await select.selectOption('item:asc');
+      await sort('item', 'asc');
       await expect.poll(() => rows(page, s.all)).toEqual([apple, cherry, mango, zebra]);
-      await select.selectOption('item:desc');
+      await sort('item', 'desc');
       await expect.poll(() => rows(page, s.all)).toEqual([zebra, mango, cherry, apple]);
 
       await pickTag(page, s.tagA);
       await expect.poll(() => rows(page, s.all)).toEqual([zebra, mango]);
       await expect(page).toHaveURL(endsWith(`#/archive?tag=${s.tagA}&sort=item&dir=desc`));
       expect(await saved(page)).toBe(`tag=${s.tagA}&sort=item&dir=desc`);
-      await select.selectOption('closed:asc');
+      await sort('closed', 'asc');
       await expect.poll(() => rows(page, s.all)).toEqual([zebra, mango]);
-      await select.selectOption('closed:desc');
+      await sort('closed', 'desc');
       await expect.poll(() => rows(page, s.all)).toEqual([mango, zebra]);
 
       await page.reload();
-      await expect(select).toHaveValue('closed:desc');
+      await expect(th('closed')).toHaveAttribute('aria-sort', 'descending');
       await expect.poll(() => rows(page, s.all)).toEqual([mango, zebra]);
-      await select.selectOption('');
+      await sort('closed', null);
       await expect.poll(() => rows(page, s.all)).toEqual([mango, zebra]);
       await expect(page).toHaveURL(endsWith(`#/archive?tag=${s.tagA}`));
     });

@@ -6,7 +6,8 @@
   import Dialog from './Dialog.svelte';
   import FilterSelect from './FilterSelect.svelte';
   import InitiativeConfirm from './InitiativeConfirm.svelte';
-  import SortControl from './SortControl.svelte';
+  import SortHeader from './SortHeader.svelte';
+  import SortSelect from './SortSelect.svelte';
   import Toast from './Toast.svelte';
   import {
     ARCHIVE_WINDOWS,
@@ -36,7 +37,7 @@
 
   // The Archive view (PRD R7, SPEC 11): the closed tasks and closed initiatives of a window, newest closed first, each
   // with a Reopen button that confirms in the shared Dialog. The window, the shared chip filter (tags AND, initiatives OR,
-  // sent to the server) and the shared sort control (Item, Kind, Resolution, Closed) live in the fragment query and are saved under
+  // sent to the server) and the column sort (Item, Kind, Resolution, Closed: headers from 768 px, the Sort select below) live in the fragment query and are saved under
   // vh.view.v1.archive. The data layer is lib/archive.ts, the view state lib/archiveView.ts.
   let { csrf }: { csrf: string; param?: string } = $props();
 
@@ -228,7 +229,7 @@
   <h2 id="archive-heading" class="mb-4 text-xl font-bold">Archive</h2>
   <div class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2">
     <FilterSelect label="Closed within" options={ARCHIVE_WINDOWS} value={view.window} onchange={choose} testid="archive-window" />
-    <SortControl columns={ARCHIVE_SORT_LABELS} {sort} onsort={setSort} />
+    <SortSelect columns={ARCHIVE_SORT_LABELS} {sort} onsort={setSort} />
   </div>
   <div class="mb-4">
     <ChipFilter tags={tagChoices} {initiatives} value={view.chips} onchange={setChips} />
@@ -243,12 +244,12 @@
   {:else if rows.length > 0}
     <!-- One table: from 768 px a dense table, below it each closed item is a card. -->
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
-      <thead class="sr-only md:table-header-group md:not-sr-only">
+      <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">
-          <th scope="col" class="{head} md:w-2/5">Item</th>
-          <th scope="col" class="{head} md:w-32">Kind</th>
-          <th scope="col" class="{head} md:w-36">Resolution</th>
-          <th scope="col" class="{head} md:w-40">Closed</th>
+          <SortHeader column="item" label="Item" {sort} onsort={setSort} class="{head} md:w-2/5" />
+          <SortHeader column="kind" label="Kind" {sort} onsort={setSort} class="{head} md:w-32" />
+          <SortHeader column="resolution" label="Resolution" {sort} onsort={setSort} class="{head} md:w-36" />
+          <SortHeader column="closed" label="Closed" {sort} onsort={setSort} class="{head} md:w-40" />
           <th scope="col" class="{head} md:w-28"><span class="sr-only">Action</span></th>
         </tr>
       </thead>

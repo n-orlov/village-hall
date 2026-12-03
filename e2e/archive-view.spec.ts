@@ -3,7 +3,8 @@ import { test } from './fixtures';
 import { backdateInitiative, backdateTask } from './store';
 
 // The Archive sort and saved view state (PRD R16, R7, SPEC 11): the rows sort by Item (text), Kind (kind), Resolution
-// (status) and Closed (time) through the shared sort control (one select at every width, with the keyboard). The window and
+// (status) and Closed (time): the column headers from 768 px (a click cycles ascending, descending, default; Enter and Space too), the
+// Sort select below it (with the keyboard), and no header row on the phone. The window and
 // the sort ride in one fragment query and are saved under `vh.view.v1.archive`, so they survive nav away and back. The
 // table has no ref column of its own (the ref sits under the title). The server is shared with every other spec, so each test
 // reads only the four rows it seeded, by ref.
@@ -78,25 +79,54 @@ async function goTo(page: Page, label: string) {
   }
 }
 
+const th = (page: Page, column: string): Locator => page.locator('[data-testid=archive-view] th', { has: page.getByTestId(`sort-${column}`) });
+const ARIA = { asc: 'ascending', desc: 'descending' } as const;
+
+// Sorts as a person does at the width: the Sort select on the phone, the column header from 768 px (it cycles none ->
+// ascending -> descending -> none, so click until the target is reached).
 async function sortBy(page: Page, column: string, dir: 'asc' | 'desc' | null) {
-  await sortSelect(page).selectOption(dir === null ? '' : `${column}:${dir}`);
+  if ((page.viewportSize()?.width ?? 0) < 768) {
+    await sortSelect(page).selectOption(dir === null ? '' : `${column}:${dir}`);
+    return;
+  }
+  const cycle = ['none', 'ascending', 'descending'];
+  const now = cycle.indexOf((await th(page, column).getAttribute('aria-sort')) ?? 'none');
+  const target = cycle.indexOf(dir === null ? 'none' : ARIA[dir]);
+  for (let i = 0; i < (target - now + 3) % 3; i++) await page.getByTestId(`sort-${column}`).click();
+}
+
+// What the width shows of the sort: the Sort select's value on the phone, the column's `aria-sort` from 768 px.
+// `dir` null means this column is not the sorted one.
+async function expectSort(page: Page, column: string, dir: 'asc' | 'desc' | null) {
+  if ((page.viewportSize()?.width ?? 0) < 768) {
+    if (dir === null) await expect(sortSelect(page)).not.toHaveValue(new RegExp(`^${column}:`));
+    else await expect(sortSelect(page)).toHaveValue(`${column}:${dir}`);
+  } else {
+    await expect(th(page, column)).toHaveAttribute('aria-sort', dir === null ? 'none' : ARIA[dir]);
+  }
 }
 
 for (const vp of viewports) {
   test.describe(`${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
     test.use({ viewport: vp.size });
 
-    test('sorting by one column of each type (text, kind, status, time) through the shared control orders the rows, and the first option is the default', async ({ page, playwright, baseURL }) => {
+    test('sorting by one column of each type (text, kind, status, time) orders the rows, and the default order is restored by the third click or the first option', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `sort-${vp.name}`);
       await page.goto('/#/archive');
       // The default order: newest closed first.
       await expect.poll(() => order(page, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
-      await expect(sortSelect(page)).toBeVisible();
-      await expect(sortSelect(page)).toHaveValue('');
-      // The headers are plain: no aria-sort and no sort button, the shared control is the one sort.
-      await expect(page.locator('[data-testid=archive-view] th')).toHaveCount(5);
-      await expect(page.locator('[data-testid=archive-view] th[aria-sort]')).toHaveCount(0);
-      await expect(page.locator('[data-testid=archive-view] th button')).toHaveCount(0);
+      // A header sorts from 768 px and the Sort select below it: never both, and no header row on the phone.
+      if (vp.name === 'phone') {
+        await expect(sortSelect(page)).toBeVisible();
+        await expect(sortSelect(page)).toHaveValue('');
+        await expect(page.locator('[data-testid=archive-view] th:visible')).toHaveCount(0);
+        await expect(page.locator('[data-testid=archive-view] th [data-testid^="sort-"]:visible')).toHaveCount(0);
+      } else {
+        await expect(sortSelect(page)).toBeHidden();
+        await expect(page.locator('[data-testid=archive-view] th [data-testid^="sort-"]:visible')).toHaveCount(4);
+        await expect(page.locator('[data-testid=archive-view] th[aria-sort]')).toHaveCount(4);
+        for (const column of ['item', 'kind', 'resolution', 'closed']) await expectSort(page, column, null);
+      }
 
       // text: the title, ignoring case.
       await sortBy(page, 'item', 'asc');
@@ -131,7 +161,8 @@ for (const vp of viewports) {
       await expect.poll(() => order(page, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
       await expect(page).toHaveURL(endsWith('#/archive'));
       expect(await stored(page)).toBeNull();
-      await expect(sortSelect(page)).toHaveValue('');
+      if (vp.name === 'phone') await expect(sortSelect(page)).toHaveValue('');
+      for (const column of ['item', 'kind', 'resolution', 'closed']) await expectSort(page, column, null);
     });
 
     test('the window and the sort survive nav away and back, a fresh page and a reload, and a fragment with its own query wins', async ({ page, playwright, baseURL }) => {
@@ -154,7 +185,7 @@ for (const vp of viewports) {
       await expect.poll(() => order(page, s.all)).toEqual([s.alpha, s.bravo, s.charlie, s.delta]);
       await expect(page).toHaveURL(endsWith('#/archive?window=90&sort=item&dir=asc'));
       await expect(page.getByTestId('archive-window')).toHaveValue('90');
-      await expect(sortSelect(page)).toHaveValue('item:asc');
+      await expectSort(page, 'item', 'asc');
 
       // A sort change keeps the window, and the window change keeps the sort; a new page of the same context opens with both.
       await sortBy(page, 'closed', 'desc');
@@ -166,7 +197,7 @@ for (const vp of viewports) {
       await expect.poll(() => order(second, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
       await expect(second).toHaveURL(endsWith('#/archive?window=all&sort=closed&dir=desc'));
       await expect(second.getByTestId('archive-window')).toHaveValue('all');
-      await expect(sortSelect(second)).toHaveValue('closed:desc');
+      await expectSort(second, 'closed', 'desc');
 
       // A reload of the fragment keeps both, and a link with its own query wins and is saved.
       await second.reload();
@@ -174,7 +205,7 @@ for (const vp of viewports) {
       await second.goto('/#/archive?window=7&sort=resolution&dir=asc');
       await expect.poll(() => order(second, s.all)).toEqual([s.charlie, s.delta]);
       await expect(second.getByTestId('archive-window')).toHaveValue('7');
-      await expect(sortSelect(second)).toHaveValue('resolution:asc');
+      await expectSort(second, 'resolution', 'asc');
       expect(await saved(second)).toEqual({ v: 1, query: 'window=7&sort=resolution&dir=asc' });
       await second.close();
     });
@@ -188,25 +219,58 @@ for (const vp of viewports) {
       await fresh.goto('/#/archive');
       await expect.poll(() => order(fresh, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
       await expect(fresh.getByTestId('archive-window')).toHaveValue('30');
-      await expect(sortSelect(fresh)).toHaveValue('');
+      for (const column of ['item', 'kind', 'resolution', 'closed']) await expectSort(fresh, column, null);
       await fresh.close();
     });
 
-    test('the sort control works from the keyboard: arrow keys pick an option, the first option is the default', async ({ page, playwright, baseURL }) => {
+    test('the Sort select (phone) and the column headers (from 768 px) work from the keyboard, and the third step is the default order', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `keys-${vp.name}`);
       await page.goto('/#/archive');
       await expect.poll(() => order(page, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
-      const select = sortSelect(page);
-      await select.focus();
-      await expect(select).toBeFocused();
-      await page.keyboard.press('ArrowDown');
-      await expect(select).toHaveValue('item:asc');
+      if (vp.name === 'phone') {
+        const select = sortSelect(page);
+        await select.focus();
+        await expect(select).toBeFocused();
+        await page.keyboard.press('ArrowDown');
+        await expect(select).toHaveValue('item:asc');
+        await expect.poll(() => order(page, s.all)).toEqual([s.alpha, s.bravo, s.charlie, s.delta]);
+        await page.keyboard.press('ArrowDown');
+        await expect(select).toHaveValue('item:desc');
+        await expect.poll(() => order(page, s.all)).toEqual([s.delta, s.charlie, s.bravo, s.alpha]);
+        await select.selectOption('');
+        await expect.poll(() => order(page, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
+        return;
+      }
+      const header = page.getByTestId('sort-item');
+      // Enter: ascending, descending, default.
+      await header.focus();
+      await expect(header).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expectSort(page, 'item', 'asc');
       await expect.poll(() => order(page, s.all)).toEqual([s.alpha, s.bravo, s.charlie, s.delta]);
-      await page.keyboard.press('ArrowDown');
-      await expect(select).toHaveValue('item:desc');
+      await expect(page).toHaveURL(endsWith('#/archive?sort=item&dir=asc'));
+      await page.keyboard.press('Enter');
+      await expectSort(page, 'item', 'desc');
       await expect.poll(() => order(page, s.all)).toEqual([s.delta, s.charlie, s.bravo, s.alpha]);
-      await select.selectOption('');
+      await expect(page).toHaveURL(endsWith('#/archive?sort=item&dir=desc'));
+      await page.keyboard.press('Enter');
+      await expectSort(page, 'item', null);
       await expect.poll(() => order(page, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
+      await expect(page).toHaveURL(endsWith('#/archive'));
+      // Space: the same cycle, on another column.
+      const closed = page.getByTestId('sort-closed');
+      await closed.focus();
+      await page.keyboard.press('Space');
+      await expectSort(page, 'closed', 'asc');
+      await expect.poll(() => order(page, s.all)).toEqual([s.bravo, s.alpha, s.delta, s.charlie]);
+      await page.keyboard.press('Space');
+      await expectSort(page, 'closed', 'desc');
+      await expect.poll(() => order(page, s.all)).toEqual([s.charlie, s.delta, s.alpha, s.bravo]);
+      await expect(page).toHaveURL(endsWith('#/archive?sort=closed&dir=desc'));
+      await page.keyboard.press('Space');
+      await expectSort(page, 'closed', null);
+      await expect(page).toHaveURL(endsWith('#/archive'));
+      expect(await stored(page)).toBeNull();
     });
   });
 }
