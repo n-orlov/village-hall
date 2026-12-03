@@ -108,13 +108,20 @@ for (const vp of viewports) {
     }
 
     // The cap holds for the view and for what is drawn in it: the group's tiles stay inside the view's box, and the quick-add form too.
+    // Every box is read in one DOM snapshot: with Show not ready on, the worker's shared board lists hundreds of groups, and one
+    // round trip per group both outran the test timeout on CI and raced live refresh re-rendering the list mid-loop (Jenkins 636).
     async function expectBacklogCapped(page: Page) {
       await expectCappedAndCentred(page, '[data-testid=backlog-view]');
-      const view = (await page.getByTestId('backlog-view').boundingBox())!;
-      for (const inner of ['backlog-quickadd', 'backlog-tiles']) {
-        const boxes = page.getByTestId(inner);
-        for (let i = 0; i < (await boxes.count()); i++) {
-          const box = (await boxes.nth(i).boundingBox())!;
+      const { view, inners } = await page.getByTestId('backlog-view').evaluate((el) => {
+        const rect = (e: Element) => {
+          const r = e.getBoundingClientRect();
+          return { x: r.x, width: r.width };
+        };
+        const all = (id: string) => Array.from(document.querySelectorAll(`[data-testid="${id}"]`), rect);
+        return { view: rect(el), inners: { 'backlog-quickadd': all('backlog-quickadd'), 'backlog-tiles': all('backlog-tiles') } };
+      });
+      for (const [inner, boxes] of Object.entries(inners)) {
+        for (const box of boxes) {
           expect(box.width, inner).toBeLessThanOrEqual(CAP);
           expect(box.x, inner).toBeGreaterThanOrEqual(view.x - 0.5);
           expect(box.x + box.width, inner).toBeLessThanOrEqual(view.x + view.width + 0.5);
