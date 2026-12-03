@@ -66,6 +66,8 @@ type apiState struct {
 	remembered []byte
 	// etag is the ETag a scenario remembered to send back as If-Match.
 	etag string
+	// lines are headers the next request sends as several field lines each.
+	lines http.Header
 }
 
 // sendKeyed sends one request to the running server with the given key and actor
@@ -91,7 +93,12 @@ func (h *harness) sendKeyed(ctx context.Context, method, path, key, actor string
 	for k, v := range h.api.headers {
 		req.Header.Set(k, v)
 	}
-	h.api.headers = nil
+	for k, vs := range h.api.lines {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	h.api.headers, h.api.lines = nil, nil
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err

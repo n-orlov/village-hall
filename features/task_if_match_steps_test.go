@@ -45,6 +45,20 @@ func (h *harness) patchRememberedETagIn(ctx context.Context, ref, body, actor, t
 	return h.patchIfMatch(ctx, ref, body, actor, strings.ReplaceAll(template, "<etag>", h.api.etag))
 }
 
+// patchRememberedETagLines patches a task with one If-Match field line per
+// " | "-separated part of template, <etag> standing for the remembered ETag, so
+// a scenario can send a list as separate header lines instead of one.
+func (h *harness) patchRememberedETagLines(ctx context.Context, ref, body, actor, template string) error {
+	if h.api.etag == "" {
+		return fmt.Errorf("no ETag was remembered")
+	}
+	h.api.lines = http.Header{}
+	for _, part := range strings.Split(template, " | ") {
+		h.api.lines.Add("If-Match", jsonQuotes(strings.ReplaceAll(part, "<etag>", h.api.etag)))
+	}
+	return h.sendTask(ctx, http.MethodPatch, "/api/v1/tasks/"+url.PathEscape(ref), body, actor)
+}
+
 // etagIsUpdatedAt requires the ETag header to be the quoted text of a response path.
 func (h *harness) etagIsUpdatedAt(path string) error {
 	got, ok, err := h.responsePath(path)
@@ -84,6 +98,7 @@ func registerTaskIfMatchSteps(sc *godog.ScenarioContext, h *harness) {
 	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with If-Match "([^"]*)"$`, h.patchIfMatch)
 	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with the remembered ETag as If-Match$`, h.patchRememberedETag)
 	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with If-Match "([^"]*)" holding the remembered ETag$`, h.patchRememberedETagIn)
+	sc.Step(`^I patch the task "([^"]*)" with body "([^"]*)" as actor "([^"]*)" with the If-Match field lines "([^"]*)" holding the remembered ETag$`, h.patchRememberedETagLines)
 	sc.Step(`^the response ETag is the quoted response path "([^"]*)"$`, h.etagIsUpdatedAt)
 	sc.Step(`^the clock is past the remembered ETag$`, h.clockPastRememberedETag)
 }

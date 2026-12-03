@@ -940,7 +940,8 @@ paths:
         trimming surrounding whitespace, may be the task's current quoted `ETag`, the exact bare `updated_at` the `ETag`
         quotes, or a standalone `*`, and then the edit proceeds. Any other value is 409, `task <ref> changed since you read it`,
         and nothing changes, a patch that changes nothing included: a stale `ETag`, any other nonmatching value, and a
-        comma-separated list of tags, even one that holds the current `ETag` or `*`. The 409 says to read the task again
+        list of tags, even one that holds the current `ETag` or `*`, whether the list is sent comma-separated on one
+        `If-Match` line or as several `If-Match` header lines, which are the same list. The 409 says to read the task again
         with `GET /api/v1/tasks/{ref}` and send the edit with the new `ETag` as `If-Match`.
       security:
         - bearerAuth: []
@@ -3065,7 +3066,8 @@ components:
         unconditional, as it always was. The complete value, after trimming surrounding whitespace, may be the task's
         current quoted `ETag`, the exact bare `updated_at` the `ETag` quotes, or a standalone `*`, and then the edit
         proceeds. Any other value is 409 (`task <ref> changed since you read it`) and changes nothing: a stale `ETag`,
-        any other nonmatching value, and a list of tags, even one that holds the current `ETag` or `*`. Read the task
+        any other nonmatching value, and a list of tags, even one that holds the current `ETag` or `*`, whether sent
+        comma-separated on one line or as several `If-Match` header lines, which are the same list. Read the task
         again with `GET /api/v1/tasks/{ref}` and send the edit with the new `ETag`.
       schema:
         type: string

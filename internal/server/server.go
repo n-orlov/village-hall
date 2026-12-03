@@ -80,7 +80,7 @@ func newHandler(ready Readiness, verify KeyVerifier, login *Login, keys *auth.Ke
 	}
 	mux.Handle("GET /", uiHandler(ui))
 	// The feed is woken outside idempotent, once a keyed write has committed.
-	h := idempotent(mux, ops.idem)
+	h := idempotent(foldIfMatch(mux), ops.idem)
 	if ops.hub != nil {
 		h = wakeFeedAfterWrites(h, ops.hub.feed)
 	}

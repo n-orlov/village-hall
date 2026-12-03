@@ -196,6 +196,27 @@ Feature: ETag on task documents and If-Match on PATCH /api/v1/tasks/{ref}
       | *, <etag>                         |
       | <etag>, <etag>                    |
 
+  Scenario Outline: an If-Match list sent as several field lines is the same list, so it is 409 and changes nothing
+    Given I request the task "aa-1" as actor "claude@laptop"
+    And I remember the ETag of the response
+    And I note the backlog_rank and updated_at of the task "aa-1"
+    When I patch the task "aa-1" with body "{'title':'Mine'}" as actor "claude@laptop" with the If-Match field lines "<lines>" holding the remembered ETag
+    Then the response status is 409
+    And the response path "detail" is "task aa-1 changed since you read it"
+    And the response path "next" is "Read the task again with GET /api/v1/tasks/aa-1, then send the edit with the new ETag as If-Match."
+    And the backlog_rank and updated_at of the task "aa-1" are unchanged
+    And exactly 0 task_updated event exists for the task "aa-1"
+    When I request the task "aa-1" as actor "claude@laptop"
+    Then the response path "title" is "One"
+
+    Examples:
+      | lines                             |
+      | '2000-01-01T00:00:00Z' \| <etag>  |
+      | <etag> \| '2000-01-01T00:00:00Z'  |
+      | <etag> \| <etag>                  |
+      | <etag> \| *                       |
+      | * \| *                            |
+
   Scenario: an If-Match of the current ETag with spaces around it proceeds
     Given I request the task "aa-1" as actor "claude@laptop"
     And I remember the ETag of the response
