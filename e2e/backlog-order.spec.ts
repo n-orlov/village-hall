@@ -463,6 +463,37 @@ for (const vp of layoutViewports) {
       await page.unroute('**/api/v1/tasks?*');
     });
 
+    test('a second page sees the order a first page produced arrive live, within 5 s, with no reload', async ({
+      page,
+      playwright,
+      baseURL,
+    }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-cross-page`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const other = await page.context().newPage();
+      const otherSent = moves(other);
+      await page.goto('/#/backlog');
+      await other.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await expectOrder(other, s.slug, [a, b, c, d]);
+      // A mark on the second page's window: a reload or a new document would lose it.
+      await other.evaluate(() => ((window as unknown as { sameDocument: boolean }).sameDocument = true));
+      const sameDocument = () => other.evaluate(() => (window as unknown as { sameDocument?: boolean }).sameDocument === true);
+
+      await tile(page, d).getByRole('button', { name: 'To top' }).click();
+      await expectOrder(page, s.slug, [d, a, b, c]);
+      await expectOrder(other, s.slug, [d, a, b, c]);
+
+      await tile(page, a).getByTestId('backlog-tile-handle').focus();
+      await page.keyboard.press('End');
+      await expectOrder(page, s.slug, [d, b, c, a]);
+      await expectOrder(other, s.slug, [d, b, c, a]);
+
+      expect(await sameDocument(), 'the second page was reloaded').toBe(true);
+      expect(otherSent).toEqual([]);
+      await other.close();
+    });
+
     test('a release outside the group sends nothing even when the last move was inside it', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-drag-release-outside`);
       const [a, b, c, d] = s.refs as [string, string, string, string];
