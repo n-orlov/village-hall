@@ -283,7 +283,7 @@ for (const vp of viewports) {
       { name: 'a row label', ref: (s) => s.c, title: 'Task C', target: (page) => labels(page).nth(3) },
     ];
     for (const [i, opener] of openers.entries()) {
-      test(`a click on ${opener.name} previews the task read-only in a dialog: no actions, the page and the chart do not scroll`, async ({ page, playwright, baseURL }) => {
+      test(`a click on ${opener.name} previews the task in a dialog: the body has no actions, the page and the chart do not scroll`, async ({ page, playwright, baseURL }) => {
         const s = await seed(playwright, baseURL, `prev${i}-${vp.name}`);
         await open(page, s);
         const before = await span(page);
@@ -292,9 +292,10 @@ for (const vp of viewports) {
         await expect(dialog).toBeVisible(FIVE_SECONDS);
         await expect(dialog.getByTestId('task-title')).toHaveText(opener.title, FIVE_SECONDS);
         expect(page.url()).toContain(`task=${opener.ref(s)}`);
-        // Read-only: the task page's body without its actions, and a way to the full page.
+        // The task page's body without its actions, a way to the full page, and the dialog's own status actions only (task 021).
         await expect(dialog.getByTestId('task-actions')).toHaveCount(0);
-        await expect(dialog.getByRole('button', { name: /^(Edit|Done|Close task|Post note|Milestone|Add dependency)$/ })).toHaveCount(0);
+        await expect(dialog.getByRole('button', { name: /^(Edit|Post note|Milestone|Record check|Add dependency|Answer|End lease)$/ })).toHaveCount(0);
+        await expect(dialog.getByTestId('task-dialog-actions').getByRole('button')).toHaveText(['Done', 'Close task', 'Close']);
         await expect(dialog.getByTestId('preview-open')).toHaveAttribute('href', `#/t/${opener.ref(s)}`);
         // The page behind does not scroll while it is open, and the chart under the dialog takes no wheel.
         expect(await page.evaluate(() => [document.documentElement.style.overflow, document.body.style.overflow])).toEqual(['hidden', 'hidden']);

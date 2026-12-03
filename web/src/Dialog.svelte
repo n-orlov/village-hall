@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { onMount } from 'svelte';
   import type { CloseGuard } from './lib/closeGuard';
+  import { dialogStack } from './lib/dialogStack';
   import { initialFocusIndex, keyAction, returnFocusTarget } from './lib/focustrap';
 
   // The one dialog/sheet: mounted while open (the parent wraps it in {#if}). Below 768 px it is a
@@ -40,7 +41,11 @@
   const focusables = () =>
     [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
 
+  // Dialogs can stack (a confirmation over the task dialog): only the newest answers the keys.
+  const token = dialogStack.push();
+
   function onkeydown(event: KeyboardEvent) {
+    if (!dialogStack.isTop(token)) return;
     const items = focusables();
     const action = keyAction(event.key, event.shiftKey, items.indexOf(document.activeElement as HTMLElement), items.length);
     if (action.kind === 'close') {
@@ -65,6 +70,7 @@
     document.documentElement.style.overflow = 'hidden';
     document.body.style.overflow = 'hidden';
     return () => {
+      dialogStack.remove(token);
       [document.documentElement.style.overflow, document.body.style.overflow] = overflow;
       returnFocusTarget<HTMLElement>(opener, (el) => el.isConnected, null)?.focus();
     };

@@ -650,5 +650,89 @@ for (const vp of layoutViewports) {
       expect(await titleOf(s.api, s.ref)).toBe('Applied on the page');
       await s.api.dispose();
     });
+
+    test('Done, Reopen and Close task in the dialog move the task, and Close asks the resolution', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `status-${vp.name}`);
+      const dialog = await openFromBacklog(page, s.ref);
+      const status = async () => (await call<{ status: string; resolution?: string }>(s.api, 'get', `/api/v1/tasks/${s.ref}`, undefined, 200));
+      const actions = dialog.getByTestId('task-dialog-actions');
+      // An open task offers Open full page, Done and Close; the lease, ask, note, check and dependency actions stay on the full page.
+      await expect(dialog.getByTestId('preview-open')).toBeVisible();
+      await expect(actions.getByRole('button')).toHaveText(['Done', 'Close task', 'Close']);
+      for (const name of ['Reopen', 'Milestone', 'Record check', 'Add dependency', 'Post note', 'End lease', 'Answer']) await expect(dialog.getByRole('button', { name })).toHaveCount(0);
+
+      await actions.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(dialog.getByTestId('task-status')).toHaveText('done', FIVE_SECONDS);
+      expect((await status()).status).toBe('done');
+      await expect(actions.getByRole('button')).toHaveText(['Reopen', 'Close task', 'Close']);
+      await expect(dialog.getByTestId('edit-task-form')).toBeVisible();
+
+      await actions.getByRole('button', { name: 'Reopen', exact: true }).click();
+      await expect(dialog.getByTestId('task-status')).toHaveText('open', FIVE_SECONDS);
+      expect((await status()).status).toBe('open');
+
+      await actions.getByRole('button', { name: 'Close task', exact: true }).click();
+      const close = page.getByRole('dialog', { name: 'Close task' });
+      await expect(close.getByLabel('Resolution')).toBeFocused();
+      await close.getByLabel('Resolution').selectOption('duplicate');
+      await close.getByRole('button', { name: 'Close task' }).click();
+      await expect(close).toHaveCount(0);
+      await expect(dialog.getByTestId('task-status')).toHaveText('closed', FIVE_SECONDS);
+      expect(await status()).toMatchObject({ status: 'closed', resolution: 'duplicate' });
+      await expect(actions.getByRole('button')).toHaveText(['Reopen', 'Close']);
+      await expect(dialog.getByTestId('edit-readonly')).toContainText('This task is closed');
+
+      await actions.getByRole('button', { name: 'Reopen', exact: true }).click();
+      await expect(dialog.getByTestId('task-status')).toHaveText('open', FIVE_SECONDS);
+      expect((await status()).status).toBe('open');
+      await s.api.dispose();
+    });
+
+    test('a refused Close in the dialog shows in its confirmation, and Cancel leaves the task dialog open', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `refuse-${vp.name}`);
+      const dialog = await openFromBacklog(page, s.ref);
+      await dialog.getByRole('button', { name: 'Close task', exact: true }).click();
+      const close = page.getByRole('dialog', { name: 'Close task' });
+      await call(s.api, 'post', `/api/v1/tasks/${s.ref}/close`, { resolution: 'dropped' }, 200);
+      await close.getByRole('button', { name: 'Close task' }).click();
+      await expect(close.getByTestId('dialog-error')).toContainText('closed', FIVE_SECONDS);
+      await expect(close).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(close).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await s.api.dispose();
+    });
+
+    test('Done in the dialog over another actor\'s lease asks first and Cancel changes nothing', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `force-${vp.name}`);
+      const holder = await apiAs(playwright, baseURL, `holder-${vp.name}`);
+      await call(holder, 'post', '/api/v1/leases', { task: s.ref, intent: 'long refactor' }, 201);
+      // A leased task is not in the Backlog, so the dialog is opened by its deep link.
+      await page.goto(`/#/backlog?task=${s.ref}`);
+      const dialog = dialogOf(page, s.ref);
+      await expect(dialog.getByTestId('edit-task-form')).toBeVisible(FIVE_SECONDS);
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+      const confirm = page.getByRole('dialog', { name: `Mark ${s.ref} done` });
+      await expect(confirm.getByTestId('dialog-body')).toContainText(`tde-holder-${vp.name} holds a live lease on this task`);
+      await confirm.getByRole('button', { name: 'Cancel' }).click();
+      await expect(confirm).toHaveCount(0);
+      expect((await call<{ status: string }>(s.api, 'get', `/api/v1/tasks/${s.ref}`, undefined, 200)).status).toBe('open');
+      await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+      await confirm.getByRole('button', { name: 'Mark done anyway' }).click();
+      await expect(dialog.getByTestId('task-status')).toHaveText('done', FIVE_SECONDS);
+      expect((await call<{ status: string }>(s.api, 'get', `/api/v1/tasks/${s.ref}`, undefined, 200)).status).toBe('done');
+      await holder.dispose();
+      await s.api.dispose();
+    });
+
+    test('Open full page in the dialog navigates to the task page', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `full-${vp.name}`);
+      const dialog = await openFromBacklog(page, s.ref);
+      await dialog.getByTestId('preview-open').click();
+      await expect(page).toHaveURL(new RegExp(`#/t/${s.ref}$`));
+      await expect(page.getByTestId('task-page')).toBeVisible(FIVE_SECONDS);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await s.api.dispose();
+    });
   });
 }
