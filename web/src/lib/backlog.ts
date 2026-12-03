@@ -1,6 +1,6 @@
 // The Backlog view's grouping and chips (PRD R5, SPEC 11): the rank-ordered tasks the server returns, grouped by initiative
 // in the order they come, and the chip that says why a tile is not ready.
-import { chipsToParams } from './chipFilter';
+import { chipsToParams, type ChipState } from './chipFilter';
 import { errorText, Fetches } from './fetches';
 import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
@@ -32,6 +32,24 @@ export function backlogQuery(view: BacklogViewState = DEFAULT_BACKLOG_VIEW): URL
 export function shownInBacklog(task: TaskListItem, view: BacklogViewState): boolean {
   if (!view.watch || view.notReady) return true;
   return task.ready === true || task.kind === 'watch';
+}
+
+/** Whether a task passes the chip filter: its initiative is one chosen (when any is), and it carries every tag chosen. */
+function fitsChips(task: TaskListItem, chips: ChipState): boolean {
+  if (chips.initiatives.length > 0 && !chips.initiatives.includes(task.initiative)) return false;
+  return chips.tags.every((tag) => task.tags.includes(tag));
+}
+
+/**
+ * The tasks with a new one at the bottom of its initiative's group (a new task is last in its initiative), or at the end when the
+ * initiative has no group yet. The list as it was when the task is already in it (the stream got there first) or the chip filter
+ * leaves it out.
+ */
+export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, chips: ChipState): TaskListItem[] {
+  if (tasks.some((t) => t.id === task.id) || !fitsChips(task, chips)) return [...tasks];
+  const at = tasks.map((t) => t.initiative).lastIndexOf(task.initiative);
+  if (at < 0) return [...tasks, task];
+  return [...tasks.slice(0, at + 1), task, ...tasks.slice(at + 1)];
 }
 
 /** The chip on a tile that is not ready: why it is not, or `watch` for a watch task. */
@@ -129,6 +147,11 @@ export class BacklogStore {
     }
     const shown = this.fetches.end(ticket) ? outcome : {};
     this.set({ ...shown, loading: this.fetches.busy });
+  }
+
+  /** Puts a task just created at the bottom of its group, from the create response, for when the stream is down; the stream's read replaces it. */
+  add(task: TaskListItem): void {
+    this.set({ tasks: withAdded(this.current.tasks, task, this.shown.chips) });
   }
 
   /** Reads the backlog, showing the skeleton until it lands; of overlapping reads the newest outcome to land is shown. */

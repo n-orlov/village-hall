@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, shownInBacklog, watchBacklog, type BacklogState } from './backlog';
+import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, shownInBacklog, watchBacklog, withAdded, type BacklogState } from './backlog';
 import { DEFAULT_BACKLOG_VIEW } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { BoardEvent } from './live';
@@ -16,6 +16,7 @@ function task(ref: string, extra: Partial<TaskListItem> = {}): TaskListItem {
     kind: 'work',
     status: 'open',
     live_leases: [],
+    tags: [],
     attention: [],
     ...extra,
   } as TaskListItem;
@@ -247,5 +248,49 @@ describe('what refreshes the backlog', () => {
     expect(calls[0]!.refetch()).toBe('refreshed');
     stop();
     expect(unsubscribed).toBe(true);
+  });
+});
+
+describe('a task just created', () => {
+  const none = { tags: [], initiatives: [] };
+  const refs = (tasks: TaskListItem[]) => tasks.map((t) => t.ref);
+
+  it('goes to the bottom of its initiative group, whatever follows it', () => {
+    const list = [task('aa-1'), task('aa-2'), task('bb-1')];
+    expect(refs(withAdded(list, task('aa-3'), none))).toEqual(['aa-1', 'aa-2', 'aa-3', 'bb-1']);
+    expect(refs(withAdded(list, task('bb-2'), none))).toEqual(['aa-1', 'aa-2', 'bb-1', 'bb-2']);
+  });
+
+  it('goes to the end when its initiative has no group, and to an empty list', () => {
+    expect(refs(withAdded([task('aa-1')], task('cc-1'), none))).toEqual(['aa-1', 'cc-1']);
+    expect(refs(withAdded([], task('cc-1'), none))).toEqual(['cc-1']);
+  });
+
+  it('is not added twice when the stream already brought it, and the list given is not changed', () => {
+    const list = [task('aa-1'), task('aa-2')];
+    const out = withAdded(list, task('aa-2'), none);
+    expect(refs(out)).toEqual(['aa-1', 'aa-2']);
+    expect(out).not.toBe(list);
+    withAdded(list, task('aa-3'), none);
+    expect(list).toHaveLength(2);
+  });
+
+  it('stays out when the chips leave it out: another initiative, or a tag it lacks', () => {
+    const list = [task('aa-1')];
+    expect(refs(withAdded(list, task('bb-1'), { tags: [], initiatives: ['aa'] }))).toEqual(['aa-1']);
+    expect(refs(withAdded(list, task('aa-2'), { tags: [], initiatives: ['aa'] }))).toEqual(['aa-1', 'aa-2']);
+    expect(refs(withAdded(list, task('aa-2'), { tags: ['x'], initiatives: [] }))).toEqual(['aa-1']);
+    expect(refs(withAdded(list, task('aa-2', { tags: ['x', 'y'] }), { tags: ['x', 'y'], initiatives: [] }))).toEqual(['aa-1', 'aa-2']);
+    expect(refs(withAdded(list, task('aa-2', { tags: ['x'] }), { tags: ['x', 'y'], initiatives: [] }))).toEqual(['aa-1']);
+  });
+
+  it('is put in the store at the bottom of its group, under the chips the store reads under', async () => {
+    const states: BacklogState[] = [];
+    const store = new BacklogStore({ listQuery: async () => [task('aa-1'), task('bb-1')] }, (s) => states.push(s), { ...DEFAULT_BACKLOG_VIEW, chips: { tags: [], initiatives: ['aa'] } });
+    await store.load();
+    store.add(task('aa-2'));
+    store.add(task('bb-2'));
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1']);
+    expect(store.state.loading).toBe(false);
   });
 });

@@ -3,6 +3,7 @@
   import ChipFilter from './ChipFilter.svelte';
   import { BacklogStore, chipOf, chipTone, groupByInitiative, watchBacklog, type BacklogState } from './lib/backlog';
   import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, openBacklog, queryOfHash, viewFromQuery, viewToQuery, withoutTask, type BacklogViewState } from './lib/backlogView';
+  import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
   import { copyText } from './lib/clipboard';
   import { absoluteTime, relativeTime } from './lib/format';
@@ -39,7 +40,17 @@
   const dialog = new TaskDialogHost({ hashFor: (task) => backlogViewHash(shown, task), changed: (task) => (preview = task) }, found.task);
   let toast = $state('');
   const store = new BacklogStore(new TasksApi(browser, () => csrf ?? ''), (s) => (view = s), opened);
+  const tasksApi = new TasksApi(browser, () => csrf ?? '');
   const initiativesApi = new InitiativesApi(browser, () => csrf ?? '');
+  // The quick-add box: the initiative stays chosen for the visit (it is not saved, so a reload goes back to the inbox), the title
+  // clears once filed, and the new tile comes from the stream, or from the create response (store.add) when the stream is down.
+  let quick: QuickAddState = $state({ busy: false, titleError: undefined, error: undefined });
+  const quickStore = new QuickAddStore(tasksApi, (s) => (quick = s));
+  let quickTitle = $state('');
+  let quickInitiative = $state(QUICK_ADD_INITIATIVE);
+  let openInitiatives: string[] = $state([]);
+  let quickInput: HTMLInputElement | undefined = $state();
+  const quickChoices = $derived(quickAddOptions(openInitiatives, quickInitiative));
   // The chips on offer: the initiatives of the board, and every tag seen so far (tasks, initiatives) plus the chosen ones.
   let initiatives: string[] = $state([]);
   let tagChoices: TagChoice[] = $state([]);
@@ -82,15 +93,35 @@
     void store.navigate(next);
   }
 
+  async function quickAdd(event: Event) {
+    event.preventDefault();
+    const outcome = await quickStore.submit(quickInitiative, quickTitle);
+    if (outcome.kind === 'filed') {
+      quickTitle = '';
+      store.add(outcome.task);
+    }
+    quickInput?.focus();
+  }
+
   // Copy vh start: the command for the task, on the clipboard, and the outcome in a toast.
   async function copyStart(task: { ref: string; title: string }) {
     const command = startCommand(task.ref, task.title);
     toast = startCopyToast(command, await copyText(navigator.clipboard, command));
   }
 
+  // The open initiatives the quick-add select offers; a failed read leaves the inbox and the chosen one.
+  async function readOpenInitiatives() {
+    try {
+      openInitiatives = openSlugs(await initiativesApi.list('open'));
+    } catch {
+      // the select keeps what it has
+    }
+  }
+
   onMount(() => {
     void store.load();
     // The initiative chips: one read, the catalog as it is now; a failed read leaves the chips to the initiatives the fragment names.
+    void readOpenInitiatives();
     void initiativesApi
       .list('all')
       .then((list) => {
@@ -99,7 +130,10 @@
       })
       .catch(() => undefined);
     // A change elsewhere refreshes the tiles in place: no skeleton, so scroll and an open dialog stay.
-    return watchBacklog(live(), () => store.refresh());
+    return watchBacklog(live(), () => {
+      void readOpenInitiatives();
+      return store.refresh();
+    });
   });
 </script>
 
@@ -107,6 +141,39 @@
 
 <section aria-labelledby="backlog-heading" class="vh-dense mx-auto w-full max-w-[1280px] pb-16 md:pb-0" data-testid="backlog-view">
   <h2 id="backlog-heading" class="mb-4 text-xl font-bold">Backlog</h2>
+
+  <form class="mb-4 flex flex-col gap-2 md:flex-row md:items-start" data-testid="backlog-quickadd" onsubmit={quickAdd} novalidate>
+    <div class="min-w-0 flex-1">
+      <label for="backlog-quickadd-title" class="sr-only">New task title</label>
+      <input
+        id="backlog-quickadd-title"
+        bind:this={quickInput}
+        bind:value={quickTitle}
+        oninput={() => quickStore.edited()}
+        class="block min-h-11 w-full rounded-md border bg-surface px-3 py-2 text-base text-text {quick.titleError === undefined ? 'border-border' : 'border-danger'}"
+        placeholder="Add a task"
+        autocomplete="off"
+        aria-invalid={quick.titleError === undefined ? undefined : 'true'}
+        aria-describedby={quick.titleError === undefined ? undefined : 'backlog-quickadd-title-error'}
+        data-testid="backlog-quickadd-title"
+      />
+      {#if quick.titleError !== undefined}
+        <p id="backlog-quickadd-title-error" class="mt-1 text-sm text-danger" data-testid="backlog-quickadd-title-error">{quick.titleError}</p>
+      {/if}
+    </div>
+    <div>
+      <label for="backlog-quickadd-initiative" class="sr-only">Initiative</label>
+      <select id="backlog-quickadd-initiative" bind:value={quickInitiative} class="block min-h-11 w-full max-w-full rounded-md border border-border bg-surface px-3 py-2 text-base text-text md:w-56" data-testid="backlog-quickadd-initiative">
+        {#each quickChoices as slug (slug)}<option value={slug}>{slug}</option>{/each}
+      </select>
+    </div>
+    <button type="submit" class="min-h-11 rounded-md border border-accent px-4 text-sm font-medium text-accent" aria-busy={quick.busy} data-testid="backlog-quickadd-add">Add</button>
+  </form>
+  <div role="alert">
+    {#if quick.error !== undefined}
+      <p class="mb-4 rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="backlog-quickadd-error">{quick.error}</p>
+    {/if}
+  </div>
 
   <div class="mb-4 flex flex-wrap items-center gap-x-6 gap-y-1" data-testid="backlog-toggles">
     <label class="inline-flex min-h-11 items-center gap-2 text-sm font-medium">
