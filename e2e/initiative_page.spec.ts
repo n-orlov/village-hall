@@ -212,7 +212,7 @@ for (const vp of viewports) {
       await edit.getByLabel('Tags').fill('web, fresh');
       await edit.getByLabel('Target start').fill('2026-05-01');
       await edit.getByLabel('Target end').fill('2026-06-30');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close', exact: true }).click();
 
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('toast')).toHaveText('Initiative saved');
@@ -225,7 +225,7 @@ for (const vp of viewports) {
       await page.getByRole('button', { name: 'Edit' }).click();
       await dialog(page, 'Edit initiative').getByLabel('Target end').fill('');
       await dialog(page, 'Edit initiative').getByLabel('Target start').fill('');
-      await dialog(page, 'Edit initiative').getByRole('button', { name: 'Save' }).click();
+      await dialog(page, 'Edit initiative').getByRole('button', { name: 'Save and close', exact: true }).click();
       await expect(page.getByTestId('initiative-targets')).toHaveCount(0);
       const saved = (await (await api.get(`/api/v1/initiatives/${slug}`)).json()) as Record<string, unknown>;
       expect(saved).toMatchObject({ title: 'Renamed plan', description: 'New **bold** words.', tags: ['fresh', 'web'] });
@@ -245,7 +245,7 @@ for (const vp of viewports) {
       await edit.getByLabel('Tags').fill('typed');
       await edit.getByLabel('Target start').fill('2026-09-01');
       await edit.getByLabel('Target end').fill('2026-08-01');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close', exact: true }).click();
 
       const refusal = edit.getByRole('alert');
       await expect(refusal).toBeVisible();
@@ -259,7 +259,7 @@ for (const vp of viewports) {
 
       // Correcting the dates lets the same dialog save.
       await edit.getByLabel('Target end').fill('2026-10-01');
-      await edit.getByRole('button', { name: 'Save' }).click();
+      await edit.getByRole('button', { name: 'Save and close', exact: true }).click();
       await expect(edit).toHaveCount(0);
       await expect(page.getByTestId('initiative-title')).toHaveText('Typed title');
       await expect(page.getByTestId('initiative-targets')).toHaveText('Targets: 2026-09-01 to 2026-10-01');
@@ -267,11 +267,67 @@ for (const vp of viewports) {
       // A blank title is refused as well; Cancel leaves the page as it was.
       await page.getByRole('button', { name: 'Edit' }).click();
       await dialog(page, 'Edit initiative').getByLabel('Title').fill('');
-      await dialog(page, 'Edit initiative').getByRole('button', { name: 'Save' }).click();
+      await dialog(page, 'Edit initiative').getByRole('button', { name: 'Save and close', exact: true }).click();
       await expect(dialog(page, 'Edit initiative').getByRole('alert')).toBeVisible();
       await dialog(page, 'Edit initiative').getByRole('button', { name: 'Cancel' }).click();
+      await dialog(page, 'Edit initiative').getByTestId('discard').click();
       await expect(dialog(page, 'Edit initiative')).toHaveCount(0);
       await expect(page.getByTestId('initiative-title')).toHaveText('Typed title');
+      await api.dispose();
+    });
+
+    test('Apply saves and stays open, Save and close closes, and Cancel on a dirty form asks', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-ap-${vp.name}`;
+      const api = await apiContext(playwright, baseURL);
+      await fresh(api, slug);
+      await page.goto(`/#/i/${slug}`);
+      await page.getByRole('button', { name: 'Edit' }).click();
+      const edit = dialog(page, 'Edit initiative');
+      const apply = edit.getByRole('button', { name: 'Apply', exact: true });
+      const saveClose = edit.getByRole('button', { name: 'Save and close', exact: true });
+      // A clean form: Apply and Save and close are disabled, and Cancel closes at once.
+      await expect(apply).toBeDisabled();
+      await expect(saveClose).toBeDisabled();
+      await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(edit).toHaveCount(0);
+
+      await page.getByRole('button', { name: 'Edit' }).click();
+      await edit.getByLabel('Title').fill('Applied title');
+      await expect(apply).toBeEnabled();
+      await apply.click();
+      // Apply keeps the dialog open on the saved values, which are the new baseline: both buttons are disabled again.
+      await expect(page.getByTestId('toast')).toHaveText('Initiative saved');
+      await expect(page.getByTestId('initiative-title')).toHaveText('Applied title');
+      await expect(edit).toBeVisible();
+      await expect(edit.getByLabel('Title')).toHaveValue('Applied title');
+      await expect(apply).toBeDisabled();
+      await expect(saveClose).toBeDisabled();
+
+      // Cancel on a dirty form asks; Keep editing keeps what was typed, Discard closes and saves nothing.
+      await edit.getByLabel('Description').fill('Typed, not saved');
+      await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(edit.getByTestId('discard-confirm')).toBeVisible();
+      await expect(edit.getByTestId('discard-message')).toContainText('Discard changes?');
+      await edit.getByTestId('keep-editing').click();
+      await expect(edit.getByTestId('discard-confirm')).toHaveCount(0);
+      await expect(edit.getByLabel('Description')).toHaveValue('Typed, not saved');
+      // Escape asks the same question.
+      await page.keyboard.press('Escape');
+      await expect(edit.getByTestId('discard-confirm')).toBeVisible();
+      await edit.getByTestId('keep-editing').click();
+      await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await edit.getByTestId('discard').click();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('initiative-description')).toHaveText('Old words.');
+
+      // Save and close saves and closes.
+      await page.getByRole('button', { name: 'Edit' }).click();
+      await edit.getByLabel('Description').fill('Closed with save');
+      await saveClose.click();
+      await expect(edit).toHaveCount(0);
+      await expect(page.getByTestId('initiative-description')).toHaveText('Closed with save');
+      const saved = (await (await api.get(`/api/v1/initiatives/${slug}`)).json()) as Record<string, unknown>;
+      expect(saved).toMatchObject({ title: 'Applied title', description: 'Closed with save' });
       await api.dispose();
     });
 

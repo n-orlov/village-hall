@@ -1,5 +1,6 @@
 <script lang="ts">
   import { replaceHash } from './lib/historyEntry';
+  import { CloseGuard } from './lib/closeGuard';
   import AnswerForm from './AnswerForm.svelte';
   import AskList from './AskList.svelte';
   import NoteForm from './NoteForm.svelte';
@@ -153,7 +154,13 @@
     void reloadNeeds();
   }
 
-  const save = (form: InitiativeEdit) => finish(store.edit(param, form), 'Initiative saved');
+  // Apply and Save and close both save; the form closes itself on Save and close, so the page only says it was saved.
+  const editGuard = new CloseGuard();
+  async function save(form: InitiativeEdit): Promise<boolean> {
+    const ok = await store.edit(param, form);
+    if (ok) toast = 'Initiative saved';
+    return ok;
+  }
   const closeIt = (dropped: number) => finish(store.close(param, dropped > 0), closedToast(param, dropped));
   const reopenIt = () => finish(store.reopen(param), `Initiative ${param} reopened`);
 
@@ -389,8 +396,8 @@
       <TaskNoteForm heading="Withdraw {askRef}" label="Reason (optional)" hint="Why the ask is no longer needed, in up to 200 characters." submitLabel="Withdraw" error={thread.actionError} onsubmit={(text) => withdraw(askRef, text)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if dialog === 'edit'}
-    <Dialog label="Edit initiative" onclose={() => (dialog = undefined)} initialFocus="input[name=title]">
-      <InitiativeEditForm initial={toEditForm(initiative)} error={view.dialogError} onsave={save} oncancel={() => (dialog = undefined)} />
+    <Dialog label="Edit initiative" onclose={() => (dialog = undefined)} guard={editGuard} initialFocus="input[name=title]">
+      <InitiativeEditForm initial={toEditForm(initiative)} error={view.dialogError} onsave={save} oncancel={() => (dialog = undefined)} guard={editGuard} />
     </Dialog>
   {:else if dialog === 'close'}
     <Dialog label="Close initiative" onclose={() => (dialog = undefined)} initialFocus="button[data-cancel]">
