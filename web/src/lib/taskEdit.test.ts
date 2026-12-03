@@ -156,11 +156,11 @@ describe('links in toTaskPatch', () => {
     expect(toTaskPatch(form({ links: [] }), was, 'work')).toEqual({ ok: true, body: { external_refs: [] } });
     expect(toTaskPatch(form({ links: [ci, pr] }), was, 'work')).toEqual({ ok: true, body: { external_refs: [ci, pr] } });
   });
-  it('compares with a stored padded link blanks aside, and keeps its exact text when the list is sent', () => {
+  it('compares the list it would send with the stored one value for value, and keeps a held padded link to the character', () => {
     const padded = { label: ' PR ', url: ' https://example.com/pr/1 ' };
     const held = form({ links: [padded, ci] });
     expect(toTaskPatch(form({ links: [{ ...padded }, { ...ci }] }), held, 'work')).toEqual({ ok: true, body: {} });
-    expect(toTaskPatch(form({ links: [pr, ci] }), held, 'work')).toEqual({ ok: true, body: {} });
+    expect(toTaskPatch(form({ links: [pr, ci] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [pr, ci] } });
     expect(toTaskPatch(form({ title: 'New', links: [{ ...padded }, { ...ci }] }), held, 'work')).toEqual({ ok: true, body: { title: 'New' } });
     const added = { label: 'Docs', url: 'https://example.com/docs' };
     expect(toTaskPatch(form({ links: [{ ...padded }, { ...ci }, added] }), held, 'work')).toEqual({ ok: true, body: { external_refs: [padded, ci, added] } });

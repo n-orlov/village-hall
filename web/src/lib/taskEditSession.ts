@@ -2,7 +2,7 @@
 // adds and removes, the save sequence (one PATCH with If-Match, then one DELETE or PUT per tag change, removes first), what each
 // response or failure leaves in the form, the conflict banner and when the form is read-only. The component only draws.
 import { errorText } from './fetches';
-import { addEditLink, toTaskEditForm, toTaskPatch, type TaskEditForm } from './taskEdit';
+import { addEditLink, linksChanged, toTaskEditForm, toTaskPatch, type TaskEditForm } from './taskEdit';
 import { normalizeTag, planAdd } from './taskTags';
 import type { TaskDetail, TaskPatch } from './tasks';
 
@@ -39,18 +39,11 @@ export function startSession(task: EditedTask): EditSession {
 }
 
 const trimmed = (text: string) => text.trim();
-const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((item, i) => item === b[i]);
-
-function linkTexts(form: TaskEditForm): string[] {
-  const draft = [form.linkLabel, form.linkUrl].map(trimmed);
-  const all = draft[0] === '' && draft[1] === '' ? form.links : [...form.links, { label: draft[0]!, url: draft[1]! }];
-  return all.map((link) => `${trimmed(link.label)}\n${trimmed(link.url)}`);
-}
 
 const textField = (name: 'title' | 'description') => (s: EditSession) => trimmed(s.form[name]) !== trimmed(s.base[name]);
 const dayField = (name: 'plannedStart' | 'plannedEnd') => (s: EditSession) => trimmed(s.form[name]) !== s.base[name];
 
-/** Per field, whether it differs from the last answer, by the same comparison the patch makes (blanks around text are no change). */
+/** Per field, whether it differs from the last answer, by the same comparison the patch makes (blanks around text are no change; the links compare the list that would be sent). */
 const DIRTY: Record<EditField, (session: EditSession) => boolean> = {
   title: textField('title'),
   description: textField('description'),
@@ -58,7 +51,7 @@ const DIRTY: Record<EditField, (session: EditSession) => boolean> = {
   plannedEnd: dayField('plannedEnd'),
   cadence: (s) => s.kind === 'watch' && trimmed(s.form.cadence) !== trimmed(s.base.cadence),
   nextCheck: (s) => s.kind === 'watch' && trimmed(s.form.nextCheck) !== s.base.nextCheck,
-  links: (s) => !sameList(linkTexts(s.form), linkTexts({ ...s.base, linkLabel: '', linkUrl: '' })),
+  links: (s) => linksChanged(s.form, s.base.links),
   tags: (s) => tagSteps(s.baseTags, s.tags).length > 0,
 };
 

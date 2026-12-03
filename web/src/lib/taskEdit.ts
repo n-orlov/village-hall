@@ -135,16 +135,32 @@ function keepHeldLinks(rows: readonly ExternalRef[], held: readonly ExternalRef[
 }
 
 /**
- * The links: the list as typed (a draft counts as added), compared with the old list with blanks around labels and URLs
- * ignored on both sides, and sent whole when it differs.
+ * The list a links PATCH would send for `form`, given the links the task holds now: the rows as edited (a complete draft
+ * counts as added) with each held link kept to the character and every other row trimmed. Undefined while a draft has only
+ * one of its two parts.
  */
-function linksPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatchResult {
+export function linksToSend(form: TaskEditForm, held: readonly ExternalRef[]): ExternalRef[] | undefined {
   const draft = draftLink(form);
-  if (draft === null) return { ok: false, error: LINK_INCOMPLETE };
-  const rows = [...form.links, ...(draft === undefined ? [] : [draft])];
-  if (rows.length > MAX_LINKS) return { ok: false, error: TOO_MANY_LINKS };
-  if (sameLinks(rows.map(trimLink), initial.links.map(trimLink))) return { ok: true, body: {} };
-  return { ok: true, body: { external_refs: keepHeldLinks(rows, initial.links) } };
+  if (draft === null) return undefined;
+  return keepHeldLinks([...form.links, ...(draft === undefined ? [] : [draft])], held);
+}
+
+/**
+ * Whether the links differ from the ones the task holds: the list that would be sent is compared, value for value and in
+ * order, with the stored list, so an untouched padded link is no change, while reordering two links that differ only in
+ * blanks is one. A half-typed draft is a change (it cannot be saved yet).
+ */
+export function linksChanged(form: TaskEditForm, held: readonly ExternalRef[]): boolean {
+  const sent = linksToSend(form, held);
+  return sent === undefined || !sameLinks(sent, held);
+}
+
+/** The links: sent whole, exactly as `linksToSend` builds them, when that list is not the stored one value for value. */
+function linksPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatchResult {
+  const sent = linksToSend(form, initial.links);
+  if (sent === undefined) return { ok: false, error: LINK_INCOMPLETE };
+  if (sent.length > MAX_LINKS) return { ok: false, error: TOO_MANY_LINKS };
+  return sameLinks(sent, initial.links) ? { ok: true, body: {} } : { ok: true, body: { external_refs: sent } };
 }
 
 function fieldsPatch(form: TaskEditForm, initial: TaskEditForm): TaskPatch {

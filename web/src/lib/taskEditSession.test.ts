@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { InitiativesError } from './initiatives';
-import { removeEditLink } from './taskEdit';
+import { addEditLink, removeEditLink } from './taskEdit';
+import { TasksApi } from './tasks';
+import type { Browser } from './session';
 import {
   CONFLICT_MESSAGE,
   addTag,
@@ -407,6 +409,79 @@ describe('the link PATCH, as the request the server receives', () => {
     const result = await runSave(api, 'p-1', removeAt(removeAt(startSession(pair()), 0), 0));
     expect(calls[0]?.arg).toEqual({ external_refs: [] });
     expect(result.session.form.links).toEqual([]);
+  });
+});
+
+describe('the link PATCH through TasksApi, as fetch sends it', () => {
+  type Ref = { label: string; url: string };
+  const manual = (label: string): Ref => ({ label, url: 'https://example.com/manual' });
+  /** A TasksApi whose fetch records each request and answers with the task holding `answer(sent)` as its links. */
+  function wire(start: EditedTask, answer: (sent: Ref[]) => Ref[] = (sent) => sent) {
+    const sent: { method: string; body: Record<string, unknown> }[] = [];
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      sent.push({ method: String(init?.method), body });
+      const refs = body.external_refs === undefined ? start.external_refs : answer(body.external_refs as Ref[]);
+      const now = { ...start, ...body, external_refs: refs, updated_at: '2026-03-01T10:00:09.000Z' };
+      return new Response(JSON.stringify(now), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const browser = { fetch, assign: vi.fn(), pathname: '/', setHash: vi.fn() } as unknown as Browser;
+    return { api: new TasksApi(browser, () => 'csrf-1') as unknown as EditWriter, sent };
+  }
+  const retype = (s: EditSession, link: Ref): EditSession => ({ ...s, form: addEditLink({ ...s.form, linkLabel: link.label, linkUrl: link.url }) });
+  const removeAt = (s: EditSession, index: number): EditSession => ({ ...s, form: removeEditLink(s.form, index) });
+
+  it('removing the first of a trim-equivalent pair and typing it anew at the end sends the new order, exactly', async () => {
+    const start = task({ external_refs: [manual('Manual'), manual(' Manual ')] });
+    const { api, sent } = wire(start);
+    const result = await runSave(api, 'p-1', retype(removeAt(startSession(start), 0), manual('Manual')));
+    expect(sent).toEqual([{ method: 'PATCH', body: { external_refs: [manual(' Manual '), manual('Manual')] } }]);
+    expect(result.session.base.links).toEqual([manual(' Manual '), manual('Manual')]);
+    expect(isDirty(result.session)).toBe(false);
+  });
+  it('swapping two links that differ only in blanks is a change and is sent in the swapped order', async () => {
+    const start = task({ external_refs: [manual(' Manual '), manual('Manual')] });
+    const { api, sent } = wire(start);
+    const swapped = edit(startSession(start), { links: [manual('Manual'), manual(' Manual ')] });
+    expect(fieldDirty(swapped, 'links')).toBe(true);
+    await runSave(api, 'p-1', swapped);
+    expect(sent.map((r) => r.body)).toEqual([{ external_refs: [manual('Manual'), manual(' Manual ')] }]);
+  });
+  it('typing anew, padded, the padded row just removed sends it trimmed, since the task no longer holds it', async () => {
+    const start = task({ external_refs: [manual(' Manual ')] });
+    const { api, sent } = wire(start);
+    const s = retype(removeAt(startSession(start), 0), manual('  Manual  '));
+    expect(fieldDirty(s, 'links')).toBe(true);
+    await runSave(api, 'p-1', s);
+    expect(sent.map((r) => r.body)).toEqual([{ external_refs: [manual('Manual')] }]);
+  });
+  it('removing a row and typing the very same text back in its place at the end of a one-row list sends nothing', async () => {
+    const start = task({ external_refs: [manual('Manual')] });
+    const { api, sent } = wire(start);
+    const s = retype(removeAt(startSession(start), 0), manual(' Manual '));
+    expect(fieldDirty(s, 'links')).toBe(false);
+    const result = await runSave(api, 'p-1', s);
+    expect(sent).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+  it('a clean save of padded links sends no request, and a title-only save omits external_refs', async () => {
+    const start = task({ external_refs: [manual(' Manual '), manual('Manual')] });
+    const clean = wire(start);
+    expect((await runSave(clean.api, 'p-1', startSession(start))).ok).toBe(true);
+    expect(clean.sent).toEqual([]);
+    const titled = wire(start);
+    const result = await runSave(titled.api, 'p-1', edit(startSession(start), { title: 'New' }));
+    expect(titled.sent).toEqual([{ method: 'PATCH', body: { title: 'New' } }]);
+    expect(result.session.form.links).toEqual([manual(' Manual '), manual('Manual')]);
+  });
+  it('re-bases the form on the list the server answered with, not the list it sent', async () => {
+    const start = task({ external_refs: [manual('Manual')] });
+    const stored = [manual('Manual'), { label: 'Docs', url: 'https://example.com/d' }, { label: 'Other', url: 'https://example.com/o' }];
+    const { api } = wire(start, () => stored);
+    const result = await runSave(api, 'p-1', retype(startSession(start), { label: 'Docs', url: 'https://example.com/d' }));
+    expect(result.session.base.links).toEqual(stored);
+    expect(result.session.form.links).toEqual(stored);
+    expect(isDirty(result.session)).toBe(false);
   });
 });
 
