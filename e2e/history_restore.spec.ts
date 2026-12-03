@@ -273,7 +273,7 @@ for (const vp of viewports) {
       const byDefault = await own(page);
       await page.getByTestId('status-filter').selectOption('all');
       await expect.poll(() => own(page), FIVE_SECONDS).toHaveLength(20);
-      await sortBy(page, true, 'title', 'desc');
+      await sortBy(page, phone, 'title', 'desc');
       await expect(page).toHaveURL((url) => new URLSearchParams(url.hash.split('?')[1] ?? '').get('sort') === 'title');
       const sorted = await own(page);
       expect(sorted, 'the picked sort must reorder the rows').not.toEqual([...byDefault, ...titles.slice(2, 4).map((t) => `${t} ${slug}`)]);
@@ -295,7 +295,6 @@ for (const vp of viewports) {
         links: (p) => p.getByTestId('task-ref').locator('a'),
         landing: /#\/t\//,
         sortColumn: 'title',
-        sharedSort: true,
         // The first row sits 300 px below the top of the window, clear of the bars, wherever the Now panel above it ends.
         scrollTo: (p) => p.getByTestId('task-row').first().evaluate((row) => Math.round(row.getBoundingClientRect().top + window.scrollY) - 300),
       };

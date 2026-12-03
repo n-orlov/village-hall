@@ -45,8 +45,23 @@ async function seed(api: APIRequestContext, name: string): Promise<Seed> {
 
 const tableRefs = (page: Page) => page.getByTestId('task-ref').allTextContents();
 const select = (page: Page) => page.getByTestId('sort-select');
+const th = (page: Page, column: string) => page.locator('th', { has: page.getByTestId(`sort-${column}`) });
+
+// Sorts at the width as a person does: the Sort select on the phone, header clicks from 768 px (none -> ascending -> descending -> none).
+async function sortTo(page: Page, phone: boolean, column: string, dir: 'asc' | 'desc' | null) {
+  if (phone) return select(page).selectOption(dir === null ? '' : `${column}:${dir}`);
+  const cycle = ['none', 'ascending', 'descending'];
+  const now = cycle.indexOf((await th(page, column).getAttribute('aria-sort')) ?? 'none');
+  const target = cycle.indexOf(dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
+  for (let i = 0; i < (target - now + 3) % 3; i++) await page.getByTestId(`sort-${column}`).click();
+}
+async function seeSort(page: Page, phone: boolean, column: string, dir: 'asc' | 'desc' | null) {
+  if (phone) await expect(select(page)).toHaveValue(dir === null ? '' : `${column}:${dir}`);
+  else await expect(th(page, column)).toHaveAttribute('aria-sort', dir === null ? 'none' : dir === 'asc' ? 'ascending' : 'descending');
+}
 
 for (const vp of viewports) {
+  const phone = vp.name === 'phone';
   test.describe(`${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
     test.use({ viewport: vp.size });
 
@@ -145,22 +160,23 @@ for (const vp of viewports) {
       await ralph.dispose();
     });
 
-    test('the shared sort control reorders the seeded rows and survives a reload', async ({ page, playwright, baseURL }) => {
+    test('the sort (headers from 768 px, the Sort select below it) reorders the seeded rows and survives a reload', async ({ page, playwright, baseURL }) => {
       const api = await apiAs(playwright, baseURL);
       const s = await seed(api, `sort-${vp.name}`);
       const { both, onlyA, onlyB, none } = s.refs; // Mango, Zebra, apple, cherry
       await page.goto(`/#/tasks?initiative=${s.slug}`);
       await expect.poll(() => tableRefs(page)).toEqual([both, onlyA, onlyB, none]);
-      await expect(select(page)).toBeVisible();
+      if (phone) await expect(select(page)).toBeVisible();
+      else await expect(select(page)).toBeHidden();
 
-      await select(page).selectOption('title:asc');
+      await sortTo(page, phone, 'title', 'asc');
       await expect.poll(() => tableRefs(page)).toEqual([onlyB, none, both, onlyA]); // apple, cherry, Mango, Zebra
       await expect(page).toHaveURL(new RegExp(`#/tasks\\?initiative=${s.slug}&sort=title&dir=asc$`));
-      await select(page).selectOption('title:desc');
+      await sortTo(page, phone, 'title', 'desc');
       await expect.poll(() => tableRefs(page)).toEqual([onlyA, both, none, onlyB]);
 
       await page.reload();
-      await expect(select(page)).toHaveValue('title:desc');
+      await seeSort(page, phone, 'title', 'desc');
       await expect.poll(() => tableRefs(page)).toEqual([onlyA, both, none, onlyB]);
 
       // A chip change keeps the sort, and a bare #/tasks restores both from the saved state.
@@ -168,13 +184,13 @@ for (const vp of viewports) {
       await expect.poll(() => tableRefs(page)).toEqual([onlyA, both]);
       await expect(page).toHaveURL(new RegExp(`sort=title&dir=desc$`));
       expect(JSON.parse((await page.evaluate((k) => localStorage.getItem(k), KEY)) as string).query).toBe(`initiative=${s.slug}&tag=${s.tagA}&sort=title&dir=desc`);
-      await select(page).selectOption('');
+      await sortTo(page, phone, 'title', null);
       await expect.poll(() => tableRefs(page)).toEqual([both, onlyA]);
       await api.dispose();
     });
 
     for (const theme of ['light', 'dark'] as const) {
-      test(`the chip filter and the sort control pass axe in the ${theme} theme, chips chosen and not`, async ({ page, playwright, baseURL }) => {
+      test(`the chip filter and the sort (headers or select) pass axe in the ${theme} theme, chips chosen and not`, async ({ page, playwright, baseURL }) => {
         const api = await apiAs(playwright, baseURL);
         const s = await seed(api, `axe-${theme}-${vp.name}`);
         await page.addInitScript(([key, t]) => localStorage.setItem(key!, t!), ['vh.theme', theme]);
@@ -185,7 +201,7 @@ for (const vp of viewports) {
         await expect(tagChip(page, s.tagA)).toHaveAttribute('aria-pressed', 'true');
         await expect(tagChip(page, s.tagB)).toHaveAttribute('aria-pressed', 'false');
         await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))).then(() => undefined));
-        const { violations } = await new AxeBuilder({ page }).include('[data-testid=chip-filter]').include('[data-testid=sort-select]').analyze();
+        const { violations } = await new AxeBuilder({ page }).include('[data-testid=chip-filter]').include(phone ? '[data-testid=sort-select]' : 'thead').analyze();
         const blocking = violations
           .filter((v) => v.impact === 'serious' || v.impact === 'critical')
           .map((v) => ({ rule: v.id, impact: v.impact, nodes: v.nodes.map((n) => ({ target: n.target, summary: n.failureSummary })) }));

@@ -31,7 +31,8 @@
   import TagChips from './TagChips.svelte';
   import { tagEditor } from './lib/taskTags';
   import type { TaskRow } from './lib/initiativePage';
-  import SortControl from './SortControl.svelte';
+  import SortHeader from './SortHeader.svelte';
+  import SortSelect from './SortSelect.svelte';
   import { mergeChoices, withFreshSources, type ChipState, type TagChoice } from './lib/chipFilter';
   import { sortRows, type SortState } from './lib/tableSort';
   import {
@@ -293,7 +294,7 @@
         onchange={(e) => apply({ ...view.filter, text: e.currentTarget.value.trim() })}
       />
     </label>
-    <SortControl columns={TASK_SORT_LABELS} {sort} onsort={setSort} />
+    <SortSelect columns={TASK_SORT_LABELS} {sort} onsort={setSort} />
     {#if isFiltered(view.filter)}
       <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="clear-filters" onclick={clear}>Clear filters</button>
     {/if}
@@ -332,15 +333,15 @@
   {:else if rows.length > 0}
     <!-- One table: from 768 px a dense table, below it each row is a card. -->
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
-      <thead class="sr-only md:table-header-group md:not-sr-only">
+      <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">
-          <th scope="col" class="{head} md:w-32">Ref</th>
-          <th scope="col" class={head}>Title</th>
-          <th scope="col" class="{head} md:w-32">Initiative</th>
-          <th scope="col" class="{head} md:w-20">Kind</th>
-          <th scope="col" class="{head} md:w-24">Status</th>
-          <th scope="col" class="{head} md:w-1/6">Flags</th>
-          <th scope="col" class="{head} md:w-28">Lease holder</th>
+          <SortHeader column="ref" label="Ref" {sort} onsort={setSort} class="{head} md:w-32" />
+          <SortHeader column="title" label="Title" {sort} onsort={setSort} class={head} />
+          <SortHeader column="initiative" label="Initiative" {sort} onsort={setSort} class="{head} md:w-32" />
+          <SortHeader column="kind" label="Kind" {sort} onsort={setSort} class="{head} md:w-20" />
+          <SortHeader column="status" label="Status" {sort} onsort={setSort} class="{head} md:w-24" />
+          <SortHeader column="flags" label="Flags" {sort} onsort={setSort} class="{head} md:w-1/6" />
+          <SortHeader column="holder" label="Lease holder" {sort} onsort={setSort} class="{head} md:w-28" />
         </tr>
       </thead>
       <tbody class="flex flex-col gap-3 md:table-row-group">

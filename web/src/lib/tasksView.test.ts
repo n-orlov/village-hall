@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_TASKS_FILTER } from './taskFilters';
 import { sortRows } from './tableSort';
 import type { TaskRow } from './initiativePage';
+import { chooseSort, headerStates, restoreSort, selectChoices, selectValue, sortSurface, sortedHash } from './columnSort';
 import { openView, saveViewQuery, viewKey, type ViewStorage } from './viewState';
 import {
   TASKS_VIEW,
@@ -162,6 +163,30 @@ describe('the columns', () => {
       expect(replaced).toEqual([`#/tasks?sort=${column}&dir=desc`]);
       expect(viewFromQuery(`sort=${column}&dir=desc`).sort).toEqual({ column, dir: 'desc' });
     }
+  });
+  it('gives every column a sortable header from 768 px and a Sort choice below it, in the table order', () => {
+    const states = headerStates({ column: 'title', dir: 'asc' }, TASK_SORT_LABELS);
+    expect(states.map((h) => h.column)).toEqual(['ref', 'title', 'initiative', 'kind', 'status', 'flags', 'holder']);
+    expect(states.map((h) => h.ariaSort)).toEqual(['none', 'ascending', 'none', 'none', 'none', 'none', 'none']);
+    expect(states.find((h) => h.column === 'title')).toMatchObject({ mark: '▲', next: { column: 'title', dir: 'desc' } });
+    expect(states.find((h) => h.column === 'ref')?.next).toEqual({ column: 'ref', dir: 'asc' });
+    expect(sortSurface(767)).toBe('select');
+    expect(sortSurface(768)).toBe('headers');
+    for (const { column } of TASK_SORT_LABELS) {
+      for (const dir of ['asc', 'desc'] as const) {
+        expect(chooseSort(`${column}:${dir}`, TASK_SORT_LABELS)).toEqual({ column, dir });
+        expect(selectValue({ column, dir })).toBe(`${column}:${dir}`);
+      }
+    }
+    expect(selectChoices(TASK_SORT_LABELS)).toHaveLength(1 + 2 * TASK_SORT_LABELS.length);
+    expect(chooseSort('', TASK_SORT_LABELS)).toBeNull();
+  });
+  it('writes the header sort into the fragment next to the filters and reads it back', () => {
+    const filters = 'status=done&kind=watch';
+    expect(sortedHash('#/tasks', filters, { column: 'holder', dir: 'desc' })).toBe('#/tasks?status=done&kind=watch&sort=holder&dir=desc');
+    expect(sortedHash('#/tasks', `${filters}&sort=ref&dir=asc`, null)).toBe('#/tasks?status=done&kind=watch');
+    expect(restoreSort('sort=flags&dir=desc', TASK_SORT_LABELS)).toEqual({ column: 'flags', dir: 'desc' });
+    expect(restoreSort('sort=badges&dir=desc', TASK_SORT_LABELS)).toBeNull();
   });
   it('keeps the input order with no sort', () => {
     expect(sortRows(rows, null, TASK_COLUMNS).map((r) => r.ref)).toEqual(['b-10', 'b-9', 'a-2']);

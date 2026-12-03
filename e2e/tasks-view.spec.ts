@@ -1,8 +1,8 @@
-import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test } from './fixtures';
 import { expectInitiatives, initiativeChip, showAllInitiatives } from './chips';
 
-// The Tasks view's sort and saved view state (PRD R16, SPEC 11): the table sorts by its columns through the shared sort control, the sort rides in the fragment query next to the filters, the whole query is
+// The Tasks view's sort and saved view state (PRD R16, SPEC 11): the table sorts by its columns through its column headers from 768 px and the Sort select below it, the sort rides in the fragment query next to the filters, the whole query is
 // saved under `vh.view.v1.tasks` and restored on a bare `#/tasks` with one fetch, a fragment with its own query wins,
 // Clear filters forgets it all, and an initiative the board no longer has is dropped from a restored query. Each test
 // seeds initiatives of its own on the shared board and filters the view down to them.
@@ -75,9 +75,31 @@ function taskReads(page: Page) {
   return reads;
 }
 
-// The shared sort control is one select at every width; `phone` stays in the signature so the tests read as before.
-async function sortBy(page: Page, _phone: boolean, column: string, dir: 'asc' | 'desc' | null) {
-  await page.getByTestId('sort-select').selectOption(dir === null ? '' : `${column}:${dir}`);
+const th = (page: Page, column: string): Locator => page.locator('th', { has: page.getByTestId(`sort-${column}`) });
+const ARIA = { asc: 'ascending', desc: 'descending' } as const;
+
+// Sorts as a person does at the width: the Sort select on the phone, the column header from 768 px (it cycles none ->
+// ascending -> descending -> none, so click until the target is reached).
+async function sortBy(page: Page, phone: boolean, column: string, dir: 'asc' | 'desc' | null) {
+  if (phone) {
+    await page.getByTestId('sort-select').selectOption(dir === null ? '' : `${column}:${dir}`);
+    return;
+  }
+  const cycle = ['none', 'ascending', 'descending'];
+  const now = cycle.indexOf((await th(page, column).getAttribute('aria-sort')) ?? 'none');
+  const target = cycle.indexOf(dir === null ? 'none' : ARIA[dir]);
+  for (let i = 0; i < (target - now + 3) % 3; i++) await page.getByTestId(`sort-${column}`).click();
+}
+
+// What the width shows of the sort: the Sort select's value on the phone, the column's `aria-sort` from 768 px.
+// `dir` null means this column is not the sorted one.
+async function expectSort(page: Page, phone: boolean, column: string, dir: 'asc' | 'desc' | null) {
+  if (phone) {
+    if (dir === null) await expect(page.getByTestId('sort-select')).not.toHaveValue(new RegExp(`^${column}:`));
+    else await expect(page.getByTestId('sort-select')).toHaveValue(`${column}:${dir}`);
+  } else {
+    await expect(th(page, column)).toHaveAttribute('aria-sort', dir === null ? 'none' : ARIA[dir]);
+  }
 }
 
 // Holds every GET of the initiatives list (the restored filter's check) until `release()`; `answered` settles once the
@@ -117,21 +139,21 @@ for (const vp of viewports) {
 
       await page.goto(`/#/tasks?initiative=${slug}&status=all`);
       await expect.poll(() => tableRefs(page)).toEqual([plain, leased, blocked]);
-      await expect(page.getByTestId('sort-select')).not.toHaveValue(/^flags:/);
+      await expectSort(page, phone, 'flags', null);
       await sortBy(page, phone, 'flags', 'asc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('flags:asc');
+      await expectSort(page, phone, 'flags', 'asc');
       await expect.poll(() => tableRefs(page)).toEqual([leased, blocked, plain]);
       await expect(page).toHaveURL(/sort=flags&dir=asc$/);
       await sortBy(page, phone, 'flags', 'desc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('flags:desc');
+      await expectSort(page, phone, 'flags', 'desc');
       await expect.poll(() => tableRefs(page)).toEqual([blocked, leased, plain]);
       await expect(page).toHaveURL(/sort=flags&dir=desc$/);
-      if (phone) await expect(page.getByTestId('sort-select')).toHaveValue('flags:desc');
+      if (phone) await expectSort(page, phone, 'flags', 'desc');
       await page.reload();
       await expect.poll(() => tableRefs(page)).toEqual([blocked, leased, plain]);
-      await expect(page.getByTestId('sort-select')).toHaveValue('flags:desc');
+      await expectSort(page, phone, 'flags', 'desc');
       await sortBy(page, phone, 'flags', null);
-      await expect(page.getByTestId('sort-select')).not.toHaveValue(/^flags:/);
+      await expectSort(page, phone, 'flags', null);
       await expect.poll(() => tableRefs(page)).toEqual([plain, leased, blocked]);
       await api.dispose();
     });
@@ -166,8 +188,8 @@ for (const vp of viewports) {
       await expect(page).toHaveURL(endsWith(hash));
       await expectInitiatives(page, [slug]);
       await expect(page.getByTestId('status-filter')).toHaveValue('all');
-      await expect(page.getByTestId('sort-select')).toHaveValue('title:desc');
-      if (phone) await expect(page.getByTestId('sort-select')).toHaveValue('title:desc');
+      await expectSort(page, phone, 'title', 'desc');
+      if (phone) await expectSort(page, phone, 'title', 'desc');
       expect(reads).toEqual({ table: 1, needs: 1 });
 
       // A new page of the same context opens `#/tasks` bare and gets the same state.
@@ -179,8 +201,8 @@ for (const vp of viewports) {
       await expect(second).toHaveURL(endsWith(hash));
       await expectInitiatives(second, [slug]);
       await expect(second.getByTestId('status-filter')).toHaveValue('all');
-      await expect(second.getByTestId('sort-select')).toHaveValue('title:desc');
-      if (phone) await expect(second.getByTestId('sort-select')).toHaveValue('title:desc');
+      await expectSort(second, phone, 'title', 'desc');
+      if (phone) await expectSort(second, phone, 'title', 'desc');
       expect(secondReads).toEqual({ table: 1, needs: 1 });
       await second.close();
       await api.dispose();
@@ -201,7 +223,7 @@ for (const vp of viewports) {
       await link.goto(`/#/tasks?initiative=${a.slug}&kind=watch&status=all&sort=ref&dir=desc`);
       await expectInitiatives(link, [a.slug]);
       await expect(link.getByTestId('kind-filter')).toHaveValue('watch');
-      await expect(link.getByTestId('sort-select')).toHaveValue('ref:desc');
+      await expectSort(link, phone, 'ref', 'desc');
       await expect.poll(() => tableRefs(link)).toEqual([a.refs[1]]);
       expect(JSON.parse((await link.evaluate((k) => localStorage.getItem(k), KEY)) as string).query).toBe(`initiative=${a.slug}&kind=watch&status=all&sort=ref&dir=desc`) // saved as the link wrote it;
 
@@ -235,7 +257,7 @@ for (const vp of viewports) {
       await expect(link.getByTestId('kind-filter')).toHaveValue('');
       await expect(link.getByTestId('status-filter')).toHaveValue('not-closed');
       await expect(link.getByTestId('clear-filters')).toHaveCount(0);
-      await expect(link.getByTestId('sort-select')).not.toHaveValue(/^ref:/);
+      await expectSort(link, phone, 'ref', null);
       expect(await link.evaluate((k) => localStorage.getItem(k), KEY)).toBeNull();
       await goTo(link, 'Initiatives');
       await expect(link.getByTestId('initiative-row').first()).toBeVisible();
@@ -254,7 +276,7 @@ for (const vp of viewports) {
       await expectInitiatives(link, []);
       await expect(link.getByTestId('kind-filter')).toHaveValue('');
       await expect(link.getByTestId('status-filter')).toHaveValue('not-closed');
-      await expect(link.getByTestId('sort-select')).not.toHaveValue(/^ref:/);
+      await expectSort(link, phone, 'ref', null);
       if (phone) await expect(link.getByTestId('sort-select')).toHaveValue('');
       expect(await link.evaluate((k) => localStorage.getItem(k), KEY)).toBeNull();
       await api.dispose();
@@ -276,7 +298,7 @@ for (const vp of viewports) {
       await expect(fresh.getByTestId('status-filter')).toHaveValue('not-closed'); // the unknown status is the default
       await expectInitiatives(fresh, []);
       await expect(fresh.getByTestId('kind-filter')).toHaveValue('watch');
-      await expect(fresh.getByTestId('sort-select')).toHaveValue('title:asc');
+      await expectSort(fresh, phone, 'title', 'asc');
       await expect(fresh).toHaveURL(/#\/tasks\?kind=watch&sort=title&dir=asc$/);
       await expect(fresh.getByTestId('task-row').first()).toBeVisible();
       expect(reads.table).toBe(1);
@@ -376,45 +398,53 @@ for (const vp of viewports) {
       await expect.poll(() => tableRefs(page)).toEqual(byDefault);
       const needsBefore = await needsRefs(page);
       expect([...needsBefore].sort()).toEqual([...needs].sort());
-      // The shared sort control shows at every width, and the table headers are plain: nothing in them sorts.
-      await expect(page.getByTestId('sort-select')).toBeVisible();
-      await expect(page.getByTestId('sort-select')).toHaveValue('');
-      await expect(page.locator('th button')).toHaveCount(0);
+      // From 768 px every header sorts and none is sorted yet; on the phone the cards have no header row and the Sort select
+      // is the control. Tasks has no SortControl: the select is hidden from 768 px.
+      if (phone) {
+        await expect(page.getByTestId('sort-select')).toBeVisible();
+        await expect(page.getByTestId('sort-select')).toHaveValue('');
+        await expect(page.locator('th:visible')).toHaveCount(0);
+        await expect(page.locator('th button:visible')).toHaveCount(0);
+      } else {
+        await expect(page.getByTestId('sort-select')).toBeHidden();
+        for (const column of ['ref', 'title', 'initiative', 'kind', 'status', 'flags', 'holder']) await expectSort(page, phone, column, null);
+        await expect(page.locator('th button')).toHaveCount(7);
+      }
 
       // ref (numbers compare as numbers): the first step is ascending, the second descending, the third the default.
       await sortBy(page, phone, 'ref', 'desc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('ref:desc');
+      await expectSort(page, phone, 'ref', 'desc');
       await expect.poll(() => tableRefs(page)).toEqual([cherry, zebra, apple, mango]);
       await expect(page).toHaveURL(/sort=ref&dir=desc$/);
 
       // text: title ascending ignores case.
       await sortBy(page, phone, 'title', 'asc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('title:asc');
-      await expect(page.getByTestId('sort-select')).not.toHaveValue(/^ref:/);
+      await expectSort(page, phone, 'title', 'asc');
+      await expectSort(page, phone, 'ref', null);
       await expect.poll(() => tableRefs(page)).toEqual([apple, cherry, mango, zebra]);
       await expect(page).toHaveURL(/sort=title&dir=asc$/);
 
       // status: open before closed ascending, closed first descending; ties keep the default order.
       await sortBy(page, phone, 'status', 'asc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('status:asc');
+      await expectSort(page, phone, 'status', 'asc');
       await expect.poll(() => tableRefs(page)).toEqual([mango, apple, cherry, zebra]);
       await sortBy(page, phone, 'status', 'desc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('status:desc');
+      await expectSort(page, phone, 'status', 'desc');
       await expect.poll(() => tableRefs(page)).toEqual([zebra, mango, apple, cherry]);
 
       // kind: work before watch ascending, watch first descending.
       await sortBy(page, phone, 'kind', 'asc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('kind:asc');
+      await expectSort(page, phone, 'kind', 'asc');
       await expect.poll(() => tableRefs(page)).toEqual([mango, zebra, cherry, apple]);
       await sortBy(page, phone, 'kind', 'desc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('kind:desc');
+      await expectSort(page, phone, 'kind', 'desc');
       await expect.poll(() => tableRefs(page)).toEqual([apple, mango, zebra, cherry]);
       expect(await needsRefs(page)).toEqual(needsBefore);
 
       // Back to the default order, and the sort is gone from the fragment.
       await sortBy(page, phone, 'kind', null);
       await expect.poll(() => tableRefs(page)).toEqual(byDefault);
-      await expect(page.getByTestId('sort-select')).not.toHaveValue(/^kind:/);
+      await expectSort(page, phone, 'kind', null);
       await expect(page).toHaveURL(endsWith(`#/tasks?status=all&initiative=${slug}`));
       if (phone) await expect(page.getByTestId('sort-select')).toHaveValue('');
       await api.dispose();
@@ -452,19 +482,19 @@ for (const vp of viewports) {
 
       // Initiative: text, equal initiatives keep the default order.
       await sortBy(page, phone, 'initiative', 'asc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('initiative:asc');
+      await expectSort(page, phone, 'initiative', 'asc');
       await expect.poll(mine).toEqual([a1, a2, b1, b2, b3]);
       await sortBy(page, phone, 'initiative', 'desc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('initiative:desc');
+      await expectSort(page, phone, 'initiative', 'desc');
       await expect.poll(mine).toEqual([b1, b2, b3, a1, a2]);
 
       // Lease holder: text, the two without a holder last in both directions, equal holders keep the default order.
       await sortBy(page, phone, 'holder', 'asc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('holder:asc');
-      await expect(page.getByTestId('sort-select')).not.toHaveValue(/^initiative:/);
+      await expectSort(page, phone, 'holder', 'asc');
+      await expectSort(page, phone, 'initiative', null);
       await expect.poll(mine).toEqual([b1, a1, b2, a2, b3]);
       await sortBy(page, phone, 'holder', 'desc');
-      await expect(page.getByTestId('sort-select')).toHaveValue('holder:desc');
+      await expectSort(page, phone, 'holder', 'desc');
       await expect.poll(mine).toEqual([a1, b2, b1, a2, b3]);
 
       // The saved holder sort comes back on a bare #/tasks after a visit to Initiatives.
@@ -474,15 +504,42 @@ for (const vp of viewports) {
       await expect(page.getByRole('heading', { level: 2, name: 'Initiatives' })).toBeVisible();
       await goTo(page, 'Tasks');
       await expect(page).toHaveURL(endsWith(`#/tasks?${query}`));
-      await expect(page.getByTestId('sort-select')).toHaveValue('holder:desc');
+      await expectSort(page, phone, 'holder', 'desc');
       await expect.poll(mine).toEqual([a1, b2, b1, a2, b3]);
-      if (phone) await expect(page.getByTestId('sort-select')).toHaveValue('holder:desc');
+      if (phone) await expectSort(page, phone, 'holder', 'desc');
       await amy.dispose();
       await zed.dispose();
       await api.dispose();
     });
 
-    test('the shared sort control sorts from the keyboard: the arrow keys step through the options', async ({ page, playwright, baseURL }) => {
+    if (!phone) {
+      test('a header sorts from the keyboard: Enter and Space, ascending then descending then the default', async ({ page, playwright, baseURL }) => {
+        const api = await apiContext(playwright, baseURL);
+        const { slug, refs } = await seed(api, `e2e-tv-hdr-${vp.name}`);
+        const [mango, apple, zebra, cherry] = refs;
+        await page.goto(`/#/tasks?initiative=${slug}&status=all`);
+        await expect.poll(() => tableRefs(page)).toEqual([mango, apple, zebra, cherry]);
+        const title = page.getByTestId('sort-title');
+        await title.focus();
+        await expect(title).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expectSort(page, phone, 'title', 'asc');
+        await expect.poll(() => tableRefs(page)).toEqual([apple, cherry, mango, zebra]);
+        await expect(page).toHaveURL(/sort=title&dir=asc$/);
+        await expect(title).toBeFocused();
+        await page.keyboard.press('Space');
+        await expectSort(page, phone, 'title', 'desc');
+        await expect.poll(() => tableRefs(page)).toEqual([zebra, mango, cherry, apple]);
+        await expect(page).toHaveURL(/sort=title&dir=desc$/);
+        await page.keyboard.press('Enter');
+        await expectSort(page, phone, 'title', null);
+        await expect.poll(() => tableRefs(page)).toEqual([mango, apple, zebra, cherry]);
+        await expect(page).not.toHaveURL(/sort=/);
+        await api.dispose();
+      });
+    }
+
+    if (phone) test('the Sort select sorts from the keyboard: the arrow keys step through the options', async ({ page, playwright, baseURL }) => {
       const api = await apiContext(playwright, baseURL);
       const { slug, refs } = await seed(api, `e2e-tv-keys-${vp.name}`);
       const [mango, apple, zebra, cherry] = refs;
