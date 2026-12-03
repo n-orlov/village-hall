@@ -108,6 +108,14 @@ export function addTag(session: EditSession, text: string): TagEdit {
   return { ok: true, session: { ...session, tags: [...session.tags, plan.tag], error: '' } };
 }
 
+/**
+ * The tag field's text as a save takes it, before anything is sent: blank text adds nothing and leaves no refusal (a refusal of
+ * text since cleared no longer stands), any other text is typed into the form as `addTag` does, and a refusal stops the save.
+ */
+export function takeTypedTag(session: EditSession, typedTag: string): TagEdit {
+  return typedTag.trim() === '' ? { ok: true, session } : addTag(session, typedTag);
+}
+
 /** Takes a tag out of the wanted tags (a tag typed and not yet saved just goes). Nothing is sent. */
 export function removeTag(session: EditSession, tag: string): EditSession {
   const gone = normalizeTag(tag);
@@ -241,6 +249,14 @@ export function hasUnsaved(session: EditSession, typedTag = ''): boolean {
 export function buttonStates(session: EditSession, saving: boolean, readOnly: string, typedTag = ''): { apply: boolean; saveAndClose: boolean; cancel: boolean } {
   const can = !saving && readOnly === '' && hasUnsaved(session, typedTag);
   return { apply: can, saveAndClose: can, cancel: true };
+}
+
+/**
+ * Whether the fields are locked: on a task that cannot be edited, and while a save is in flight, so that nothing is typed into a
+ * form the save's answers then replace (what was typed before the save stays, as the save sent it or as its failure kept it).
+ */
+export function fieldsLocked(saving: boolean, readOnly: string): boolean {
+  return saving || readOnly !== '';
 }
 
 /** What closing the dialog does: at once on a clean form (or a read-only one), else ask "Discard changes?". */

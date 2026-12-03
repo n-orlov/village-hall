@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test } from './fixtures';
 import { layoutViewports } from './viewports';
 
@@ -62,6 +62,43 @@ async function openFrom(page: Page, source: Source, s: Seed) {
 const titleOf = async (api: APIRequestContext, ref: string) => (await call<{ title: string }>(api, 'get', `/api/v1/tasks/${ref}`, undefined, 200)).title;
 const behind = (page: Page, source: Source, ref: string) =>
   source === 'backlog' ? page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`).getByTestId('backlog-tile-title') : page.locator('.vis-label.tl-task', { hasText: ref });
+
+// A save whose PATCH succeeds and whose tag PUT is held, then refused with a 422: while the PUT is held the fields are locked
+// (nothing can be typed into a form the answer then replaces), and the refusal shows its message and keeps every unsaved field.
+async function tagStepFailsAfterPatch(page: Page, form: Locator, ref: string, titleBehind: () => Locator) {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let putSeen!: () => void;
+  const put = new Promise<void>((resolve) => (putSeen = resolve));
+  await page.route(`**/api/v1/tasks/${ref}/tags/**`, async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    putSeen();
+    await held;
+    return route.fulfill({ status: 422, contentType: 'application/problem+json', body: JSON.stringify({ type: 'about:blank', title: 'Unprocessable', status: 422, detail: 'The tag was refused for the test' }) });
+  });
+  await form.getByLabel('Title').fill('Saved before the tag');
+  await form.getByTestId('edit-tag-input').fill('held-tag');
+  await form.getByTestId('edit-tag-add').click();
+  await form.getByRole('button', { name: 'Apply', exact: true }).click();
+  await put;
+  // The PATCH has answered and the tag PUT is in flight: the page behind shows the title, and every field is locked.
+  await expect(titleBehind()).toContainText('Saved before the tag', FIVE_SECONDS);
+  for (const label of ['Title', 'Description']) await expect(form.getByLabel(label)).toBeDisabled();
+  await expect(form.getByTestId('edit-tag-input')).toBeDisabled();
+  await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+  await expect(form.getByRole('button', { name: 'Save and close' })).toBeDisabled();
+  release();
+  await expect(form.getByTestId('dialog-error')).toContainText('The tag was refused for the test', FIVE_SECONDS);
+  await expect(form.getByLabel('Description')).toBeEnabled();
+  await expect(form.getByLabel('Title')).toHaveValue('Saved before the tag');
+  await expect(form.getByLabel('Description')).toHaveValue('Body text');
+  await expect(form.locator('[data-testid=edit-tag][data-tag="held-tag"]')).toBeVisible();
+  await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  // What is typed after the refusal stays in the form, and the next Apply sends it with the tag still wanted.
+  await page.unroute(`**/api/v1/tasks/${ref}/tags/**`);
+  await form.getByLabel('Description').fill('Typed after the refusal');
+  await expect(form.getByLabel('Description')).toHaveValue('Typed after the refusal');
+}
 
 for (const vp of layoutViewports) {
   test.describe(`${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
@@ -356,7 +393,63 @@ for (const vp of layoutViewports) {
         expect(await titleOf(s.api, s.ref)).toBe('Edit me');
         await s.api.dispose();
       });
+
+      test(`${where}: a tag refusal cleared from the tag field no longer stops Apply, which then sends the PATCH`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `tagclear-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        const apply = form.getByRole('button', { name: 'Apply', exact: true });
+        const patches: string[] = [];
+        page.on('request', (request) => {
+          if (request.method() === 'PATCH') patches.push(request.url());
+        });
+        await form.getByLabel('Title').fill('Sent after the refusal');
+        await form.getByTestId('edit-tag-input').fill('Bad Tag!');
+        await apply.click();
+        await expect(form.getByTestId('edit-tag-error')).toContainText('lowercase letters');
+        expect(patches).toHaveLength(0);
+        await form.getByTestId('edit-tag-input').fill('');
+        await expect(form.getByTestId('edit-tag-error')).toHaveCount(0);
+        await expect(apply).toBeEnabled();
+        await apply.click();
+        await expect(dialog.getByTestId('task-title')).toHaveText('Sent after the refusal', FIVE_SECONDS);
+        expect(patches).toHaveLength(1);
+        expect(await titleOf(s.api, s.ref)).toBe('Sent after the refusal');
+        expect(await tagsOf(s.api, s.ref)).toEqual([]);
+        await s.api.dispose();
+      });
+
+      test(`${where}: a tag step failing after the PATCH succeeded keeps the unsaved tag, and the fields are locked while it is in flight`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `tagfail-${where.replace(' ', '-')}`);
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        await tagStepFailsAfterPatch(page, form, s.ref, () => behind(page, source, s.ref));
+        await expect(dialog).toBeVisible();
+        await form.getByRole('button', { name: 'Save and close' }).click();
+        await expect(dialog).toHaveCount(0, FIVE_SECONDS);
+        expect(await tagsOf(s.api, s.ref)).toEqual(['held-tag']);
+        expect((await call<{ description: string }>(s.api, 'get', `/api/v1/tasks/${s.ref}`, undefined, 200)).description).toBe('Typed after the refusal');
+        await s.api.dispose();
+      });
     }
+
+    test('the task page\'s Edit dialog: a tag step failing after the PATCH succeeded keeps the unsaved tag and the Description, with the fields locked while it is in flight', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `pagetagfail-${vp.name}`);
+      await page.goto(`/#/t/${s.ref}`);
+      await page.getByRole('group', { name: 'Task actions' }).getByRole('button', { name: 'Edit' }).click();
+      const edit = page.getByRole('dialog', { name: 'Edit task' });
+      const form = edit.getByTestId('edit-task-form');
+      await expect(form.getByLabel('Title')).toHaveValue('Edit me', FIVE_SECONDS);
+      await tagStepFailsAfterPatch(page, form, s.ref, () => page.getByTestId('task-title'));
+      await expect(edit).toBeVisible();
+      await form.getByRole('button', { name: 'Apply', exact: true }).click();
+      await expect(form.getByTestId('dialog-error')).toHaveCount(0, FIVE_SECONDS);
+      await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+      await expect(form.getByLabel('Description')).toHaveValue('Typed after the refusal');
+      expect(await tagsOf(s.api, s.ref)).toEqual(['held-tag']);
+      expect((await call<{ description: string }>(s.api, 'get', `/api/v1/tasks/${s.ref}`, undefined, 200)).description).toBe('Typed after the refusal');
+      await s.api.dispose();
+    });
 
     test('Back on the task page\'s Edit dialog asks on a dirty form and stays on the task page, and on a clean form closes the dialog only', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `pageback-${vp.name}`);

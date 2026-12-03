@@ -3,7 +3,7 @@
   import { tagStyle } from './lib/chipFilter';
   import type { CloseGuard } from './lib/closeGuard';
   import { addEditLink, removeEditLink } from './lib/taskEdit';
-  import { addTag, buttonStates, closeAction, hasUnsaved, removeTag, runSave, startSession, type EditedTask, type EditSession, type EditWriter } from './lib/taskEditSession';
+  import { addTag, buttonStates, closeAction, fieldsLocked, hasUnsaved, removeTag, runSave, startSession, takeTypedTag, type EditedTask, type EditSession, type EditWriter } from './lib/taskEditSession';
   import { removeLabel, suggestTags } from './lib/taskTags';
 
   // The one task editor, in the task dialog beside the body and in the task page's Edit dialog. It holds a session of lib/taskEditSession.ts:
@@ -13,7 +13,8 @@
   // Three buttons: Apply saves and stays open on the re-based form, Save and close closes only when every step succeeded, Cancel closes.
   // Apply and Save and close are disabled while the form is clean or a save is in flight. Every way out of the dialog (Cancel, the close
   // button, Escape, the backdrop, Back) goes through the `guard`: a dirty form is asked "Discard changes" (Keep editing, Discard) here.
-  // A `readOnly` reason (a closed task, or one of a closed initiative) disables every field and says why.
+  // A `readOnly` reason (a closed task, or one of a closed initiative) disables every field and says why. While a save is in flight
+  // the fields are locked too, so nothing is typed into a form the save's answers then replace; focus comes back when it ends.
   let {
     task,
     api,
@@ -55,10 +56,18 @@
 
   async function save(close: boolean) {
     if (busy || readOnly !== '') return;
-    // A tag typed and not yet added is part of the form: add it first, and stop on a refusal.
-    if (tagText.trim() !== '') typeTag(tagText);
-    if (tagError !== '') return;
+    // A tag typed and not yet added is part of the form: add it first, and stop on a refusal. Blank text adds nothing, and a
+    // refusal of text since cleared no longer stands.
+    const typed = takeTypedTag(session, tagText);
+    if (!typed.ok) {
+      tagError = typed.error;
+      return;
+    }
+    session = typed.session;
+    tagText = '';
+    tagError = '';
     confirming = false;
+    const focused = document.activeElement;
     busy = true;
     try {
       const result = await runSave(api, task.ref, session);
@@ -68,6 +77,14 @@
     } finally {
       busy = false;
     }
+    await refocus(focused);
+  }
+
+  // The field that had focus when the save began lost it to the lock: give it back, unless the person has moved on or it is gone.
+  async function refocus(focused: Element | null) {
+    await tick();
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (lost && focused instanceof HTMLElement && focused.isConnected) focused.focus();
   }
 
   // Enter in a field applies (the form's default button is Apply, which a clean form disables).
@@ -129,7 +146,7 @@
     <dd class="font-medium" data-testid="edit-kind">{task.kind}</dd>
   </dl>
 
-  <fieldset disabled={readOnly !== ''} class="flex min-w-0 flex-col gap-4">
+  <fieldset disabled={fieldsLocked(busy, readOnly)} class="flex min-w-0 flex-col gap-4">
     <label class="block text-sm font-medium">Title <input name="title" class={input} bind:value={session.form.title} /></label>
     <label class="block text-sm font-medium">Description <textarea name="description" rows="5" class={input} bind:value={session.form.description}></textarea></label>
     {#if watch}
@@ -171,6 +188,7 @@
           spellcheck="false"
           data-testid="edit-tag-input"
           bind:value={tagText}
+          oninput={() => (tagError = '')}
           onkeydown={onTagKey}
         />
         <button type="button" class={small} data-testid="edit-tag-add" onclick={() => typeTag(tagText)}>Add tag</button>

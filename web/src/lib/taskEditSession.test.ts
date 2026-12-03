@@ -10,6 +10,7 @@ import {
   closeAction,
   dirtyFields,
   fieldDirty,
+  fieldsLocked,
   hasUnsaved,
   isConflict,
   initiativeClosed,
@@ -23,6 +24,7 @@ import {
   runSave,
   startSession,
   tagSteps,
+  takeTypedTag,
   type EditField,
   type EditSession,
   type EditWriter,
@@ -626,6 +628,36 @@ describe('read-only states', () => {
     expect(buttonStates(clean, false, 'closed', 'urgent').apply).toBe(false);
     expect(closeAction(clean, '', 'urgent')).toBe('confirm');
     expect(closeAction(clean, 'closed', 'urgent')).toBe('close');
+  });
+});
+
+describe('the tag field as a save takes it', () => {
+  it('blank text adds nothing and is no refusal, so a refusal of text since cleared does not stop the save', () => {
+    const dirty = edit(startSession(task()), { title: 'x' });
+    expect(addTag(dirty, 'Bad Tag!').ok).toBe(false);
+    for (const blank of ['', '   ']) {
+      const taken = takeTypedTag(dirty, blank);
+      expect(taken).toEqual({ ok: true, session: dirty });
+    }
+    const plan = planSave(dirty);
+    expect(plan.ok && plan.steps.map((step) => step.kind)).toEqual(['patch']);
+  });
+  it('text is typed into the form, and a refusal carries the grammar message and changes nothing', () => {
+    const s = startSession(task());
+    const taken = takeTypedTag(s, ' Urgent ');
+    expect(taken.ok && taken.session.tags).toEqual([...s.tags, 'urgent']);
+    const refused = takeTypedTag(s, 'Bad Tag!');
+    expect(refused.ok).toBe(false);
+    expect(!refused.ok && refused.error).toContain('lowercase letters');
+  });
+});
+
+describe('the fields while a save is in flight', () => {
+  it('are locked while saving and on a read-only task, and open otherwise', () => {
+    expect(fieldsLocked(false, '')).toBe(false);
+    expect(fieldsLocked(true, '')).toBe(true);
+    expect(fieldsLocked(false, 'closed')).toBe(true);
+    expect(fieldsLocked(true, 'closed')).toBe(true);
   });
 });
 
