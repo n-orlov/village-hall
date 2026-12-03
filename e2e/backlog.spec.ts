@@ -106,6 +106,14 @@ for (const vp of layoutViewports) {
       await expect(t.getByTestId('backlog-tile-copy')).toHaveText('Copy vh start');
     });
 
+    test('the hint keeps literal text: a heading\'s closing # run goes, a code span stays as written', async ({ page, playwright, baseURL }) => {
+      const h = await richTask(playwright, baseURL, `${vp.name}-hinthead`, 'Closed heading', '## Build status ##\nmore');
+      const c = await richTask(playwright, baseURL, `${vp.name}-hintcode`, 'Code span', 'Run `deploy_prod` after snake_case_name');
+      await page.goto('/#/backlog');
+      await expect(tile(page, h.ref).getByTestId('backlog-tile-hint')).toHaveText('Build status', FIVE_SECONDS);
+      await expect(tile(page, c.ref).getByTestId('backlog-tile-hint')).toHaveText('Run deploy_prod after snake_case_name', FIVE_SECONDS);
+    });
+
     test('a task without a description has no hint', async ({ page, playwright, baseURL }) => {
       const s = await richTask(playwright, baseURL, `${vp.name}-nohint`, 'No hint here', '');
       await page.goto('/#/backlog');

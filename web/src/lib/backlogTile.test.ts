@@ -22,6 +22,40 @@ describe('tileHint', () => {
     expect(tileHint('See [the docs](https://example.com/x) and ![logo](a.png)')).toBe('See the docs and logo');
   });
 
+  it('drops a heading\'s closing run of #, but keeps a # that no space precedes', () => {
+    expect(tileHint('## Build status ##')).toBe('Build status');
+    expect(tileHint('# Release   #####   ')).toBe('Release');
+    expect(tileHint('### Learn C#')).toBe('Learn C#');
+    expect(tileHint('# Issue #42 fixed')).toBe('Issue #42 fixed');
+    expect(tileHint('## ##\nafter an empty heading')).toBe('after an empty heading');
+    expect(tileHint('### escaped \\###')).toBe('escaped ###');
+    expect(tileHint('#hashtag is not a heading')).toBe('#hashtag is not a heading');
+  });
+
+  it('keeps a code span\'s content exactly as written, marks and backslashes included', () => {
+    expect(tileHint('Run `deploy_prod` now')).toBe('Run deploy_prod now');
+    expect(tileHint('`a *b* _c_ [d](e)`')).toBe('a *b* _c_ [d](e)');
+    expect(tileHint('`` a ` tick ``')).toBe('a ` tick');
+    expect(tileHint('`C:\\path\\*`')).toBe('C:\\path\\*');
+    expect(tileHint('an `unclosed tick stays')).toBe('an `unclosed tick stays');
+    expect(tileHint('`a` b` c')).toBe('a b` c');
+    expect(tileHint('x`` y ` z')).toBe('x`` y ` z');
+    expect(tileHint('[the `x_y` flag](https://e.x) on')).toBe('the x_y flag on');
+  });
+
+  it('never deletes literal text: an underscore inside a word, a lone star, an escape and an autolink stay', () => {
+    expect(tileHint('Rename snake_case_name and __init__ files')).toBe('Rename snake_case_name and init files');
+    expect(tileHint('Rename snake_case_name today')).toBe('Rename snake_case_name today');
+    expect(tileHint('2 * 3 * 4 is not emphasis')).toBe('2 * 3 * 4 is not emphasis');
+    expect(tileHint('A literal \\*star\\* and \\_under\\_')).toBe('A literal *star* and _under_');
+    expect(tileHint('See <https://example.com/a_b> now')).toBe('See https://example.com/a_b now');
+    expect(tileHint('***both*** and **_nested_**')).toBe('both and nested');
+  });
+
+  it('skips a thematic break line as having no text', () => {
+    expect(tileHint('---\n* * *\n___\nThe real first line')).toBe('The real first line');
+  });
+
   it('uses only the first non-empty line of several', () => {
     expect(tileHint('First line\nSecond line\n\nThird')).toBe('First line');
     expect(tileHint('```go\ncode\n```\nafter the fence')).toBe('code');
