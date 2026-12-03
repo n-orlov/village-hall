@@ -2,6 +2,7 @@
 // in the order they come, and the chip that says why a tile is not ready.
 import { chipsToParams, type ChipState } from './chipFilter';
 import { errorText, Fetches } from './fetches';
+import { planMove, rollback, type MoveRequest } from './backlogOrder';
 import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { Live, LiveState } from './live';
@@ -120,6 +121,11 @@ export class BacklogStore {
    * that cannot hold the task, so its outcome gets the task again; the first read begun after it to land replaces it.
    */
   private added: { task: TaskListItem; after: number }[] = [];
+  /** The moves begun, and how many are out: a read that began before a move, or lands while one is out, would show the order from before it. */
+  private moves = 0;
+  private moving = 0;
+  /** A read was set aside for a move; it is made again once the moves are done. */
+  private stale = false;
 
   constructor(
     private readonly api: BacklogApi,
@@ -146,6 +152,8 @@ export class BacklogStore {
     this.begun = ticket;
     if (!quiet) this.set({ loading: true });
     const view = this.shown;
+    const moves = this.moves;
+    const during = this.moving > 0;
     let outcome: Partial<BacklogState>;
     try {
       const tasks = await this.api.listQuery(backlogQuery(view));
@@ -153,8 +161,10 @@ export class BacklogStore {
     } catch (e) {
       outcome = { error: errorText(e) };
     }
-    const shown = this.fetches.end(ticket) ? outcome : {};
-    this.set({ ...shown, loading: this.fetches.busy });
+    const newest = this.fetches.end(ticket);
+    const overtaken = during || moves !== this.moves || this.moving > 0;
+    if (overtaken) this.stale = true;
+    this.set({ ...(newest && !overtaken ? outcome : {}), loading: this.fetches.busy });
   }
 
   /**
@@ -182,6 +192,32 @@ export class BacklogStore {
    */
   created(task: TaskListItem, stream: LiveState): void {
     if (stream !== 'live') this.add(task);
+  }
+
+  /**
+   * Moves the task `ref` to index `to` of its initiative's group: the new order is shown at once and the request sent through `send`
+   * (one request). A refusal or a failure puts the exact prior order back and returns the message to toast; `undefined` when the move
+   * went through or changed nothing. The list is the store's own, so the live refresh that follows a move only confirms it.
+   */
+  async move(ref: string, to: number, send: (request: MoveRequest) => Promise<unknown>): Promise<string | undefined> {
+    const plan = planMove(this.current.tasks, ref, to);
+    if (plan === undefined) return undefined;
+    this.moves += 1;
+    this.moving += 1;
+    this.set({ tasks: plan.next });
+    try {
+      await send(plan.request);
+      return undefined;
+    } catch (e) {
+      this.set({ tasks: rollback(plan) });
+      return errorText(e);
+    } finally {
+      this.moving -= 1;
+      if (this.moving === 0 && this.stale) {
+        this.stale = false;
+        void this.refresh();
+      }
+    }
   }
 
   /** Reads the backlog, showing the skeleton until it lands; of overlapping reads the newest outcome to land is shown. */

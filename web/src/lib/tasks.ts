@@ -2,6 +2,7 @@
 // dialog use; `TasksStore` holds the list under a filter; `NewTaskStore` holds what the dialog needs (the open
 // initiatives and open tasks to pick from) and the refusal of the last create.
 import { mountPrefix } from './apibase';
+import type { MoveBody } from './backlogOrder';
 import { canonicalTag, type TagMark } from './chipFilter';
 import type { components } from './api/schema';
 import { errorText, Fetches } from './fetches';
@@ -151,6 +152,11 @@ export class TasksApi {
 
   close(ref: string, resolution: Resolution): Promise<TaskDetail> {
     return this.write('POST', `/api/v1/tasks/${encodeURIComponent(ref)}/close`, 'Closing the task', { resolution });
+  }
+
+  /** Moves an open task within its initiative's backlog (`POST /tasks/{ref}/move`): the body names exactly one of `top`, `bottom` and `before`. */
+  move(ref: string, body: MoveBody): Promise<TaskDetail> {
+    return this.write('POST', `/api/v1/tasks/${encodeURIComponent(ref)}/move`, 'Moving the task', body);
   }
 
   private depPath(ref: string, blockedBy: string): string {

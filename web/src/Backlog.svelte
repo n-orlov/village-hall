@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import ChipFilter from './ChipFilter.svelte';
   import { BacklogStore, chipOf, chipTone, groupByInitiative, watchBacklog, type BacklogState } from './lib/backlog';
   import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, openBacklog, queryOfHash, viewFromQuery, viewToQuery, withoutTask, type BacklogViewState } from './lib/backlogView';
   import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
+  import { keyAction, keyTarget, moveControls, type MoveAction } from './lib/backlogOrder';
   import { copyText } from './lib/clipboard';
   import { absoluteTime, relativeTime } from './lib/format';
   import { TaskDialogHost, taskFromQuery } from './lib/taskDialogHost';
@@ -107,6 +108,32 @@
   async function copyStart(task: { ref: string; title: string }) {
     const command = startCommand(task.ref, task.title);
     toast = startCopyToast(command, await copyText(navigator.clipboard, command));
+  }
+
+  // The four buttons of a tile in the order drawn; the names are what a screen reader hears.
+  const MOVE_BUTTONS: { action: MoveAction; label: string }[] = [
+    { action: 'top', label: 'To top' },
+    { action: 'up', label: 'Move up' },
+    { action: 'down', label: 'Move down' },
+    { action: 'bottom', label: 'To bottom' },
+  ];
+
+  // A tile moved by a button or a key: one POST /move, the order shown at once, a refusal toasted with the order put back.
+  async function moveTo(ref: string, to: number | undefined) {
+    if (to === undefined) return;
+    const failure = await store.move(ref, to, (request) => tasksApi.move(request.ref, request.body));
+    if (failure !== undefined) toast = failure;
+  }
+
+  // ArrowUp, ArrowDown, Home and End on the handle move its task; the handle keeps the focus though the tile moves in the list.
+  async function handleKey(event: KeyboardEvent, ref: string, index: number, count: number) {
+    const to = keyTarget(event.key, index, count);
+    if (keyAction(event.key) === undefined) return;
+    event.preventDefault();
+    if (to === undefined) return;
+    await moveTo(ref, to);
+    await tick();
+    document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`)?.focus();
   }
 
   // The open initiatives the quick-add select offers; a failed read leaves the inbox and the chosen one.
@@ -219,9 +246,10 @@
             <span class="text-sm font-medium text-text-muted" data-testid="backlog-group-count">{group.tasks.length}</span>
           </h3>
           <ul class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
-            {#each group.tasks as task (task.id)}
+            {#each group.tasks as task, index (task.id)}
               {@const chip = chipOf(task)}
               {@const hint = tileHint(task.description)}
+              {@const controls = moveControls(index, group.tasks.length)}
               <li class="min-w-0 rounded-md border border-border bg-surface-raised p-4" data-testid="backlog-tile" data-ref={task.ref}>
                 <button type="button" class="min-h-11 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
                 {#if chip !== undefined}
@@ -238,6 +266,27 @@
                   <time class="text-sm text-text-muted" datetime={task.created_at} title={absoluteTime(task.created_at)} data-testid="backlog-tile-age">{relativeTime(task.created_at, new Date())}</time>
                   <button type="button" class="min-h-11 rounded-md border border-border px-3 text-sm font-medium text-text" data-testid="backlog-tile-copy" onclick={() => copyStart(task)}>Copy vh start</button>
                 </div>
+                {#if task.kind === 'work'}
+                  <div class="mt-1 flex flex-wrap items-center gap-2" role="group" aria-label="Order of {task.title}" data-testid="backlog-tile-order">
+                    <button
+                      type="button"
+                      class="inline-flex min-h-11 min-w-11 touch-none items-center justify-center rounded-md border border-border px-3 text-lg leading-none text-text-muted"
+                      aria-label="Reorder {task.title}"
+                      aria-keyshortcuts="ArrowUp ArrowDown Home End"
+                      data-testid="backlog-tile-handle"
+                      onkeydown={(e) => handleKey(e, task.ref, index, group.tasks.length)}><span aria-hidden="true">⠿</span></button
+                    >
+                    {#each MOVE_BUTTONS as button (button.action)}
+                      <button
+                        type="button"
+                        class="min-h-11 min-w-11 rounded-md border border-border px-3 text-sm font-medium text-text disabled:opacity-50"
+                        disabled={controls[button.action].disabled}
+                        data-testid="backlog-move-{button.action}"
+                        onclick={() => moveTo(task.ref, controls[button.action].target)}>{button.label}</button
+                      >
+                    {/each}
+                  </div>
+                {/if}
               </li>
             {/each}
           </ul>

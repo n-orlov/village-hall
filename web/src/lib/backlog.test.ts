@@ -357,3 +357,66 @@ describe('a task just created', () => {
     expect(store.state.error).toBe('down');
   });
 });
+
+describe('moving a tile', () => {
+  const list = [task('aa-1'), task('aa-2'), task('bb-1'), task('aa-3')];
+  const refs = (tasks: TaskListItem[]) => tasks.map((t) => t.ref);
+
+  it('shows the new order at once, sends one request, and returns no message when it goes through', async () => {
+    const sent: unknown[] = [];
+    const store = new BacklogStore({ listQuery: async () => list }, () => undefined);
+    await store.load();
+    const pending = store.move('aa-3', 0, async (request) => void sent.push(request));
+    expect(refs(store.state.tasks)).toEqual(['aa-3', 'aa-1', 'bb-1', 'aa-2']);
+    expect(await pending).toBeUndefined();
+    expect(sent).toEqual([{ ref: 'aa-3', body: { top: true } }]);
+  });
+
+  it('puts the exact prior order back and returns the message when the request fails', async () => {
+    const store = new BacklogStore({ listQuery: async () => list }, () => undefined);
+    await store.load();
+    const message = await store.move('aa-1', 2, async () => {
+      throw new Error('That task is done');
+    });
+    expect(message).toBe('That task is done');
+    expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1', 'aa-3']);
+  });
+
+  it('sends nothing for a move that changes nothing', async () => {
+    const sent: unknown[] = [];
+    const store = new BacklogStore({ listQuery: async () => list }, () => undefined);
+    await store.load();
+    expect(await store.move('bb-1', 0, async (request) => void sent.push(request))).toBeUndefined();
+    expect(await store.move('zz-1', 0, async (request) => void sent.push(request))).toBeUndefined();
+    expect(sent).toEqual([]);
+  });
+
+  it('sets aside a read that began before the move and reads again once the move is done', async () => {
+    let reads = 0;
+    const releases: (() => void)[] = [];
+    const store = new BacklogStore(
+      {
+        listQuery: () => {
+          reads += 1;
+          const answer = list.slice();
+          return new Promise<TaskListItem[]>((resolve) => releases.push(() => resolve(answer)));
+        },
+      },
+      () => undefined,
+    );
+    const first = store.load();
+    releases[0]!();
+    await first;
+    const stale = store.refresh(); // begun before the move: it holds the order from before it
+    let release: () => void = () => undefined;
+    const pending = store.move('aa-3', 0, () => new Promise<void>((resolve) => (release = resolve)));
+    releases[1]!();
+    await stale;
+    expect(refs(store.state.tasks)).toEqual(['aa-3', 'aa-1', 'bb-1', 'aa-2']);
+    release();
+    await pending;
+    expect(reads).toBe(3); // the set-aside read is made again
+    releases[2]!();
+    await Promise.resolve();
+  });
+});

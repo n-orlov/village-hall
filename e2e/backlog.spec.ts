@@ -97,7 +97,7 @@ for (const vp of layoutViewports) {
       await page.goto('/#/backlog');
       const t = tile(page, s.ref);
       await expect(t).toBeVisible(FIVE_SECONDS);
-      await expect(t.getByRole('button', { name: 'Tile details' })).toBeVisible();
+      await expect(t.getByRole('button', { name: 'Tile details', exact: true })).toBeVisible();
       await expect(t.getByTestId('backlog-tile-ref')).toHaveText(s.ref);
       await expect(t.getByTestId('backlog-tile-hint')).toHaveText('The first line with a link');
       await expect(t.getByTestId('backlog-tile-age')).toHaveText(/just now|minutes? ago/);
