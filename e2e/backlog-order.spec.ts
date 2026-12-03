@@ -240,6 +240,42 @@ for (const vp of layoutViewports) {
     });
 
 
+    test('a key move that answers after the focus went to another handle leaves the focus there', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-moved-on`);
+      const [a, b, c, d] = s.refs as [string, string, string, string];
+      const sent = moves(page);
+      // The answer to End is held until the focus is on the first tile's handle: its arrival must not take the focus back to the
+      // moved tile, or the first tile's ArrowUp and Home that follow would move that tile instead of doing nothing.
+      let release: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      await page.route('**/move', async (route) => {
+        const answer = await route.fetch();
+        await released;
+        await route.fulfill({ response: answer });
+      });
+      await page.goto('/#/backlog');
+      await expectOrder(page, s.slug, [a, b, c, d]);
+      await tile(page, c).getByTestId('backlog-tile-handle').focus();
+      await page.keyboard.press('End');
+      await expectOrder(page, s.slug, [a, b, d, c]);
+      const first = tile(page, a).getByTestId('backlog-tile-handle');
+      await first.focus();
+      const answered = page.waitForResponse((response) => response.url().endsWith('/move'));
+      release();
+      expect((await answered).status()).toBe(200);
+      // Two frames: the answer has been read and the list drawn again by then.
+      const frames = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await frames();
+      await expect(first).toBeFocused();
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.press('Home');
+      await frames();
+      await expectOrder(page, s.slug, [a, b, d, c]);
+      expect(sent).toEqual(['{"bottom":true}']);
+      await page.reload();
+      await expectOrder(page, s.slug, [a, b, d, c]);
+    });
+
     test('a mouse drag of the handle to the middle reorders, sends one request before the task that follows, and survives a reload', async ({
       page,
       playwright,

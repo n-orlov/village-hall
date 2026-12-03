@@ -5,7 +5,7 @@
   import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, openBacklog, queryOfHash, viewFromQuery, viewToQuery, withoutTask, type BacklogViewState } from './lib/backlogView';
   import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
-  import { keyAction, keyTarget, moveControls, type MoveAction } from './lib/backlogOrder';
+  import { keyAction, keyTarget, moveControls, refocusAfterAnswer, type MoveAction } from './lib/backlogOrder';
   import { DragController, type Box, type DragView, type Geometry } from './lib/backlogDrag';
   import { copyText } from './lib/clipboard';
   import { absoluteTime, relativeTime } from './lib/format';
@@ -126,14 +126,18 @@
     if (failure !== undefined) toast = failure;
   }
 
-  // The handle of the tile `ref`, focused again: moving a tile in the list takes the focus off it.
+  // The handle of the tile `ref`: moving a tile in the list takes the focus off it.
+  const handleOf = (ref: string) => document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`);
+
+  // The handle of the tile `ref`, focused again.
   function focusHandle(ref: string, scroll = true) {
-    document.querySelector<HTMLElement>(`[data-testid=backlog-tile][data-ref="${ref}"] [data-testid=backlog-tile-handle]`)?.focus({ preventScroll: !scroll });
+    handleOf(ref)?.focus({ preventScroll: !scroll });
   }
 
   // ArrowUp, ArrowDown, Home and End on the handle move its task; the handle keeps the focus though the tile moves in the list. The
   // focus comes back as soon as the new order is drawn, not when the request answers, so the next key reaches the handle; and again
-  // once it answers, in case a refusal put the old order back.
+  // once it answers, in case a refusal put the old order back, but only when the focus is nowhere or still on the handle: focus the
+  // user moved elsewhere meanwhile is not taken from them (refocusAfterAnswer).
   async function handleKey(event: KeyboardEvent, ref: string, index: number, count: number) {
     const to = keyTarget(event.key, index, count);
     if (keyAction(event.key) === undefined) return;
@@ -144,7 +148,8 @@
     focusHandle(ref);
     await moved;
     await tick();
-    focusHandle(ref);
+    const handle = handleOf(ref);
+    if (refocusAfterAnswer(document.activeElement, document.body, handle)) handle?.focus();
   }
 
   // Dragging the handle (lib/backlogDrag.ts): pointer events, so a mouse, a finger and a pen all drag. The controller reads the group's

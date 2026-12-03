@@ -153,3 +153,12 @@ export function keyTarget(key: string, index: number, count: number): number | u
   const action = keyAction(key);
   return action === undefined ? undefined : moveTarget(action, index, count);
 }
+
+/**
+ * Whether the handle of a tile moved by a key takes the focus back once the move has answered: only when the focus is nowhere (on
+ * `body`, or `null`: redrawing the order, or putting it back after a refusal, took it off the moved tile) or still on that handle.
+ * Focus the user moved elsewhere while the request was out stays where they put it, so the next key goes where they meant.
+ */
+export function refocusAfterAnswer<T>(active: T | null, body: T | null, handle: T | null): boolean {
+  return handle !== null && (active === null || active === body || active === handle);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keyAction, keyTarget, moveControls, moveRequest, moveTarget, MOVE_ACTIONS, planMove, reordered, rollback, slotIndex } from './backlogOrder';
+import { keyAction, keyTarget, moveControls, moveRequest, moveTarget, MOVE_ACTIONS, planMove, refocusAfterAnswer, reordered, rollback, slotIndex } from './backlogOrder';
 
 const REFS = ['aa-1', 'aa-2', 'aa-3', 'aa-4'];
 
@@ -213,5 +213,29 @@ describe('the keys of the handle', () => {
     expect(keyTarget('End', 3, 4)).toBeUndefined();
     for (const key of ['ArrowUp', 'ArrowDown', 'Home', 'End']) expect(keyTarget(key, 0, 1)).toBeUndefined();
     expect(keyTarget('Tab', 1, 4)).toBeUndefined();
+  });
+});
+
+describe('the focus once a key move has answered', () => {
+  const body = { name: 'body' };
+  const handle = { name: 'the moved handle' };
+  const other = { name: "another tile's handle" };
+
+  it('goes back to the handle when the redraw left it nowhere', () => {
+    expect(refocusAfterAnswer(body, body, handle)).toBe(true);
+    expect(refocusAfterAnswer(null, body, handle)).toBe(true);
+  });
+
+  it('stays on the handle when it is still there', () => {
+    expect(refocusAfterAnswer(handle, body, handle)).toBe(true);
+  });
+
+  it('is not taken from where the user put it while the request was out', () => {
+    expect(refocusAfterAnswer(other, body, handle)).toBe(false);
+  });
+
+  it('goes nowhere when the handle is gone', () => {
+    expect(refocusAfterAnswer(body, body, null)).toBe(false);
+    expect(refocusAfterAnswer(null, body, null)).toBe(false);
   });
 });
