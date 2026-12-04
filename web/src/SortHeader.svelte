@@ -18,7 +18,7 @@
 <th scope="col" class={className} aria-sort={header.ariaSort}>
   <button
     type="button"
-    class="vh-sort-header -mx-1 inline-flex min-h-11 items-center gap-1 rounded px-1 font-medium text-text-muted hover:text-text md:min-h-8"
+    class="vh-sort-header -mx-1 inline-flex min-h-11 items-center gap-1 rounded px-1 font-medium wrap-normal text-text-muted hover:text-text md:min-h-8"
     data-testid={`sort-${column}`}
     onclick={() => onsort(activate(sort, column, { type: 'click' }))}
   >

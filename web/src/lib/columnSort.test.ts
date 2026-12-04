@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   HEADERS_FROM,
-  HEADERS_FROM_LARGE,
   activate,
   activatesHeader,
   chooseSort,
@@ -95,10 +94,10 @@ describe('the surface', () => {
     expect(sortSurface(1440)).toBe('headers');
   });
 
-  it('moves to 1024 px for a table that stays cards until the large breakpoint', () => {
-    expect(HEADERS_FROM_LARGE).toBe(1024);
-    expect(sortSurface(800, HEADERS_FROM_LARGE)).toBe('select');
-    expect(sortSurface(1024, HEADERS_FROM_LARGE)).toBe('headers');
+  it('has one breakpoint for every table: headers at 800 and 1023 px, between 768 and the old 1024 px API keys switch', () => {
+    expect(sortSurface(800)).toBe('headers');
+    expect(sortSurface(1023)).toBe('headers');
+    expect(sortSurface(1024)).toBe('headers');
   });
 });
 

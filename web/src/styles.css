@@ -263,13 +263,15 @@ button.vh-tag[aria-pressed='true'] {
 }
 
 /*
- * A sort header's button keeps a 44 px touch target wherever the pointer is coarse (a phone held landscape shows the table from 768 px,
- * where Compact density and `md:min-h-8` would make it 28 or 32 px). A mouse keeps those heights. The selector is as specific as the
- * Compact rule above and comes after it, so it wins there.
+ * A sort header's button keeps a 44 x 44 px touch target wherever the pointer is coarse (a phone held landscape shows the table from
+ * 768 px, where Compact density and `md:min-h-8` would make it 28 or 32 px high, and a short label such as "Ref" is narrower than
+ * 44 px). A mouse keeps those sizes. The selector is as specific as the Compact rule above and comes after it, so it wins there.
+ * Each table sizes its columns so every header cell holds its 44 px button (e2e/table-sort-breakpoint.spec.ts).
  */
 @media (min-width: 768px) and (pointer: coarse) {
   html[data-density] .vh-sort-header,
   html[data-density] .vh-dense .vh-sort-header {
     min-height: 2.75rem;
+    min-width: 2.75rem;
   }
 }

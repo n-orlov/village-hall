@@ -11,16 +11,17 @@ export interface SortColumn {
   label: string;
 }
 
-/** The width from which a table shows its column headers; below it each row is a card and the Sort select is the control. */
+/**
+ * The one width from which every sorted table (API keys included) shows its column headers; below it each row is a card and
+ * the Sort select is the control. There is no other breakpoint (SPEC 11, "The table-sort rule").
+ */
 export const HEADERS_FROM = 768;
-/** The width from which a table that stays cards until the large breakpoint (the API keys table) shows its headers. */
-export const HEADERS_FROM_LARGE = 1024;
 
 export type SortSurface = 'headers' | 'select';
 
-/** Which control sorts at a viewport width: the column headers from the breakpoint up, the Sort select below it. */
-export function sortSurface(width: number, from: number = HEADERS_FROM): SortSurface {
-  return width >= from ? 'headers' : 'select';
+/** Which control sorts at a viewport width: the column headers from 768 px up, the Sort select below it. */
+export function sortSurface(width: number): SortSurface {
+  return width >= HEADERS_FROM ? 'headers' : 'select';
 }
 
 /** What a header shows: its `aria-sort` value, the direction mark, and the sort a click on it chooses. */

@@ -132,7 +132,7 @@
     </div>
   {:else}
     <div class="mb-3 flex"><SortSelect columns={KEY_SORT_LABELS} {sort} onsort={setSort} /></div>
-    <!-- One table: from 1024 px a dense table (its fixed columns need more than the main column of a 768 px screen), below it each row is a card. -->
+    <!-- One table: from 768 px a dense table (its columns are percentages, so it fits a 768 px main column), below it each row is a card. -->
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
       <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">

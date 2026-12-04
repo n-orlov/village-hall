@@ -335,13 +335,13 @@
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
       <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">
-          <SortHeader column="ref" label="Ref" {sort} onsort={setSort} class="{head} md:w-32" />
+          <SortHeader column="ref" label="Ref" {sort} onsort={setSort} class="{head} md:w-[11%] xl:w-32" />
           <SortHeader column="title" label="Title" {sort} onsort={setSort} class={head} />
-          <SortHeader column="initiative" label="Initiative" {sort} onsort={setSort} class="{head} md:w-32" />
-          <SortHeader column="kind" label="Kind" {sort} onsort={setSort} class="{head} md:w-20" />
-          <SortHeader column="status" label="Status" {sort} onsort={setSort} class="{head} md:w-24" />
-          <SortHeader column="flags" label="Flags" {sort} onsort={setSort} class="{head} md:w-1/6" />
-          <SortHeader column="holder" label="Lease holder" {sort} onsort={setSort} class="{head} md:w-28" />
+          <SortHeader column="initiative" label="Initiative" {sort} onsort={setSort} class="{head} md:w-[16%] xl:w-32" />
+          <SortHeader column="kind" label="Kind" {sort} onsort={setSort} class="{head} md:w-[12%] xl:w-20" />
+          <SortHeader column="status" label="Status" {sort} onsort={setSort} class="{head} md:w-[14%] xl:w-24" />
+          <SortHeader column="flags" label="Flags" {sort} onsort={setSort} class="{head} md:w-[13%] xl:w-1/6" />
+          <SortHeader column="holder" label="Lease holder" {sort} onsort={setSort} class="{head} md:w-[14%] xl:w-28" />
         </tr>
       </thead>
       <tbody class="flex flex-col gap-3 md:table-row-group">
