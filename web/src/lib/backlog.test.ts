@@ -530,22 +530,45 @@ describe('moving a tile', () => {
       expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-4', 'aa-1', 'aa-3']);
     });
 
-    it('places a create drawn while a move was out by its stored rank against the moved task\'s new rank once the move goes through', async () => {
-      for (const [created, expected] of [
+    it('does not compare a create drawn while a move was out with the ranks held once the move goes through, and reads the server order', async () => {
+      for (const [created, moved, serverOrder] of [
         // Created before the move committed: the move to the bottom ranked the task after it.
-        [4096, ['aa-2', 'aa-3', 'aa-4', 'aa-1']],
+        [4096, 5120, ['aa-2', 'aa-3', 'aa-4', 'aa-1']],
         // Created after it: the create is last.
-        [5120, ['aa-2', 'aa-3', 'aa-1', 'aa-4']],
+        [5120, 4096, ['aa-2', 'aa-3', 'aa-1', 'aa-4']],
+        // The move renumbered the group: every rank is now on another scale, so the create's rank says nothing about the ranks held.
+        [200, 300, ['aa-2', 'aa-3', 'aa-4', 'aa-1']],
       ] as const) {
-        const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)] }, () => undefined);
+        const srv = server([ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)]);
+        const store = new BacklogStore(srv, () => undefined);
         await store.load();
         const { sends, send } = held();
         const pending = store.move('aa-1', 2, send);
         store.add(ranked('aa-4', created));
-        sends[0]!.answer({ backlog_rank: created === 4096 ? 5120 : 4096 });
+        sends[0]!.answer({ backlog_rank: moved });
         await pending;
-        expect(refs(store.state.tasks)).toEqual(expected);
+        // Placed last in its group, whatever its rank says against the held (possibly renumbered) ranks.
+        expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'aa-1', 'aa-4']);
+        expect(srv.later).toHaveLength(1);
+        srv.later[0]!(serverOrder.map((ref, i) => ranked(ref, (i + 1) * 100)));
+        await vi.waitFor(() => expect(refs(store.state.tasks)).toEqual(serverOrder));
       }
+    });
+
+    it('puts a create last in its group and reads the server order when one comes after a move went through, then compares by rank again once a read landed', async () => {
+      const srv = server([ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)]);
+      const store = new BacklogStore(srv, () => undefined);
+      await store.load();
+      expect(await store.move('aa-1', 2, async () => ({ backlog_rank: 4096 }))).toBeUndefined();
+      expect(srv.later).toHaveLength(0);
+      store.add(ranked('aa-4', 50));
+      expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'aa-1', 'aa-4']);
+      expect(srv.later).toHaveLength(1);
+      srv.later[0]!([ranked('aa-4', 50), ranked('aa-2', 100), ranked('aa-3', 200), ranked('aa-1', 300)]);
+      await vi.waitFor(() => expect(refs(store.state.tasks)).toEqual(['aa-4', 'aa-2', 'aa-3', 'aa-1']));
+      store.add(ranked('aa-5', 400));
+      expect(refs(store.state.tasks)).toEqual(['aa-4', 'aa-2', 'aa-3', 'aa-1', 'aa-5']);
+      expect(srv.later).toHaveLength(1);
     });
 
     it('leaves out a create the filter does not show while a move is out, and after it is refused', async () => {

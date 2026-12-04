@@ -123,23 +123,36 @@ function newGroupIndex(tasks: readonly TaskListItem[], initiative: string, order
   return later < 0 ? tasks.length : later;
 }
 
-/** Where a new task goes in the list: in its initiative's group by rank (`groupIndex`), or in a new group (`newGroupIndex`). */
-export function insertionIndex(tasks: readonly TaskListItem[], task: TaskListItem, order: readonly string[]): number {
+/**
+ * Where a new task goes in the list: in its initiative's group by rank (`groupIndex`), or in a new group (`newGroupIndex`). With
+ * `ranked` false the ranks held for the group are not the server's any more (a move may have renumbered them), so the task is not
+ * compared with them: a new task is last in its initiative, and it goes at the end of the group.
+ */
+export function insertionIndex(tasks: readonly TaskListItem[], task: TaskListItem, order: readonly string[], ranked = true): number {
   const group = tasks.flatMap((t, i) => (t.initiative === task.initiative ? [i] : []));
-  return group.length > 0 ? groupIndex(tasks, group, task) : newGroupIndex(tasks, task.initiative, order);
+  if (group.length === 0) return newGroupIndex(tasks, task.initiative, order);
+  return ranked ? groupIndex(tasks, group, task) : group[group.length - 1]! + 1;
 }
 
 /**
  * The tasks with a new one in the place the authoritative read would give it, or as they were when the task is already in the list
  * (the stream got there first) or the read under `view` would leave it out (`readsAsShown`). `catalog` is the board's initiatives
- * in creation order (`GET /initiatives`, by id): it resolves the initiative chips and places a new group.
+ * in creation order (`GET /initiatives`, by id): it resolves the initiative chips and places a new group. `ranked` false puts the
+ * task last in its group without comparing ranks (`insertionIndex`).
  */
-export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, view: BacklogViewState, catalog: readonly InitiativeKey[] = []): TaskListItem[] {
+export function withAdded(
+  tasks: readonly TaskListItem[],
+  task: TaskListItem,
+  view: BacklogViewState,
+  catalog: readonly InitiativeKey[] = [],
+  ranked = true,
+): TaskListItem[] {
   if (tasks.some((t) => t.id === task.id) || !readsAsShown(task, view, catalog)) return [...tasks];
   const at = insertionIndex(
     tasks,
     task,
     catalog.map((initiative) => initiative.slug),
+    ranked,
   );
   return [...tasks.slice(0, at), task, ...tasks.slice(at)];
 }
@@ -238,6 +251,12 @@ export class BacklogStore {
    */
   private settled: TaskListItem[] | undefined;
   private out: { request: MoveRequest; drawn: string[] }[] = [];
+  /**
+   * A move went through since the last read that was drawn: the server may have renumbered the group, so the ranks held for the tasks
+   * other than the moved one are not the server's. A create drawn meanwhile is not compared with them; it goes last in its group
+   * and the backlog is read again.
+   */
+  private renumbered = false;
   /** A read was set aside for a move or held for a drag; it is made again once the moves are done and the drag is over. */
   private stale = false;
   /** A drag is in progress: live refreshes are held, and one is made when it ends. */
@@ -309,9 +328,18 @@ export class BacklogStore {
       outcome = { error: errorText(e) };
     }
     const newest = this.fetches.end(ticket);
-    const overtaken = during || this.setAside(moves);
+    this.land(outcome, newest, during || this.setAside(moves));
+  }
+
+  /**
+   * Draws a read's `outcome` when it is the newest and not set aside (`overtaken`); a read set aside is made again later. The tasks
+   * of a drawn read are the server's order, ranks included, so they no longer need the care a move that went through asks.
+   */
+  private land(outcome: Partial<BacklogState>, newest: boolean, overtaken: boolean): void {
     if (overtaken) this.stale = true;
-    this.set({ ...(newest && !overtaken ? outcome : {}), loading: this.fetches.busy });
+    const drawn = newest && !overtaken;
+    if (drawn && outcome.tasks !== undefined) this.renumbered = false;
+    this.set({ ...(drawn ? outcome : {}), loading: this.fetches.busy });
   }
 
   /** Whether a read that landed now must not be drawn: a move began since it began or is out, or a drag is in progress. */
@@ -336,11 +364,19 @@ export class BacklogStore {
    */
   add(task: TaskListItem): void {
     this.added.push({ task, after: this.begun });
+    const ranked = !this.renumbered;
     if (this.settled !== undefined) {
-      this.settled = withAdded(this.settled, task, this.shown, this.catalog);
+      this.settled = withAdded(this.settled, task, this.shown, this.catalog, ranked);
       if (this.settled.includes(task)) this.out.forEach((entry) => entry.drawn.push(task.ref));
     }
-    this.set({ tasks: withAdded(this.current.tasks, task, this.shown, this.catalog) });
+    this.set({ tasks: withAdded(this.current.tasks, task, this.shown, this.catalog, ranked) });
+    if (!ranked) this.readOrder();
+  }
+
+  /** Has the order read again from the server: once no move is out (its end makes the read), or now. */
+  private readOrder(): void {
+    if (this.moving > 0) this.stale = true;
+    else void this.refresh();
   }
 
   /**
@@ -404,9 +440,11 @@ export class BacklogStore {
     const settled = applyMove(this.settled!, entry.request).map(ranked);
     const drawn = settled.filter((t) => entry.drawn.includes(t.ref));
     const order = this.catalog.map((initiative) => initiative.slug);
+    this.renumbered = true;
+    if (drawn.length > 0) this.stale = true;
     this.settled = drawn.reduce(
       (list, task) => {
-        const at = insertionIndex(list, task, order);
+        const at = insertionIndex(list, task, order, false);
         return [...list.slice(0, at), task, ...list.slice(at)];
       },
       settled.filter((t) => !drawn.includes(t)),

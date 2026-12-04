@@ -391,5 +391,67 @@ for (const vp of logicViewports) {
         await expect.poll(() => rendered(page), FIVE_SECONDS).toEqual(expected);
       });
     }
+
+    // A move changes the ranks of other tasks, not only its own: after a move that renumbers the group, the ranks the page holds
+    // for the tasks that did not move are the old ones, and the create's rank (seq * 1024 or the group's top + 1024, on the new scale)
+    // must not be compared with them. The page draws the create where the filtered rank-sorted read puts it, and the tile order
+    // equals that read.
+    const renumbering: { name: string; press: 'Move down' | 'To top' | 'To bottom'; renumbers: boolean; extraGroup: boolean }[] = [
+      { name: 'a Move down that renumbers the group, then a create in it', press: 'Move down', renumbers: true, extraGroup: false },
+      { name: 'a Move down that renumbers the group, then creates in it and in a second initiative', press: 'Move down', renumbers: true, extraGroup: true },
+      { name: 'a To top that does not renumber, then a create in the group', press: 'To top', renumbers: false, extraGroup: false },
+      { name: 'a To bottom that does not renumber, then creates in the group and in a second initiative', press: 'To bottom', renumbers: false, extraGroup: true },
+    ];
+    for (const [i, { name, press, renumbers, extraGroup }] of renumbering.entries()) {
+      test(`the rendered refs equal the filtered rank-sorted read after a successful move and a create: ${name}`, async ({ page, playwright, baseURL }) => {
+        await page.route('**/api/v1/stream', (route) => route.abort());
+        const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'quickadd-offline' } });
+        const tag = `e2e-qs-${i}-${vp.name}`;
+        const [g, h] = ['g', 'h'].map((x) => `e2e-qs-${i}-${vp.name}-${x}`);
+        for (const slug of [g, h]) await post(api, '/api/v1/initiatives', { slug, title: slug, tags: [tag] });
+        const make = async (title: string, slug = g) => (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title })).ref;
+        const move = async (ref: string, body: object) => {
+          const response = await api.post(`/api/v1/tasks/${ref}/move`, { data: body });
+          expect(response.status(), await response.text()).toBe(200);
+        };
+        const order = async () => (await authoritative(api, `tag=${tag}&initiative=${g}`)).flatMap((x) => x.refs);
+        const [a, b, c] = [await make('R a'), await make('R b'), await make('R c')];
+        // Push the group's ranks high: every bottom move ranks the task 1024 past the top.
+        for (let n = 0; n < 20; n++) await move([a, b, c][n % 3]!, { bottom: true });
+        const [x, y] = await order();
+        // Squeeze ten tasks between the first two: each lands halfway, so the gap after the first is down to 1 and the next move
+        // that needs room there renumbers the group.
+        const squeezed: string[] = [];
+        for (let n = 0; n < 10; n++) {
+          const ref = await make(`R squeeze ${n}`);
+          await move(ref, { before: n === 0 ? y! : squeezed[n - 1]! });
+          squeezed.push(ref);
+        }
+        await page.goto(`/#/backlog?tag=${tag}`);
+        const before = await order();
+        await expect.poll(() => rendered(page).then((groups) => groups.flatMap((q) => q.refs)), FIVE_SECONDS).toEqual(before);
+        await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+        const moved = press === 'To top' || press === 'To bottom' ? before[press === 'To top' ? before.length - 1 : 0]! : x!;
+        const ranksBefore = await api.get(`/api/v1/tasks?status=open&sort=rank&limit=1000&tag=${tag}&initiative=${g}`).then((r) => r.json());
+        const answered = page.waitForResponse((r) => r.url().includes('/move') && r.request().method() === 'POST');
+        await page.locator(`[data-testid=backlog-tile][data-ref="${moved}"]`).getByRole('button', { name: press }).click();
+        const answer = await answered;
+        expect(answer.status()).toBe(200);
+        // The move did what the case says: a renumber moves the ranks of tasks that were not moved.
+        const ranksAfter = await api.get(`/api/v1/tasks?status=open&sort=rank&limit=1000&tag=${tag}&initiative=${g}`).then((r) => r.json());
+        const rankOf = (list: { items: { ref: string; backlog_rank: number }[] }, ref: string) => list.items.find((t) => t.ref === ref)?.backlog_rank;
+        const others = before.filter((ref) => ref !== moved);
+        expect(others.some((ref) => rankOf(ranksAfter, ref) !== rankOf(ranksBefore, ref))).toBe(renumbers);
+
+        await filed(page, g, `R created 1 ${vp.name}`);
+        if (extraGroup) await filed(page, h, `R created in h ${vp.name}`);
+        await filed(page, g, `R created 2 ${vp.name}`);
+        const shown = (await rendered(page)).flatMap((q) => q.refs);
+        const expected = await authoritative(api, `tag=${tag}`);
+        await expect.poll(() => rendered(page), FIVE_SECONDS).toEqual(expected);
+        expect(expected.find((q) => q.initiative === g)?.refs).toHaveLength(before.length + 2);
+        expect(shown.length).toBeGreaterThan(before.length);
+      });
+    }
   });
 }
