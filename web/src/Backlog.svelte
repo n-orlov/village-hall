@@ -220,7 +220,7 @@
   // and what an initiative chip spelled as a ULID or in capitals names.
   async function readInitiativeOrder() {
     try {
-      store.setCatalog(await initiativesApi.list('all'));
+      await store.readCatalog(() => initiativesApi.list('all'));
     } catch {
       // the order already known stays
     }
@@ -230,11 +230,10 @@
     void store.load();
     // The initiative chips: one read, the catalog as it is now; a failed read leaves the chips to the initiatives the fragment names.
     void readOpenInitiatives();
-    void initiativesApi
-      .list('all')
+    void store
+      .readCatalog(() => initiativesApi.list('all'))
       .then((list) => {
         initiatives = list.map((i) => i.slug);
-        store.setCatalog(list);
         tagChoices = backlogTagChoices(tagChoices, [], list, shown.chips.tags);
       })
       .catch(() => undefined);

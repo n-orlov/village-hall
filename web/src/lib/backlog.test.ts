@@ -619,6 +619,56 @@ describe('a task created while the stream is down, against the filtered rank-sor
     const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: [], initiatives: [ulid('cc')] } };
     expect(await offline([made('cc-1')], view, [made('aa-1'), made('bb-1')])).toEqual(['cc-1']);
   });
+
+  it('draws two creates of one initiative in their stored rank order when the later response is drawn first', async () => {
+    const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: ['home'], initiatives: ['bb', 'cc'] } };
+    const base = [made('cc-1', { tag_marks: marks('home') })];
+    // the case review found: a new group (bb) opened by the second create, then the first create drawn into it
+    expect(await offline(base, view, [made('bb-2', { tag_marks: marks('home') }), made('bb-1', { tag_marks: marks('home') })])).toEqual(['bb-1', 'bb-2', 'cc-1']);
+    // an existing group: three creates drawn last first, middle, first
+    expect(await offline([made('aa-1'), made('bb-1')], DEFAULT_BACKLOG_VIEW, [made('aa-4'), made('aa-2'), made('aa-3')])).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4', 'bb-1']);
+  });
+
+  it('places a create by rank in a group a move reordered, and breaks a rank tie by id as the server does', async () => {
+    // aa-3 was moved to the top (rank under aa-1's): a create still goes under every task that ranks before it
+    const moved = [made('aa-3', { backlog_rank: 512 }), made('aa-1'), made('aa-2')];
+    expect(await offline(moved, DEFAULT_BACKLOG_VIEW, [made('aa-5'), made('aa-4')])).toEqual(['aa-3', 'aa-1', 'aa-2', 'aa-4', 'aa-5']);
+    // a create whose rank falls inside the group (another writer moved tasks meanwhile) goes to its rank's place, not the bottom
+    const spread = [made('aa-1'), made('aa-2', { backlog_rank: 8192 })];
+    expect(await offline(spread, DEFAULT_BACKLOG_VIEW, [made('aa-3', { backlog_rank: 4096 })])).toEqual(['aa-1', 'aa-3', 'aa-2']);
+    // equal ranks: the lower id first, whichever response is drawn first
+    const tie = (ref: string, id: string) => made(ref, { id, backlog_rank: 9216 });
+    const tied = withAdded(withAdded([made('aa-1')], tie('aa-8', '01HZ0000000000000000000009'), DEFAULT_BACKLOG_VIEW, CATALOG), tie('aa-9', '01HZ0000000000000000000008'), DEFAULT_BACKLOG_VIEW, CATALOG);
+    expect(tied.map((t) => t.ref)).toEqual(['aa-1', 'aa-9', 'aa-8']);
+    // a create that ranks before every tile of its group goes first in it
+    expect(withAdded([made('aa-2'), made('bb-1')], made('aa-1', { backlog_rank: 0 }), DEFAULT_BACKLOG_VIEW, CATALOG).map((t) => t.ref)).toEqual(['aa-1', 'aa-2', 'bb-1']);
+  });
+
+  it('keeps the catalog of the newest catalog read begun when an older read lands after it', async () => {
+    const store = new BacklogStore({ listQuery: async () => [made('aa-1'), made('dd-1')] }, () => undefined);
+    await store.load();
+    let resolveOlder: (list: InitiativeKey[]) => void = () => undefined;
+    const first = store.readCatalog(() => new Promise<InitiativeKey[]>((resolve) => (resolveOlder = resolve)));
+    // the newer read knows bb, made after the older read began
+    expect(await store.readCatalog(async () => CATALOG)).toEqual(CATALOG);
+    resolveOlder(CATALOG.filter((i) => i.slug !== 'bb'));
+    expect((await first).map((i) => i.slug)).toEqual(['aa', 'cc', 'dd']);
+    store.created(made('bb-1'), 'offline');
+    expect(store.state.tasks.map((t) => t.ref)).toEqual(['aa-1', 'bb-1', 'dd-1']);
+  });
+
+  it('takes a catalog read that lands after an older one, and keeps the catalog known when a read fails', async () => {
+    const store = new BacklogStore({ listQuery: async () => [made('aa-1'), made('dd-1')] }, () => undefined);
+    await store.load();
+    let resolveNewer: (list: InitiativeKey[]) => void = () => undefined;
+    await store.readCatalog(async () => CATALOG.filter((i) => i.slug !== 'cc'));
+    const pending = store.readCatalog(() => new Promise<InitiativeKey[]>((resolve) => (resolveNewer = resolve)));
+    resolveNewer(CATALOG);
+    await pending;
+    await expect(store.readCatalog(async () => Promise.reject(new Error('down')))).rejects.toThrow('down');
+    store.created(made('cc-1'), 'offline');
+    expect(store.state.tasks.map((t) => t.ref)).toEqual(['aa-1', 'cc-1', 'dd-1']);
+  });
 });
 
 describe('initiativeSlugOf', () => {

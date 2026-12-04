@@ -129,5 +129,55 @@ for (const vp of logicViewports) {
         expect(shown).toEqual(await authoritative(api, chips));
       });
     }
+
+    // Each quick-add with the stream down reads the initiatives before it draws its create response; when those reads land out of
+    // order the responses are drawn out of order, and each tile still takes its stored rank's place (what `sort=rank` gives).
+    const outOfOrder: { name: string; held: number[]; release: number[]; into: 'new' | 'existing' }[] = [
+      { name: 'the first held until the second is drawn, opening a new group', held: [1], release: [1], into: 'new' },
+      { name: 'the first two held and let go last first, in a group already drawn', held: [1, 2], release: [2, 1], into: 'existing' },
+    ];
+    for (const [i, { name, held, release, into }] of outOfOrder.entries()) {
+      test(`quick-adds whose initiative reads land out of order are drawn in stored rank order: ${name}`, async ({ page, playwright, baseURL }) => {
+        await page.route('**/api/v1/stream', (route) => route.abort());
+        const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'quickadd-offline' } });
+        const tag = `e2e-qr-${i}-${vp.name}`;
+        // Made z first, so z's group comes before a's although a sorts first by name.
+        const [z, a] = ['z', 'a'].map((x) => `e2e-qr-${i}-${vp.name}-${x}`);
+        for (const slug of [z, a]) await post(api, '/api/v1/initiatives', { slug, title: slug, tags: [tag] });
+        if (into === 'existing') await post(api, '/api/v1/tasks', { initiative: z, title: 'Z first' });
+        await post(api, '/api/v1/tasks', { initiative: a, title: 'A first' });
+        const chips = `tag=${tag}&initiative=${a}&initiative=${z}`;
+        await page.goto(`/#/backlog?${chips}`);
+        const initial = into === 'existing' ? [z, a] : [a];
+        await expect.poll(() => rendered(page).then((g) => g.map((x) => x.initiative)), FIVE_SECONDS).toEqual(initial);
+        await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+
+        // From here on the initiative reads are counted, and the ones in `held` wait until let go.
+        const isCatalog = (url: URL) => url.pathname === '/api/v1/initiatives' && url.searchParams.get('status') === 'all';
+        const waiting = new Map<number, PromiseWithResolvers<void>>();
+        let reads = 0;
+        await page.route(isCatalog, async (route) => {
+          reads += 1;
+          if (!held.includes(reads)) return route.continue();
+          const done = Promise.withResolvers<void>();
+          waiting.set(reads, done);
+          await done.promise;
+          await route.continue();
+        });
+        const titles = [1, 2, 3].map((n) => `Z quick ${n} ${vp.name}`);
+        for (const title of titles) await filed(page, z, title);
+        // Every create not held is drawn while the held ones still wait.
+        await expect.poll(() => waiting.size, FIVE_SECONDS).toBe(held.length);
+        const drawnEarly = titles.filter((_, n) => !held.includes(n + 1));
+        for (const title of drawnEarly) await expect(page.getByTestId('backlog-tile').filter({ hasText: title })).toHaveCount(1, FIVE_SECONDS);
+        for (const n of release) waiting.get(n)?.resolve();
+        for (const title of titles) await expect(page.getByTestId('backlog-tile').filter({ hasText: title })).toHaveCount(1, FIVE_SECONDS);
+
+        const shown = await rendered(page);
+        expect(shown.map((g) => g.initiative)).toEqual([z, a]);
+        expect(shown[0]?.refs).toHaveLength(into === 'existing' ? 4 : 3);
+        expect(shown).toEqual(await authoritative(api, chips));
+      });
+    }
   });
 }

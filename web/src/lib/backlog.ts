@@ -94,14 +94,26 @@ function readsAsShown(task: TaskListItem, view: BacklogViewState, catalog: reado
   return view.notReady || task.ready !== false;
 }
 
+/** Whether `a` comes before `b` in an initiative's backlog as `sort=rank` reads it: the lower `backlog_rank`, then the lower id. */
+function ranksBefore(a: TaskListItem, b: TaskListItem): boolean {
+  return a.backlog_rank < b.backlog_rank || (a.backlog_rank === b.backlog_rank && a.id < b.id);
+}
+
 /**
- * Where a new task goes in the list: at the bottom of its initiative's group (a new task is last in its initiative). An initiative
- * with no group yet gets one among the others in initiative creation order (`order`, the slugs oldest first, as `sort=rank` reads
- * them), before the first group of a later initiative; an initiative `order` does not name goes last.
+ * Where a new task goes in its initiative's group (the indexes of `tasks` that hold it, at least one): just after the last task of
+ * the group that ranks before it (`ranksBefore`), or first in the group when none does. Placed by its stored rank, not by when its
+ * create response came, so two creates whose responses are drawn out of order still read as `sort=rank` gives them.
  */
-function insertionIndex(tasks: readonly TaskListItem[], initiative: string, order: readonly string[]): number {
-  const at = tasks.map((t) => t.initiative).lastIndexOf(initiative);
-  if (at >= 0) return at + 1;
+function groupIndex(tasks: readonly TaskListItem[], group: readonly number[], task: TaskListItem): number {
+  const earlier = group.filter((i) => ranksBefore(tasks[i]!, task));
+  return earlier.length > 0 ? earlier[earlier.length - 1]! + 1 : group[0]!;
+}
+
+/**
+ * Where a group a new initiative opens goes: among the others in initiative creation order (`order`, the slugs oldest first, as
+ * `sort=rank` reads them), before the first group of a later initiative; an initiative `order` does not name goes last.
+ */
+function newGroupIndex(tasks: readonly TaskListItem[], initiative: string, order: readonly string[]): number {
   const mine = order.indexOf(initiative);
   if (mine < 0) return tasks.length;
   const later = tasks.findIndex((t) => {
@@ -109,6 +121,12 @@ function insertionIndex(tasks: readonly TaskListItem[], initiative: string, orde
     return theirs < 0 || theirs > mine;
   });
   return later < 0 ? tasks.length : later;
+}
+
+/** Where a new task goes in the list: in its initiative's group by rank (`groupIndex`), or in a new group (`newGroupIndex`). */
+function insertionIndex(tasks: readonly TaskListItem[], task: TaskListItem, order: readonly string[]): number {
+  const group = tasks.flatMap((t, i) => (t.initiative === task.initiative ? [i] : []));
+  return group.length > 0 ? groupIndex(tasks, group, task) : newGroupIndex(tasks, task.initiative, order);
 }
 
 /**
@@ -120,7 +138,7 @@ export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, vi
   if (tasks.some((t) => t.id === task.id) || !readsAsShown(task, view, catalog)) return [...tasks];
   const at = insertionIndex(
     tasks,
-    task.initiative,
+    task,
     catalog.map((initiative) => initiative.slug),
   );
   return [...tasks.slice(0, at), task, ...tasks.slice(at)];
@@ -222,6 +240,26 @@ export class BacklogStore {
     this.catalog = initiatives;
   }
 
+  /** The ticket of the newest catalog read begun, and of the newest one whose list was taken. */
+  private catalogBegun = 0;
+  private catalogTaken = 0;
+
+  /**
+   * Reads the initiatives through `read` (`GET /initiatives`) and takes the list unless a catalog read begun later has already been
+   * taken: of overlapping reads the newest begun wins, so a slow older read never puts back a catalog without a newer initiative.
+   * Returns what was read; a failed read keeps the catalog known and rejects.
+   */
+  async readCatalog<T extends InitiativeKey>(read: () => Promise<readonly T[]>): Promise<readonly T[]> {
+    this.catalogBegun += 1;
+    const ticket = this.catalogBegun;
+    const list = await read();
+    if (ticket > this.catalogTaken) {
+      this.catalogTaken = ticket;
+      this.setCatalog(list);
+    }
+    return list;
+  }
+
   /** The toggles and chips the store reads under. */
   get view(): BacklogViewState {
     return this.shown;
@@ -272,7 +310,8 @@ export class BacklogStore {
   }
 
   /**
-   * Puts a task just created at the bottom of its group, from the create response; a read begun before the create (the first load
+   * Puts a task just created in its group by its rank (a new task is last in its initiative, but another create's response may be
+   * drawn first), from the create response; a read begun before the create (the first load
    * still out) gets it again when it lands, and the first read begun after it replaces it.
    */
   add(task: TaskListItem): void {
