@@ -21,6 +21,15 @@
 # (--proto =https; plain http only for a loopback test override).
 set -eu
 
+# No options: configuration is by environment variable (above). An option must never fall
+# through to a real install over an existing vh.
+case "${1-}" in
+  "") ;;
+  -h | --help) sed -n '2,/^set -eu$/p' "$0" 2>/dev/null | sed '$d' | sed 's/^# \{0,1\}//' || true
+    echo "usage: sh install.sh   (options are environment variables, see above; this script takes no arguments)"; exit 0 ;;
+  *) echo "vh install: unknown argument '$1': this script takes no arguments, configure it with VH_* environment variables; nothing was installed" >&2; exit 2 ;;
+esac
+
 repo="${VH_REPO:-n-orlov/village-hall}"
 version="${VH_VERSION:-latest}"
 dir="${VH_INSTALL_DIR:-$HOME/.local/bin}"

@@ -226,6 +226,7 @@ type installSpec struct {
 	env              []string // extra entries, win over the defaults below
 	dir              string   // install directory, a fresh one when empty
 	onPath           bool     // put the install directory on PATH
+	args             []string // arguments to install.sh (it takes none)
 }
 
 // runInstall runs `sh install.sh` in a scrubbed environment: no VH_* or
@@ -280,7 +281,7 @@ func runInstall(t *testing.T, spec installSpec) installRun {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", filepath.Join(root, "install.sh"))
+	cmd := exec.CommandContext(ctx, "sh", append([]string{filepath.Join(root, "install.sh")}, spec.args...)...)
 	cmd.Dir = t.TempDir()
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -962,5 +963,18 @@ func TestSpecSection85DescribesTheInstallerForThePublicRepository(t *testing.T) 
 		if strings.Contains(section, banned) {
 			t.Errorf("SPEC §8.5 still contains %q", banned)
 		}
+	}
+}
+
+func TestInstallShTakesNoArgumentsAndAnOptionNeverInstalls(t *testing.T) {
+	for _, arg := range []string{"--help", "-h", "--version", "--bogus"} {
+		t.Run(arg, func(t *testing.T) {
+			srv := newReleaseServer(t, "n-orlov/village-hall", goodRelease("v1.4.0"))
+			run := runInstall(t, installSpec{sysname: "Linux", machine: "x86_64", server: srv, args: []string{arg}})
+			run.nothingInstalled(t)
+			if got := srv.seen(); len(got) != 0 {
+				t.Fatalf("%s made requests %v", arg, got)
+			}
+		})
 	}
 }
