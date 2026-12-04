@@ -30,6 +30,7 @@ var phoneDroppedSpecs = []string{
 	"archive-sources.spec.ts",
 	"archive.spec.ts",
 	"asker-waiting.spec.ts",
+	"backlog-quickadd-offline.spec.ts",
 	"chip-change-superseded.spec.ts",
 	"chip-fresh-sources.spec.ts",
 	"chip-list-owner.spec.ts",
