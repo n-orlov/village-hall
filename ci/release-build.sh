@@ -70,7 +70,7 @@ if [ -f internal/webui/dist/.ci-stashed-build ] && [ -f internal/webui/dist/inde
 	echo "ci/release-build.sh: the web UI, embedded into every binary (the stashed build, no second web build)"
 else
 	echo "ci/release-build.sh: the web UI, embedded into every binary"
-	ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund); cd web && npm run build'
+	ci/run.sh sh -c '[ -x web/node_modules/.bin/vite ] || (cd web && npm ci --no-audit --no-fund); cd web && npm run build'
 fi
 
 for target in $targets; do
