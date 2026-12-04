@@ -1,7 +1,7 @@
-[![build](https://int21h.mooo.com/jenkins-static/board/ci/main/build.svg)](https://jenkins.wisent-owl.ts.net/job/board/job/ci/job/main/lastCompletedBuild/)
-[![tests](https://int21h.mooo.com/jenkins-static/board/ci/main/tests.svg)](https://jenkins.wisent-owl.ts.net/job/board/job/ci/job/main/lastCompletedBuild/Allure/)
-[![coverage](https://int21h.mooo.com/jenkins-static/board/ci/main/coverage.svg)](https://jenkins.wisent-owl.ts.net/job/board/job/ci/job/main/lastCompletedBuild/CI_20summary/)
-[![quality](https://int21h.mooo.com/jenkins-static/board/ci/main/quality.svg)](https://jenkins.wisent-owl.ts.net/job/board/job/ci/job/main/lastCompletedBuild/CI_20summary/)
+[![build](https://int21h.mooo.com/jenkins-static/village-hall/ci/main/build.svg)](https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/lastCompletedBuild/)
+[![tests](https://int21h.mooo.com/jenkins-static/village-hall/ci/main/tests.svg)](https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/lastCompletedBuild/Allure/)
+[![coverage](https://int21h.mooo.com/jenkins-static/village-hall/ci/main/coverage.svg)](https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/lastCompletedBuild/CI_20summary/)
+[![quality](https://int21h.mooo.com/jenkins-static/village-hall/ci/main/quality.svg)](https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/lastCompletedBuild/CI_20summary/)
 
 # Village Hall
 

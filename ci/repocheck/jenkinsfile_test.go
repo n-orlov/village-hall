@@ -1,5 +1,5 @@
-// jenkinsfile_test.go probes the Jenkinsfile (board/ci) and Jenkinsfile.release
-// (board/release), carried from deck's ci/repocheck/jenkinsfile_test.go and
+// jenkinsfile_test.go probes the Jenkinsfile (village-hall/ci) and Jenkinsfile.release
+// (village-hall/release), carried from deck's ci/repocheck/jenkinsfile_test.go and
 // adapted to the distributed pipeline: Core, then Stability and Mutation side
 // by side, then Perf, on the one AMD agent label, the nightly lane is
 // scheduled on main, mutation runs in a diff or a full mode only when asked,
@@ -253,8 +253,8 @@ func shapeProblems(jf string) []string {
 		problems = append(problems, "the library is not loaded before the pipeline")
 	}
 	lines := jenkinsfileLines(jf)
-	if !anyLineContains(lines, "@Field final String AMD = 'board-test && amd64 && docker'") {
-		problems = append(problems, "the AMD label constant is not 'board-test && amd64 && docker'")
+	if !anyLineContains(lines, "@Field final String AMD = 'village-hall-test && amd64 && docker'") {
+		problems = append(problems, "the AMD label constant is not 'village-hall-test && amd64 && docker'")
 	}
 	if !anyLineContains(lines, "agent none") {
 		problems = append(problems, "the pipeline is not `agent none`: every unit must pick its node itself")
@@ -316,10 +316,10 @@ func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, shapeProblems, map[string]string{
 		"no library":                   replaceOnce(t, jf, "@Library('homelab') _", ""),
-		"an arm64 unit":                replaceOnce(t, jf, "        node(AMD) {\n          a.node", "        node('board-test && arm64') {\n          a.node"),
+		"an arm64 unit":                replaceOnce(t, jf, "        node(AMD) {\n          a.node", "        node('village-hall-test && arm64') {\n          a.node"),
 		"a literal label in a unit":    replaceOnce(t, jf, "            node(AMD) {\n              sh 'rm -rf", "            node('linux') {\n              sh 'rm -rf"),
 		"the notification elsewhere":   replaceOnce(t, jf, "            node(AMD) {\n              notifyTelegram", "            node('other') {\n              notifyTelegram"),
-		"another AMD constant":         replaceOnce(t, jf, "'board-test && amd64 && docker'", "'board-test && arm64 && docker'"),
+		"another AMD constant":         replaceOnce(t, jf, "'village-hall-test && amd64 && docker'", "'village-hall-test && arm64 && docker'"),
 		"a pipeline-level agent":       replaceOnce(t, jf, "  agent none", "  agent { label 'linux' }"),
 		"concurrent builds":            replaceOnce(t, jf, "    disableConcurrentBuilds(abortPrevious: supersedable())\n", ""),
 		"a shorter pipeline timeout":   replaceOnce(t, jf, "timeout(time: 300, unit: 'MINUTES')", "timeout(time: 120, unit: 'MINUTES')"),
@@ -422,16 +422,16 @@ func TestJenkinsfileRunsTheQualityGates(t *testing.T) {
 	}
 }
 
-// releaseCandidateProblems: board/ci builds and never releases. Nothing
+// releaseCandidateProblems: village-hall/ci builds and never releases. Nothing
 // pushes, tags or publishes, and a main build that ends SUCCESS (checked in
 // post { always }, after every unit, so an UNSTABLE or failed build never
-// qualifies) archives the release candidate board/release may copy.
+// qualifies) archives the release candidate village-hall/release may copy.
 func releaseCandidateProblems(jf string) []string {
 	var problems []string
 	for _, l := range jenkinsfileLines(jf) {
 		for _, bad := range []string{"TAG_NAME", "tag pattern", "gh release", "release-build.sh", "git push", "docker push", "git tag"} {
 			if strings.Contains(l, bad) {
-				problems = append(problems, "line "+l+" mentions "+bad+": board/ci must not release")
+				problems = append(problems, "line "+l+" mentions "+bad+": village-hall/ci must not release")
 			}
 		}
 	}
@@ -446,7 +446,7 @@ func releaseCandidateProblems(jf string) []string {
 		`"build_url": "' + env.BUILD_URL`,
 		`"build_number": ' + env.BUILD_NUMBER`,
 		"archiveArtifacts artifacts: 'ci-results/release-candidate.json'",
-		"copyArtifactPermission('/board/release,/board/ci/*')",
+		"copyArtifactPermission('/village-hall/release,/village-hall/ci/*')",
 	} {
 		if !strings.Contains(jf, want) {
 			problems = append(problems, "lacks "+want)
@@ -458,9 +458,9 @@ func releaseCandidateProblems(jf string) []string {
 	return problems
 }
 
-// TestJenkinsfileNeverReleases: board/ci builds branches only; releasing is
-// board/release's job. A main build that ends SUCCESS archives the release
-// candidate, and board/release may copy it.
+// TestJenkinsfileNeverReleases: village-hall/ci builds branches only; releasing is
+// village-hall/release's job. A main build that ends SUCCESS archives the release
+// candidate, and village-hall/release may copy it.
 func TestJenkinsfileNeverReleases(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, releaseCandidateProblems, map[string]string{
@@ -470,7 +470,7 @@ func TestJenkinsfileNeverReleases(t *testing.T) {
 		"a candidate from a red build":     replaceOnce(t, jf, "currentBuild.currentResult == 'SUCCESS' && ", ""),
 		"a candidate from any branch":      replaceOnce(t, jf, " && env.BRANCH_NAME == 'main') {\n                writeFile", ") {\n                writeFile"),
 		"a candidate without its commit":   replaceOnce(t, jf, `'{"commit": "' + commitSha`, `'{"commit": "' + env.BRANCH_NAME`),
-		"a candidate nobody can copy":      replaceOnce(t, jf, "copyArtifactPermission('/board/release,/board/ci/*')", "copyArtifactPermission('/board/ci/*')"),
+		"a candidate nobody can copy":      replaceOnce(t, jf, "copyArtifactPermission('/village-hall/release,/village-hall/ci/*')", "copyArtifactPermission('/village-hall/ci/*')"),
 		"a candidate that is not archived": replaceOnce(t, jf, "archiveArtifacts artifacts: 'ci-results/release-candidate.json'", "echo 'ci-results/release-candidate.json'"),
 	})
 }
@@ -513,8 +513,8 @@ func releaseProblems(jf string) []string {
 	}
 
 	candidate, _ := jenkinsStage(jf, "Candidate")
-	if strings.Contains(jf, "/board/ci/main") {
-		add(3, "the literal /board/ci/main is in the file")
+	if strings.Contains(jf, "/village-hall/ci/main") {
+		add(3, "the literal /village-hall/ci/main is in the file")
 	}
 	for _, want := range []string{"env.JOB_NAME.lastIndexOf('/')", "env.JOB_NAME.substring(0, slash)", "'/ci/main'", "projectName: env.CI_JOB"} {
 		if !strings.Contains(candidate, want) {
@@ -536,7 +536,7 @@ func releaseProblems(jf string) []string {
 	if v, ok := releaseParamDefault(jf, "IMAGE_NAME"); !ok || v != "'village-hall'" {
 		add(5, "IMAGE_NAME is missing or does not default to village-hall ("+v+")")
 	}
-	for _, p := range []string{"REGISTRY_CREDENTIALS_ID", "GITHUB_CREDENTIALS_ID"} {
+	for _, p := range []string{"REGISTRY_USER", "REGISTRY_CREDENTIALS_ID", "GITHUB_CREDENTIALS_ID"} {
 		if v, ok := releaseParamDefault(jf, p); !ok || v != "''" {
 			add(5, p+" is missing or has a default ("+v+")")
 		}
@@ -559,7 +559,7 @@ func releaseProblems(jf string) []string {
 	return problems
 }
 
-// TestJenkinsfileReleasePublishesTheCandidate: board/release has the stages
+// TestJenkinsfileReleasePublishesTheCandidate: village-hall/release has the stages
 // Candidate, Checkout, Version check, Build and Publish; derives its CI job
 // and its repository instead of naming them; declares the registry, the image
 // name and both credential IDs as parameters with no host in any default;
@@ -574,7 +574,7 @@ func TestJenkinsfileReleasePublishesTheCandidate(t *testing.T) {
 		text     string
 		property string
 	}{
-		"a hardcoded /board/ci/main": {replaceOnce(t, jf, "projectName: env.CI_JOB", "projectName: '/board/ci/main'"), "3:"},
+		"a hardcoded /village-hall/ci/main": {replaceOnce(t, jf, "projectName: env.CI_JOB", "projectName: '/village-hall/ci/main'"), "3:"},
 		"a hostname default for REGISTRY": {replaceOnce(t, jf, "(name: 'REGISTRY', defaultValue: ''",
 			"(name: 'REGISTRY', defaultValue: 'registry.example.com'"), "5:"},
 		"an IMAGE_NAME default other than village-hall": {replaceOnce(t, jf, "(name: 'IMAGE_NAME', defaultValue: 'village-hall'",
@@ -623,10 +623,10 @@ func TestJenkinsfilePublishesReports(t *testing.T) {
 // the public badge proxy is the plugin's "build" or declared by the
 // Jenkinsfile, so none of them renders as "not run" forever, and each is an
 // image served from the public badge path. The README shows all four, each
-// linked to the board/ci/main job as deck's are (see
+// linked to the village-hall/ci/main job as deck's are (see
 // TestReadmeBadgesLinkToTheMainJob).
 func TestJenkinsfileDeclaresTheReadmeBadges(t *testing.T) {
-	const prefix = "https://int21h.mooo.com/jenkins-static/board/ci/main/"
+	const prefix = "https://int21h.mooo.com/jenkins-static/village-hall/ci/main/"
 	readme := readRepoFile(t, "README.md")
 	jf := readRepoFile(t, "Jenkinsfile")
 	shown := map[string]bool{}
@@ -1044,19 +1044,19 @@ func TestJenkinsStageHelpers(t *testing.T) {
 	}
 }
 
-var badgeLinkRE = regexp.MustCompile(`^\[!\[(\w+)\]\(https://[^)]*/board/ci/main/(\w+)\.svg\)\]\((https://[^)\s]+)\)$`)
+var badgeLinkRE = regexp.MustCompile(`^\[!\[(\w+)\]\(https://[^)]*/village-hall/ci/main/(\w+)\.svg\)\]\((https://[^)\s]+)\)$`)
 
 // TestReadmeBadgesLinkToTheMainJob: each of the four README badges is an image
-// wrapped in a link to the board/ci/main job's last completed build, the way
+// wrapped in a link to the village-hall/ci/main job's last completed build, the way
 // deck's are: build to the build, tests to Allure, coverage and quality to the
 // CI summary. A badge that loses its link, or whose link stops pointing at
-// /job/board/job/ci/job/main/, fails.
+// /job/village-hall/job/ci/job/main/, fails.
 func TestReadmeBadgesLinkToTheMainJob(t *testing.T) {
 	want := map[string]string{
-		"build":    "/job/board/job/ci/job/main/lastCompletedBuild/",
-		"tests":    "/job/board/job/ci/job/main/lastCompletedBuild/Allure/",
-		"coverage": "/job/board/job/ci/job/main/lastCompletedBuild/CI_20summary/",
-		"quality":  "/job/board/job/ci/job/main/lastCompletedBuild/CI_20summary/",
+		"build":    "/job/village-hall/job/ci/job/main/lastCompletedBuild/",
+		"tests":    "/job/village-hall/job/ci/job/main/lastCompletedBuild/Allure/",
+		"coverage": "/job/village-hall/job/ci/job/main/lastCompletedBuild/CI_20summary/",
+		"quality":  "/job/village-hall/job/ci/job/main/lastCompletedBuild/CI_20summary/",
 	}
 	for id, problem := range badgeLinkProblems(readRepoFile(t, "README.md"), want) {
 		t.Errorf("README badge %s: %s", id, problem)
@@ -1076,7 +1076,7 @@ func badgeLinkProblems(readme string, want map[string]string) map[string]string 
 		m := badgeLinkRE.FindStringSubmatch(l)
 		if m == nil {
 			for id := range want {
-				if strings.Contains(l, "/board/ci/main/"+id+".svg") {
+				if strings.Contains(l, "/village-hall/ci/main/"+id+".svg") {
 					seen[id] = true
 					problems[id] = "has no link around its image: " + l
 				}
@@ -1103,9 +1103,9 @@ func badgeLinkProblems(readme string, want map[string]string) map[string]string 
 }
 
 func TestBadgeLinkProbeCatchesAnUnlinkedOrMisdirectedBadge(t *testing.T) {
-	want := map[string]string{"build": "/job/board/job/ci/job/main/lastCompletedBuild/"}
-	const img = "https://b.example/jenkins-static/board/ci/main/build.svg"
-	good := "[![build](" + img + ")](https://j.example/job/board/job/ci/job/main/lastCompletedBuild/)"
+	want := map[string]string{"build": "/job/village-hall/job/ci/job/main/lastCompletedBuild/"}
+	const img = "https://b.example/jenkins-static/village-hall/ci/main/build.svg"
+	good := "[![build](" + img + ")](https://j.example/job/village-hall/job/ci/job/main/lastCompletedBuild/)"
 	if p := badgeLinkProblems(good, want); len(p) != 0 {
 		t.Errorf("good line flagged: %v", p)
 	}

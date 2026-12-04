@@ -39,8 +39,10 @@ pipeline {
            description: 'Registry the image is pushed to, host[:port][/path] (required unless DRY_RUN)')
     string(name: 'IMAGE_NAME', defaultValue: 'village-hall', trim: true,
            description: 'Repository name of the image in the registry')
+    string(name: 'REGISTRY_USER', defaultValue: '', trim: true,
+           description: 'User name that pushes to the registry (required unless DRY_RUN)')
     string(name: 'REGISTRY_CREDENTIALS_ID', defaultValue: '', trim: true,
-           description: 'ID of the username/password credential that pushes to the registry (required unless DRY_RUN)')
+           description: 'ID of the secret-text credential holding that user\'s registry password (required unless DRY_RUN)')
     string(name: 'GITHUB_CREDENTIALS_ID', defaultValue: '', trim: true,
            description: 'ID of the username/password credential whose password is the GitHub token that creates the release (required unless DRY_RUN)')
   }
@@ -127,8 +129,8 @@ pipeline {
             if (!params.REGISTRY) {
               error('REGISTRY is required unless DRY_RUN')
             }
-            if (!params.REGISTRY_CREDENTIALS_ID || !params.GITHUB_CREDENTIALS_ID) {
-              error('REGISTRY_CREDENTIALS_ID and GITHUB_CREDENTIALS_ID are required unless DRY_RUN')
+            if (!params.REGISTRY_USER || !params.REGISTRY_CREDENTIALS_ID || !params.GITHUB_CREDENTIALS_ID) {
+              error('REGISTRY_USER, REGISTRY_CREDENTIALS_ID and GITHUB_CREDENTIALS_ID are required unless DRY_RUN')
             }
           }
         }
@@ -151,14 +153,14 @@ pipeline {
         REGISTRY = "${params.REGISTRY}"
         IMAGE_NAME = "${params.IMAGE_NAME}"
         DRY_RUN = "${params.DRY_RUN}"
+        REGISTRY_USER = "${params.REGISTRY_USER}"
       }
       steps {
         script {
           if (params.DRY_RUN) {
             sh 'ci/release-publish.sh "$OUTDIR"'
           } else {
-            withCredentials([usernamePassword(credentialsId: params.REGISTRY_CREDENTIALS_ID,
-                                              usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_PASSWORD'),
+            withCredentials([string(credentialsId: params.REGISTRY_CREDENTIALS_ID, variable: 'REGISTRY_PASSWORD'),
                              usernamePassword(credentialsId: params.GITHUB_CREDENTIALS_ID,
                                               usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
               sh 'ci/release-publish.sh "$OUTDIR"'

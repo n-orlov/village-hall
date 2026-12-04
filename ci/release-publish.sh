@@ -21,7 +21,7 @@
 # <outdir> is what ci/release-build.sh wrote. The rest is the environment:
 #
 #   VERSION     vMAJOR.MINOR.PATCH[-pre] (required)
-#   CI_BUILD    the board/ci main build number; empty = whatever the candidate says
+#   CI_BUILD    the village-hall/ci main build number; empty = whatever the candidate says
 #   REGISTRY    the registry the image is pushed to, host[:port][/path] (required)
 #   IMAGE_NAME  the repository name in the registry (default village-hall)
 #   DRY_RUN     true (default) or false

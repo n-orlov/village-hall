@@ -1,9 +1,9 @@
-// board CI on the homelab Jenkins: multibranch job board/ci (see docs/ci.md).
+// board CI on the homelab Jenkins: multibranch job village-hall/ci (see docs/ci.md).
 //
 // Distributed pipeline: every test stage is a "unit" that runs as its own
 // parallel branch with its own retry policy and timing, instead of one stage
 // after another. Every unit runs on int21h-ws
-// (amd64, 12 hardware threads, 4 executors): the arm64 phones of the board-test pool
+// (amd64, 12 hardware threads, 4 executors): the arm64 phones of the village-hall-test pool
 // were too slow (#16 took 5 h, mutation lanes ran out of 105 minutes and
 // agents dropped under load 16-53), so no unit asks for them any more. Units
 // that find all 4 executors busy queue for one.
@@ -236,7 +236,7 @@ import groovy.transform.Field
 // Groovy would read that field through isSuperseded(), its getter, which
 // reads the field again (a StackOverflowError on a superseded build).
 @Field boolean supersedeSeen = false
-@Field final String AMD = 'board-test && amd64 && docker'
+@Field final String AMD = 'village-hall-test && amd64 && docker'
 // The longest an attempt waits for a node (see the header); ci/queue-cap.sh's
 // default cap is the same number (ci/repocheck pins both).
 @Field final int QUEUE_CAP_MINUTES = 30
@@ -859,7 +859,7 @@ pipeline {
     // mutation unit after a stability wait, the gate, and Perf; a nightly
     // takes about an hour (incremental) to 130 minutes (full).
     timeout(time: 300, unit: 'MINUTES')
-    copyArtifactPermission('/board/release,/board/ci/*')
+    copyArtifactPermission('/village-hall/release,/village-hall/ci/*')
   }
 
   parameters {

@@ -4300,8 +4300,8 @@ this order:
    inside `withCredentials` for the two credentials below.
 
 Parameters: `VERSION`, `CI_BUILD`, `DRY_RUN` (default `true`: everything is built, the publish script only reads),
-`REGISTRY` (no default), `IMAGE_NAME` (default `village-hall`), `REGISTRY_CREDENTIALS_ID` (a username/password
-credential for the registry push) and `GITHUB_CREDENTIALS_ID` (a username/password credential whose password is the
+`REGISTRY` (no default), `IMAGE_NAME` (default `village-hall`), `REGISTRY_USER` (the registry user, no default),
+`REGISTRY_CREDENTIALS_ID` (a secret-text credential holding that user's password) and `GITHUB_CREDENTIALS_ID` (a username/password credential whose password is the
 GitHub token that creates the release). No default names a host, and no hostname is anywhere in the file.
 `ci/repocheck` (`TestJenkinsfileReleasePublishesTheCandidate`) fails on a change that breaks any of these:
 the five stages in order, the `DRY_RUN` default, the folder-derived CI job path, the repository read from the

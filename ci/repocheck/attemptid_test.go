@@ -27,22 +27,22 @@ func attemptID(t *testing.T, script string, args ...string) (string, error) {
 func attemptIDProblems(t *testing.T, script string) []string {
 	t.Helper()
 	var problems []string
-	base := []string{"board/ci/PR-1", "3", "E2E", "1"}
-	want := "jenkins-board-ci-pr-1-3-e2e-1"
+	base := []string{"village-hall/ci/PR-1", "3", "E2E", "1"}
+	want := "jenkins-village-hall-ci-pr-1-3-e2e-1"
 	got, err := attemptID(t, script, base...)
 	if err != nil || got != want {
-		problems = append(problems, "board/ci/PR-1 #3 E2E attempt 1 gave "+got+", want "+want)
+		problems = append(problems, "village-hall/ci/PR-1 #3 E2E attempt 1 gave "+got+", want "+want)
 	}
 	if again, _ := attemptID(t, script, base...); again != got {
 		problems = append(problems, "identical inputs gave "+again+" and "+got)
 	}
 	for name, args := range map[string][]string{
-		"another job":     {"board/ci/PR-2", "3", "E2E", "1"},
-		"another branch":  {"board/ci/main", "3", "E2E", "1"},
+		"another job":     {"village-hall/ci/PR-2", "3", "E2E", "1"},
+		"another branch":  {"village-hall/ci/main", "3", "E2E", "1"},
 		"another folder":  {"other/ci/PR-1", "3", "E2E", "1"},
-		"another build":   {"board/ci/PR-1", "4", "E2E", "1"},
-		"another unit":    {"board/ci/PR-1", "3", "Suite", "1"},
-		"another attempt": {"board/ci/PR-1", "3", "E2E", "2"},
+		"another build":   {"village-hall/ci/PR-1", "4", "E2E", "1"},
+		"another unit":    {"village-hall/ci/PR-1", "3", "Suite", "1"},
+		"another attempt": {"village-hall/ci/PR-1", "3", "E2E", "2"},
 	} {
 		other, _ := attemptID(t, script, args...)
 		if other == got {
@@ -50,8 +50,8 @@ func attemptIDProblems(t *testing.T, script string) []string {
 		}
 	}
 	// Two jobs that differ only in a character the slug flattens still differ.
-	a, _ := attemptID(t, script, "board/ci/PR-1", "3", "E2E", "1")
-	b, _ := attemptID(t, script, "board/ci/PR-2", "3", "E2E", "1")
+	a, _ := attemptID(t, script, "village-hall/ci/PR-1", "3", "E2E", "1")
+	b, _ := attemptID(t, script, "village-hall/ci/PR-2", "3", "E2E", "1")
 	if a == b {
 		problems = append(problems, "PR-1 and PR-2 with one build, unit and attempt share id "+a)
 	}
@@ -68,10 +68,10 @@ func TestAttemptIDRefusesAMissingPart(t *testing.T) {
 	script := repoScript(t, "ci/attempt-id.sh")
 	for name, args := range map[string][]string{
 		"no job":       {"", "3", "E2E", "1"},
-		"no build":     {"board/ci/main", "", "E2E", "1"},
-		"no unit":      {"board/ci/main", "3", "", "1"},
-		"no attempt":   {"board/ci/main", "3", "E2E", ""},
-		"three inputs": {"board/ci/main", "3", "E2E"},
+		"no build":     {"village-hall/ci/main", "", "E2E", "1"},
+		"no unit":      {"village-hall/ci/main", "3", "", "1"},
+		"no attempt":   {"village-hall/ci/main", "3", "E2E", ""},
+		"three inputs": {"village-hall/ci/main", "3", "E2E"},
 	} {
 		if out, err := attemptID(t, script, args...); err == nil {
 			t.Errorf("%s: gave id %q, want a refusal", name, out)

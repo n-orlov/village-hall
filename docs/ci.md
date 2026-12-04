@@ -139,8 +139,8 @@ The clone is of the committed HEAD, so commit before running it.
 
 ## The Jenkinsfile
 
-`Jenkinsfile` is the multibranch job `board/ci`
-(`https://jenkins.wisent-owl.ts.net/job/board/job/ci/`; `@Library('homelab')`,
+`Jenkinsfile` is the multibranch job `village-hall/ci`
+(`https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/`; `@Library('homelab')`,
 `agent none`, `disableConcurrentBuilds(abortPrevious: supersedable())`, a 300-minute pipeline timeout as a backstop). The
 header comment of the file is the authoritative description. Every test stage is
 a **unit**: its own parallel branch, with its own retry policy, that checks the
@@ -741,11 +741,11 @@ last, in `post { cleanup }`.
 - **README badges** (`embeddable-build-status`): `build` (the plugin's own),
   `tests`, `coverage` and `quality`, which the Jenkinsfile declares on every
   build ("not run" until the build fills them in), served from
-  `https://int21h.mooo.com/jenkins-static/board/ci/main/<id>.svg`. The README
+  `https://int21h.mooo.com/jenkins-static/village-hall/ci/main/<id>.svg`. The README
   links each to the `main` job the way deck's do: `build` to `lastCompletedBuild/`,
   `tests` to `lastCompletedBuild/Allure/`, `coverage` and `quality` to
   `lastCompletedBuild/CI_20summary/` (the CI summary report), all under
-  `https://jenkins.wisent-owl.ts.net/job/board/job/ci/job/main/`.
+  `https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/`.
 
 **Superseded builds (R8).** A newer push build of a branch stops the branch's older build, so a
 branch never runs two builds at once: the job option is `disableConcurrentBuilds(abortPrevious:
@@ -792,8 +792,9 @@ build.
 `Jenkinsfile.release` is the pipeline job `release`, in the same Jenkins folder as the CI job and started by
 hand. Its stages are Candidate, Checkout, Version check, Build and Publish (SPEC 12.5). Its parameters are
 `VERSION` (`vMAJOR.MINOR.PATCH[-pre]`, required), `CI_BUILD` (a `ci/main` build number, empty for the last
-successful one), `DRY_RUN` (default `true`), `REGISTRY` (no default), `IMAGE_NAME` (default `village-hall`) and the two
-credential IDs, `REGISTRY_CREDENTIALS_ID` and `GITHUB_CREDENTIALS_ID`.
+successful one), `DRY_RUN` (default `true`), `REGISTRY` (no default), `IMAGE_NAME` (default `village-hall`), `REGISTRY_USER`, and the two
+credential IDs: `REGISTRY_CREDENTIALS_ID` (secret text, that user's registry password) and `GITHUB_CREDENTIALS_ID`
+(username/password, the password being the GitHub token).
 
 Candidate copies `ci-results/release-candidate.json` from the folder's `ci/main` job (the path is computed from
 the job's own `JOB_NAME`; a build that was not fully green has no candidate, so the copy fails). Checkout checks
