@@ -100,6 +100,9 @@
     const outcome = await quickStore.submit(quickInitiative, quickTitle);
     if (outcome.kind === 'filed') {
       quickTitle = '';
+      // With the stream down the create response is drawn at once, among the groups in initiative creation order: an initiative
+      // made behind the page is read first (best effort) so its group lands in the place `sort=rank` gives it.
+      if (live().state !== 'live') await readInitiativeOrder();
       store.created(outcome.task, live().state);
     }
     quickInput?.focus();
@@ -213,6 +216,15 @@
     }
   }
 
+  // The initiatives in creation order (the list is by id), which is where a group the create response opens goes among the others.
+  async function readInitiativeOrder() {
+    try {
+      store.setOrder((await initiativesApi.list('all')).map((i) => i.slug));
+    } catch {
+      // the order already known stays
+    }
+  }
+
   onMount(() => {
     void store.load();
     // The initiative chips: one read, the catalog as it is now; a failed read leaves the chips to the initiatives the fragment names.
@@ -221,6 +233,7 @@
       .list('all')
       .then((list) => {
         initiatives = list.map((i) => i.slug);
+        store.setOrder(initiatives);
         tagChoices = backlogTagChoices(tagChoices, [], list, shown.chips.tags);
       })
       .catch(() => undefined);

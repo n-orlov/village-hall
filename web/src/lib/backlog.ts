@@ -35,22 +35,51 @@ export function shownInBacklog(task: TaskListItem, view: BacklogViewState): bool
   return task.ready === true || task.kind === 'watch';
 }
 
-/** Whether a task passes the chip filter: its initiative is one chosen (when any is), and it carries every tag chosen. */
+/**
+ * Whether a task passes the chip filter, as the server's `tag` and `initiative` filters read it: its initiative is one chosen (when
+ * any is), and every tag chosen is one of its own tags or one it shows from its initiative (`tag_marks`).
+ */
 function fitsChips(task: TaskListItem, chips: ChipState): boolean {
   if (chips.initiatives.length > 0 && !chips.initiatives.includes(task.initiative)) return false;
-  return chips.tags.every((tag) => task.tags.includes(tag));
+  const shown = new Set([...task.tags, ...(task.tag_marks ?? []).map((mark) => mark.tag)]);
+  return chips.tags.every((tag) => shown.has(tag));
 }
 
 /**
- * The tasks with a new one at the bottom of its initiative's group (a new task is last in its initiative), or at the end when the
- * initiative has no group yet. The list as it was when the task is already in it (the stream got there first) or the chip filter
- * leaves it out.
+ * Whether a task just created would be in the server's read under `view`: open, passing the chip filter, a work task unless Show
+ * watch is on, and ready unless Show not ready is on. A flag the response leaves out is not held against it.
  */
-export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, chips: ChipState): TaskListItem[] {
-  if (tasks.some((t) => t.id === task.id) || !fitsChips(task, chips)) return [...tasks];
-  const at = tasks.map((t) => t.initiative).lastIndexOf(task.initiative);
-  if (at < 0) return [...tasks, task];
-  return [...tasks.slice(0, at + 1), task, ...tasks.slice(at + 1)];
+function readsAsShown(task: TaskListItem, view: BacklogViewState): boolean {
+  if (task.status !== 'open' || !fitsChips(task, view.chips)) return false;
+  if (task.kind === 'watch') return view.watch;
+  return view.notReady || task.ready !== false;
+}
+
+/**
+ * Where a new task goes in the list: at the bottom of its initiative's group (a new task is last in its initiative). An initiative
+ * with no group yet gets one among the others in initiative creation order (`order`, the slugs oldest first, as `sort=rank` reads
+ * them), before the first group of a later initiative; an initiative `order` does not name goes last.
+ */
+function insertionIndex(tasks: readonly TaskListItem[], initiative: string, order: readonly string[]): number {
+  const at = tasks.map((t) => t.initiative).lastIndexOf(initiative);
+  if (at >= 0) return at + 1;
+  const mine = order.indexOf(initiative);
+  if (mine < 0) return tasks.length;
+  const later = tasks.findIndex((t) => {
+    const theirs = order.indexOf(t.initiative);
+    return theirs < 0 || theirs > mine;
+  });
+  return later < 0 ? tasks.length : later;
+}
+
+/**
+ * The tasks with a new one in the place the authoritative read would give it, or as they were when the task is already in the list
+ * (the stream got there first) or the read under `view` would leave it out (`readsAsShown`).
+ */
+export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, view: BacklogViewState, order: readonly string[] = []): TaskListItem[] {
+  if (tasks.some((t) => t.id === task.id) || !readsAsShown(task, view)) return [...tasks];
+  const at = insertionIndex(tasks, task.initiative, order);
+  return [...tasks.slice(0, at), task, ...tasks.slice(at)];
 }
 
 /** The chip on a tile that is not ready: why it is not, or `watch` for a watch task. */
@@ -138,6 +167,14 @@ export class BacklogStore {
     private shown: BacklogViewState = DEFAULT_BACKLOG_VIEW,
   ) {}
 
+  /** The slugs of the board's initiatives in creation order, oldest first: where a new initiative's group goes among the others. */
+  private order: readonly string[] = [];
+
+  /** Gives the initiatives' creation order, as `GET /initiatives` lists them (by id). */
+  setOrder(slugs: readonly string[]): void {
+    this.order = slugs;
+  }
+
   /** The toggles and chips the store reads under. */
   get view(): BacklogViewState {
     return this.shown;
@@ -162,7 +199,7 @@ export class BacklogStore {
     let outcome: Partial<BacklogState>;
     try {
       const tasks = await this.api.listQuery(backlogQuery(view));
-      outcome = { tasks: this.withPending(ticket, tasks.filter((task) => shownInBacklog(task, view)), view.chips), error: undefined };
+      outcome = { tasks: this.withPending(ticket, tasks.filter((task) => shownInBacklog(task, view)), view), error: undefined };
     } catch (e) {
       outcome = { error: errorText(e) };
     }
@@ -181,10 +218,10 @@ export class BacklogStore {
    * The tasks a read with `ticket` returned, plus those created after it began; the ones created before it began are forgotten, since
    * the server answered with them committed (and any read that lands after it began later still).
    */
-  private withPending(ticket: number, tasks: TaskListItem[], chips: ChipState): TaskListItem[] {
+  private withPending(ticket: number, tasks: TaskListItem[], view: BacklogViewState): TaskListItem[] {
     const later = this.added.filter((entry) => entry.after >= ticket);
     this.added = later;
-    return later.reduce((list, entry) => withAdded(list, entry.task, chips), tasks);
+    return later.reduce((list, entry) => withAdded(list, entry.task, view, this.order), tasks);
   }
 
   /**
@@ -193,7 +230,7 @@ export class BacklogStore {
    */
   add(task: TaskListItem): void {
     this.added.push({ task, after: this.begun });
-    this.set({ tasks: withAdded(this.current.tasks, task, this.shown.chips) });
+    this.set({ tasks: withAdded(this.current.tasks, task, this.shown, this.order) });
   }
 
   /**

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, shownInBacklog, watchBacklog, withAdded, type BacklogState } from './backlog';
-import { DEFAULT_BACKLOG_VIEW } from './backlogView';
+import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { BoardEvent } from './live';
 
@@ -252,7 +252,8 @@ describe('what refreshes the backlog', () => {
 });
 
 describe('a task just created', () => {
-  const none = { tags: [], initiatives: [] };
+  const under = (chips: { tags: string[]; initiatives: string[] }, flags: Partial<BacklogViewState> = {}): BacklogViewState => ({ ...DEFAULT_BACKLOG_VIEW, ...flags, chips });
+  const none = under({ tags: [], initiatives: [] });
   const refs = (tasks: TaskListItem[]) => tasks.map((t) => t.ref);
 
   it('goes to the bottom of its initiative group, whatever follows it', () => {
@@ -277,11 +278,11 @@ describe('a task just created', () => {
 
   it('stays out when the chips leave it out: another initiative, or a tag it lacks', () => {
     const list = [task('aa-1')];
-    expect(refs(withAdded(list, task('bb-1'), { tags: [], initiatives: ['aa'] }))).toEqual(['aa-1']);
-    expect(refs(withAdded(list, task('aa-2'), { tags: [], initiatives: ['aa'] }))).toEqual(['aa-1', 'aa-2']);
-    expect(refs(withAdded(list, task('aa-2'), { tags: ['x'], initiatives: [] }))).toEqual(['aa-1']);
-    expect(refs(withAdded(list, task('aa-2', { tags: ['x', 'y'] }), { tags: ['x', 'y'], initiatives: [] }))).toEqual(['aa-1', 'aa-2']);
-    expect(refs(withAdded(list, task('aa-2', { tags: ['x'] }), { tags: ['x', 'y'], initiatives: [] }))).toEqual(['aa-1']);
+    expect(refs(withAdded(list, task('bb-1'), under({ tags: [], initiatives: ['aa'] })))).toEqual(['aa-1']);
+    expect(refs(withAdded(list, task('aa-2'), under({ tags: [], initiatives: ['aa'] })))).toEqual(['aa-1', 'aa-2']);
+    expect(refs(withAdded(list, task('aa-2'), under({ tags: ['x'], initiatives: [] })))).toEqual(['aa-1']);
+    expect(refs(withAdded(list, task('aa-2', { tags: ['x', 'y'] }), under({ tags: ['x', 'y'], initiatives: [] })))).toEqual(['aa-1', 'aa-2']);
+    expect(refs(withAdded(list, task('aa-2', { tags: ['x'] }), under({ tags: ['x', 'y'], initiatives: [] })))).toEqual(['aa-1']);
   });
 
   it('is put in the store at the bottom of its group, under the chips the store reads under', async () => {
@@ -515,5 +516,82 @@ describe('a drag in progress', () => {
     release();
     await pending;
     await vi.waitFor(() => expect(reads.count).toBe(2));
+  });
+});
+
+describe('a task created while the stream is down, against the filtered rank-sorted read', () => {
+  const ORDER = ['aa', 'bb', 'cc', 'dd'];
+  const marks = (...tags: string[]) => tags.map((tag) => ({ tag, source: 'initiative' as const }));
+
+  /** What the server's `sort=rank` read keeps under a view: the filter of the API (own and inherited tags, initiatives), ready, kind. */
+  function authoritative(all: TaskListItem[], view: BacklogViewState): TaskListItem[] {
+    return all
+      .filter((t) => t.status === 'open' && (view.chips.initiatives.length === 0 || view.chips.initiatives.includes(t.initiative)))
+      .filter((t) => view.chips.tags.every((tag) => t.tag_marks.some((m) => m.tag === tag)))
+      .filter((t) => (view.notReady || view.watch ? true : t.ready === true))
+      .filter((t) => shownInBacklog(t, view) && (view.watch || t.kind === 'work'))
+      .sort((a, b) => ORDER.indexOf(a.initiative) - ORDER.indexOf(b.initiative) || a.backlog_rank - b.backlog_rank);
+  }
+
+  function made(ref: string, extra: Partial<TaskListItem> = {}): TaskListItem {
+    const seq = Number(ref.slice(ref.lastIndexOf('-') + 1));
+    return task(ref, { ready: true, backlog_rank: seq * 1024, tag_marks: [], ...extra });
+  }
+
+  async function offline(all: TaskListItem[], view: BacklogViewState, created: TaskListItem[]): Promise<string[]> {
+    const server = [...all];
+    const store = new BacklogStore({ listQuery: async () => authoritative(server, view) }, () => undefined, view);
+    store.setOrder(ORDER);
+    await store.load();
+    for (const t of created) {
+      server.push(t);
+      store.created(t, 'offline');
+    }
+    expect(store.state.tasks.map((t) => t.ref)).toEqual(authoritative(server, view).map((t) => t.ref));
+    await store.refresh();
+    return store.state.tasks.map((t) => t.ref);
+  }
+
+  it('shows a task that matches the tag chip only through its initiative, where the own tags alone would hide it', async () => {
+    const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: ['home'], initiatives: [] } };
+    const base = [made('aa-1', { tag_marks: marks('home') })];
+    const inherited = made('aa-2', { tag_marks: marks('home') });
+    expect(await offline(base, view, [inherited])).toEqual(['aa-1', 'aa-2']);
+  });
+
+  it('keeps out a task whose own and inherited tags lack a chosen tag, and one that has only some of two', async () => {
+    const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: ['home', 'urgent'], initiatives: [] } };
+    const base = [made('aa-1', { tag_marks: marks('home', 'urgent') })];
+    const created = [made('aa-2', { tag_marks: marks('home') }), made('bb-1'), made('aa-3', { tags: ['urgent'], tag_marks: [{ tag: 'urgent', source: 'task' }, ...marks('home')] })];
+    expect(await offline(base, view, created)).toEqual(['aa-1', 'aa-3']);
+  });
+
+  it('opens the group of a new initiative among the others in creation order, not at the end', async () => {
+    const base = [made('aa-1'), made('cc-1'), made('dd-1')];
+    expect(await offline(base, DEFAULT_BACKLOG_VIEW, [made('bb-1')])).toEqual(['aa-1', 'bb-1', 'cc-1', 'dd-1']);
+    expect(await offline([made('bb-1'), made('cc-1')], DEFAULT_BACKLOG_VIEW, [made('aa-1')])).toEqual(['aa-1', 'bb-1', 'cc-1']);
+    expect(await offline([made('aa-1')], DEFAULT_BACKLOG_VIEW, [made('dd-1'), made('bb-1'), made('cc-1')])).toEqual(['aa-1', 'bb-1', 'cc-1', 'dd-1']);
+  });
+
+  it('inserts a new initiative before a group whose initiative is not in the order, and puts an unknown one last', () => {
+    const list = [made('aa-1'), made('zz-1')];
+    expect(withAdded(list, made('bb-1'), DEFAULT_BACKLOG_VIEW, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'bb-1', 'zz-1']);
+    expect(withAdded(list, made('yy-1'), DEFAULT_BACKLOG_VIEW, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'zz-1', 'yy-1']);
+  });
+
+  it('applies the same filter to a group opened by a tag-matching task under an initiative chip', async () => {
+    const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: ['home'], initiatives: ['aa', 'cc'] } };
+    const base = [made('aa-1', { tag_marks: marks('home') }), made('cc-1', { tag_marks: marks('home') })];
+    const created = [made('bb-1', { tag_marks: marks('home') }), made('bb-2', { tag_marks: marks('home') }), made('aa-2')];
+    expect(await offline(base, view, created)).toEqual(['aa-1', 'cc-1']);
+  });
+
+  it('follows the toggles: a not-ready response and a watch task are drawn only when their toggle is on', () => {
+    const notReady = made('aa-2', { ready: false });
+    expect(withAdded([made('aa-1')], notReady, DEFAULT_BACKLOG_VIEW, ORDER).map((t) => t.ref)).toEqual(['aa-1']);
+    expect(withAdded([made('aa-1')], notReady, { ...DEFAULT_BACKLOG_VIEW, notReady: true }, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'aa-2']);
+    const watch = made('aa-3', { kind: 'watch', ready: false });
+    expect(withAdded([made('aa-1')], watch, { ...DEFAULT_BACKLOG_VIEW, notReady: true }, ORDER).map((t) => t.ref)).toEqual(['aa-1']);
+    expect(withAdded([made('aa-1')], watch, { ...DEFAULT_BACKLOG_VIEW, watch: true }, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'aa-3']);
   });
 });
