@@ -50,6 +50,10 @@ pipeline {
   environment {
     CANDIDATE = 'candidate/ci-results/release-candidate.json'
     OUTDIR = 'release-out'
+    // The agent's own cache volumes (the CI job's), owned by the agent user; the
+    // shared default volumes are root-owned.
+    BOARD_CI_CACHE_VOLUME = 'board-go-cache-jenkins'
+    BOARD_CI_NPM_VOLUME = 'board-npm-cache-jenkins'
   }
 
   stages {
