@@ -2,7 +2,7 @@
 // in the order they come, and the chip that says why a tile is not ready.
 import { chipsToParams, type ChipState } from './chipFilter';
 import { errorText, Fetches } from './fetches';
-import { planMove, rollback, type MoveRequest } from './backlogOrder';
+import { applyMove, planMove, replayMoves, type MoveRequest } from './backlogOrder';
 import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { Live, LiveState } from './live';
@@ -218,6 +218,13 @@ export class BacklogStore {
    */
   private moves = 0;
   private moving = 0;
+  /**
+   * While a move is out: the order the server is known to hold (`settled`, every move that went through applied, every create drawn
+   * meanwhile placed by its stored rank) and the moves still out in the order sent, each with the creates drawn while it was out.
+   * The list shown is `settled` with the moves still out applied (`replayMoves`); both are dropped once no move is out.
+   */
+  private settled: TaskListItem[] | undefined;
+  private out: { request: MoveRequest; drawn: string[] }[] = [];
   /** A read was set aside for a move or held for a drag; it is made again once the moves are done and the drag is over. */
   private stale = false;
   /** A drag is in progress: live refreshes are held, and one is made when it ends. */
@@ -316,6 +323,10 @@ export class BacklogStore {
    */
   add(task: TaskListItem): void {
     this.added.push({ task, after: this.begun });
+    if (this.settled !== undefined) {
+      this.settled = withAdded(this.settled, task, this.shown, this.catalog);
+      if (this.settled.includes(task)) this.out.forEach((entry) => entry.drawn.push(task.ref));
+    }
     this.set({ tasks: withAdded(this.current.tasks, task, this.shown, this.catalog) });
   }
 
@@ -329,29 +340,56 @@ export class BacklogStore {
 
   /**
    * Moves the task `ref` to index `to` of its initiative's group: the new order is shown at once and the request sent through `send`
-   * (one request). A refusal or a failure puts the exact prior order back and returns the message to toast; `undefined` when the move
-   * went through or changed nothing. The list is the store's own, so the live refresh that follows a move only confirms it.
+   * (one request). A refusal or a failure returns the message to toast and draws the list again from the order the server holds with
+   * the moves still out applied (`replayMoves`): the tiles go back to their prior relative order, however many other moves of the same
+   * group or another were made meanwhile and whichever answers first, and every create drawn meanwhile stays, by its stored rank.
+   * `undefined` when the move went through or changed nothing. The list is the store's own, so the live refresh that follows a move
+   * only confirms it.
    */
   async move(ref: string, to: number, send: (request: MoveRequest) => Promise<unknown>): Promise<string | undefined> {
     const plan = planMove(this.current.tasks, ref, to);
     if (plan === undefined) return undefined;
+    this.settled ??= this.current.tasks.slice();
+    const entry = { request: plan.request, drawn: [] as string[] };
+    this.out.push(entry);
     this.moves += 1;
     this.moving += 1;
     this.set({ tasks: plan.next });
     try {
-      await send(plan.request);
+      this.wentThrough(entry, await send(plan.request));
       return undefined;
     } catch (e) {
-      const order = this.catalog.map((initiative) => initiative.slug);
-      this.set({ tasks: rollback(plan, this.current.tasks, (list, task) => insertionIndex(list, task, order)) });
       return errorText(e);
     } finally {
+      this.out = this.out.filter((other) => other !== entry);
+      this.set({ tasks: replayMoves(this.settled!, this.out.map((other) => other.request)) });
+      if (this.out.length === 0) this.settled = undefined;
       this.moving -= 1;
       if (this.moving === 0 && this.stale) {
         this.stale = false;
         void this.refresh();
       }
     }
+  }
+
+  /**
+   * A move the server took: `settled` gets it, with the moved task's stored rank from the answer (`answer`, the task after the move)
+   * when it carries one, and the creates drawn while it was out are placed again by their stored rank, since the server ranked each
+   * against the order on the side of the move it committed on.
+   */
+  private wentThrough(entry: { request: MoveRequest; drawn: string[] }, answer: unknown): void {
+    const rank = (answer as { backlog_rank?: unknown } | undefined)?.backlog_rank;
+    const ranked = (t: TaskListItem) => (t.ref === entry.request.ref && typeof rank === 'number' ? { ...t, backlog_rank: rank } : t);
+    const settled = applyMove(this.settled!, entry.request).map(ranked);
+    const drawn = settled.filter((t) => entry.drawn.includes(t.ref));
+    const order = this.catalog.map((initiative) => initiative.slug);
+    this.settled = drawn.reduce(
+      (list, task) => {
+        const at = insertionIndex(list, task, order);
+        return [...list.slice(0, at), task, ...list.slice(at)];
+      },
+      settled.filter((t) => !drawn.includes(t)),
+    );
   }
 
   /** Reads the backlog, showing the skeleton until it lands; of overlapping reads the newest outcome to land is shown. */

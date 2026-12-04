@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keyAction, keyTarget, moveControls, moveRequest, moveTarget, MOVE_ACTIONS, planMove, refocusAfterAnswer, reordered, rollback, slotIndex } from './backlogOrder';
+import { keyAction, keyTarget, moveControls, moveRequest, moveTarget, MOVE_ACTIONS, planMove, refocusAfterAnswer, reordered, replayMoves, applyMove, slotIndex } from './backlogOrder';
 
 const REFS = ['aa-1', 'aa-2', 'aa-3', 'aa-4'];
 
@@ -114,38 +114,11 @@ describe('the optimistic reorder', () => {
     expect(planMove(items, 'cc-9', 0)).toBeUndefined();
   });
 
-  it('rolls back to the exact prior order, element for element, after the new order was shown', () => {
-    const move = planMove(items, 'aa-3', 0)!;
-    expect(move.next.map((t) => t.ref)).not.toEqual(items.map((t) => t.ref));
-    const back = rollback(move);
-    expect(back).toEqual(items);
-    back.forEach((t, i) => expect(t).toBe(items[i]));
-  });
-
-  it('puts back only the moved group and keeps a task of it that came after the move, by its place', () => {
-    const move = planMove(items, 'aa-1', 2)!;
-    const added = item('aa-9');
-    const shown = [...move.next, added];
-    const back = rollback(move, shown, (list) => list.length);
-    expect(back.map((t) => t.ref)).toEqual([...items.map((t) => t.ref), 'aa-9']);
-    expect(rollback(move, shown).map((t) => t.ref)).toEqual([...items.map((t) => t.ref), 'aa-9']);
-  });
-
-  it('leaves tiles of other groups where they are', () => {
-    const move = planMove(items, 'aa-1', 2)!;
-    const shown = move.next.slice();
-    const [b1, b2] = [shown.findIndex((t) => t.ref === 'bb-1'), shown.findIndex((t) => t.ref === 'bb-2')];
-    [shown[b1], shown[b2]] = [shown[b2]!, shown[b1]!];
-    const refs = rollback(move, shown).map((t) => t.ref);
-    expect(refs.filter((r) => r.startsWith('aa'))).toEqual(['aa-1', 'aa-2', 'aa-3']);
-    expect(refs.filter((r) => r.startsWith('bb'))).toEqual(['bb-2', 'bb-1']);
-  });
-
-  it('rolls back a copy, so a later change of the shown list cannot corrupt the prior order', () => {
-    const move = planMove(items, 'aa-1', 2)!;
-    const back = rollback(move);
-    back.reverse();
-    expect(rollback(move).map((t) => t.ref)).toEqual(items.map((t) => t.ref));
+  it('applies its own request to the list it was planned on, giving the list it shows', () => {
+    for (const [ref, to] of [['aa-3', 0], ['aa-1', 2], ['aa-1', 1], ['bb-1', 1], ['aa-3', 1]] as const) {
+      const move = planMove(items, ref, to)!;
+      expect(applyMove(items, move.request)).toEqual(move.next);
+    }
   });
 
   it('keeps the same tasks, none lost and none doubled', () => {
@@ -256,5 +229,71 @@ describe('the focus once a key move has answered', () => {
   it('goes nowhere when the handle is gone', () => {
     expect(refocusAfterAnswer(body, body, null)).toBe(false);
     expect(refocusAfterAnswer(null, body, null)).toBe(false);
+  });
+});
+
+describe('a move request applied as the server reads it', () => {
+  const list = [item('aa-1'), item('bb-1'), item('aa-2'), item('bb-2'), item('aa-3'), item('aa-4')];
+  const refs = (tasks: readonly { ref: string }[]) => tasks.map((t) => t.ref);
+
+  it('puts the task first for top and last for bottom, in the slots its group holds', () => {
+    expect(refs(applyMove(list, { ref: 'aa-3', body: { top: true } }))).toEqual(['aa-3', 'bb-1', 'aa-1', 'bb-2', 'aa-2', 'aa-4']);
+    expect(refs(applyMove(list, { ref: 'aa-2', body: { bottom: true } }))).toEqual(['aa-1', 'bb-1', 'aa-3', 'bb-2', 'aa-4', 'aa-2']);
+    expect(refs(applyMove(list, { ref: 'bb-1', body: { bottom: true } }))).toEqual(['aa-1', 'bb-2', 'aa-2', 'bb-1', 'aa-3', 'aa-4']);
+  });
+
+  it('puts the task just before its anchor, moving up or down', () => {
+    expect(refs(applyMove(list, { ref: 'aa-4', body: { before: 'aa-2' } }))).toEqual(['aa-1', 'bb-1', 'aa-4', 'bb-2', 'aa-2', 'aa-3']);
+    expect(refs(applyMove(list, { ref: 'aa-1', body: { before: 'aa-4' } }))).toEqual(['aa-2', 'bb-1', 'aa-3', 'bb-2', 'aa-1', 'aa-4']);
+  });
+
+  it('changes nothing for a task the list does not hold, an anchor it does not hold, or an anchor of another group', () => {
+    for (const request of [
+      { ref: 'cc-1', body: { top: true } },
+      { ref: 'aa-1', body: { before: 'aa-9' } },
+      { ref: 'aa-1', body: { before: 'bb-2' } },
+      { ref: 'aa-1', body: { before: 'aa-1' } },
+    ] as const) {
+      expect(refs(applyMove(list, request))).toEqual(refs(list));
+    }
+  });
+
+  it('returns a copy and leaves the list it was given as it was', () => {
+    const before = refs(list);
+    const out = applyMove(list, { ref: 'aa-1', body: { bottom: true } });
+    out.reverse();
+    expect(refs(list)).toEqual(before);
+    expect(applyMove(list, { ref: 'zz-1', body: { top: true } })).not.toBe(list);
+  });
+});
+
+describe('the moves still out drawn again on the order the server holds', () => {
+  const settled = [item('aa-1'), item('aa-2'), item('aa-3'), item('bb-1'), item('bb-2')];
+  const refs = (tasks: readonly { ref: string }[]) => tasks.map((t) => t.ref);
+
+  it('is the settled order itself, as a copy, with no move out', () => {
+    const shown = replayMoves(settled, []);
+    expect(shown).toEqual(settled);
+    expect(shown).not.toBe(settled);
+  });
+
+  it('applies the moves in the order they were sent, each on the list the one before it left', () => {
+    const first = planMove(settled, 'aa-1', 2)!;
+    const second = planMove(first.next, 'aa-2', 2)!;
+    expect(refs(replayMoves(settled, [first.request, second.request]))).toEqual(refs(second.next));
+  });
+
+  it('drops a refused first move without the second keeping it: the moved tiles regain their order relative to each other', () => {
+    const first = planMove(settled, 'aa-1', 2)!;
+    const second = planMove(first.next, 'aa-3', 0)!;
+    expect(refs(second.next)).toEqual(['aa-3', 'aa-2', 'aa-1', 'bb-1', 'bb-2']);
+    // The first was refused: only the second is out. aa-1 and aa-2 are back in their prior order; aa-3 is still first.
+    expect(refs(replayMoves(settled, [second.request]))).toEqual(['aa-3', 'aa-1', 'aa-2', 'bb-1', 'bb-2']);
+  });
+
+  it('keeps another group\'s move out while one group\'s move is dropped', () => {
+    const mine = planMove(settled, 'aa-3', 0)!;
+    const theirs = planMove(mine.next, 'bb-2', 0)!;
+    expect(refs(replayMoves(settled, [theirs.request]))).toEqual(['aa-1', 'aa-2', 'aa-3', 'bb-2', 'bb-1']);
   });
 });

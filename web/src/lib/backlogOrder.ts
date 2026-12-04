@@ -1,5 +1,5 @@
 // The order logic of the Backlog's reordering (PRD R7, SPEC 11), with no DOM: the `POST /tasks/{ref}/move` request an index change
-// makes, the optimistic reorder and its rollback, and the target and disabled state of the five ways to move a tile (To top, To bottom,
+// makes, the optimistic reorder and how it is drawn again when a move fails, and the target and disabled state of the five ways to move a tile (To top, To bottom,
 // Move up, Move down, and on the handle ArrowUp, ArrowDown, Home and End). Indexes are positions inside one initiative's group.
 
 /** The body of `POST /tasks/{ref}/move`: exactly one field, as the API requires. */
@@ -67,13 +67,25 @@ interface Ordered {
   initiative: string;
 }
 
-/** A move made optimistically: the request to send, the list to show at once, and the list to put back when it fails. */
+/** A move made optimistically: the request to send and the list to show at once. */
 export interface PendingMove<T extends Ordered> {
   request: MoveRequest;
   /** The whole list with the task already at its new place. */
   next: T[];
-  /** The whole list as it was, in its exact prior order. */
-  prior: T[];
+}
+
+/** The indexes of `items` that hold a task of `initiative`, in list order. */
+function groupSlots<T extends Ordered>(items: readonly T[], initiative: string): number[] {
+  return items.flatMap((t, i) => (t.initiative === initiative ? [i] : []));
+}
+
+/** `items` with the tasks of one group put in the order `group`, in the slots `slots` the group holds: a copy. */
+function placed<T>(items: readonly T[], slots: readonly number[], group: readonly T[]): T[] {
+  const out = items.slice();
+  group.forEach((t, k) => {
+    out[slots[k]!] = t;
+  });
+  return out;
 }
 
 /**
@@ -84,10 +96,7 @@ export interface PendingMove<T extends Ordered> {
 export function planMove<T extends Ordered>(items: readonly T[], ref: string, to: number): PendingMove<T> | undefined {
   const task = items.find((t) => t.ref === ref);
   if (task === undefined) return undefined;
-  const slots: number[] = [];
-  items.forEach((t, i) => {
-    if (t.initiative === task.initiative) slots.push(i);
-  });
+  const slots = groupSlots(items, task.initiative);
   const group = slots.map((i) => items[i]!);
   const from = group.findIndex((t) => t.ref === ref);
   const request = moveRequest(
@@ -96,48 +105,35 @@ export function planMove<T extends Ordered>(items: readonly T[], ref: string, to
     to,
   );
   if (request === undefined) return undefined;
-  const next = items.slice();
-  reordered(group, from, to).forEach((t, k) => {
-    next[slots[k]!] = t;
-  });
-  return { request, next, prior: items.slice() };
-}
-
-/** The index just after the last task of `initiative` in `list`, or the end when it holds none. */
-function afterGroup<T extends Ordered>(list: readonly T[], initiative: string): number {
-  const last = list.map((t) => t.initiative).lastIndexOf(initiative);
-  return last < 0 ? list.length : last + 1;
+  return { request, next: placed(items, slots, reordered(group, from, to)) };
 }
 
 /**
- * The list to show when a move fails, from `shown` (the list on screen now, which may hold changes made since the move began: a
- * Quick-add drawn, another group's own optimistic move). Only the moved task's group is put back: the tasks it held before the move
- * return to the exact relative order they had, in the slots they now fill. Every other tile stays where it is, and a task of that
- * group that was not there before the move (a create drawn meanwhile) is kept and placed again by `place`, the index in a list
- * where that task goes by its stored rank. With nothing added meanwhile the result is the exact prior order of that group.
+ * `items` after the server applies `request` to them, as `POST /tasks/{ref}/move` reads its body: the task goes first (`top`) or
+ * last (`bottom`) in its initiative's group, or just before the task `before` names. The group keeps the slots it holds; the other
+ * groups do not change. A request naming a task the list does not hold, or an anchor outside the task's group, changes nothing.
+ * A copy: the argument is not changed.
  */
-export function rollback<T extends Ordered>(move: PendingMove<T>, shown: readonly T[] = move.next, place?: (list: readonly T[], task: T) => number): T[] {
-  const initiative = move.prior.find((t) => t.ref === move.request.ref)?.initiative;
-  const before = move.prior.filter((t) => t.initiative === initiative).map((t) => t.ref);
-  const known = new Set(before);
-  const extras = shown.filter((t) => t.initiative === initiative && !known.has(t.ref));
-  const rest = shown.filter((t) => !extras.includes(t));
-  const slots: number[] = [];
-  rest.forEach((t, i) => {
-    if (t.initiative === initiative) slots.push(i);
-  });
-  const held = new Map(rest.filter((t) => t.initiative === initiative).map((t) => [t.ref, t]));
-  const out = rest.slice();
-  before
-    .filter((ref) => held.has(ref))
-    .forEach((ref, k) => {
-      out[slots[k]!] = held.get(ref)!;
-    });
-  for (const extra of extras) {
-    const at = place === undefined ? afterGroup(out, extra.initiative) : place(out, extra);
-    out.splice(at, 0, extra);
-  }
-  return out;
+export function applyMove<T extends Ordered>(items: readonly T[], request: MoveRequest): T[] {
+  const task = items.find((t) => t.ref === request.ref);
+  if (task === undefined) return items.slice();
+  const slots = groupSlots(items, task.initiative);
+  const rest = slots.map((i) => items[i]!).filter((t) => t !== task);
+  const body = request.body;
+  const at = 'before' in body ? rest.findIndex((t) => t.ref === body.before) : 'top' in body ? 0 : rest.length;
+  if (at < 0) return items.slice();
+  rest.splice(at, 0, task);
+  return placed(items, slots, rest);
+}
+
+/**
+ * The list to show while moves are out: `settled` (the order the server is known to hold, every move that went through applied)
+ * with each request still out applied in the order it was sent. When a move fails it is dropped from `out` and the list is drawn
+ * again from here, so the tiles it moved go back to the relative order the server holds, while every other move still out (of
+ * the same group or another) and every create drawn meanwhile stays shown.
+ */
+export function replayMoves<T extends Ordered>(settled: readonly T[], out: readonly MoveRequest[]): T[] {
+  return out.reduce<T[]>((list, request) => applyMove(list, request), settled.slice());
 }
 
 /** One control of a tile: where its task would go, or that it is disabled. */

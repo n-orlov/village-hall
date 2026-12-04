@@ -225,5 +225,72 @@ for (const vp of logicViewports) {
         expect((await rendered(page))[0]?.refs.slice(0, 3)).toEqual([seeded.a, seeded.b, seeded.c]);
       });
     }
+
+    // Two moves of one group out at once, then answered: each refused one is dropped and the page is drawn again from the order the
+    // server holds with the moves still out applied, so a second rollback never puts back a list that still holds the first refused
+    // move. Creates drawn meanwhile in the moved group and in an older initiative that had no tile stay where their stored rank and
+    // the filter put them, and the page ends as the filtered rank-sorted read says.
+    const overlapping: { name: string; order: [number, number]; outcome: ['refuse' | 'pass', 'refuse' | 'pass'] }[] = [
+      { name: 'both refused, the first answered first', order: [0, 1], outcome: ['refuse', 'refuse'] },
+      { name: 'both refused, the second answered first', order: [1, 0], outcome: ['refuse', 'refuse'] },
+      { name: 'the first refused, the second going through', order: [0, 1], outcome: ['refuse', 'pass'] },
+    ];
+    for (const [i, { name, order, outcome }] of overlapping.entries()) {
+      test(`two overlapping moves of one group settle to the filtered rank-sorted read with the quick-adds kept: ${name}`, async ({ page, playwright, baseURL }) => {
+        await page.route('**/api/v1/stream', (route) => route.abort());
+        const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'quickadd-offline' } });
+        const tag = `e2e-qo-${i}-${vp.name}`;
+        // o is made first and has no task, so the quick-add into it opens a group drawn before z's.
+        const [o, z] = ['o', 'z'].map((x) => `e2e-qo-${i}-${vp.name}-${x}`);
+        for (const slug of [o, z]) await post(api, '/api/v1/initiatives', { slug, title: slug, tags: [tag] });
+        const seeded: Record<string, string> = {};
+        for (const key of ['a', 'b', 'c']) seeded[key] = (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: z, title: `Z ${key} ${vp.name}` })).ref;
+        await page.goto(`/#/backlog?tag=${tag}`);
+        await expect.poll(() => rendered(page).then((g) => g.flatMap((x) => x.refs)), FIVE_SECONDS).toEqual([seeded.a, seeded.b, seeded.c]);
+        await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+
+        // Every move is held until let go, then refused with a conflict or passed on to the server.
+        const held: { let: (how: 'refuse' | 'pass') => void }[] = [];
+        const settled: Promise<void>[] = [];
+        await page.route('**/move', async (route) => {
+          const go = Promise.withResolvers<'refuse' | 'pass'>();
+          const done = Promise.withResolvers<void>();
+          held.push({ let: go.resolve });
+          settled.push(done.promise);
+          const how = await go.promise;
+          // A passed move is fetched before it is answered, so the server has committed it before the read below compares.
+          if (how === 'pass') await route.fulfill({ response: await route.fetch() });
+          else await route.fulfill({ status: 409, contentType: 'application/problem+json', body: JSON.stringify({ title: 'refused', status: 409 }) });
+          done.resolve();
+        });
+        const tile = (key: string) => page.locator(`[data-testid=backlog-tile][data-ref="${seeded[key]}"]`);
+        await tile('a').getByRole('button', { name: 'To bottom' }).click();
+        await expect.poll(() => held.length, FIVE_SECONDS).toBe(1);
+        await expect.poll(() => rendered(page).then((g) => g[0]?.refs), FIVE_SECONDS).toEqual([seeded.b, seeded.c, seeded.a]);
+        await tile('c').getByRole('button', { name: 'To top' }).click();
+        await expect.poll(() => held.length, FIVE_SECONDS).toBe(2);
+        await expect.poll(() => rendered(page).then((g) => g[0]?.refs), FIVE_SECONDS).toEqual([seeded.c, seeded.b, seeded.a]);
+        await filed(page, z, `Z during 1 ${vp.name}`);
+        await filed(page, o, `O during ${vp.name}`);
+        await filed(page, z, `Z during 2 ${vp.name}`);
+        await expect.poll(() => rendered(page).then((g) => g.map((x) => [x.initiative, x.refs.length])), FIVE_SECONDS).toEqual([
+          [o, 1],
+          [z, 5],
+        ]);
+
+        for (const n of order) {
+          held[n]!.let(outcome[n]!);
+          await settled[n];
+        }
+        const expected = await authoritative(api, tag);
+        expect(expected.map((g) => [g.initiative, g.refs.length])).toEqual([
+          [o, 1],
+          [z, 5],
+        ]);
+        const seededOrder = outcome[1] === 'pass' ? [seeded.c, seeded.a, seeded.b] : [seeded.a, seeded.b, seeded.c];
+        expect(expected[1]?.refs.slice(0, 3)).toEqual(seededOrder);
+        await expect.poll(() => rendered(page), FIVE_SECONDS).toEqual(expected);
+      });
+    }
   });
 }

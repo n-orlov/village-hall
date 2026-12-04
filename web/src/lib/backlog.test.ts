@@ -430,6 +430,124 @@ describe('moving a tile', () => {
       expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-3', 'aa-3', 'bb-1', 'bb-2']);
     });
 
+    /** A send held open: `answer` resolves it with the task after the move, `refuse` rejects it. */
+    function held() {
+      const sends: { answer: (task?: unknown) => void; refuse: (e: Error) => void }[] = [];
+      const send = () =>
+        new Promise<unknown>((answer, refuse) => {
+          sends.push({ answer, refuse });
+        });
+      return { sends, send };
+    }
+
+    // The order the server reads under sort=rank after both moves were refused: the old tasks and the creates by stored rank.
+    const groupsOf = (tasks: TaskListItem[]) => groupByInitiative(tasks).map((g) => [g.initiative, refs(g.tasks)]);
+
+    it('puts back the prior order of the moved group when two moves of it were out and both are refused, first answer first', async () => {
+      const five = [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('bb-1', 1024)];
+      const store = new BacklogStore({ listQuery: async () => five }, () => undefined);
+      store.setCatalog([{ id: '1', slug: 'cc' }, { id: '2', slug: 'aa' }, { id: '3', slug: 'bb' }]);
+      await store.load();
+      const { sends, send } = held();
+      const first = store.move('aa-1', 2, send);
+      const second = store.move('aa-2', 2, send);
+      expect(refs(store.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2', 'bb-1']);
+      store.add(ranked('aa-4', 4096));
+      store.add(ranked('cc-1', 1024));
+      store.add(ranked('aa-5', 5120));
+      sends[0]!.refuse(new Error('first'));
+      expect(await first).toBe('first');
+      // Only the second is out: it is drawn on the order the server holds, so aa-1 is back before aa-3.
+      expect(groupsOf(store.state.tasks)).toEqual([
+        ['cc', ['cc-1']],
+        ['aa', ['aa-1', 'aa-3', 'aa-4', 'aa-5', 'aa-2']],
+        ['bb', ['bb-1']],
+      ]);
+      sends[1]!.refuse(new Error('second'));
+      expect(await second).toBe('second');
+      expect(groupsOf(store.state.tasks)).toEqual([
+        ['cc', ['cc-1']],
+        ['aa', ['aa-1', 'aa-2', 'aa-3', 'aa-4', 'aa-5']],
+        ['bb', ['bb-1']],
+      ]);
+    });
+
+    it('puts back the prior order when the later of two moves of one group is refused first, then the earlier', async () => {
+      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)] }, () => undefined);
+      await store.load();
+      const { sends, send } = held();
+      const first = store.move('aa-3', 0, send);
+      const second = store.move('aa-2', 0, send);
+      store.add(ranked('aa-4', 4096));
+      sends[1]!.refuse(new Error('x'));
+      await second;
+      expect(refs(store.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2', 'aa-4']);
+      sends[0]!.refuse(new Error('x'));
+      await first;
+      expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4']);
+    });
+
+    it('keeps the later move of the group that went through when the earlier one is refused, as the server applied it', async () => {
+      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096)] }, () => undefined);
+      await store.load();
+      const { sends, send } = held();
+      const first = store.move('aa-1', 3, send);
+      const second = store.move('aa-3', 0, send);
+      expect(refs(store.state.tasks)).toEqual(['aa-3', 'aa-2', 'aa-4', 'aa-1']);
+      sends[1]!.answer({ backlog_rank: 512 });
+      expect(await second).toBeUndefined();
+      sends[0]!.refuse(new Error('x'));
+      expect(await first).toBe('x');
+      expect(refs(store.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2', 'aa-4']);
+      expect(store.state.tasks[0]!.backlog_rank).toBe(512);
+    });
+
+    it('draws three moves of one group again without the refused middle one, the other two kept in the order sent', async () => {
+      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096)] }, () => undefined);
+      await store.load();
+      const { sends, send } = held();
+      const moves = [store.move('aa-4', 0, send), store.move('aa-1', 3, send), store.move('aa-2', 0, send)];
+      expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-4', 'aa-3', 'aa-1']);
+      sends[1]!.refuse(new Error('x'));
+      await moves[1];
+      expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-4', 'aa-1', 'aa-3']);
+      sends[0]!.answer();
+      sends[2]!.answer();
+      await Promise.all(moves);
+      expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-4', 'aa-1', 'aa-3']);
+    });
+
+    it('places a create drawn while a move was out by its stored rank against the moved task\'s new rank once the move goes through', async () => {
+      for (const [created, expected] of [
+        // Created before the move committed: the move to the bottom ranked the task after it.
+        [4096, ['aa-2', 'aa-3', 'aa-4', 'aa-1']],
+        // Created after it: the create is last.
+        [5120, ['aa-2', 'aa-3', 'aa-1', 'aa-4']],
+      ] as const) {
+        const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)] }, () => undefined);
+        await store.load();
+        const { sends, send } = held();
+        const pending = store.move('aa-1', 2, send);
+        store.add(ranked('aa-4', created));
+        sends[0]!.answer({ backlog_rank: created === 4096 ? 5120 : 4096 });
+        await pending;
+        expect(refs(store.state.tasks)).toEqual(expected);
+      }
+    });
+
+    it('leaves out a create the filter does not show while a move is out, and after it is refused', async () => {
+      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048)] }, () => undefined);
+      await store.load();
+      const { sends, send } = held();
+      const pending = store.move('aa-2', 0, send);
+      store.add(ranked('aa-3', 3072, { kind: 'watch' }));
+      store.add(ranked('aa-4', 4096, { ready: false }));
+      expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-1']);
+      sends[0]!.refuse(new Error('x'));
+      await pending;
+      expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2']);
+    });
+
     it('is the exact prior order when nothing else changed', async () => {
       const store = new BacklogStore({ listQuery: async () => base }, () => undefined);
       await store.load();
