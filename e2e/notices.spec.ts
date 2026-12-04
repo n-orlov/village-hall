@@ -214,10 +214,12 @@ test.describe('notices banner, layout', () => {
       });
       const content = page.locator(CONTENT).first();
       const mine = page.getByTestId('notices').getByTestId('notice').filter({ hasText: holder });
+      // The Timeline is scoped to this test's initiative: unscoped it draws every row the whole suite has written into the
+      // three-week window, and vis-timeline drawing that many holds the page for seconds before the view's content shows.
       const targets = [
         { name: 'Initiatives', hash: '#/initiatives' },
         { name: 'an initiative', hash: `#/i/${slug}` },
-        { name: 'Timeline', hash: '#/timeline' },
+        { name: 'Timeline', hash: `#/timeline?initiative=${slug}` },
         { name: 'Actors', hash: '#/actors' },
         { name: 'Archive', hash: '#/archive' },
         { name: 'Notes', hash: '#/notes' },
