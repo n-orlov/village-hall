@@ -164,8 +164,14 @@ pipeline {
       }
       steps {
         script {
-          if (params.DRY_RUN) {
+          if (params.DRY_RUN && !params.GITHUB_CREDENTIALS_ID) {
             sh 'ci/release-publish.sh "$OUTDIR"'
+          } else if (params.DRY_RUN) {
+            // A dry run only reads from GitHub, but gh still wants a token to do so.
+            withCredentials([usernamePassword(credentialsId: params.GITHUB_CREDENTIALS_ID,
+                                              usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+              sh 'ci/release-publish.sh "$OUTDIR"'
+            }
           } else {
             withCredentials([string(credentialsId: params.REGISTRY_CREDENTIALS_ID, variable: 'REGISTRY_PASSWORD'),
                              usernamePassword(credentialsId: params.GITHUB_CREDENTIALS_ID,
@@ -192,7 +198,7 @@ pipeline {
     }
     cleanup {
       script {
-        notifyTelegram(notifyOn: 'ALL', silent: false, title: 'board release ' + params.VERSION,
+        notifyTelegram(notifyOn: 'ALL', silent: false, title: 'village-hall release ' + params.VERSION,
                        commit: env.RELEASE_SHA, extra: params.DRY_RUN ? 'dry run, not published' : 'published')
       }
     }
