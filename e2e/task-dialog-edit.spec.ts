@@ -529,6 +529,51 @@ for (const vp of layoutViewports) {
         await expect(form.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
         await s.api.dispose();
       });
+
+      test(`${where}: a tag-only save is an empty PATCH with If-Match first; when that is stale no tag request is sent, the tag edits stay and the banner shows`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `tagstale-${where.replace(' ', '-')}`, { tags: ['tde-keep', 'tde-drop'] });
+        const dialog = await openFrom(page, source, s);
+        const form = dialog.getByTestId('edit-task-form');
+        const sent: string[] = [];
+        await page.route(`**/api/v1/tasks/${s.ref}**`, async (route) => {
+          const request = route.request();
+          if (request.method() === 'PATCH') {
+            sent.push(`PATCH ${request.postData() ?? ''} if-match=${request.headers()['if-match'] ?? ''}`);
+            // The task changed between the read and the save: the version the form holds is stale on the wire.
+            return route.continue({ headers: { ...request.headers(), 'if-match': '2001-01-01T00:00:00.000Z' } });
+          }
+          if (request.method() === 'PUT' || request.method() === 'DELETE') sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
+          return route.continue();
+        });
+        await form.getByTestId('edit-tag-input').fill('tde-new');
+        await form.getByTestId('edit-tag-add').click();
+        await form.locator('[data-testid=edit-tag][data-tag=tde-drop]').getByTestId('edit-tag-remove').click();
+        await form.getByRole('button', { name: 'Apply', exact: true }).click();
+        const banner = form.getByTestId('edit-conflict');
+        await expect(banner).toContainText('This task changed since you opened it', FIVE_SECONDS);
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toMatch(/^PATCH \{\} if-match=\S+$/);
+        await expect(form.getByTestId('edit-tag')).toHaveText([/^tde-keep/, /^tde-new/]);
+        await expect(form.getByTestId('dialog-error')).toHaveCount(0);
+        expect(await tagsOf(s.api, s.ref), 'no tag was written').toEqual(['tde-drop', 'tde-keep']);
+        // With the version matching again the same edits go through: the empty PATCH first, then the remove, then the add.
+        await page.unroute(`**/api/v1/tasks/${s.ref}**`);
+        await page.route(`**/api/v1/tasks/${s.ref}**`, async (route) => {
+          const request = route.request();
+          if (request.method() === 'PATCH' || request.method() === 'PUT' || request.method() === 'DELETE') sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
+          return route.continue();
+        });
+        sent.length = 0;
+        await banner.getByRole('button', { name: 'Reload' }).click();
+        await expect(form.getByTestId('edit-tag')).toHaveCount(2, FIVE_SECONDS);
+        await form.getByTestId('edit-tag-input').fill('tde-new');
+        await form.getByTestId('edit-tag-add').click();
+        await form.locator('[data-testid=edit-tag][data-tag=tde-drop]').getByTestId('edit-tag-remove').click();
+        await form.getByRole('button', { name: 'Apply', exact: true }).click();
+        await expect.poll(() => tagsOf(s.api, s.ref), FIVE_SECONDS).toEqual(['tde-keep', 'tde-new']);
+        expect(sent).toEqual([`PATCH /api/v1/tasks/${s.ref}`, `DELETE /api/v1/tasks/${s.ref}/tags/tde-drop`, `PUT /api/v1/tasks/${s.ref}/tags/tde-new`]);
+        await s.api.dispose();
+      });
     }
 
     test('the task page\'s Edit dialog: a tag step failing after the PATCH succeeded keeps the unsaved tag and the Description, with the fields locked while it is in flight', async ({ page, playwright, baseURL }) => {

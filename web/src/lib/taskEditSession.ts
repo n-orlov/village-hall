@@ -1,5 +1,5 @@
 // The task dialog's form model (PRD R9), with no DOM: which fields are dirty, the patch of the changed ones, the plan of tag
-// adds and removes, the save sequence (one PATCH with If-Match, then one DELETE or PUT per tag change, removes first), what each
+// adds and removes, the save sequence (one PATCH with If-Match, also for a tag-only edit, then one DELETE or PUT per tag change, removes first), what each
 // response or failure leaves in the form, the conflict banner and when the form is read-only. The component only draws.
 import { errorText } from './fetches';
 import { addEditLink, linksChanged, toTaskEditForm, toTaskPatch, type TaskEditForm } from './taskEdit';
@@ -127,12 +127,18 @@ export type SaveStep = { kind: 'patch'; body: TaskPatch; ifMatch: string } | { k
 
 export type SavePlan = { ok: true; steps: SaveStep[] } | { ok: false; error: string };
 
-/** The steps a save runs: the PATCH of the changed fields (only when there are any) with `If-Match`, then the tag steps. A form that cannot be sent is an error and no step. */
+/**
+ * The steps a save runs. A save with anything to write begins with one PATCH carrying `If-Match`, the version the form is
+ * based on, whose body holds only the changed fields (an empty object for a tag-only edit, which the server checks and
+ * answers without writing); the tag steps follow it. The PATCH goes first so a stale form is refused before any tag is written.
+ * A clean form plans nothing. A form that cannot be sent is an error and no step.
+ */
 export function planSave(session: EditSession): SavePlan {
   const patch = toTaskPatch(session.form, session.base, session.kind);
   if (!patch.ok) return patch;
-  const steps: SaveStep[] = Object.keys(patch.body).length === 0 ? [] : [{ kind: 'patch', body: patch.body, ifMatch: session.etag }];
-  return { ok: true, steps: [...steps, ...tagSteps(session.baseTags, session.tags).map((step): SaveStep => ({ kind: 'tag', step }))] };
+  const tags = tagSteps(session.baseTags, session.tags).map((step): SaveStep => ({ kind: 'tag', step }));
+  if (Object.keys(patch.body).length === 0 && tags.length === 0) return { ok: true, steps: [] };
+  return { ok: true, steps: [{ kind: 'patch', body: patch.body, ifMatch: session.etag }, ...tags] };
 }
 
 /** The requests a save makes. */

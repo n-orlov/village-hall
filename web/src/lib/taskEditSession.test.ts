@@ -124,17 +124,23 @@ describe('the patch of changed fields', () => {
 });
 
 describe('tag add and remove', () => {
-  it('a typed tag is added after the task has its own, trimmed and lowercased, and nothing is sent yet', () => {
+  it('a typed tag is added after the task has its own, trimmed and lowercased, and nothing is sent yet; its save begins with an empty PATCH', () => {
     const typed = addTag(startSession(task()), '  Beta ');
     expect(typed.ok && typed.session.tags).toEqual(['alpha', 'beta']);
     if (!typed.ok) throw new Error('refused');
     expect(dirtyFields(typed.session)).toEqual(['tags']);
-    expect(planSave(typed.session)).toEqual({ ok: true, steps: [{ kind: 'tag', step: { kind: 'add', tag: 'beta' } }] });
+    expect(planSave(typed.session)).toEqual({ ok: true, steps: [
+      { kind: 'patch', body: {}, ifMatch: '2026-03-01T10:00:00.000Z' },
+      { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
+    ] });
   });
-  it('removing an own tag plans one DELETE', () => {
+  it('removing an own tag plans an empty PATCH with If-Match, then one DELETE', () => {
     const s = removeTag(startSession(task({ tags: ['alpha', 'beta'] })), 'alpha');
     expect(s.tags).toEqual(['beta']);
-    expect(planSave(s)).toEqual({ ok: true, steps: [{ kind: 'tag', step: { kind: 'remove', tag: 'alpha' } }] });
+    expect(planSave(s)).toEqual({ ok: true, steps: [
+      { kind: 'patch', body: {}, ifMatch: '2026-03-01T10:00:00.000Z' },
+      { kind: 'tag', step: { kind: 'remove', tag: 'alpha' } },
+    ] });
   });
   it('adding a tag and then removing the same tag makes no request, and removing then re-adding one makes none either', () => {
     const typed = addTag(startSession(task()), 'beta');
@@ -209,6 +215,8 @@ function writer(failAt: Record<number, Error> = {}, start = task(), elsewhere: R
     current = { ...current, ...elsewhere[calls.length] };
     const error = failAt[calls.length];
     if (error !== undefined) throw error;
+    // A PATCH that changes nothing writes nothing, so the task's version stays where it was, as on the server.
+    if (call.op === 'PATCH' && Object.keys(call.arg as object).length === 0) return current;
     return answer(change());
   };
   return {
@@ -262,6 +270,7 @@ describe('a three-step save', () => {
     expect(planSave(result.session)).toEqual({
       ok: true,
       steps: [
+        { kind: 'patch', body: {}, ifMatch: '2026-03-01T10:00:01.000Z' },
         { kind: 'tag', step: { kind: 'remove', tag: 'old' } },
         { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
       ],
@@ -274,7 +283,7 @@ describe('a three-step save', () => {
     const typed = addTag(removeTag(startSession(task({ tags })), 't3'), 'fresh');
     if (!typed.ok) throw new Error(typed.error);
     const result = await runSave(api, 'p-1', typed.session);
-    expect(calls.map((c) => `${c.op} ${String(c.arg)}`)).toEqual(['DELETE t3', 'PUT fresh']);
+    expect(calls.map((c) => `${c.op} ${JSON.stringify(c.arg)}`)).toEqual(['PATCH {}', 'DELETE "t3"', 'PUT "fresh"']);
     expect(result.ok).toBe(true);
     expect(result.session.baseTags).toHaveLength(20);
     expect(result.session.baseTags).toContain('fresh');
@@ -291,7 +300,7 @@ describe('a three-step save', () => {
     expect(result.session.form.description).toBe('New body');
     expect(isDirty(result.session)).toBe(false);
     const next = edit(result.session, { title: 'Mine' });
-    expect(planSave(next)).toEqual({ ok: true, steps: [{ kind: 'patch', body: { title: 'Mine' }, ifMatch: '2026-03-01T10:00:01.000Z' }] });
+    expect(planSave(next)).toEqual({ ok: true, steps: [{ kind: 'patch', body: { title: 'Mine' }, ifMatch: result.session.etag }] });
   });
 
   it('a tag someone else added, seen in an answer, is kept: the form stays clean and no later save deletes it', async () => {
@@ -311,6 +320,7 @@ describe('a three-step save', () => {
     expect(planSave(result.session)).toEqual({
       ok: true,
       steps: [
+        { kind: 'patch', body: {}, ifMatch: '2026-03-01T10:00:01.000Z' },
         { kind: 'tag', step: { kind: 'remove', tag: 'old' } },
         { kind: 'tag', step: { kind: 'add', tag: 'beta' } },
       ],
@@ -353,11 +363,15 @@ describe('If-Match', () => {
     expect(calls[1]?.ifMatch).toBe('2026-03-01T10:00:01.000Z');
     expect(second.session.etag).toBe('2026-03-01T10:00:02.000Z');
   });
-  it('is re-based by a tag answer too, and tag requests carry none', async () => {
+  it('is re-based by a tag answer too, and only the PATCH carries one: a tag-only save sends it on an empty PATCH first', async () => {
     const { api, calls } = writer();
     const s = typedTag(startSession(task()), 'beta');
     const result = await runSave(api, 'p-1', s);
-    expect(calls[0]?.ifMatch).toBeUndefined();
+    expect(calls.map((c) => [c.op, c.ifMatch])).toEqual([
+      ['PATCH', '2026-03-01T10:00:00.000Z'],
+      ['PUT', undefined],
+    ]);
+    expect(calls[0]?.arg).toEqual({});
     expect(result.session.etag).toBe('2026-03-01T10:00:01.000Z');
   });
   it('stays the old one when the PATCH failed, so a retry is still conditional on what the person saw', async () => {
@@ -565,10 +579,55 @@ describe('409 handling', () => {
     expect(result.session.conflict).toBe(false);
     expect(result.session.error).toBe('task p-1 is closed');
   });
-  it('a 409 on a tag step is a plain error', async () => {
-    const { api } = writer({ 1: stale });
+  it('a 409 on a tag step is a plain error, not the conflict', async () => {
+    const { api } = writer({ 2: stale });
     const result = await runSave(api, 'p-1', typedTag(startSession(task()), 'beta'));
     expect(result.session.conflict).toBe(false);
+    expect(result.session.error).toBe('task p-1 changed since you read it');
+  });
+  it('a stale tag-only save stops at the empty PATCH: no tag request is made, the tag edits stay, and the conflict shows', async () => {
+    const { api, calls } = writer({ 1: stale }, task({ tags: ['alpha', 'old'] }));
+    const start = removeTag(typedTag(startSession(task({ tags: ['alpha', 'old'] })), 'beta'), 'old');
+    const result = await runSave(api, 'p-1', start);
+    expect(calls.map((c) => c.op)).toEqual(['PATCH']);
+    expect(calls[0]?.arg).toEqual({});
+    expect(result.ok).toBe(false);
+    expect(result.done).toEqual([]);
+    expect(result.session.conflict).toBe(true);
+    expect(result.session.error).toBe(CONFLICT_MESSAGE);
+    expect(result.session.tags).toEqual(['alpha', 'beta']);
+    expect(dirtyFields(result.session)).toEqual(['tags']);
+    expect(result.session.etag).toBe(start.etag);
+  });
+  it('a stale save of a single tag remove stops before the DELETE', async () => {
+    const { api, calls } = writer({ 1: stale }, task({ tags: ['alpha', 'beta'] }));
+    const result = await runSave(api, 'p-1', removeTag(startSession(task({ tags: ['alpha', 'beta'] })), 'beta'));
+    expect(calls.map((c) => c.op)).toEqual(['PATCH']);
+    expect(result.session.conflict).toBe(true);
+    expect(result.session.tags).toEqual(['alpha']);
+  });
+  it('a stale save of fields and tags stops at the PATCH and sends no tag request', async () => {
+    const { api, calls } = writer({ 1: stale });
+    const result = await runSave(api, 'p-1', typedTag(edit(startSession(task()), { title: 'Mine' }), 'beta'));
+    expect(calls.map((c) => c.op)).toEqual(['PATCH']);
+    expect(calls[0]?.arg).toEqual({ title: 'Mine' });
+    expect(result.session.conflict).toBe(true);
+  });
+  it('a matching tag-only save sends the empty PATCH, then the removes, then the adds, in that order', async () => {
+    const { api, calls } = writer({}, task({ tags: ['alpha', 'old'] }));
+    const start = typedTag(removeTag(typedTag(startSession(task({ tags: ['alpha', 'old'] })), 'beta'), 'old'), 'gamma');
+    const result = await runSave(api, 'p-1', start);
+    expect(calls.map((c) => `${c.op} ${JSON.stringify(c.arg)}`)).toEqual(['PATCH {}', 'DELETE "old"', 'PUT "beta"', 'PUT "gamma"']);
+    expect(result.ok).toBe(true);
+    expect(result.session.baseTags).toEqual(['alpha', 'beta', 'gamma']);
+    expect(isDirty(result.session)).toBe(false);
+  });
+  it('a tag added and removed again, and an untouched form, write nothing at all, not even an empty PATCH', async () => {
+    const { api, calls } = writer();
+    const gone = removeTag(typedTag(startSession(task()), 'beta'), 'beta');
+    expect((await runSave(api, 'p-1', gone)).ok).toBe(true);
+    expect((await runSave(api, 'p-1', startSession(task()))).ok).toBe(true);
+    expect(calls).toEqual([]);
   });
   it('Reload replaces the form with the task as it is now and drops the edits', () => {
     const mine = edit(startSession(task()), { title: 'Mine' });

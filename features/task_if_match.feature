@@ -78,6 +78,27 @@ Feature: ETag on task documents and If-Match on PATCH /api/v1/tasks/{ref}
     And the backlog_rank and updated_at of the task "aa-1" are unchanged
     And exactly 0 task_updated events exist for the task "aa-1"
 
+  Scenario: an empty patch with a matching If-Match is 200 and writes nothing, the first request of a tag-only edit
+    Given I request the task "aa-1" as actor "claude@laptop"
+    And I remember the ETag of the response
+    And I note the backlog_rank and updated_at of the task "aa-1"
+    When I patch the task "aa-1" with body "{}" as actor "claude@laptop" with the remembered ETag as If-Match
+    Then the response status is 200
+    And the response ETag is the quoted response path "updated_at"
+    And the backlog_rank and updated_at of the task "aa-1" are unchanged
+    And exactly 0 task_updated events exist for the task "aa-1"
+
+  Scenario: an empty patch with a stale If-Match is 409 and writes nothing, so a tag edit behind it is not sent
+    Given I request the task "aa-1" as actor "claude@laptop"
+    And I remember the ETag of the response
+    And I add the tag "later" to the task "aa-1" as actor "claude@laptop"
+    And I note the backlog_rank and updated_at of the task "aa-1"
+    When I patch the task "aa-1" with body "{}" as actor "claude@laptop" with the remembered ETag as If-Match
+    Then the response status is 409
+    And the response path "detail" is "task aa-1 changed since you read it"
+    And the backlog_rank and updated_at of the task "aa-1" are unchanged
+    And exactly 1 task_updated events exist for the task "aa-1"
+
   Scenario: an If-Match that is not a timestamp is 409
     When I patch the task "aa-1" with body "{'title':'Mine'}" as actor "claude@laptop" with If-Match "nonsense"
     Then the response status is 409
