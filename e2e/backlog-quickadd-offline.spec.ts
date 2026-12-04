@@ -292,5 +292,104 @@ for (const vp of logicViewports) {
         await expect.poll(() => rendered(page), FIVE_SECONDS).toEqual(expected);
       });
     }
+
+    // Moves that went through, answered in another order than the server committed them (each held until committed, then held
+    // again until answered), beside Quick-adds into the moved group and into an older initiative that had no tile. Whatever the
+    // order of the answers, and whether a move out beside them is refused, the page ends as the filtered rank-sorted read says: an
+    // answer never puts back the order of a commit the server has already overtaken.
+    type Step = ['commit' | 'deliver' | 'refuse', number];
+    const reordered: { name: string; moves: [string, 'To top' | 'To bottom'][]; steps: Step[]; seeded: string[] }[] = [
+      {
+        name: 'one tile to the bottom then the top, answered top first, beside a refused move of another tile',
+        moves: [['c', 'To top'], ['a', 'To bottom'], ['a', 'To top']],
+        steps: [['commit', 1], ['commit', 2], ['deliver', 2], ['deliver', 1], ['refuse', 0]],
+        seeded: ['a', 'b', 'c'],
+      },
+      {
+        name: 'one tile to the bottom then the top, answered top first, nothing refused',
+        moves: [['a', 'To bottom'], ['a', 'To top']],
+        steps: [['commit', 0], ['commit', 1], ['deliver', 1], ['deliver', 0]],
+        seeded: ['a', 'b', 'c'],
+      },
+      {
+        name: 'two tiles to the top, answered in reverse, nothing refused',
+        moves: [['c', 'To top'], ['b', 'To top']],
+        steps: [['commit', 0], ['commit', 1], ['deliver', 1], ['deliver', 0]],
+        seeded: ['b', 'c', 'a'],
+      },
+      {
+        name: 'two tiles to the top committed in reverse, the middle move refused before the first is answered',
+        moves: [['c', 'To top'], ['b', 'To top'], ['a', 'To top']],
+        steps: [['commit', 0], ['commit', 2], ['deliver', 2], ['refuse', 1], ['deliver', 0]],
+        seeded: ['a', 'c', 'b'],
+      },
+    ];
+    for (const [i, { name, moves, steps, seeded: settledOrder }] of reordered.entries()) {
+      test(`moves answered out of commit order settle to the filtered rank-sorted read with the quick-adds kept: ${name}`, async ({ page, playwright, baseURL }) => {
+        await page.route('**/api/v1/stream', (route) => route.abort());
+        const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'quickadd-offline' } });
+        const tag = `e2e-qx-${i}-${vp.name}`;
+        // o is made first and has no task, so the quick-add into it opens a group drawn before z's.
+        const [o, z] = ['o', 'z'].map((x) => `e2e-qx-${i}-${vp.name}-${x}`);
+        for (const slug of [o, z]) await post(api, '/api/v1/initiatives', { slug, title: slug, tags: [tag] });
+        const seeded: Record<string, string> = {};
+        for (const key of ['a', 'b', 'c']) seeded[key] = (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: z, title: `Z ${key} ${vp.name}` })).ref;
+        await page.goto(`/#/backlog?tag=${tag}`);
+        await expect.poll(() => rendered(page).then((g) => g.flatMap((x) => x.refs)), FIVE_SECONDS).toEqual([seeded.a, seeded.b, seeded.c]);
+        await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+
+        // Each move is held until told to commit (passed on to the server) or be refused, and a committed one again until answered.
+        const gates: { act: (how: 'commit' | 'refuse') => void; committed: Promise<void>; deliver: () => void; done: Promise<void> }[] = [];
+        await page.route('**/move', async (route) => {
+          const how = Promise.withResolvers<'commit' | 'refuse'>();
+          const committed = Promise.withResolvers<void>();
+          const deliver = Promise.withResolvers<void>();
+          const done = Promise.withResolvers<void>();
+          gates.push({ act: how.resolve, committed: committed.promise, deliver: deliver.resolve, done: done.promise });
+          if ((await how.promise) === 'refuse') {
+            await route.fulfill({ status: 409, contentType: 'application/problem+json', body: JSON.stringify({ title: 'refused', status: 409 }) });
+          } else {
+            const response = await route.fetch();
+            expect(response.status()).toBe(200);
+            committed.resolve();
+            await deliver.promise;
+            await route.fulfill({ response });
+          }
+          done.resolve();
+        });
+        for (const [n, [key, button]] of moves.entries()) {
+          await page.locator(`[data-testid=backlog-tile][data-ref="${seeded[key]}"]`).getByRole('button', { name: button }).click();
+          await expect.poll(() => gates.length, FIVE_SECONDS).toBe(n + 1);
+        }
+        await filed(page, z, `Z during 1 ${vp.name}`);
+        await filed(page, o, `O during ${vp.name}`);
+        await filed(page, z, `Z during 2 ${vp.name}`);
+        await expect.poll(() => rendered(page).then((g) => g.map((x) => [x.initiative, x.refs.length])), FIVE_SECONDS).toEqual([
+          [o, 1],
+          [z, 5],
+        ]);
+
+        for (const [what, n] of steps) {
+          const gate = gates[n]!;
+          if (what === 'commit') {
+            gate.act('commit');
+            await gate.committed;
+          } else if (what === 'deliver') {
+            gate.deliver();
+            await gate.done;
+          } else {
+            gate.act('refuse');
+            await gate.done;
+          }
+        }
+        const expected = await authoritative(api, tag);
+        expect(expected.map((g) => [g.initiative, g.refs.length])).toEqual([
+          [o, 1],
+          [z, 5],
+        ]);
+        expect(expected[1]?.refs.filter((ref) => Object.values(seeded).includes(ref))).toEqual(settledOrder.map((key) => seeded[key]));
+        await expect.poll(() => rendered(page), FIVE_SECONDS).toEqual(expected);
+      });
+    }
   });
 }

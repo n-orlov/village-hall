@@ -193,6 +193,19 @@ export function chipTone(chip: BacklogChip): Tone {
   return CHIP_TONES[chip];
 }
 
+/** Whether `answered` (a move answer's `updated_at`) is earlier than `held` (the task's as `settled` holds it); unreadable is never earlier. */
+export function committedBefore(answered: unknown, held: unknown): boolean {
+  if (typeof answered !== 'string' || typeof held !== 'string') return false;
+  return Date.parse(answered) < Date.parse(held);
+}
+
+/** The task with the stored rank and `updated_at` a move answer carries; a field the answer leaves out keeps the task's. */
+function withAnswer(task: TaskListItem, answer: { backlog_rank?: unknown; updated_at?: unknown } | undefined): TaskListItem {
+  const rank = answer?.backlog_rank;
+  const at = answer?.updated_at;
+  return { ...task, ...(typeof rank === 'number' ? { backlog_rank: rank } : {}), ...(typeof at === 'string' ? { updated_at: at } : {}) };
+}
+
 /** What the Backlog view shows: the ready tasks in server order, whether the first read is out, and why a read failed. */
 export interface BacklogState {
   tasks: TaskListItem[];
@@ -340,11 +353,13 @@ export class BacklogStore {
 
   /**
    * Moves the task `ref` to index `to` of its initiative's group: the new order is shown at once and the request sent through `send`
-   * (one request). A refusal or a failure returns the message to toast and draws the list again from the order the server holds with
-   * the moves still out applied (`replayMoves`): the tiles go back to their prior relative order, however many other moves of the same
-   * group or another were made meanwhile and whichever answers first, and every create drawn meanwhile stays, by its stored rank.
-   * `undefined` when the move went through or changed nothing. The list is the store's own, so the live refresh that follows a move
-   * only confirms it.
+   * (one request). A refusal or a failure returns the message to toast and draws the list again from the order the server is known to
+   * hold with the moves still out applied (`replayMoves`): the tiles go back to their prior relative order, however many other moves of
+   * the same group or another were made meanwhile, and every create drawn meanwhile stays, by its stored rank. Since answers can come
+   * in another order than the server committed the moves in, a refusal, or an answer that comes while another move is out, also has
+   * the backlog read again once no move is out: that read (`sort=rank` under the filters shown) is the order the server holds, with
+   * every create it committed, stream or no stream. `undefined` when the move went through or changed nothing. The list is the
+   * store's own, so the live refresh that follows a move only confirms it.
    */
   async move(ref: string, to: number, send: (request: MoveRequest) => Promise<unknown>): Promise<string | undefined> {
     const plan = planMove(this.current.tasks, ref, to);
@@ -359,8 +374,10 @@ export class BacklogStore {
       this.wentThrough(entry, await send(plan.request));
       return undefined;
     } catch (e) {
+      this.stale = true;
       return errorText(e);
     } finally {
+      if (this.out.length > 1) this.stale = true;
       this.out = this.out.filter((other) => other !== entry);
       this.set({ tasks: replayMoves(this.settled!, this.out.map((other) => other.request)) });
       if (this.out.length === 0) this.settled = undefined;
@@ -373,13 +390,17 @@ export class BacklogStore {
   }
 
   /**
-   * A move the server took: `settled` gets it, with the moved task's stored rank from the answer (`answer`, the task after the move)
-   * when it carries one, and the creates drawn while it was out are placed again by their stored rank, since the server ranked each
-   * against the order on the side of the move it committed on.
+   * A move the server took: `settled` gets it, with the moved task's stored rank and `updated_at` from the answer (`answer`, the task
+   * after the move) when it carries them, and the creates drawn while it was out are placed again by their stored rank, since the
+   * server ranked each against the order on the side of the move it committed on. An answer older than the one `settled` already holds
+   * for the task (`committedBefore`: every move of a task advances its `updated_at`) committed first and was overtaken by that one, so
+   * it changes nothing.
    */
   private wentThrough(entry: { request: MoveRequest; drawn: string[] }, answer: unknown): void {
-    const rank = (answer as { backlog_rank?: unknown } | undefined)?.backlog_rank;
-    const ranked = (t: TaskListItem) => (t.ref === entry.request.ref && typeof rank === 'number' ? { ...t, backlog_rank: rank } : t);
+    const after = answer as { backlog_rank?: unknown; updated_at?: unknown } | undefined;
+    const known = this.settled!.find((t) => t.ref === entry.request.ref);
+    if (committedBefore(after?.updated_at, known?.updated_at)) return;
+    const ranked = (t: TaskListItem) => (t.ref === entry.request.ref ? withAnswer(t, after) : t);
     const settled = applyMove(this.settled!, entry.request).map(ranked);
     const drawn = settled.filter((t) => entry.drawn.includes(t.ref));
     const order = this.catalog.map((initiative) => initiative.slug);

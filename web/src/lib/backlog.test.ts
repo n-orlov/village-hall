@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, initiativeSlugOf, shownInBacklog, watchBacklog, withAdded, type BacklogState, type InitiativeKey } from './backlog';
+import { affectsBacklog, BacklogStore, backlogQuery, chipOf, committedBefore, chipTone, groupByInitiative, initiativeSlugOf, shownInBacklog, watchBacklog, withAdded, type BacklogState, type InitiativeKey } from './backlog';
 import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { BoardEvent } from './live';
@@ -390,8 +390,20 @@ describe('moving a tile', () => {
       throw new Error('conflict');
     };
 
+    /**
+     * The server's backlog read: the first read (the load) answers `first` at once; each later read (the one a refusal or overlapping
+     * answers make once no move is out) is held in `later` until a test answers it with the order the server holds.
+     */
+    function server(first: TaskListItem[]) {
+      const later: ((tasks: TaskListItem[]) => void)[] = [];
+      let reads = 0;
+      const listQuery = () => (reads++ === 0 ? Promise.resolve(first) : new Promise<TaskListItem[]>((answer) => later.push(answer)));
+      return { later, listQuery };
+    }
+
     it('keeps a create drawn while the move was out, and restores the moved group to its prior relative order', async () => {
-      const store = new BacklogStore({ listQuery: async () => base }, () => undefined);
+      const srv = server(base);
+      const store = new BacklogStore(srv, () => undefined);
       await store.load();
       let fail: (e: Error) => void = () => undefined;
       const pending = store.move('aa-1', 2, () => new Promise<void>((_, reject) => (fail = reject)));
@@ -401,10 +413,11 @@ describe('moving a tile', () => {
       fail(new Error('conflict'));
       expect(await pending).toBe('conflict');
       expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1', 'bb-2', 'aa-3', 'aa-4']);
+      expect(srv.later).toHaveLength(1);
     });
 
     it('keeps a create that opened a new group, in creation order, and one drawn in the moved group in rank order', async () => {
-      const store = new BacklogStore({ listQuery: async () => base }, () => undefined);
+      const store = new BacklogStore(server(base), () => undefined);
       store.setCatalog([{ id: '1', slug: 'cc' }, { id: '2', slug: 'aa' }, { id: '3', slug: 'bb' }]);
       await store.load();
       let fail: (e: Error) => void = () => undefined;
@@ -419,7 +432,7 @@ describe('moving a tile', () => {
 
     it('leaves another group\'s own optimistic move in place when this one is refused', async () => {
       const wide = [...base, ranked('bb-2', 2048), ranked('bb-3', 3072)];
-      const store = new BacklogStore({ listQuery: async () => wide }, () => undefined);
+      const store = new BacklogStore(server(wide), () => undefined);
       await store.load();
       let fail: (e: Error) => void = () => undefined;
       const first = store.move('aa-1', 2, () => new Promise<void>((_, reject) => (fail = reject)));
@@ -445,7 +458,7 @@ describe('moving a tile', () => {
 
     it('puts back the prior order of the moved group when two moves of it were out and both are refused, first answer first', async () => {
       const five = [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('bb-1', 1024)];
-      const store = new BacklogStore({ listQuery: async () => five }, () => undefined);
+      const store = new BacklogStore(server(five), () => undefined);
       store.setCatalog([{ id: '1', slug: 'cc' }, { id: '2', slug: 'aa' }, { id: '3', slug: 'bb' }]);
       await store.load();
       const { sends, send } = held();
@@ -473,7 +486,7 @@ describe('moving a tile', () => {
     });
 
     it('puts back the prior order when the later of two moves of one group is refused first, then the earlier', async () => {
-      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)] }, () => undefined);
+      const store = new BacklogStore(server([ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072)]), () => undefined);
       await store.load();
       const { sends, send } = held();
       const first = store.move('aa-3', 0, send);
@@ -488,7 +501,7 @@ describe('moving a tile', () => {
     });
 
     it('keeps the later move of the group that went through when the earlier one is refused, as the server applied it', async () => {
-      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096)] }, () => undefined);
+      const store = new BacklogStore(server([ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096)]), () => undefined);
       await store.load();
       const { sends, send } = held();
       const first = store.move('aa-1', 3, send);
@@ -503,7 +516,7 @@ describe('moving a tile', () => {
     });
 
     it('draws three moves of one group again without the refused middle one, the other two kept in the order sent', async () => {
-      const store = new BacklogStore({ listQuery: async () => [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096)] }, () => undefined);
+      const store = new BacklogStore(server([ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096)]), () => undefined);
       await store.load();
       const { sends, send } = held();
       const moves = [store.move('aa-4', 0, send), store.move('aa-1', 3, send), store.move('aa-2', 0, send)];
@@ -546,6 +559,96 @@ describe('moving a tile', () => {
       sends[0]!.refuse(new Error('x'));
       await pending;
       expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2']);
+    });
+
+    describe('when the answers come in another order than the server committed the moves', () => {
+      const at = (ms: number) => new Date(Date.UTC(2026, 0, 2, 3, 4, 5, ms)).toISOString();
+      const four = () => [ranked('aa-1', 1024, { updated_at: at(0) }), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('bb-1', 1024)];
+
+      it('keeps the later commit of one task when its answer comes first, then puts the order back and reads the server after a refusal', async () => {
+        // The finding's case: aa-3 to top is out and refused last; aa-1 to bottom commits, then aa-1 to top, answered top first.
+        const srv = server(four());
+        const store = new BacklogStore(srv, () => undefined);
+        await store.load();
+        const { sends, send } = held();
+        const refused = store.move('aa-3', 0, send);
+        const bottom = store.move('aa-1', 2, send);
+        const top = store.move('aa-1', 0, send);
+        expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-3', 'aa-2', 'bb-1']);
+        store.add(ranked('aa-4', 4096));
+        store.add(ranked('aa-5', 5120));
+        sends[2]!.answer({ backlog_rank: 0, updated_at: at(2) });
+        sends[1]!.answer({ backlog_rank: 6144, updated_at: at(1) });
+        await Promise.all([top, bottom]);
+        sends[0]!.refuse(new Error('conflict'));
+        expect(await refused).toBe('conflict');
+        expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4', 'aa-5', 'bb-1']);
+        expect(store.state.tasks[0]!.backlog_rank).toBe(0);
+        // The read made once no move is out is the order the server holds, and it is what is shown.
+        expect(srv.later).toHaveLength(1);
+        const truth = [ranked('aa-1', 0), ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('aa-4', 4096), ranked('aa-5', 5120), ranked('bb-1', 1024)];
+        srv.later[0]!(truth);
+        await vi.waitFor(() => expect(refs(store.state.tasks)).toEqual(refs(truth)));
+      });
+
+      it('draws the later commit of one task when both of its moves go through and the earlier commit is answered last', async () => {
+        const srv = server(four());
+        const store = new BacklogStore(srv, () => undefined);
+        await store.load();
+        const { sends, send } = held();
+        const moves = [store.move('aa-1', 2, send), store.move('aa-1', 0, send)];
+        sends[1]!.answer({ backlog_rank: 0, updated_at: at(2) });
+        sends[0]!.answer({ backlog_rank: 4096, updated_at: at(1) });
+        await Promise.all(moves);
+        expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3', 'bb-1']);
+        expect(srv.later).toHaveLength(1);
+      });
+
+      it('reads the server once both are done when two tiles of one group were moved and answered in reverse, and shows that read', async () => {
+        const srv = server(four());
+        const store = new BacklogStore(srv, () => undefined);
+        await store.load();
+        const { sends, send } = held();
+        const moves = [store.move('aa-3', 0, send), store.move('aa-2', 0, send)];
+        expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'aa-1', 'bb-1']);
+        sends[1]!.answer({ backlog_rank: -1024, updated_at: at(4) });
+        sends[0]!.answer({ backlog_rank: 0, updated_at: at(3) });
+        await Promise.all(moves);
+        expect(srv.later).toHaveLength(1);
+        // A create filed while that read is out is kept beside it, by its stored rank.
+        store.add(ranked('aa-4', 4096));
+        const truth = [ranked('aa-2', -1024), ranked('aa-3', 0), ranked('aa-1', 1024), ranked('bb-1', 1024)];
+        srv.later[0]!(truth);
+        await vi.waitFor(() => expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'aa-1', 'aa-4', 'bb-1']));
+      });
+
+      it('reads nothing more after a lone move that goes through', async () => {
+        const srv = server(four());
+        const store = new BacklogStore(srv, () => undefined);
+        await store.load();
+        expect(await store.move('aa-1', 2, async () => ({ backlog_rank: 4096, updated_at: at(1) }))).toBeUndefined();
+        expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'aa-1', 'bb-1']);
+        expect(srv.later).toHaveLength(0);
+      });
+
+      it('reads the server after a lone refusal too, and a refusal then shows what that read says', async () => {
+        const srv = server(four());
+        const store = new BacklogStore(srv, () => undefined);
+        await store.load();
+        expect(await store.move('aa-1', 2, failing)).toBe('conflict');
+        expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3', 'bb-1']);
+        expect(srv.later).toHaveLength(1);
+        srv.later[0]!([ranked('aa-2', 2048), ranked('aa-3', 3072), ranked('bb-1', 1024)]);
+        await vi.waitFor(() => expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'bb-1']));
+      });
+
+      it('compares answer times as instants: earlier is before, the same or later is not, and an unreadable time never is', () => {
+        expect(committedBefore('2026-01-02T03:04:05.1Z', '2026-01-02T03:04:05.101Z')).toBe(true);
+        expect(committedBefore('2026-01-02T03:04:05.101Z', '2026-01-02T03:04:05.1Z')).toBe(false);
+        expect(committedBefore('2026-01-02T03:04:05.1Z', '2026-01-02T03:04:05.100Z')).toBe(false);
+        expect(committedBefore(undefined, '2026-01-02T03:04:05Z')).toBe(false);
+        expect(committedBefore('2026-01-02T03:04:05Z', undefined)).toBe(false);
+      });
     });
 
     it('is the exact prior order when nothing else changed', async () => {
