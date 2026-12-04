@@ -22,9 +22,13 @@ const rendered = (page: Page) =>
     })),
   );
 
-/** What the server's read says the Backlog holds under the tag filter: the ready open tasks in rank order, grouped as they come. */
-async function authoritative(api: APIRequestContext, tag: string) {
-  const response = await api.get(`/api/v1/tasks?status=open&sort=rank&ready=true&limit=1000&tag=${encodeURIComponent(tag)}`);
+/**
+ * What the server's read says the Backlog holds under the filter: the ready open tasks in rank order, grouped as they come. `filter`
+ * is a tag, or the chip query itself (`tag=...&initiative=...`) when it holds an `=`.
+ */
+async function authoritative(api: APIRequestContext, filter: string) {
+  const chips = filter.includes('=') ? filter : `tag=${encodeURIComponent(filter)}`;
+  const response = await api.get(`/api/v1/tasks?status=open&sort=rank&ready=true&limit=1000&${chips}`);
   const items = ((await response.json()) as { items: { ref: string; initiative: string }[] }).items;
   const groups: { initiative: string; refs: string[] }[] = [];
   for (const item of items) {
@@ -93,5 +97,37 @@ for (const vp of logicViewports) {
       expect(shown).toEqual(await authoritative(api, tag));
       expect(shown[0]?.refs).toHaveLength(1);
     });
+
+    // The server reads an initiative chip as a slug or a ULID in either letter case (SPEC 6.4), and so does the drawn create response.
+    const aliases: [string, (slug: string, id: string) => string][] = [
+      ['the slug in capitals', (slug) => slug.toUpperCase()],
+      ['the slug in mixed case', (slug) => slug.charAt(0).toUpperCase() + slug.slice(1)],
+      ['the ULID', (_slug, id) => id],
+      ['the ULID in lower case', (_slug, id) => id.toLowerCase()],
+    ];
+    for (const [i, [name, alias]] of aliases.entries()) {
+      test(`an initiative chip given as ${name} draws a matching task in its creation-order place and keeps others out`, async ({ page, playwright, baseURL }) => {
+        await page.route('**/api/v1/stream', (route) => route.abort());
+        const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'quickadd-offline' } });
+        const tag = `e2e-qa-${i}-${vp.name}`;
+        const [a, b, c] = ['a', 'b', 'c'].map((x) => `e2e-qa-${i}-${vp.name}-${x}`);
+        // Made in the order a, b, c, all carrying the tag; the chips choose a (by its alias) and b, and only b has a task yet.
+        const made: Record<string, string> = {};
+        for (const slug of [a, b, c]) made[slug] = (await post<{ id: string }>(api, '/api/v1/initiatives', { slug, title: slug, tags: [tag] })).id;
+        await post(api, '/api/v1/tasks', { initiative: b, title: 'B first' });
+        const chips = `tag=${tag}&initiative=${encodeURIComponent(alias(a, made[a] ?? ''))}&initiative=${b}`;
+        await page.goto(`/#/backlog?${chips}`);
+        await expect.poll(() => rendered(page).then((g) => g.map((x) => x.initiative)), FIVE_SECONDS).toEqual([b]);
+        await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+
+        // c is not chosen: its task stays out. a is chosen through the alias and matches by its initiative's tag: drawn before b.
+        await filed(page, c, `C nonmatch ${vp.name}`);
+        await filed(page, a, `A inherited ${vp.name}`);
+        await expect.poll(() => rendered(page).then((g) => g.map((x) => x.initiative)), FIVE_SECONDS).toEqual([a, b]);
+        const shown = await rendered(page);
+        expect(shown.map((g) => g.refs.length)).toEqual([1, 1]);
+        expect(shown).toEqual(await authoritative(api, chips));
+      });
+    }
   });
 }

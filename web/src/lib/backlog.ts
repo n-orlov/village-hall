@@ -35,12 +35,51 @@ export function shownInBacklog(task: TaskListItem, view: BacklogViewState): bool
   return task.ready === true || task.kind === 'watch';
 }
 
+/** An initiative as `GET /initiatives` lists it, as much as the Backlog needs: its ULID and its slug. */
+export interface InitiativeKey {
+  id: string;
+  slug: string;
+}
+
+/** Go's per-rune `strings.ToUpper`/`ToLower`: a rune whose case mapping is more than one rune stays as it is, but U+0130 lowers to `i`. */
+function goCase(text: string, upper: boolean): string {
+  return [...text]
+    .map((rune) => {
+      if (!upper && rune === '\u0130') return 'i';
+      const mapped = upper ? rune.toUpperCase() : rune.toLowerCase();
+      return [...mapped].length === 1 ? mapped : rune;
+    })
+    .join('');
+}
+
+/**
+ * The slug of the initiative an `initiative` filter value names, as the server reads it (SPEC 6.4, `domain.RefLookups`): a slug or
+ * a ULID in either letter case, tried as the slug given, the ULID given, the ULID upper-cased, then the slug lower-cased, the first
+ * that names an initiative of `catalog` winning. A value the catalog does not hold is taken as a slug in lower case, so a filter on
+ * an initiative made after the catalog was read still keeps its tasks.
+ */
+export function initiativeSlugOf(ref: string, catalog: readonly InitiativeKey[]): string {
+  const lower = goCase(ref, false);
+  const lookups: [keyof InitiativeKey, string][] = [
+    ['slug', ref],
+    ['id', ref],
+    ['id', goCase(ref, true)],
+    ['slug', lower],
+  ];
+  for (const [field, value] of lookups) {
+    const found = catalog.find((initiative) => initiative[field] === value);
+    if (found !== undefined) return found.slug;
+  }
+  return lower;
+}
+
 /**
  * Whether a task passes the chip filter, as the server's `tag` and `initiative` filters read it: its initiative is one chosen (when
- * any is), and every tag chosen is one of its own tags or one it shows from its initiative (`tag_marks`).
+ * any is, each chosen value resolved by slug or ULID in either letter case, `initiativeSlugOf`), and every tag chosen is one of its
+ * own tags or one it shows from its initiative (`tag_marks`).
  */
-function fitsChips(task: TaskListItem, chips: ChipState): boolean {
-  if (chips.initiatives.length > 0 && !chips.initiatives.includes(task.initiative)) return false;
+function fitsChips(task: TaskListItem, chips: ChipState, catalog: readonly InitiativeKey[]): boolean {
+  if (chips.initiatives.length > 0 && !chips.initiatives.some((ref) => initiativeSlugOf(ref, catalog) === task.initiative)) return false;
   const shown = new Set([...task.tags, ...(task.tag_marks ?? []).map((mark) => mark.tag)]);
   return chips.tags.every((tag) => shown.has(tag));
 }
@@ -49,8 +88,8 @@ function fitsChips(task: TaskListItem, chips: ChipState): boolean {
  * Whether a task just created would be in the server's read under `view`: open, passing the chip filter, a work task unless Show
  * watch is on, and ready unless Show not ready is on. A flag the response leaves out is not held against it.
  */
-function readsAsShown(task: TaskListItem, view: BacklogViewState): boolean {
-  if (task.status !== 'open' || !fitsChips(task, view.chips)) return false;
+function readsAsShown(task: TaskListItem, view: BacklogViewState, catalog: readonly InitiativeKey[]): boolean {
+  if (task.status !== 'open' || !fitsChips(task, view.chips, catalog)) return false;
   if (task.kind === 'watch') return view.watch;
   return view.notReady || task.ready !== false;
 }
@@ -74,11 +113,16 @@ function insertionIndex(tasks: readonly TaskListItem[], initiative: string, orde
 
 /**
  * The tasks with a new one in the place the authoritative read would give it, or as they were when the task is already in the list
- * (the stream got there first) or the read under `view` would leave it out (`readsAsShown`).
+ * (the stream got there first) or the read under `view` would leave it out (`readsAsShown`). `catalog` is the board's initiatives
+ * in creation order (`GET /initiatives`, by id): it resolves the initiative chips and places a new group.
  */
-export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, view: BacklogViewState, order: readonly string[] = []): TaskListItem[] {
-  if (tasks.some((t) => t.id === task.id) || !readsAsShown(task, view)) return [...tasks];
-  const at = insertionIndex(tasks, task.initiative, order);
+export function withAdded(tasks: readonly TaskListItem[], task: TaskListItem, view: BacklogViewState, catalog: readonly InitiativeKey[] = []): TaskListItem[] {
+  if (tasks.some((t) => t.id === task.id) || !readsAsShown(task, view, catalog)) return [...tasks];
+  const at = insertionIndex(
+    tasks,
+    task.initiative,
+    catalog.map((initiative) => initiative.slug),
+  );
   return [...tasks.slice(0, at), task, ...tasks.slice(at)];
 }
 
@@ -167,12 +211,15 @@ export class BacklogStore {
     private shown: BacklogViewState = DEFAULT_BACKLOG_VIEW,
   ) {}
 
-  /** The slugs of the board's initiatives in creation order, oldest first: where a new initiative's group goes among the others. */
-  private order: readonly string[] = [];
+  /**
+   * The board's initiatives in creation order, oldest first: where a new initiative's group goes among the others, and what an
+   * initiative chip given as a ULID or in another letter case names.
+   */
+  private catalog: readonly InitiativeKey[] = [];
 
-  /** Gives the initiatives' creation order, as `GET /initiatives` lists them (by id). */
-  setOrder(slugs: readonly string[]): void {
-    this.order = slugs;
+  /** Gives the initiatives as `GET /initiatives` lists them (by id, so in creation order). */
+  setCatalog(initiatives: readonly InitiativeKey[]): void {
+    this.catalog = initiatives;
   }
 
   /** The toggles and chips the store reads under. */
@@ -221,7 +268,7 @@ export class BacklogStore {
   private withPending(ticket: number, tasks: TaskListItem[], view: BacklogViewState): TaskListItem[] {
     const later = this.added.filter((entry) => entry.after >= ticket);
     this.added = later;
-    return later.reduce((list, entry) => withAdded(list, entry.task, view, this.order), tasks);
+    return later.reduce((list, entry) => withAdded(list, entry.task, view, this.catalog), tasks);
   }
 
   /**
@@ -230,7 +277,7 @@ export class BacklogStore {
    */
   add(task: TaskListItem): void {
     this.added.push({ task, after: this.begun });
-    this.set({ tasks: withAdded(this.current.tasks, task, this.shown, this.order) });
+    this.set({ tasks: withAdded(this.current.tasks, task, this.shown, this.catalog) });
   }
 
   /**

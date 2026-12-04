@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, shownInBacklog, watchBacklog, withAdded, type BacklogState } from './backlog';
+import { affectsBacklog, BacklogStore, backlogQuery, chipOf, chipTone, groupByInitiative, initiativeSlugOf, shownInBacklog, watchBacklog, withAdded, type BacklogState, type InitiativeKey } from './backlog';
 import { DEFAULT_BACKLOG_VIEW, type BacklogViewState } from './backlogView';
 import type { TaskListItem } from './initiatives';
 import type { BoardEvent } from './live';
@@ -521,12 +521,17 @@ describe('a drag in progress', () => {
 
 describe('a task created while the stream is down, against the filtered rank-sorted read', () => {
   const ORDER = ['aa', 'bb', 'cc', 'dd'];
+  /** The initiatives in creation order, each with a ULID of its own (stored upper-case, as the server writes them). */
+  const CATALOG: InitiativeKey[] = ORDER.map((slug) => ({ id: `01HZ${slug.toUpperCase()}`.padEnd(26, '0'), slug }));
+  const ulid = (slug: string) => CATALOG.find((i) => i.slug === slug)?.id ?? '';
+  /** The server's lookup of one `initiative` value (slug or ULID, either letter case), written out apart from the code under test. */
+  const names = (ref: string, slug: string) => ref === slug || ref.toUpperCase() === ulid(slug) || ref.toLowerCase() === slug;
   const marks = (...tags: string[]) => tags.map((tag) => ({ tag, source: 'initiative' as const }));
 
   /** What the server's `sort=rank` read keeps under a view: the filter of the API (own and inherited tags, initiatives), ready, kind. */
   function authoritative(all: TaskListItem[], view: BacklogViewState): TaskListItem[] {
     return all
-      .filter((t) => t.status === 'open' && (view.chips.initiatives.length === 0 || view.chips.initiatives.includes(t.initiative)))
+      .filter((t) => t.status === 'open' && (view.chips.initiatives.length === 0 || view.chips.initiatives.some((ref) => names(ref, t.initiative))))
       .filter((t) => view.chips.tags.every((tag) => t.tag_marks.some((m) => m.tag === tag)))
       .filter((t) => (view.notReady || view.watch ? true : t.ready === true))
       .filter((t) => shownInBacklog(t, view) && (view.watch || t.kind === 'work'))
@@ -541,7 +546,7 @@ describe('a task created while the stream is down, against the filtered rank-sor
   async function offline(all: TaskListItem[], view: BacklogViewState, created: TaskListItem[]): Promise<string[]> {
     const server = [...all];
     const store = new BacklogStore({ listQuery: async () => authoritative(server, view) }, () => undefined, view);
-    store.setOrder(ORDER);
+    store.setCatalog(CATALOG);
     await store.load();
     for (const t of created) {
       server.push(t);
@@ -575,8 +580,8 @@ describe('a task created while the stream is down, against the filtered rank-sor
 
   it('inserts a new initiative before a group whose initiative is not in the order, and puts an unknown one last', () => {
     const list = [made('aa-1'), made('zz-1')];
-    expect(withAdded(list, made('bb-1'), DEFAULT_BACKLOG_VIEW, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'bb-1', 'zz-1']);
-    expect(withAdded(list, made('yy-1'), DEFAULT_BACKLOG_VIEW, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'zz-1', 'yy-1']);
+    expect(withAdded(list, made('bb-1'), DEFAULT_BACKLOG_VIEW, CATALOG).map((t) => t.ref)).toEqual(['aa-1', 'bb-1', 'zz-1']);
+    expect(withAdded(list, made('yy-1'), DEFAULT_BACKLOG_VIEW, CATALOG).map((t) => t.ref)).toEqual(['aa-1', 'zz-1', 'yy-1']);
   });
 
   it('applies the same filter to a group opened by a tag-matching task under an initiative chip', async () => {
@@ -588,10 +593,53 @@ describe('a task created while the stream is down, against the filtered rank-sor
 
   it('follows the toggles: a not-ready response and a watch task are drawn only when their toggle is on', () => {
     const notReady = made('aa-2', { ready: false });
-    expect(withAdded([made('aa-1')], notReady, DEFAULT_BACKLOG_VIEW, ORDER).map((t) => t.ref)).toEqual(['aa-1']);
-    expect(withAdded([made('aa-1')], notReady, { ...DEFAULT_BACKLOG_VIEW, notReady: true }, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'aa-2']);
+    expect(withAdded([made('aa-1')], notReady, DEFAULT_BACKLOG_VIEW, CATALOG).map((t) => t.ref)).toEqual(['aa-1']);
+    expect(withAdded([made('aa-1')], notReady, { ...DEFAULT_BACKLOG_VIEW, notReady: true }, CATALOG).map((t) => t.ref)).toEqual(['aa-1', 'aa-2']);
     const watch = made('aa-3', { kind: 'watch', ready: false });
-    expect(withAdded([made('aa-1')], watch, { ...DEFAULT_BACKLOG_VIEW, notReady: true }, ORDER).map((t) => t.ref)).toEqual(['aa-1']);
-    expect(withAdded([made('aa-1')], watch, { ...DEFAULT_BACKLOG_VIEW, watch: true }, ORDER).map((t) => t.ref)).toEqual(['aa-1', 'aa-3']);
+    expect(withAdded([made('aa-1')], watch, { ...DEFAULT_BACKLOG_VIEW, notReady: true }, CATALOG).map((t) => t.ref)).toEqual(['aa-1']);
+    expect(withAdded([made('aa-1')], watch, { ...DEFAULT_BACKLOG_VIEW, watch: true }, CATALOG).map((t) => t.ref)).toEqual(['aa-1', 'aa-3']);
+  });
+  it('reads an initiative chip given as the slug in capitals or as the ULID the way the server does', async () => {
+    for (const ref of ['BB', ulid('bb')]) {
+      const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: ['home'], initiatives: [ref, 'cc'] } };
+      const base = [made('cc-1', { tag_marks: marks('home') })];
+      const created = [made('bb-1', { tag_marks: marks('home') }), made('aa-1', { tag_marks: marks('home') })];
+      expect(await offline(base, view, created)).toEqual(['bb-1', 'cc-1']);
+    }
+  });
+
+  it('reads a ULID in lower case, a slug in mixed case, and a chip of each kind together, as the server does', async () => {
+    const lowerUlid: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: [], initiatives: [ulid('aa').toLowerCase()] } };
+    expect(await offline([made('aa-1')], lowerUlid, [made('aa-2'), made('bb-1')])).toEqual(['aa-1', 'aa-2']);
+    const mixed: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: [], initiatives: ['Dd', ulid('bb')] } };
+    expect(await offline([made('dd-1')], mixed, [made('bb-1'), made('cc-1'), made('dd-2')])).toEqual(['bb-1', 'dd-1', 'dd-2']);
+  });
+
+  it('keeps out a task of another initiative when the chip is the ULID of a different one', async () => {
+    const view: BacklogViewState = { ...DEFAULT_BACKLOG_VIEW, chips: { tags: [], initiatives: [ulid('cc')] } };
+    expect(await offline([made('cc-1')], view, [made('aa-1'), made('bb-1')])).toEqual(['cc-1']);
+  });
+});
+
+describe('initiativeSlugOf', () => {
+  const catalog: InitiativeKey[] = [
+    { id: '01HZAA0000000000000000000A', slug: 'aa' },
+    { id: '01HZBB0000000000000000000B', slug: '01hzaa0000000000000000000a' },
+  ];
+
+  it('tries the slug as given, the ULID as given, the ULID upper-cased, then the slug lower-cased, the first match winning', () => {
+    expect(initiativeSlugOf('aa', catalog)).toBe('aa');
+    expect(initiativeSlugOf('AA', catalog)).toBe('aa');
+    expect(initiativeSlugOf('01HZAA0000000000000000000A', catalog)).toBe('aa');
+    expect(initiativeSlugOf('01HZBB0000000000000000000b', catalog)).toBe('01hzaa0000000000000000000a');
+    // a ULID-shaped slug is found by the slug lookup before the ULID it also spells in upper case
+    expect(initiativeSlugOf('01hzaa0000000000000000000a', catalog)).toBe('01hzaa0000000000000000000a');
+  });
+
+  it('takes a value the catalog does not hold as a slug in lower case, lowering per rune as Go does', () => {
+    expect(initiativeSlugOf('New-One', catalog)).toBe('new-one');
+    expect(initiativeSlugOf('new-one', [])).toBe('new-one');
+    expect(initiativeSlugOf('\u0130x', [])).toBe('ix');
+    expect(initiativeSlugOf('ß', [{ id: '01HZCC0000000000000000000C', slug: 'ss' }])).toBe('ß');
   });
 });

@@ -216,10 +216,11 @@
     }
   }
 
-  // The initiatives in creation order (the list is by id), which is where a group the create response opens goes among the others.
+  // The initiatives in creation order (the list is by id), which is where a group the create response opens goes among the others,
+  // and what an initiative chip spelled as a ULID or in capitals names.
   async function readInitiativeOrder() {
     try {
-      store.setOrder((await initiativesApi.list('all')).map((i) => i.slug));
+      store.setCatalog(await initiativesApi.list('all'));
     } catch {
       // the order already known stays
     }
@@ -233,7 +234,7 @@
       .list('all')
       .then((list) => {
         initiatives = list.map((i) => i.slug);
-        store.setOrder(initiatives);
+        store.setCatalog(list);
         tagChoices = backlogTagChoices(tagChoices, [], list, shown.chips.tags);
       })
       .catch(() => undefined);
