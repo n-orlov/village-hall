@@ -66,10 +66,15 @@ async function inside(target: Locator, fx: number, fy: number): Promise<{ x: num
   return { x: box.x + box.width * fx, y: box.y + box.height * fy };
 }
 
-/** The group's first tiles in view: the page scrolled so the group starts a little below the top edge, clear of the auto-scroll zone. */
+/**
+ * The group's first tiles in view: the page scrolled so the group starts just below the top edge. The group's header may sit in the
+ * auto-scroll zone (the pointer never goes there); what matters is that the first tile's handle and the third tile's upper part, which
+ * a drag to the middle ends on, are both clear of the zones at the top and the bottom of the window: at the phone's 270 px tiles a
+ * group starting lower puts that point in the bottom zone, and the page then scrolls under the pointer between its move and its release.
+ */
 async function showGroup(page: Page, slug: string) {
   await group(page, slug).evaluate((el) => el.scrollIntoView());
-  await page.evaluate(() => window.scrollBy(0, -140));
+  await page.evaluate(() => window.scrollBy(0, -40));
 }
 
 type Point = { x: number; y: number };
