@@ -383,6 +383,61 @@ describe('moving a tile', () => {
     expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1', 'aa-3']);
   });
 
+  describe('when the request fails after other tiles changed', () => {
+    const ranked = (ref: string, rank: number, extra: Partial<TaskListItem> = {}) => task(ref, { backlog_rank: rank, ...extra });
+    const base = [ranked('aa-1', 1024), ranked('aa-2', 2048), ranked('bb-1', 1024), ranked('aa-3', 3072)];
+    const failing = async () => {
+      throw new Error('conflict');
+    };
+
+    it('keeps a create drawn while the move was out, and restores the moved group to its prior relative order', async () => {
+      const store = new BacklogStore({ listQuery: async () => base }, () => undefined);
+      await store.load();
+      let fail: (e: Error) => void = () => undefined;
+      const pending = store.move('aa-1', 2, () => new Promise<void>((_, reject) => (fail = reject)));
+      store.add(ranked('aa-4', 4096));
+      store.add(ranked('bb-2', 2048));
+      expect(refs(store.state.tasks)).toEqual(['aa-2', 'aa-3', 'bb-1', 'bb-2', 'aa-1', 'aa-4']);
+      fail(new Error('conflict'));
+      expect(await pending).toBe('conflict');
+      expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1', 'bb-2', 'aa-3', 'aa-4']);
+    });
+
+    it('keeps a create that opened a new group, in creation order, and one drawn in the moved group in rank order', async () => {
+      const store = new BacklogStore({ listQuery: async () => base }, () => undefined);
+      store.setCatalog([{ id: '1', slug: 'cc' }, { id: '2', slug: 'aa' }, { id: '3', slug: 'bb' }]);
+      await store.load();
+      let fail: (e: Error) => void = () => undefined;
+      const pending = store.move('aa-3', 0, () => new Promise<void>((_, reject) => (fail = reject)));
+      store.add(ranked('cc-1', 1024));
+      store.add(ranked('aa-5', 5120));
+      store.add(ranked('aa-4', 4096));
+      fail(new Error('x'));
+      await pending;
+      expect(refs(store.state.tasks)).toEqual(['cc-1', 'aa-1', 'aa-2', 'bb-1', 'aa-3', 'aa-4', 'aa-5']);
+    });
+
+    it('leaves another group\'s own optimistic move in place when this one is refused', async () => {
+      const wide = [...base, ranked('bb-2', 2048), ranked('bb-3', 3072)];
+      const store = new BacklogStore({ listQuery: async () => wide }, () => undefined);
+      await store.load();
+      let fail: (e: Error) => void = () => undefined;
+      const first = store.move('aa-1', 2, () => new Promise<void>((_, reject) => (fail = reject)));
+      const second = store.move('bb-3', 0, async () => undefined);
+      expect(await second).toBeUndefined();
+      fail(new Error('x'));
+      await first;
+      expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-3', 'aa-3', 'bb-1', 'bb-2']);
+    });
+
+    it('is the exact prior order when nothing else changed', async () => {
+      const store = new BacklogStore({ listQuery: async () => base }, () => undefined);
+      await store.load();
+      await store.move('aa-1', 2, failing);
+      expect(refs(store.state.tasks)).toEqual(['aa-1', 'aa-2', 'bb-1', 'aa-3']);
+    });
+  });
+
   it('sends nothing for a move that changes nothing', async () => {
     const sent: unknown[] = [];
     const store = new BacklogStore({ listQuery: async () => list }, () => undefined);

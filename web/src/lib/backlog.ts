@@ -124,7 +124,7 @@ function newGroupIndex(tasks: readonly TaskListItem[], initiative: string, order
 }
 
 /** Where a new task goes in the list: in its initiative's group by rank (`groupIndex`), or in a new group (`newGroupIndex`). */
-function insertionIndex(tasks: readonly TaskListItem[], task: TaskListItem, order: readonly string[]): number {
+export function insertionIndex(tasks: readonly TaskListItem[], task: TaskListItem, order: readonly string[]): number {
   const group = tasks.flatMap((t, i) => (t.initiative === task.initiative ? [i] : []));
   return group.length > 0 ? groupIndex(tasks, group, task) : newGroupIndex(tasks, task.initiative, order);
 }
@@ -342,7 +342,8 @@ export class BacklogStore {
       await send(plan.request);
       return undefined;
     } catch (e) {
-      this.set({ tasks: rollback(plan) });
+      const order = this.catalog.map((initiative) => initiative.slug);
+      this.set({ tasks: rollback(plan, this.current.tasks, (list, task) => insertionIndex(list, task, order)) });
       return errorText(e);
     } finally {
       this.moving -= 1;

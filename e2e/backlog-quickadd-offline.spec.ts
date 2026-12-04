@@ -179,5 +179,51 @@ for (const vp of logicViewports) {
         expect(shown).toEqual(await authoritative(api, chips));
       });
     }
+
+    // A move that is refused after Quick-adds were drawn puts back the moved group's prior order only: the creates stay (they are
+    // committed), each where its stored rank and the filter put it, and the page ends as the filtered rank-sorted read says.
+    const refused: { name: string; status: number; button: 'To bottom' | 'To top'; first: 'a' | 'c' }[] = [
+      { name: 'To bottom of the first tile, refused with a conflict', status: 409, button: 'To bottom', first: 'a' },
+      { name: 'To top of the last tile, failing on the server', status: 500, button: 'To top', first: 'c' },
+    ];
+    for (const [i, { name, status, button, first }] of refused.entries()) {
+      test(`a refused move keeps the quick-adds drawn while it was out, in the moved group and in a newly visible one: ${name}`, async ({ page, playwright, baseURL }) => {
+        await page.route('**/api/v1/stream', (route) => route.abort());
+        const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'quickadd-offline' } });
+        const tag = `e2e-qm-${i}-${vp.name}`;
+        const [z, n] = ['z', 'n'].map((x) => `e2e-qm-${i}-${vp.name}-${x}`);
+        // z is made first, so its group is drawn first; n has no task, so its group opens with the quick-add.
+        for (const slug of [z, n]) await post(api, '/api/v1/initiatives', { slug, title: slug, tags: [tag] });
+        const seeded: Record<string, string> = {};
+        for (const key of ['a', 'b', 'c']) seeded[key] = (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: z, title: `Z ${key} ${vp.name}` })).ref;
+        await page.goto(`/#/backlog?tag=${tag}`);
+        await expect.poll(() => rendered(page).then((g) => g.flatMap((x) => x.refs)), FIVE_SECONDS).toEqual([seeded.a, seeded.b, seeded.c]);
+        await expect(page.getByTestId('live-indicator').first()).not.toHaveAttribute('data-state', 'live');
+
+        // The move's answer is held while two quick-adds are filed and drawn.
+        const answer = Promise.withResolvers<void>();
+        const reached = Promise.withResolvers<void>();
+        await page.route('**/move', async (route) => {
+          reached.resolve();
+          await answer.promise;
+          await route.fulfill({ status, contentType: 'application/problem+json', body: JSON.stringify({ title: 'refused', status }) });
+        });
+        const tile = page.locator(`[data-testid=backlog-tile][data-ref="${seeded[first]}"]`);
+        await tile.getByRole('button', { name: button }).click();
+        await reached.promise;
+        const moved = first === 'a' ? [seeded.b, seeded.c, seeded.a] : [seeded.c, seeded.a, seeded.b];
+        await expect.poll(() => rendered(page).then((g) => g[0]?.refs), FIVE_SECONDS).toEqual(moved);
+        await filed(page, z, `Z during ${vp.name}`);
+        await filed(page, n, `N during ${vp.name}`);
+        await expect.poll(() => rendered(page).then((g) => g.map((x) => x.refs.length)), FIVE_SECONDS).toEqual([4, 1]);
+        answer.resolve();
+
+        // The moved group is back in its prior order with the create at its end; the create that opened a group is still there.
+        const expected = await authoritative(api, tag);
+        expect(expected.map((g) => g.refs.length)).toEqual([4, 1]);
+        await expect.poll(() => rendered(page), FIVE_SECONDS).toEqual(expected);
+        expect((await rendered(page))[0]?.refs.slice(0, 3)).toEqual([seeded.a, seeded.b, seeded.c]);
+      });
+    }
   });
 }

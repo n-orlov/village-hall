@@ -103,9 +103,41 @@ export function planMove<T extends Ordered>(items: readonly T[], ref: string, to
   return { request, next, prior: items.slice() };
 }
 
-/** The list to show when a move fails: the exact order before it, as a copy. */
-export function rollback<T extends Ordered>(move: PendingMove<T>): T[] {
-  return move.prior.slice();
+/** The index just after the last task of `initiative` in `list`, or the end when it holds none. */
+function afterGroup<T extends Ordered>(list: readonly T[], initiative: string): number {
+  const last = list.map((t) => t.initiative).lastIndexOf(initiative);
+  return last < 0 ? list.length : last + 1;
+}
+
+/**
+ * The list to show when a move fails, from `shown` (the list on screen now, which may hold changes made since the move began: a
+ * Quick-add drawn, another group's own optimistic move). Only the moved task's group is put back: the tasks it held before the move
+ * return to the exact relative order they had, in the slots they now fill. Every other tile stays where it is, and a task of that
+ * group that was not there before the move (a create drawn meanwhile) is kept and placed again by `place`, the index in a list
+ * where that task goes by its stored rank. With nothing added meanwhile the result is the exact prior order of that group.
+ */
+export function rollback<T extends Ordered>(move: PendingMove<T>, shown: readonly T[] = move.next, place?: (list: readonly T[], task: T) => number): T[] {
+  const initiative = move.prior.find((t) => t.ref === move.request.ref)?.initiative;
+  const before = move.prior.filter((t) => t.initiative === initiative).map((t) => t.ref);
+  const known = new Set(before);
+  const extras = shown.filter((t) => t.initiative === initiative && !known.has(t.ref));
+  const rest = shown.filter((t) => !extras.includes(t));
+  const slots: number[] = [];
+  rest.forEach((t, i) => {
+    if (t.initiative === initiative) slots.push(i);
+  });
+  const held = new Map(rest.filter((t) => t.initiative === initiative).map((t) => [t.ref, t]));
+  const out = rest.slice();
+  before
+    .filter((ref) => held.has(ref))
+    .forEach((ref, k) => {
+      out[slots[k]!] = held.get(ref)!;
+    });
+  for (const extra of extras) {
+    const at = place === undefined ? afterGroup(out, extra.initiative) : place(out, extra);
+    out.splice(at, 0, extra);
+  }
+  return out;
 }
 
 /** One control of a tile: where its task would go, or that it is disabled. */

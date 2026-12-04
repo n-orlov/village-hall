@@ -122,6 +122,25 @@ describe('the optimistic reorder', () => {
     back.forEach((t, i) => expect(t).toBe(items[i]));
   });
 
+  it('puts back only the moved group and keeps a task of it that came after the move, by its place', () => {
+    const move = planMove(items, 'aa-1', 2)!;
+    const added = item('aa-9');
+    const shown = [...move.next, added];
+    const back = rollback(move, shown, (list) => list.length);
+    expect(back.map((t) => t.ref)).toEqual([...items.map((t) => t.ref), 'aa-9']);
+    expect(rollback(move, shown).map((t) => t.ref)).toEqual([...items.map((t) => t.ref), 'aa-9']);
+  });
+
+  it('leaves tiles of other groups where they are', () => {
+    const move = planMove(items, 'aa-1', 2)!;
+    const shown = move.next.slice();
+    const [b1, b2] = [shown.findIndex((t) => t.ref === 'bb-1'), shown.findIndex((t) => t.ref === 'bb-2')];
+    [shown[b1], shown[b2]] = [shown[b2]!, shown[b1]!];
+    const refs = rollback(move, shown).map((t) => t.ref);
+    expect(refs.filter((r) => r.startsWith('aa'))).toEqual(['aa-1', 'aa-2', 'aa-3']);
+    expect(refs.filter((r) => r.startsWith('bb'))).toEqual(['bb-2', 'bb-1']);
+  });
+
   it('rolls back a copy, so a later change of the shown list cannot corrupt the prior order', () => {
     const move = planMove(items, 'aa-1', 2)!;
     const back = rollback(move);
