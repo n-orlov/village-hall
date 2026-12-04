@@ -70,8 +70,8 @@ func checkable(t Task) error {
 // writeCheck moves next_check_at of cur to next and appends the check event.
 func (s Store) writeCheck(ctx context.Context, tx *sql.Tx, actor audit.Actor, principal string, cur Task, summary string, next, now time.Time) error {
 	d := s.Store.Dialect()
-	_, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET next_check_at = ?, updated_at = ? WHERE id = ?`),
-		store.EncodeTime(next), store.EncodeTime(now), cur.ID)
+	_, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET next_check_at = ?, `+touchSQL+` WHERE id = ?`),
+		append([]any{store.EncodeTime(next)}, append(touchArgs(now), cur.ID)...)...)
 	if err != nil {
 		return fmt.Errorf("record check: %w", err)
 	}

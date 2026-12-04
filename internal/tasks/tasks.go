@@ -533,9 +533,9 @@ func (s Store) update(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 		return err
 	}
 	_, err = tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET title = ?, description = ?, planned_start = ?, planned_end = ?,
-		cadence_seconds = ?, next_check_at = ?, external_refs = ?, updated_at = ? WHERE id = ?`),
-		next.Title, next.Description, optionalTime(next.PlannedStart), optionalTime(next.PlannedEnd),
-		optionalInt(next.Cadence), optionalTime(next.NextChk), refs, store.EncodeTime(now), cur.ID)
+		cadence_seconds = ?, next_check_at = ?, external_refs = ?, `+touchSQL+` WHERE id = ?`),
+		append([]any{next.Title, next.Description, optionalTime(next.PlannedStart), optionalTime(next.PlannedEnd),
+			optionalInt(next.Cadence), optionalTime(next.NextChk), refs}, append(touchArgs(now), cur.ID)...)...)
 	if err != nil {
 		return fmt.Errorf("update task: %w", err)
 	}

@@ -155,8 +155,8 @@ func (s Store) transitInTx(ctx context.Context, tx *sql.Tx, actor audit.Actor, p
 		return Task{}, err
 	}
 	at := store.EncodeTime(now)
-	args := append(tr.args(actorID, at), at, cur.ID)
-	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET `+tr.set+`, updated_at = ? WHERE id = ?`), args...); err != nil {
+	args := append(tr.args(actorID, at), append(touchArgs(now), cur.ID)...)
+	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET `+tr.set+`, `+touchSQL+` WHERE id = ?`), args...); err != nil {
 		return Task{}, fmt.Errorf("%s task: %w", tr.action, err)
 	}
 	if err := s.appendTransition(ctx, tx, actorID, onBehalf, principal, cur, now, tr); err != nil {

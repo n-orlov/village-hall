@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/n-orlov/village-hall/internal/audit"
-	"github.com/n-orlov/village-hall/internal/store"
 )
 
 // EventMoved is the event a move that changes the order appends.
@@ -160,8 +159,8 @@ func (s Store) apply(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET backlog_rank = ?, updated_at = ? WHERE id = ?`),
-		p.plan.Rank, store.EncodeTime(now), p.cur.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET backlog_rank = ?, `+touchSQL+` WHERE id = ?`),
+		append([]any{p.plan.Rank}, append(touchArgs(now), p.cur.ID)...)...); err != nil {
 		return fmt.Errorf("move task: %w", err)
 	}
 	// The actor row is taken last, after every task row (see lockForMove).

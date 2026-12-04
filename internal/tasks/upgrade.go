@@ -85,8 +85,8 @@ func (s Store) leasedDone(ctx context.Context, tx *sql.Tx, now time.Time) ([]lea
 // reopenLeased reopens one task and appends its event, and reports whether it
 // won: false when the task was no longer done.
 func (s Store) reopenLeased(ctx context.Context, tx *sql.Tx, t leasedTask, now time.Time) (bool, error) {
-	res, err := tx.ExecContext(ctx, s.Store.Dialect().Rebind(`UPDATE tasks SET status = 'open', resolution = NULL, done_at = NULL, done_by = NULL, closed_at = NULL, closed_by = NULL, updated_at = ?
-		WHERE id = ? AND status = 'done'`), store.EncodeTime(now), t.id)
+	res, err := tx.ExecContext(ctx, s.Store.Dialect().Rebind(`UPDATE tasks SET status = 'open', resolution = NULL, done_at = NULL, done_by = NULL, closed_at = NULL, closed_by = NULL, `+touchSQL+`
+		WHERE id = ? AND status = 'done'`), append(touchArgs(now), t.id)...)
 	if err != nil {
 		return false, fmt.Errorf("reopen task: %w", err)
 	}

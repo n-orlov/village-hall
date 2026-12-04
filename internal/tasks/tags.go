@@ -333,7 +333,7 @@ func (s Store) writeTagChange(ctx context.Context, tx *sql.Tx, actor audit.Actor
 	if _, err := tx.ExecContext(ctx, d.Rebind(stmt), cur.ID, tag); err != nil {
 		return fmt.Errorf("write task tag: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET updated_at = ? WHERE id = ?`), store.EncodeTime(now), cur.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, d.Rebind(`UPDATE tasks SET `+touchSQL+` WHERE id = ?`), append(touchArgs(now), cur.ID)...); err != nil {
 		return fmt.Errorf("update task: %w", err)
 	}
 	return audit.AppendAs(ctx, tx, d, actorID, now, audit.Event{
