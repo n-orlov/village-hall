@@ -834,7 +834,7 @@ keeps `<dir>/release-dryrun-checksums.txt` and removes the assets and the `villa
 
 `ci/release-publish.sh <outdir>` publishes what `ci/release-build.sh` wrote. Its environment is `VERSION`,
 `CI_BUILD`, `REGISTRY`, `IMAGE_NAME` (default `village-hall`) and `DRY_RUN` (default `true`); `CANDIDATE`
-(default `candidate/ci-results/release-candidate.json`), `RELEASE_SHA`, `REPO`, `JENKINS_USER`/`JENKINS_TOKEN`,
+(default `candidate/ci-results/release-candidate.json`), `RELEASE_SHA`, `REPO`, `JENKINS_USER`/`JENKINS_TOKEN`, `CI_BUILD_VERIFIED` (Jenkins sets it: the candidate was copied from a green main build, so the build API is not read),
 `REGISTRY_USER`/`REGISTRY_PASSWORD` and gh's `GH_TOKEN` are optional. The seven steps (verify the candidate,
 refuse an existing tag or release, create a draft, upload every asset, push the image and put its digest in
 the notes, publish, read back `immutable: true`) are in SPEC 15.3. A dry run only reads. The tests are

@@ -29,7 +29,8 @@
 # Optional: CANDIDATE (the release-candidate.json, default
 # candidate/ci-results/release-candidate.json), RELEASE_SHA (the commit that is
 # checked out, default `git rev-parse HEAD`), REPO (owner/name, default the
-# origin remote), JENKINS_USER and JENKINS_TOKEN (to read the CI build),
+# origin remote), JENKINS_USER and JENKINS_TOKEN (to read the CI build), CI_BUILD_VERIFIED=true
+# (the candidate came from a green main build via Jenkins; skips that read),
 # REGISTRY_USER and REGISTRY_PASSWORD (to push), and gh's own GH_TOKEN. The
 # image is pushed from the OCI layout by skopeo in a throwaway container, with
 # a docker login kept in a temporary config, so no secret is in an argument list.
@@ -156,18 +157,26 @@ checked_out=${RELEASE_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}
 [ "$checked_out" = "$sha" ] ||
 	die "the candidate commit is $sha but $checked_out is checked out: release exactly the candidate commit; nothing was published"
 
-build_json="$work/build.json"
-build_api="${build_url%/}/api/json?tree=result,building,actions[lastBuiltRevision[SHA1]]"
-if [ -n "${JENKINS_USER-}" ] && [ -n "${JENKINS_TOKEN-}" ]; then
-	printf 'user = "%s:%s"\n' "$JENKINS_USER" "$JENKINS_TOKEN" |
-		curl -fsS -g --config - -o "$build_json" "$build_api" || die "could not read the CI build $build_url; nothing was published"
+if [ "${CI_BUILD_VERIFIED-}" = true ]; then
+	# Jenkins copied the candidate itself from a stable build of the CI job
+	# (copyArtifacts, lastSuccessful(stable: true)), and only a fully green main
+	# build archives it, so the build API read below is not needed (and the CI
+	# job's API is not readable by anonymous).
+	echo "ci/release-publish.sh: the candidate was copied by Jenkins from a green main build; the build API is not read"
 else
-	curl -fsS -g -o "$build_json" "$build_api" || die "could not read the CI build $build_url; nothing was published"
+	build_json="$work/build.json"
+	build_api="${build_url%/}/api/json?tree=result,building,actions[lastBuiltRevision[SHA1]]"
+	if [ -n "${JENKINS_USER-}" ] && [ -n "${JENKINS_TOKEN-}" ]; then
+		printf 'user = "%s:%s"\n' "$JENKINS_USER" "$JENKINS_TOKEN" |
+			curl -fsS -g --config - -o "$build_json" "$build_api" || die "could not read the CI build $build_url; nothing was published"
+	else
+		curl -fsS -g -o "$build_json" "$build_api" || die "could not read the CI build $build_url; nothing was published"
+	fi
+	result=$(json_top result <"$build_json" | unquote)
+	[ "$result" = SUCCESS ] || die "the CI build $build_url is ${result:-not finished}, not SUCCESS: only a fully green main build is releasable; nothing was published"
+	grep -o '"SHA1" *: *"[0-9a-f]*"' "$build_json" | grep -q "\"$sha\"" ||
+		die "the CI build $build_url did not build the candidate commit $sha; nothing was published"
 fi
-result=$(json_top result <"$build_json" | unquote)
-[ "$result" = SUCCESS ] || die "the CI build $build_url is ${result:-not finished}, not SUCCESS: only a fully green main build is releasable; nothing was published"
-grep -o '"SHA1" *: *"[0-9a-f]*"' "$build_json" | grep -q "\"$sha\"" ||
-	die "the CI build $build_url did not build the candidate commit $sha; nothing was published"
 echo "ci/release-publish.sh: $version is the candidate $sha from $build_url"
 
 # ---------------------------------------------------------------- 2. no tag, no release

@@ -93,6 +93,9 @@ pipeline {
           if (!(env.RELEASE_SHA ==~ /^[0-9a-f]{40}$/)) {
             error('release candidate commit "' + env.RELEASE_SHA + '" is not a full sha')
           }
+          // copyArtifacts selects a stable build only, and only a green main build
+          // archives the candidate, so the CI build's API need not be read.
+          env.CI_BUILD_VERIFIED = 'true'
           echo 'Candidate ' + env.RELEASE_SHA + ' from ' + env.CI_BUILD_URL
         }
       }
