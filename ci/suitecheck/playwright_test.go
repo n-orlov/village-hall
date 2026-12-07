@@ -11,21 +11,30 @@ import (
 var retriesSetting = regexp.MustCompile(`(?m)^\s*retries\s*:\s*([^,\n]*)`)
 
 // playwrightRetriesProblem returns "" when every `retries` setting in a
-// Playwright config is the literal 0 (and there is at least one), otherwise
-// what is wrong. Playwright never retries: a flaky spec must fail, and
-// ci/suite.sh does not repeat a failed run either.
+// Playwright config is the literal 1 (and there is at least one), otherwise
+// what is wrong. Playwright retries a failed test once, everywhere alike (no
+// CI-only or environment-dependent count), and its junit reporter keeps the
+// failed attempt of a test that passed on the retry (includeRetries: true), so
+// ci/summary.sh reports it flaky instead of a plain pass. ci/suite.sh still
+// runs Playwright once.
 func playwrightRetriesProblem(cfg string) string {
 	found := retriesSetting.FindAllStringSubmatch(cfg, -1)
 	if len(found) == 0 {
-		return "no retries setting: it must be spelled out as retries: 0"
+		return "no retries setting: it must be spelled out as retries: 1"
 	}
 	for _, m := range found {
-		if v := strings.TrimSpace(m[1]); v != "0" {
-			return "retries is " + v + ", not 0"
+		if v := strings.TrimSpace(m[1]); v != "1" {
+			return "retries is " + v + ", not 1"
 		}
+	}
+	if !junitKeepsRetries.MatchString(stripTSComments(cfg)) {
+		return "the junit reporter does not set includeRetries: true, so a test that passed on its retry would read as a plain pass"
 	}
 	return ""
 }
+
+// The junit entry runs to its closing ']' (its options hold `${out}`, so a '}' is no end).
+var junitKeepsRetries = regexp.MustCompile(`\['junit',[^\]]*includeRetries:\s*true`)
 
 // playwrightServerProblem returns "" when the Playwright config starts no
 // server of its own (no webServer, globalSetup or globalTeardown entry, no
@@ -69,7 +78,7 @@ func stripTSComments(src string) string {
 }
 
 func TestPlaywrightServerProblemFlagsAGlobalServer(t *testing.T) {
-	const cfg = "export default defineConfig({\n  retries: 0,\n  // no webServer here\n  projects: [],\n});\n"
+	const cfg = "export default defineConfig({\n  retries: 1,\n  // no webServer here\n  projects: [],\n});\n"
 	const fixtures = "export const test = base.extend({ workerServer: [async () => { await startServer(dir); }, { scope: 'worker', auto: true }] });"
 	const workerServer = "const port = await freePort(); readFileSync('/proc/sys/net/ipv4/ip_local_port_range'); probe.listen(port, '127.0.0.1'); spawn('sh', [join(dir, 'serve.sh')]); execFileSync(vh, ['admin', 'keys', 'create']);"
 	if got := playwrightServerProblem(cfg, fixtures, workerServer); got != "" {
@@ -93,11 +102,11 @@ func TestPlaywrightServerProblemFlagsAGlobalServer(t *testing.T) {
 	}
 }
 
-// TestPlaywrightConfigNeverRetries is the R11/task 010 probe: the Playwright
-// config in e2e/ sets retries: 0 and carries the reporters CI reads (reporters_test.go pins the list); the real
+// TestPlaywrightConfigRetriesOnce is the R11/task 010 probe: the Playwright
+// config in e2e/ sets retries: 1 (with the junit reporter keeping retries) and carries the reporters CI reads (reporters_test.go pins the list); the real
 // binary (not a mock) is started per worker on a free port by the worker
 // fixture, and the config starts no server of its own (task 002, R4).
-func TestPlaywrightConfigNeverRetries(t *testing.T) {
+func TestPlaywrightConfigRetriesOnce(t *testing.T) {
 	root, err := repositoryRoot()
 	if err != nil {
 		t.Fatalf("repositoryRoot: %v", err)
@@ -128,16 +137,20 @@ func TestPlaywrightConfigNeverRetries(t *testing.T) {
 	}
 }
 
-func TestPlaywrightRetriesProblemFlagsAnyRetry(t *testing.T) {
+func TestPlaywrightRetriesProblemAcceptsExactlyOneRetry(t *testing.T) {
+	const junit = "  reporter: [\n    ['junit', { outputFile: `${out}/junit.xml`, includeRetries: true }],\n  ],\n"
 	for name, tc := range map[string]struct {
 		cfg    string
 		wantOK bool
 	}{
-		"zero":             {"  retries: 0, // none\n", true},
-		"one":              {"  retries: 1,\n", false},
-		"ci conditional":   {"  retries: process.env.CI ? 2 : 0,\n", false},
-		"absent":           {"  workers: 1,\n", false},
-		"second one wrong": {"  retries: 0,\n  retries: 2,\n", false},
+		"one":                     {"  retries: 1, // once\n" + junit, true},
+		"zero":                    {"  retries: 0,\n" + junit, false},
+		"two":                     {"  retries: 2,\n" + junit, false},
+		"ci conditional":          {"  retries: process.env.CI ? 1 : 0,\n" + junit, false},
+		"absent":                  {"  workers: 1,\n" + junit, false},
+		"second one wrong":        {"  retries: 1,\n  retries: 2,\n" + junit, false},
+		"junit drops retries":     {"  retries: 1,\n  reporter: [\n    ['junit', { outputFile: 'junit.xml' }],\n  ],\n", false},
+		"includeRetries in prose": {"  retries: 1,\n  // ['junit', { includeRetries: true }]\n  reporter: [\n    ['junit', { outputFile: 'junit.xml' }],\n  ],\n", false},
 	} {
 		if got := playwrightRetriesProblem(tc.cfg) == ""; got != tc.wantOK {
 			t.Errorf("%s: accepted = %v, want %v", name, got, tc.wantOK)

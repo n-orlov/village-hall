@@ -19,11 +19,14 @@
 # package, and ci/stability.sh keeps `-p=1` too, because its sub-second SQLite
 # deadlines must not be loaded beside another package.
 #
-# No retries (task 003, R3): Vitest, Playwright, the Go package matrix and
-# features/TestFeatures (once per database leg) each run exactly once, with no
-# repeat, no gotestsum --rerun-fails and no per-scenario rerun. A failure in any
-# of the four makes this script exit non-zero, and a test that fails once is a
-# failure, not a flake to be recorded: nothing here writes a flaky list. A
+# No retries in this script (task 003, R3): Vitest, Playwright, the Go package
+# matrix and features/TestFeatures (once per database leg) each run exactly once,
+# with no repeat, no gotestsum --rerun-fails and no per-scenario rerun. A failure
+# in any of the four makes this script exit non-zero, and nothing here writes a
+# flaky list. The one retry in the suite is Playwright's own (retries: 1 in
+# e2e/playwright.config.ts, operator ruling of 7 Dec 2026): inside its single run
+# a failed test gets one more attempt, a test that passes on it is reported flaky
+# (ci/summary.sh reads junit-playwright.xml), and one that fails twice fails. A
 # diagnostic rerun of failed tests, if one is ever added, must write its output
 # under the outdir and must never change the exit status.
 #
@@ -217,9 +220,9 @@ fi
 # just built embedded), one server per Playwright worker, each on a port, work
 # directory, SQLite store and API key of its own (the config has no webServer,
 # global setup or global teardown), and the config writes every reporter's output
-# under $E2E_OUT. Playwright itself never
-# retries (retries: 0) and neither does this script: the run happens once, and a
-# failure fails the suite. The JUnit file lands at <outdir>/junit-playwright.xml
+# under $E2E_OUT. Playwright gives a failed test one
+# more attempt within the run (retries: 1) and this script never repeats the run:
+# it happens once, and a test that fails both attempts fails the suite. The JUnit file lands at <outdir>/junit-playwright.xml
 # and the Allure, trace and partial JUnit output in <outdir>/playwright/ (no HTML or JSON report). A
 # checkout with no e2e/ (the suitecheck fixtures) skips this step.
 #

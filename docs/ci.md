@@ -490,7 +490,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   the web build the Web UI unit stashed, with no repeat of a failed run; no
   Vitest, no Go pass). E2E's bound is 40 minutes on push and `EXTENDED` builds alike; Suite's
   stays 45 minutes (120 `EXTENDED`). Nothing else about Playwright changed: `E2E_WORKERS`
-  workers (2, at most 3; see Playwright worker count above), no `fullyParallel`, no shards, no added retry, no raised per-test
+  workers (2, at most 3; see Playwright worker count above), no `fullyParallel`, no shards, no retry beyond the config's one, no raised per-test
   timeout, no raised thread budget, and every test runs on every push build.
   E2E stashes `res-e2e` (`junit-playwright.xml`, the `playwright/` output,
   `playwright.log`), which Quality unstashes beside
@@ -1105,11 +1105,13 @@ Scripts, each run through `ci/run.sh` unless noted:
   a Postgres has one container for all its tests, so the pass holds at most two);
   the `TestFeatures` pass, and `ci/stability.sh`, stay at `-p=1`.
   `ci/suitecheck/unitparallel_test.go` pins the one source, the limit of 3 (it
-  fails on a doctored 4) and the features pass at 1. There are
-  no retries: Vitest, Playwright, the Go package matrix and `features/TestFeatures`
+  fails on a doctored 4) and the features pass at 1. The script
+  repeats nothing: Vitest, Playwright, the Go package matrix and `features/TestFeatures`
   (once per database leg) each run once, with no repeat, no `gotestsum
   --rerun-fails` and no per-scenario Godog rerun, and a failure in any of the four
-  makes the script exit non-zero. It writes no flaky list. A diagnostic rerun of
+  makes the script exit non-zero. It writes no flaky list. (Playwright's own one
+  retry of a failed test, `retries: 1` in its config, happens inside that single run;
+  see the Playwright section below.) A diagnostic rerun of
   failed tests, if one is ever added, must write under the results directory and
   never change the exit status. `ci/suitecheck/noretry_test.go` pins each of the
   four points by running the real script against a fixture whose test fails on its
@@ -1150,8 +1152,14 @@ Scripts, each run through `ci/run.sh` unless noted:
   Jenkins that is not how it runs: the Suite unit sets `BOARD_CI_PLAYWRIGHT=skip` and
   the E2E unit `BOARD_CI_PLAYWRIGHT=only` (the step in the foreground, on the stashed web
   build, and nothing else), so the two run in parallel. Nothing is shortened: the same
-  specs run with the same bounds. The config never retries
-  (`retries: 0`) and starts no server: it has no `webServer`, `globalSetup` or
+  specs run with the same bounds. The config retries a failed test once
+  (`retries: 1`, operator ruling of 7 Dec 2026, after nightly builds #7, #10 and #11 each
+  failed on a different test that timed out on a loaded node): a test that passes on its
+  retry passes the run and is reported flaky (the junit reporter's `includeRetries` keeps
+  its failed attempt as a `<flakyFailure>`, which `ci/summary.sh` counts in the flaky row
+  and lists by name; it writes no `flaky-*.txt`, so `ci/flakygate.sh` does not fail the
+  build), and a test that fails both attempts fails the run. The partial JUnit reporter
+  writes each test once, from its last attempt. The config starts no server: it has no `webServer`, `globalSetup` or
   `globalTeardown`. Only `GET /healthz` is open.
   Each Playwright worker starts a board server of its own (`e2e/worker-server.ts`
   runs `e2e/serve.sh` in a directory of the worker's own) before its first test:
@@ -1221,7 +1229,8 @@ Scripts, each run through `ci/run.sh` unless noted:
   `junit-playwright.xml` and the Allure, trace and partial JUnit output (`playwright/`)
   land in the results directory (the config has no `html` and no `json` reporter: nothing reads `playwright-report/` or `results.json`), and `ci/summary.sh` counts the JUnit files.
   `ci/suitecheck/reporters_test.go` fails on a config that re-adds an `html` or `json` reporter (or drops one CI reads) and on a `ci/Dockerfile` that installs firefox or webkit.
-  `ci/suitecheck/playwright_test.go` pins this: it fails if `retries` is not 0, if
+  `ci/suitecheck/playwright_test.go` pins this: it fails if `retries` is not the literal 1
+  or the junit reporter drops `includeRetries: true`, if
   the config brings back a `webServer`, `globalSetup`, `globalTeardown` or
   `sh serve.sh`, or if the worker-scoped server fixture is dropped.
   `e2e/serve.sh`, which `e2e/worker-server.ts` runs once per worker, also builds and starts `cmd/fake-oidc` (the mock OIDC provider,

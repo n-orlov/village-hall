@@ -22,6 +22,9 @@
 #   flaky-go.txt, flaky-features.txt   — one line per test/scenario that
 #                                         failed once then passed on retry;
 #                                         counted, and listed by name.
+#   junit-playwright.xml                — its <flakyFailure>/<flakyError>
+#                                         cases (passed on Playwright's one
+#                                         retry): counted as flaky, listed.
 #   coverage-summary.txt                — ci/suite.sh's own package-by-package
 #                                         table (unit + features/ black-box),
 #                                         reprinted verbatim (R146 criterion 3).
@@ -128,6 +131,30 @@ for flaky in "$outdir/flaky-go.txt" "$outdir/flaky-features.txt" "$outdir/flaky-
     flaky_count=$((flaky_count + ${n:-0}))
 done
 
+# Playwright retries a failed test once (e2e/playwright.config.ts) and its
+# junit reporter (includeRetries) writes a test that passed on the retry as one
+# passing <testcase> holding a <flakyFailure>/<flakyError> child per failed
+# attempt: counted above as a pass, and here as flaky and listed by name
+# (classname :: name, entities decoded). Nothing writes these to a flaky-*.txt
+# list, so ci/flakygate.sh does not fail the build on them.
+playwright_flaky=""
+if [ -f "$outdir/junit-playwright.xml" ]; then
+    playwright_flaky=$(awk 'BEGIN { RS = "<"; key = "" }
+    function attr(rec, name,   re) {
+        re = "[ \t\n]" name "=\"[^\"]*\""
+        if (match(rec, re)) return substr(rec, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
+        return ""
+    }
+    /^testcase[ \t\n\/>]/ { key = attr($0, "classname") " :: " attr($0, "name"); listed = 0; next }
+    /^\/testcase>/ { key = ""; next }
+    key != "" && !listed && /^flaky(Failure|Error)[ \t\n\/>]/ { print key; listed = 1 }' "$outdir/junit-playwright.xml" |
+        sed -e 's/&#39;/'"'"'/g; s/&apos;/'"'"'/g; s/&quot;/"/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')
+fi
+if [ -n "$playwright_flaky" ]; then
+    n=$(printf '%s\n' "$playwright_flaky" | grep -c .)
+    flaky_count=$((flaky_count + n))
+fi
+
 echo "### CI suite summary"
 echo
 if [ -n "$report_link" ]; then
@@ -149,6 +176,9 @@ for flaky in "$outdir/flaky-go.txt" "$outdir/flaky-features.txt" "$outdir/flaky-
         [ -f "$flaky" ] || continue
         grep . "$flaky" | sed 's/^/- /' || true
     done
+    if [ -n "$playwright_flaky" ]; then
+        printf '%s\n' "$playwright_flaky" | sed 's/^/- /'
+    fi
     echo
 fi
 echo "#### slowest packages / feature files"

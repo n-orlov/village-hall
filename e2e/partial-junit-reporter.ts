@@ -2,7 +2,8 @@
 // its file once, when the run ends, so a run cut by its bound (ci/unitrun.sh) leaves none and the build could not say
 // which tests had already failed. This one rewrites `outputFile` (E2E_PARTIAL_JUNIT, ci/suite.sh points it at
 // <outdir>/junit-playwright-partial.xml) after every failed test and at most every 20 s otherwise, through a rename,
-// so a kill never leaves half a file. ci/suite.sh removes it once the complete junit.xml exists.
+// so a kill never leaves half a file. ci/suite.sh removes it once the complete junit.xml exists. Each test is one case,
+// from its last attempt: a failed attempt that will be retried is skipped.
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, relative } from 'node:path';
 import type { FullConfig, Reporter, TestCase, TestResult } from '@playwright/test/reporter';
@@ -42,6 +43,9 @@ export default class PartialJunitReporter implements Reporter {
     const name = esc(test.titlePath().slice(3).join(' › '));
     const seconds = (result.duration / 1000).toFixed(3);
     const failed = result.status === 'failed' || result.status === 'timedOut' || result.status === 'interrupted';
+    // A failed attempt that Playwright will retry (retries: 1 in the config) is not a result yet: the case is written
+    // when its last attempt ends, failed or passed, so a cut run never names a test its retry may still pass.
+    if (failed && result.status !== 'interrupted' && result.retry < test.retries) return;
     let body = '';
     if (failed) {
       this.failures++;

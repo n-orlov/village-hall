@@ -35,8 +35,13 @@ async function seed(playwright: PlaywrightTestArgs['playwright'], baseURL: strin
 const dialogOf = (page: Page, ref: string) => page.getByRole('dialog', { name: `Task ${ref}` });
 const tagsOf = async (api: APIRequestContext, ref: string) => (await call<{ tags: string[] }>(api, 'get', `/api/v1/tasks/${ref}`, undefined, 200)).tags;
 
+// The Backlog's first read can take longer than five seconds on a loaded CI node (nightly builds #7 and #11 failed here with the
+// tile "not found"): wait until the read is done (the skeleton is gone, no error shown) before looking for the seeded tile.
 async function openFromBacklog(page: Page, ref: string) {
   await page.goto('/#/backlog');
+  await expect(page.getByTestId('backlog-view')).toBeVisible(FIVE_SECONDS);
+  await expect(page.getByTestId('backlog-skeleton')).toHaveCount(0, { timeout: 15000 });
+  await expect(page.getByTestId('backlog-error')).toHaveCount(0);
   const tile = page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`);
   await expect(tile).toBeVisible(FIVE_SECONDS);
   await tile.getByTestId('backlog-tile-title').click();

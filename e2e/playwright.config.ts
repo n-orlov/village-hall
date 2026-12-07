@@ -28,9 +28,12 @@ export default defineConfig({
   testMatch: '*.spec.ts',
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
-  // No retries anywhere: a flaky test must fail here, and ci/suite.sh does not
-  // repeat a failed run either.
-  retries: 0,
+  // One retry of a failed test, in the same run and worker pool (operator ruling, 7 Dec 2026: nightly builds #7, #10 and
+  // #11 each failed on one different test that timed out on a loaded node). A test that passes on its retry passes the
+  // run and is reported flaky: the junit reporter keeps its failed attempt (includeRetries, a <flakyFailure> child) and
+  // ci/summary.sh counts and lists it; allure-playwright keeps both attempts. A test that fails twice fails the run.
+  // ci/suite.sh still runs `npx playwright test` once.
+  retries: 1,
   workers: e2eWorkers,
   // Only the reporters something in CI reads: list for the log, allure-playwright for the Allure report, junit for
   // junit-playwright.xml (Quality and the build report), the partial one for a cut run, and the run-directory cleanup.
@@ -38,7 +41,7 @@ export default defineConfig({
   reporter: [
     ['list'],
     ['allure-playwright', { resultsDir: `${out}/allure-results` }],
-    ['junit', { outputFile: `${out}/junit.xml` }],
+    ['junit', { outputFile: `${out}/junit.xml`, includeRetries: true }],
     // The tests finished so far, rewritten as they end: what a run cut by its bound leaves (partial-junit-reporter.ts).
     ['./partial-junit-reporter.ts', { outputFile: `${out}/junit-partial.xml` }],
     ['./run-dir-reporter.ts'],
