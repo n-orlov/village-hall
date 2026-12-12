@@ -310,6 +310,12 @@ func shapeProblems(jf string) []string {
 	if !strings.Contains(jf, "cleanWs(deleteDirs: true, disableDeferredWipeout: true, notFailBuild: true)") {
 		problems = append(problems, "wipeWorkspace() does not cleanWs")
 	}
+	// A @NonCPS method cannot run steps: Jenkins warns "expected to call
+	// WorkflowScript.wipeWorkspace but wound up catching cleanWs" (main #18),
+	// and the @tmp cleanup after it is not run as a step.
+	if nonCPSWipeRE.MatchString(jf) {
+		problems = append(problems, "wipeWorkspace() is @NonCPS, so its cleanWs and deleteDir steps do not run as CPS steps")
+	}
 	if i, j := strings.Index(jf, "} finally {"), strings.Index(jf, "docker rm -f"); i < 0 || j < i {
 		problems = append(problems, "the container cleanup does not run in a finally")
 	}
@@ -340,8 +346,12 @@ func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 		"cleanup of every container":   replaceOnce(t, jf, "docker ps -aq --filter label=ralphd.run=${runId}", "docker ps -aq"),
 		"cleanup that removes nothing": replaceOnce(t, jf, `docker rm -f \$ids`, `echo \$ids`),
 		"cleanup outside the finally":  replaceOnce(t, jf, "} finally {", "} catch (Throwable never) {"),
+		"a @NonCPS workspace wipe":     replaceOnce(t, jf, "\ndef wipeWorkspace() {", "\n@NonCPS\ndef wipeWorkspace() {"),
 	})
 }
+
+// nonCPSWipeRE: @NonCPS on wipeWorkspace(), comment lines allowed between them.
+var nonCPSWipeRE = regexp.MustCompile(`@NonCPS\n(?:[ \t]*//[^\n]*\n)*def wipeWorkspace\(\)`)
 
 // nightlyProblems: main is built nightly at 00:17 and nowhere else has a
 // timer, and a nightly (or EXTENDED) build adds -race and fresh vulnerability

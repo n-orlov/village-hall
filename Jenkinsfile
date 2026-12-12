@@ -373,15 +373,16 @@ String historyBuild() {
   }
 }
 
-@NonCPS
 // Agents are ephemeral: every node block deletes its own workspace (and its @tmp)
 // when it ends. Only this block's $WORKSPACE, never a @2 sibling: on a shared agent
-// that is another block's live workspace. Not while an sh step runs.
+// that is another block's live workspace. Not while an sh step runs. CPS, never
+// @NonCPS: it runs steps.
 def wipeWorkspace() {
   cleanWs(deleteDirs: true, disableDeferredWipeout: true, notFailBuild: true)
   dir("${env.WORKSPACE}@tmp") { deleteDir() }
 }
 
+@NonCPS
 String slug(String s) { s.toLowerCase().replaceAll('[^a-z0-9]+', '-') }
 
 // Runs body (the attempt's node block) beside a watcher that ends the wait for

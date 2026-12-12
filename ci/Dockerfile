@@ -15,8 +15,8 @@ RUN GOBIN=/out go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 # node:24-trixie-slim (Node 24.22.2)
 FROM node:24-trixie-slim@sha256:0820eaa85e07d0490446dd01d14707e17e6108a36988cf374899cd057eb3812d AS node
 
-# golang:1.26.11-trixie
-FROM golang:1.26.11-trixie@sha256:fa340cb59ebeb1d53ac1cccfc334201d938fe5f3458003cccb767096d8e032b8
+# golang:1.26.12-trixie
+FROM golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
