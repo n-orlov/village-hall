@@ -5,6 +5,8 @@
 
 # golang:1.26.4-trixie
 FROM golang:1.26.4-trixie@sha256:68b7145ec43d1820b9a56704554b53d1520aa2a15cb5233e374188a31b2a1bce AS tools
+# The LAN dependency mirror, when the Jenkins folder sets it (ci/jenkins-image.sh passes these by name).
+ARG GOPROXY
 RUN GOBIN=/out go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 \
     && GOBIN=/out go install golang.org/x/vuln/cmd/govulncheck@v1.8.0 \
     && GOBIN=/out go install gotest.tools/gotestsum@v1.13.0 \
@@ -37,6 +39,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # user can read. The playwright package used here only installs the browsers:
 # web/ and e2e/ pin the same version in their own package.json.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+ARG npm_config_registry
+ARG npm_config_fetch_timeout
+ARG npm_config_fetch_retries
 RUN mkdir -p /tmp/pw && cd /tmp/pw \
     && npm init -y >/dev/null \
     && npm install --no-audit --no-fund playwright@1.64.1 \

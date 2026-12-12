@@ -226,7 +226,7 @@ func TestJenkinsfileRerunsOnlyInfrastructureAndFailsOnAFlakyList(t *testing.T) {
 		"a flaky unit":           replaceOnce(t, jf, "    if (a.outcome == 'pass') {\n      results[u.name] = 'pass'", "    if (a.outcome == 'pass') {\n      unstable('flaky')\n      results[u.name] = 'pass'"),
 		"infra without retry":    replaceOnce(t, jf, "if (infra >= 3 || attempts.size() >= maxAttempts) {", "if (true) {"),
 		"no flaky gate":          replaceOnce(t, jf, "sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'", "echo skipped"),
-		"a gate that only warns": replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                sh 'ci/flakygate.sh", "catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {\n                sh 'ci/flakygate.sh"),
+		"a gate that only warns": replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                  sh 'ci/flakygate.sh", "catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {\n                  sh 'ci/flakygate.sh"),
 		"the old header":         replaceOnce(t, jf, "unit fails and is not rerun", "unit's command fails: one rerun"),
 	})
 }

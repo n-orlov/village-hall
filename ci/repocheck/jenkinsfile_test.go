@@ -231,7 +231,7 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 			t.Errorf("ci/jenkins-image.sh does not make $%s usable by the agent's uid", v)
 		}
 	}
-	if !strings.Contains(script, "docker build -t board-ci:local -f ci/Dockerfile ci") {
+	if !strings.Contains(script, "-t board-ci:local -f ci/Dockerfile ci") {
 		t.Error("ci/jenkins-image.sh does not build board-ci:local from ci/Dockerfile")
 	}
 	if !strings.Contains(jf, "ci/jenkins-image.sh") {
@@ -303,6 +303,13 @@ func shapeProblems(jf string) []string {
 	if n := strings.Count(jf, "booleanParam("); n != 3 {
 		problems = append(problems, "declares "+strconv.Itoa(n)+" booleanParams, want EXTENDED, MUTATION and MUTATION_FULL")
 	}
+	// Agents are ephemeral: every node block ends by deleting its own workspace.
+	if n, m := strings.Count(jf, "node(AMD) {"), strings.Count(jf, "wipeWorkspace()"); m < n+1 {
+		problems = append(problems, "a node block does not end with wipeWorkspace() ("+strconv.Itoa(n)+" node blocks, "+strconv.Itoa(m)+" wipes counting the definition's caller sites)")
+	}
+	if !strings.Contains(jf, "cleanWs(deleteDirs: true, disableDeferredWipeout: true, notFailBuild: true)") {
+		problems = append(problems, "wipeWorkspace() does not cleanWs")
+	}
 	if i, j := strings.Index(jf, "} finally {"), strings.Index(jf, "docker rm -f"); i < 0 || j < i {
 		problems = append(problems, "the container cleanup does not run in a finally")
 	}
@@ -317,8 +324,8 @@ func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 	expectProblems(t, jf, shapeProblems, map[string]string{
 		"no library":                   replaceOnce(t, jf, "@Library('homelab') _", ""),
 		"an arm64 unit":                replaceOnce(t, jf, "        node(AMD) {\n          a.node", "        node('village-hall-test && arm64') {\n          a.node"),
-		"a literal label in a unit":    replaceOnce(t, jf, "            node(AMD) {\n              sh 'rm -rf", "            node('linux') {\n              sh 'rm -rf"),
-		"the notification elsewhere":   replaceOnce(t, jf, "            node(AMD) {\n              notifyTelegram", "            node('other') {\n              notifyTelegram"),
+		"a literal label in a unit":    replaceOnce(t, jf, "            node(AMD) {\n              try {\n                sh 'rm -rf", "            node('linux') {\n                sh 'rm -rf"),
+		"the notification elsewhere":   replaceOnce(t, jf, "            node(AMD) {\n              try {\n                notifyTelegram", "            node('other') {\n              notifyTelegram"),
 		"another AMD constant":         replaceOnce(t, jf, "'village-hall-test && amd64 && docker'", "'village-hall-test && arm64 && docker'"),
 		"a pipeline-level agent":       replaceOnce(t, jf, "  agent none", "  agent { label 'linux' }"),
 		"concurrent builds":            replaceOnce(t, jf, "    disableConcurrentBuilds(abortPrevious: supersedable())\n", ""),
@@ -468,7 +475,7 @@ func TestJenkinsfileNeverReleases(t *testing.T) {
 		"a pushed image":                   replaceOnce(t, jf, "        sh 'rm -rf ci-results", "        sh 'docker push board:ci'\n        sh 'rm -rf ci-results"),
 		"a release":                        replaceOnce(t, jf, "        sh 'rm -rf ci-results", "        sh 'gh release create v1'\n        sh 'rm -rf ci-results"),
 		"a candidate from a red build":     replaceOnce(t, jf, "currentBuild.currentResult == 'SUCCESS' && ", ""),
-		"a candidate from any branch":      replaceOnce(t, jf, " && env.BRANCH_NAME == 'main') {\n                writeFile", ") {\n                writeFile"),
+		"a candidate from any branch":      replaceOnce(t, jf, " && env.BRANCH_NAME == 'main') {\n                  writeFile", ") {\n                  writeFile"),
 		"a candidate without its commit":   replaceOnce(t, jf, `'{"commit": "' + commitSha`, `'{"commit": "' + env.BRANCH_NAME`),
 		"a candidate nobody can copy":      replaceOnce(t, jf, "copyArtifactPermission('/village-hall/release,/village-hall/ci/*')", "copyArtifactPermission('/village-hall/ci/*')"),
 		"a candidate that is not archived": replaceOnce(t, jf, "archiveArtifacts artifacts: 'ci-results/release-candidate.json'", "echo 'ci-results/release-candidate.json'"),

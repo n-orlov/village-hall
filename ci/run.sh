@@ -100,7 +100,9 @@ set -- "$@" "$image"
 #   ci/run.sh env BOARD_GODOG_PATHS=x go test ./features/ -run TestFeatures
 # which keeps working unchanged. The BOARD_CI_* values above come first, so a
 # caller's own value of the same name wins.
-forwarded=$(env | sed -n 's/^\(BOARD_[A-Za-z0-9_]*\)=.*/\1/p' | sort -u)
+# The LAN dependency mirror (GOPROXY, npm) is forwarded the same way when the Jenkins
+# folder sets it, so go and npm in the sibling fetch through it.
+forwarded=$(env | sed -n 's/^\(BOARD_[A-Za-z0-9_]*\|GOPROXY\|npm_config_registry\|npm_config_fetch_timeout\|npm_config_fetch_retries\|COREPACK_NPM_REGISTRY\)=.*/\1/p' | sort -u)
 if [ -n "$forwarded" ] || [ -n "$extra_env" ]; then
     set -- "$@" env
     for assignment in $extra_env; do

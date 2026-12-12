@@ -7,7 +7,10 @@ set -eu
 : "${BOARD_CI_CACHE_VOLUME:?set BOARD_CI_CACHE_VOLUME}"
 : "${BOARD_CI_NPM_VOLUME:?set BOARD_CI_NPM_VOLUME}"
 
-docker build -t board-ci:local -f ci/Dockerfile ci
+# The LAN dependency mirror reaches the build by name: an unset variable adds nothing.
+docker build --build-arg GOPROXY --build-arg npm_config_registry \
+  --build-arg npm_config_fetch_timeout --build-arg npm_config_fetch_retries \
+  -t board-ci:local -f ci/Dockerfile ci
 # The image owns /go-cache and /npm-cache as 1000:1000; the agent runs as its
 # own uid, so each cache volume is chowned to it once.
 me="$(id -u):$(id -g)"

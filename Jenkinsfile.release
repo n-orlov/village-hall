@@ -200,6 +200,9 @@ pipeline {
       script {
         notifyTelegram(notifyOn: 'ALL', silent: false, title: 'village-hall release ' + params.VERSION,
                        commit: env.RELEASE_SHA, extra: params.DRY_RUN ? 'dry run, not published' : 'published')
+        // Agents are ephemeral: the workspace and its @tmp go with the build.
+        cleanWs(deleteDirs: true, disableDeferredWipeout: true, notFailBuild: true)
+        dir("${env.WORKSPACE}@tmp") { deleteDir() }
       }
     }
   }

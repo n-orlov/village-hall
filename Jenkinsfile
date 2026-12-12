@@ -374,6 +374,14 @@ String historyBuild() {
 }
 
 @NonCPS
+// Agents are ephemeral: every node block deletes its own workspace (and its @tmp)
+// when it ends. Only this block's $WORKSPACE, never a @2 sibling: on a shared agent
+// that is another block's live workspace. Not while an sh step runs.
+def wipeWorkspace() {
+  cleanWs(deleteDirs: true, disableDeferredWipeout: true, notFailBuild: true)
+  dir("${env.WORKSPACE}@tmp") { deleteDir() }
+}
+
 String slug(String s) { s.toLowerCase().replaceAll('[^a-z0-9]+', '-') }
 
 // Runs body (the attempt's node block) beside a watcher that ends the wait for
@@ -594,6 +602,9 @@ def runUnit(Map u) {
                 echo "unit ${u.name}: partial results on ${a.node} not kept: ${c}"
               }
             }
+            // Agents are ephemeral: the workspace goes with the attempt, after the
+            // results are stashed (the stash is on the controller).
+            wipeWorkspace()
           }
         }
       }
@@ -1193,117 +1204,121 @@ exit $rc
         try {
           timeout(time: 30, unit: 'MINUTES') {
             node(AMD) {
-              sh 'rm -rf ci-results ci-summary allure-report previous'
-              // The report runs the build's own scripts (ci/flakygate.sh, ci/cause.sh,
-              // ci/jenkins-report.sh), so it checks out the build's revision: a
-              // report workspace no unit used holds no checkout at all, and one a
-              // unit used may hold another build's.
-              checkout scm
-              // Plain lists: a map's key view is not serializable across steps.
-              for (String name : attemptLog.collect { it.key }) {
-                try {
-                  unstash 'res-' + slug(name)
-                } catch (Throwable e) {
-                  echo "no results stashed for ${name}"
-                }
-              }
-              // A flaky list or a leg-divergence list with a line in it fails
-              // the build (ci/flakygate.sh), whatever else the report does.
-              catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                sh 'ci/flakygate.sh "$BOARD_CI_OUT"'
-              }
-              writeFile file: 'ci-results/distributed/timing.md', text: timingReport()
-              echo timingReport()
-              // A failed build's description gets its one cause (ci/cause.sh, from
-              // the records the units wrote: timing.md, pkgtime.txt, perf.json, the
-              // flaky lists): test, timing, flaky or infra. It runs on the agent
-              // itself (a POSIX shell, grep and awk; no CI image, no Docker), so a
-              // build that failed on infrastructure still gets its cause. Never
-              // fatal to the report.
-              if (currentBuild.currentResult == 'FAILURE') {
-                try {
-                  String cause = sh(returnStdout: true, script: 'ci/cause.sh "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
-                  if (cause) {
-                    currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause
-                  }
-                } catch (Throwable e) {
-                  echo "cause not derived: ${e}"
-                }
-              }
-              junit testResults: 'ci-results/junit-merged/*.xml', allowEmptyResults: true,
-                    skipMarkingBuildUnstable: true, skipPublishingChecks: true
-              // The history of the newest build that ran this report (historyBuild).
-              String historyFrom = historyBuild()
               try {
-                copyArtifacts projectName: env.JOB_NAME, selector: historyFrom ? specific(historyFrom) : lastCompleted(),
-                              filter: 'allure-history/**', target: 'previous', optional: true, fingerprintArtifacts: false
-              } catch (Throwable e) {
-                echo "allure history from build ${historyFrom} not copied (${e}): from the last completed build instead"
-                copyArtifacts projectName: env.JOB_NAME, selector: lastCompleted(), filter: 'allure-history/**',
-                              target: 'previous', optional: true, fingerprintArtifacts: false
-              }
-              catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                sh 'ALLURE_CACHE_DIR="$HOME/.cache/board-allure" ci/jenkins-report.sh "$BOARD_CI_OUT" previous/allure-history'
-              }
-              publishHTML([reportName: 'Allure', reportDir: 'allure-report', reportFiles: 'index.html',
-                           keepAll: true, alwaysLinkToLastBuild: true, allowMissing: true])
-              publishHTML([reportName: 'CI summary', reportDir: 'ci-summary', reportFiles: 'index.html',
-                           keepAll: true, alwaysLinkToLastBuild: true, allowMissing: true])
-              def testsBadge = addEmbeddableBadgeConfiguration(id: 'tests', subject: 'tests', status: 'not run', color: 'lightgrey')
-              def coverageBadge = addEmbeddableBadgeConfiguration(id: 'coverage', subject: 'coverage', status: 'not run', color: 'lightgrey')
-              def qualityBadge = addEmbeddableBadgeConfiguration(id: 'quality', subject: 'quality', status: 'not run', color: 'lightgrey')
-              if (env.QUALITY_RESULT) {
-                qualityBadge.setStatus(env.QUALITY_RESULT)
-                qualityBadge.setColor(env.QUALITY_RESULT == 'passing' ? 'brightgreen' : 'red')
-              }
-              if (fileExists('ci-summary/counts.txt')) {
-                def c = [:]
-                readFile('ci-summary/counts.txt').split('\n').each { line ->
-                  def i = line.indexOf('=')
-                  if (i > 0) {
-                    c[line.substring(0, i)] = line.substring(i + 1).trim()
+                sh 'rm -rf ci-results ci-summary allure-report previous'
+                // The report runs the build's own scripts (ci/flakygate.sh, ci/cause.sh,
+                // ci/jenkins-report.sh), so it checks out the build's revision: a
+                // report workspace no unit used holds no checkout at all, and one a
+                // unit used may hold another build's.
+                checkout scm
+                // Plain lists: a map's key view is not serializable across steps.
+                for (String name : attemptLog.collect { it.key }) {
+                  try {
+                    unstash 'res-' + slug(name)
+                  } catch (Throwable e) {
+                    echo "no results stashed for ${name}"
                   }
                 }
-                if (c.pass) {
-                  def text = 'Tests: ' + c.pass + ' passed, ' + c.fail + ' failed, ' + c.skip + ' skipped, ' + c.flaky + ' flaky'
-                  if (c.coverage) {
-                    text += '; unit coverage ' + c.coverage
-                  }
-                  def ok = c.fail == '0'
-                  testsBadge.setStatus(ok ? c.pass + ' passed' : c.fail + ' failed')
-                  testsBadge.setColor(ok ? 'brightgreen' : 'red')
-                  if (c.coverage) {
-                    def pct = c.coverage.replace('%', '').toDouble()
-                    coverageBadge.setStatus(c.coverage)
-                    coverageBadge.setColor(pct >= 80 ? 'brightgreen' : pct >= 60 ? 'yellow' : 'red')
-                  }
-                  addSummary(icon: ok ? 'symbol-checkmark-circle-outline plugin-ionicons-api'
-                                      : 'symbol-close-circle-outline plugin-ionicons-api',
-                             text: text + ' (<a href="' + env.BUILD_URL + 'Allure/">Allure</a>, ' +
-                                   '<a href="' + env.BUILD_URL + 'CI_20summary/">CI summary</a>)')
+                // A flaky list or a leg-divergence list with a line in it fails
+                // the build (ci/flakygate.sh), whatever else the report does.
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                  sh 'ci/flakygate.sh "$BOARD_CI_OUT"'
                 }
-              }
-              // ci/attempts-summary.sh's line, via ci/jenkins-report.sh: the
-              // infrastructure attempts, naming each queue wait past the cap.
-              String infraAttempts = fileExists('ci-summary/attempts.txt') ? readFile('ci-summary/attempts.txt').trim() : ''
-              addSummary(icon: 'symbol-time-outline plugin-ionicons-api',
-                         text: 'Distributed: ' + attemptLog.size() + ' units on ' +
-                               attemptLog.values().flatten().collect { it.node }.findAll { it }.unique().sort().join(', ') +
-                               (infraAttempts ? '; ' + infraAttempts : '') +
-                               ' (<a href="' + env.BUILD_URL + 'artifact/ci-results/distributed/timing.md">timing</a>, ' +
-                               '<a href="' + env.BUILD_URL + 'CI_20summary/">unit attempts</a>)')
-              // The commit, for a later incremental mutation run that reuses
-              // this build's reports (ci/mutation-plan.sh).
-              if (commitSha) {
-                writeFile file: 'ci-results/commit.txt', text: commitSha + '\n'
-              }
-              archiveArtifacts artifacts: 'ci-results/**/*.txt, ci-results/**/*.xml, ci-results/**/*.out, ci-results/*.cdx.json, ci-results/mutation/*.json, ci-results/mutation/stryker/mutation.json, ci-results/stability/**/*.log, ci-results/perf.json, ci-results/distributed/**, ci-summary/**, allure-history/**',
-                               allowEmptyArchive: true
-              if (currentBuild.currentResult == 'SUCCESS' && env.BRANCH_NAME == 'main') {
-                writeFile file: 'ci-results/release-candidate.json',
-                          text: '{"commit": "' + commitSha + '", "build_url": "' + env.BUILD_URL +
-                                '", "build_number": ' + env.BUILD_NUMBER + '}\n'
-                archiveArtifacts artifacts: 'ci-results/release-candidate.json', fingerprint: true
+                writeFile file: 'ci-results/distributed/timing.md', text: timingReport()
+                echo timingReport()
+                // A failed build's description gets its one cause (ci/cause.sh, from
+                // the records the units wrote: timing.md, pkgtime.txt, perf.json, the
+                // flaky lists): test, timing, flaky or infra. It runs on the agent
+                // itself (a POSIX shell, grep and awk; no CI image, no Docker), so a
+                // build that failed on infrastructure still gets its cause. Never
+                // fatal to the report.
+                if (currentBuild.currentResult == 'FAILURE') {
+                  try {
+                    String cause = sh(returnStdout: true, script: 'ci/cause.sh "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
+                    if (cause) {
+                      currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause
+                    }
+                  } catch (Throwable e) {
+                    echo "cause not derived: ${e}"
+                  }
+                }
+                junit testResults: 'ci-results/junit-merged/*.xml', allowEmptyResults: true,
+                      skipMarkingBuildUnstable: true, skipPublishingChecks: true
+                // The history of the newest build that ran this report (historyBuild).
+                String historyFrom = historyBuild()
+                try {
+                  copyArtifacts projectName: env.JOB_NAME, selector: historyFrom ? specific(historyFrom) : lastCompleted(),
+                                filter: 'allure-history/**', target: 'previous', optional: true, fingerprintArtifacts: false
+                } catch (Throwable e) {
+                  echo "allure history from build ${historyFrom} not copied (${e}): from the last completed build instead"
+                  copyArtifacts projectName: env.JOB_NAME, selector: lastCompleted(), filter: 'allure-history/**',
+                                target: 'previous', optional: true, fingerprintArtifacts: false
+                }
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                  sh 'ALLURE_CACHE_DIR="$HOME/.cache/board-allure" ci/jenkins-report.sh "$BOARD_CI_OUT" previous/allure-history'
+                }
+                publishHTML([reportName: 'Allure', reportDir: 'allure-report', reportFiles: 'index.html',
+                             keepAll: true, alwaysLinkToLastBuild: true, allowMissing: true])
+                publishHTML([reportName: 'CI summary', reportDir: 'ci-summary', reportFiles: 'index.html',
+                             keepAll: true, alwaysLinkToLastBuild: true, allowMissing: true])
+                def testsBadge = addEmbeddableBadgeConfiguration(id: 'tests', subject: 'tests', status: 'not run', color: 'lightgrey')
+                def coverageBadge = addEmbeddableBadgeConfiguration(id: 'coverage', subject: 'coverage', status: 'not run', color: 'lightgrey')
+                def qualityBadge = addEmbeddableBadgeConfiguration(id: 'quality', subject: 'quality', status: 'not run', color: 'lightgrey')
+                if (env.QUALITY_RESULT) {
+                  qualityBadge.setStatus(env.QUALITY_RESULT)
+                  qualityBadge.setColor(env.QUALITY_RESULT == 'passing' ? 'brightgreen' : 'red')
+                }
+                if (fileExists('ci-summary/counts.txt')) {
+                  def c = [:]
+                  readFile('ci-summary/counts.txt').split('\n').each { line ->
+                    def i = line.indexOf('=')
+                    if (i > 0) {
+                      c[line.substring(0, i)] = line.substring(i + 1).trim()
+                    }
+                  }
+                  if (c.pass) {
+                    def text = 'Tests: ' + c.pass + ' passed, ' + c.fail + ' failed, ' + c.skip + ' skipped, ' + c.flaky + ' flaky'
+                    if (c.coverage) {
+                      text += '; unit coverage ' + c.coverage
+                    }
+                    def ok = c.fail == '0'
+                    testsBadge.setStatus(ok ? c.pass + ' passed' : c.fail + ' failed')
+                    testsBadge.setColor(ok ? 'brightgreen' : 'red')
+                    if (c.coverage) {
+                      def pct = c.coverage.replace('%', '').toDouble()
+                      coverageBadge.setStatus(c.coverage)
+                      coverageBadge.setColor(pct >= 80 ? 'brightgreen' : pct >= 60 ? 'yellow' : 'red')
+                    }
+                    addSummary(icon: ok ? 'symbol-checkmark-circle-outline plugin-ionicons-api'
+                                        : 'symbol-close-circle-outline plugin-ionicons-api',
+                               text: text + ' (<a href="' + env.BUILD_URL + 'Allure/">Allure</a>, ' +
+                                     '<a href="' + env.BUILD_URL + 'CI_20summary/">CI summary</a>)')
+                  }
+                }
+                // ci/attempts-summary.sh's line, via ci/jenkins-report.sh: the
+                // infrastructure attempts, naming each queue wait past the cap.
+                String infraAttempts = fileExists('ci-summary/attempts.txt') ? readFile('ci-summary/attempts.txt').trim() : ''
+                addSummary(icon: 'symbol-time-outline plugin-ionicons-api',
+                           text: 'Distributed: ' + attemptLog.size() + ' units on ' +
+                                 attemptLog.values().flatten().collect { it.node }.findAll { it }.unique().sort().join(', ') +
+                                 (infraAttempts ? '; ' + infraAttempts : '') +
+                                 ' (<a href="' + env.BUILD_URL + 'artifact/ci-results/distributed/timing.md">timing</a>, ' +
+                                 '<a href="' + env.BUILD_URL + 'CI_20summary/">unit attempts</a>)')
+                // The commit, for a later incremental mutation run that reuses
+                // this build's reports (ci/mutation-plan.sh).
+                if (commitSha) {
+                  writeFile file: 'ci-results/commit.txt', text: commitSha + '\n'
+                }
+                archiveArtifacts artifacts: 'ci-results/**/*.txt, ci-results/**/*.xml, ci-results/**/*.out, ci-results/*.cdx.json, ci-results/mutation/*.json, ci-results/mutation/stryker/mutation.json, ci-results/stability/**/*.log, ci-results/perf.json, ci-results/distributed/**, ci-summary/**, allure-history/**',
+                                 allowEmptyArchive: true
+                if (currentBuild.currentResult == 'SUCCESS' && env.BRANCH_NAME == 'main') {
+                  writeFile file: 'ci-results/release-candidate.json',
+                            text: '{"commit": "' + commitSha + '", "build_url": "' + env.BUILD_URL +
+                                  '", "build_number": ' + env.BUILD_NUMBER + '}\n'
+                  archiveArtifacts artifacts: 'ci-results/release-candidate.json', fingerprint: true
+                }
+              } finally {
+                wipeWorkspace()
               }
             }
           }
@@ -1320,9 +1335,13 @@ exit $rc
         try {
           timeout(time: 10, unit: 'MINUTES') {
             node(AMD) {
-              notifyTelegram(notifyOn: 'ALL', silent: watched ? null : true,
-                             extra: 'distributed' + (env.CI_NIGHTLY == 'true' ? ', extended lane' : '') +
-                                    (env.CI_MUTATION == 'true' ? ", mutation(${env.CI_MUTATION_MODE})" : ''))
+              try {
+                notifyTelegram(notifyOn: 'ALL', silent: watched ? null : true,
+                               extra: 'distributed' + (env.CI_NIGHTLY == 'true' ? ', extended lane' : '') +
+                                      (env.CI_MUTATION == 'true' ? ", mutation(${env.CI_MUTATION_MODE})" : ''))
+              } finally {
+                wipeWorkspace()
+              }
             }
           }
         } catch (Throwable e) {

@@ -86,11 +86,11 @@ func TestTheDescriptionStepCallsTheCauseTool(t *testing.T) {
 	expectProblems(t, jf, causeProblems, map[string]string{
 		"no tool":      replaceOnce(t, jf, `ci/cause.sh "$BOARD_CI_OUT"`, "true"),
 		"other dir":    replaceOnce(t, jf, `ci/cause.sh "$BOARD_CI_OUT"`, `ci/cause.sh /tmp`),
-		"any build":    replaceOnce(t, jf, "if (currentBuild.currentResult == 'FAILURE') {\n                try {", "if (true) {\n                try {"),
+		"any build":    replaceOnce(t, jf, "if (currentBuild.currentResult == 'FAILURE') {\n                  try {", "if (true) {\n                  try {"),
 		"not written":  replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause", "echo cause"),
 		"no perf rc":   replaceOnce(t, jf, "perf-harness-rc.txt", "perf-harness.txt"),
 		"no gates rc":  replaceOnce(t, jf, "quality-gates-rc.txt\", text:", "quality-gates.txt\", text:"),
-		"no checkout":  replaceOnce(t, jf, "              // unit used may hold another build's.\n              checkout scm\n", "              // unit used may hold another build's.\n"),
+		"no checkout":  replaceOnce(t, jf, "                // unit used may hold another build's.\n                checkout scm\n", "                // unit used may hold another build's.\n"),
 		"via image":    replaceOnce(t, jf, `script: 'ci/cause.sh "$BOARD_CI_OUT"`, `script: 'ci/jenkins-image.sh >/dev/null && ci/run.sh ci/cause.sh "$BOARD_CI_OUT"`),
 		"via docker":   replaceOnce(t, jf, `script: 'ci/cause.sh "$BOARD_CI_OUT"`, `script: 'docker info >/dev/null && ci/cause.sh "$BOARD_CI_OUT"`),
 		"before table": replaceOnce(t, jf, "writeFile file: 'ci-results/distributed/timing.md'", "writeFile file: 'ci-results/distributed/timing-x.md'"),

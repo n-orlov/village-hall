@@ -568,8 +568,8 @@ func TestFailingUnitsMarkTheirStage(t *testing.T) {
 		"Mutation gate unmarked":                          {replaceOnce(t, jf, stageMark+" {\n    runUnit(gate)", "catchError(buildResult: 'FAILURE') {\n    runUnit(gate)"), "Mutation gate"},
 		"Mutation gate in a stage of its own":             {replaceOnce(t, jf, "  "+stageMark+" {\n    runUnit(gate)\n  }\n", "  stage(gate.name) {\n    "+stageMark+" {\n    runUnit(gate)\n  }\n  }\n"), "Mutation gate"},
 		"Quality unmarked":                                {replaceOnce(t, jf, "              "+stageMark+" {\n                env.QUALITY_RESULT = 'failing'", "              catchError(buildResult: 'FAILURE') {\n                env.QUALITY_RESULT = 'failing'"), "Quality"},
-		"flakygate unmarked":                              {replaceOnce(t, jf, stageMark+" {\n                sh 'ci/flakygate.sh", "catchError(buildResult: 'FAILURE') {\n                sh 'ci/flakygate.sh"), "flakygate"},
-		"flakygate outside its catchError":                {replaceOnce(t, jf, stageMark+" {\n                sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'\n              }", "sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'"), "flakygate"},
+		"flakygate unmarked":                              {replaceOnce(t, jf, stageMark+" {\n                  sh 'ci/flakygate.sh", "catchError(buildResult: 'FAILURE') {\n                  sh 'ci/flakygate.sh"), "flakygate"},
+		"flakygate outside its catchError":                {replaceOnce(t, jf, stageMark+" {\n                  sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'\n                }", "sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'"), "flakygate"},
 		"full mutation units outside unitBranch":          {replaceOnce(t, jf, "    branches[u.name] = unitBranch(u)\n  }\n  if (branches)", "    branches[u.name] = { runUnit(u) }\n  }\n  if (branches)"), "Mutation logic"},
 		"a full mutation unit routed unmarked":            {replaceOnce(t, jf, "  if (branches) {\n    parallel branches", "  branches['Mutation ops+cli'] = { stage('Mutation ops+cli') { catchError(buildResult: 'FAILURE') { runUnit(selected[1]) } } }\n  if (branches) {\n    parallel branches"), "Mutation ops+cli"},
 	}
