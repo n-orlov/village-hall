@@ -223,7 +223,7 @@ func TestHelpAgentTextIsWrittenAroundTheShortcutCommands(t *testing.T) {
 func TestHelpAgentTextHasTheSixCheckInPoints(t *testing.T) {
 	text := ProtocolText()
 	for _, want := range []string{
-		"`vh now`", "start the task again if its lease ended",
+		"`vh now`", "start the task again if its lease ended or expired",
 		"`vh task ls --q ", "`vh lease renew ", "--ttl", "An expired lease is the operator's cue to nudge you, the waiting agent",
 		"`vh block ", "`vh finish \"paused: ", "paused:", "--notice", "not a series of", "`vh catchup --all`",
 	} {
