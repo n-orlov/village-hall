@@ -39,6 +39,35 @@ the image above, on the host docker daemon:
 `ci/repocheck/runsh_test.go` runs the script against a stub `docker` and checks
 that argv.
 
+## The LAN dependency cache: `ci/deps-env.sh`
+
+The Jenkins site (the job's folder, outside this repository) can point the build at a
+dependency cache on the LAN. It provides `GOPROXY` (the cache first, a `|`, then the
+upstream list), `npm_config_registry`, `COREPACK_NPM_REGISTRY`,
+`DEPS_TRIVY_DB_REPOSITORY`, `DEPS_TRIVY_JAVA_DB_REPOSITORY` and `DEPS_HEALTH_URL`, the
+cache's health endpoint. Every address comes from the environment; none is written in
+this repository.
+
+`ci/run.sh` and `ci/jenkins-image.sh` source `ci/deps-env.sh` before they forward a
+variable to the sibling or pass a build arg to `docker build`. Once per call, the script
+probes `DEPS_HEALTH_URL` with `curl` (3 seconds to connect, 5 seconds in all):
+
+- HTTP 200: every variable stays as it is, and the script prints `deps: cache healthy`;
+- any other status, or no answer (a refused connection, a timeout): the script prints
+  `deps: cache unhealthy (<status>), upstream`, or `deps: cache unhealthy (no answer),
+  upstream`, unsets `npm_config_registry`, `COREPACK_NPM_REGISTRY`,
+  `DEPS_TRIVY_DB_REPOSITORY` and `DEPS_TRIVY_JAVA_DB_REPOSITORY`, and sets `GOPROXY` to
+  the part after its first `|` (it unsets `GOPROXY` when it has no `|`), so Go, npm and
+  Trivy reach upstream;
+- `DEPS_HEALTH_URL` unset or empty: nothing is probed, nothing is printed and nothing
+  changes, so a run outside Jenkins behaves as it always did.
+
+The line goes to standard error and never holds the health URL or a credential.
+`ci/repocheck/depsenv_test.go` sources the script against a loopback server for each
+case (healthy, 503, a server that never answers, a refused connection, no health URL,
+a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what reaches
+the sibling, and pins that both scripts source it before they forward anything.
+
 ## The database matrix and the docker socket
 
 The scenarios in `features/` run on two database legs, chosen by

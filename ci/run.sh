@@ -32,6 +32,11 @@
 #     Empty or unset: no cap.
 set -eu
 
+# The LAN dependency cache is probed once per call, before anything is forwarded: an
+# unhealthy cache is dropped here, so the sibling reaches upstream (ci/deps-env.sh).
+# shellcheck disable=SC1091 # linted on its own, as ci/deps-env.sh
+. "$(dirname "$0")/deps-env.sh"
+
 workspace=${RALPHD_HOST_WORKSPACE:-$PWD}
 image=${BOARD_CI_IMAGE:-board-ci:local}
 volume=${BOARD_CI_CACHE_VOLUME:-board-go-cache}

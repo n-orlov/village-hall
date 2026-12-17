@@ -4,6 +4,11 @@
 # npm cache volume ($BOARD_CI_NPM_VOLUME) usable by the agent's uid.
 set -eu
 
+# The LAN dependency cache is probed once, before the build args below are passed
+# by name: an unhealthy cache is dropped, so the image build reaches upstream.
+# shellcheck disable=SC1091 # linted on its own, as ci/deps-env.sh
+. "$(dirname "$0")/deps-env.sh"
+
 : "${BOARD_CI_CACHE_VOLUME:?set BOARD_CI_CACHE_VOLUME}"
 : "${BOARD_CI_NPM_VOLUME:?set BOARD_CI_NPM_VOLUME}"
 
