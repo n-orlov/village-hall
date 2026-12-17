@@ -192,6 +192,17 @@ func TestCauseReplaysGodogAndGoNames(t *testing.T) {
 		"the sole divergence holds an apostrophe XML escapes": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("another actor's lease is a conflict", "sqlite"),
 		}, "flaky", "actor's", "&#39;"},
+		// A rune Go writes as an escape (U+200B, U+00AD) and a tab, which Go
+		// makes an underscore: the title Godog writes is the subtest Go ran.
+		"the sole divergence holds a zero-width space": {map[string]string{
+			"a.feature": "Feature: a\n\n" + scenarioText("the lease"+string(rune(0x200b))+"ends is kept", "sqlite"),
+		}, "flaky", "TestFeatures/the_lease" + `\` + "u200bends_is_kept:", ""},
+		"the sole divergence holds a soft hyphen": {map[string]string{
+			"a.feature": "Feature: a\n\n" + scenarioText("the lease"+string(rune(0xad))+"ends is kept", "sqlite"),
+		}, "flaky", "TestFeatures/the_lease" + `\` + "u00adends_is_kept:", ""},
+		"the sole divergence holds a tab": {map[string]string{
+			"a.feature": "Feature: a\n\n" + scenarioText("the note\tkeeps its tab", "sqlite"),
+		}, "flaky", "TestFeatures/the_note_keeps_its_tab:", ""},
 		// A distinct scenario red on both legs is a test, whatever Go numbered.
 		"the punctuation neighbor red on both legs": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("review_allocation", "sqlite,postgres"),

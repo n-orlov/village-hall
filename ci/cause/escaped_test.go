@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode"
 )
 
 // The Suite and report stages' own records for a build ci/flakygate.sh fails,
@@ -58,15 +57,10 @@ func failed(red bool) *jFailure {
 	return nil
 }
 
-// subtest is the name go test gives a scenario run as a TestFeatures subtest:
-// a space of any kind becomes an underscore.
+// subtest is the name go test gives a scenario run as a TestFeatures subtest
+// (goRewrite, gofy_test.go).
 func subtest(title string) string {
-	return "TestFeatures/" + strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return '_'
-		}
-		return r
-	}, title)
+	return "TestFeatures/" + goRewrite(title)
 }
 
 // scenario is one feature scenario's outcome on the SQLite and Postgres legs.
@@ -129,13 +123,20 @@ func runTool(t *testing.T, dir string, name string, args ...string) (int, string
 // by the title.
 func suiteRecordsAs(t *testing.T, scenarios []scenario, godogTitle map[string]string) (string, int) {
 	t.Helper()
+	return suiteRecordsNamed(t, scenarios, godogTitle, subtest)
+}
+
+// suiteRecordsNamed is suiteRecordsAs with go test's name of each scenario
+// given by goName instead of computed.
+func suiteRecordsNamed(t *testing.T, scenarios []scenario, godogTitle map[string]string, goName func(title string) string) (string, int) {
+	t.Helper()
 	dir := t.TempDir()
 	leg := func(file string, red func(scenario) bool) {
 		agg := false
 		var cases []jCase
 		for _, s := range scenarios {
 			agg = agg || red(s)
-			cases = append(cases, jCase{ClassName: pkg, Name: subtest(s.title), Failure: failed(red(s))})
+			cases = append(cases, jCase{ClassName: pkg, Name: goName(s.title), Failure: failed(red(s))})
 		}
 		cases = append([]jCase{{ClassName: pkg, Name: "TestFeatures", Failure: failed(agg)}}, cases...)
 		writeJUnit(t, filepath.Join(dir, file), jSuite{Name: pkg, Cases: cases})

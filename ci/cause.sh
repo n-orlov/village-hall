@@ -54,9 +54,12 @@
 #           listed when it pairs with a divergent TestFeatures subtest red on
 #           the SQLite leg that no other failing Godog scenario takes, and
 #           that Go could have named it: the title (or the title before its
-#           " #k") rewritten the way Go names a subtest, a space an underscore
-#           and a control character escaped, alone or followed by the #01,
-#           #02, ... Go gives a name already taken anywhere in TestFeatures.
+#           " #k") rewritten exactly as Go 1.26 testing/match.go rewrite does:
+#           each space rune isSpace holds (a tab among them) an underscore,
+#           each rune strconv.IsPrint rejects its strconv.QuoteRune escape
+#           without the quotes (\u200b, \u00ad, \x01, \U000e0001), alone or
+#           followed by the #01, #02, ... Go gives a name already taken
+#           anywhere in TestFeatures.
 #           Go numbers those in the order the scenarios start, so neither
 #           number is read from the other: "review allocation" after a
 #           "review_allocation" is review_allocation#01, and the row Godog
@@ -119,29 +122,175 @@ units=
 if [ -f "$dir/distributed/timing.md" ]; then
     units=$(CAUSE_DIR="$dir" CAUSE_LISTS="$lists" LC_ALL=C awk -F'|' -v quality="$quality" -v perf="$perf" -v diverged="$diverged" '
         function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-        # A name as the Go testing package writes a subtest name: a space
-        # of any kind becomes an underscore and a control character is escaped as
-        # strconv.Quote would (\n, \t, \x01). Built a character at a time:
-        # no replacement string is ever read for its escapes, so a backslash
-        # in a scenario title stays the one backslash it is.
-        function gofy(s,   out, i, ch, o) {
-            out = ""
-            for (i = 1; i <= length(s); i++) {
-                ch = substr(s, i, 1); o = ord[ch]
-                if (ch == " " || o >= 9 && o <= 13) out = out "_"
-                else if (o == 194 && (substr(s, i + 1, 1) == "\205" || substr(s, i + 1, 1) == "\240")) {
-                    out = out "_"; i++
-                }
-                else if (o == 225 && substr(s, i, 3) == "\341\232\200") { out = out "_"; i += 2 }
-                else if (o == 226 && (substr(s, i, 3) ~ /^\342\200[\200-\212\250\251\257]$/ || substr(s, i, 3) == "\342\201\237")) { out = out "_"; i += 2 }
-                else if (o == 227 && substr(s, i, 3) == "\343\200\200") { out = out "_"; i += 2 }
-                else if (o > 0 && o < 32 || o == 127) {
-                    if (o in esc) out = out "\\" esc[o]
-                    else out = out sprintf("\\x%02x", o)
-                } else out = out ch
+        # gofy:begin (the rewrite ci/cause/gofy_test.go checks against Go)
+        # A name as the Go testing package writes a subtest name, as
+        # testing/match.go rewrite does it (Go 1.26): each rune isSpace holds
+        # is an underscore, each rune strconv.IsPrint rejects is the escape
+        # strconv.QuoteRune gives it without its quotes (\a, \x01, ­,
+        # \U000e0001), every other rune is itself. Built a rune at a time (the
+        # text is read as bytes, LC_ALL=C): no replacement string is ever read
+        # for its escapes, so a backslash in a scenario title stays the one
+        # backslash it is. A byte that is no UTF-8 is what Go ranges over it,
+        # U+FFFD.
+        function gofy(s,   out, i, n, cp) {
+            out = ""; n = length(s)
+            for (i = 1; i <= n; i += glen) {
+                cp = gorune(s, i)
+                if (cp < 0) out = out "\357\277\275"
+                else if (gospace(cp)) out = out "_"
+                else if (gononprint(cp)) out = out goquote(cp)
+                else out = out substr(s, i, glen)
             }
             return out
         }
+        # The byte k of s, 0 beyond its end.
+        function byteat(s, k) { return k > length(s) ? 0 : ord[substr(s, k, 1)] }
+        # The code point of the UTF-8 sequence at byte i of s, with its length
+        # in glen; -1 (length 1) for a byte that starts no valid sequence:
+        # no overlong form, no surrogate, nothing above U+10FFFF.
+        function gorune(s, i,   o, c1, c2, c3, lo, hi) {
+            o = byteat(s, i); glen = 1
+            if (o < 128) return o
+            c1 = byteat(s, i + 1); c2 = byteat(s, i + 2); c3 = byteat(s, i + 3)
+            if (o >= 194 && o <= 223) {
+                if (c1 < 128 || c1 > 191) return -1
+                glen = 2; return (o - 192) * 64 + c1 - 128
+            }
+            if (o >= 224 && o <= 239) {
+                lo = (o == 224) ? 160 : 128; hi = (o == 237) ? 159 : 191
+                if (c1 < lo || c1 > hi || c2 < 128 || c2 > 191) return -1
+                glen = 3; return (o - 224) * 4096 + (c1 - 128) * 64 + c2 - 128
+            }
+            if (o >= 240 && o <= 244) {
+                lo = (o == 240) ? 144 : 128; hi = (o == 244) ? 143 : 191
+                if (c1 < lo || c1 > hi || c2 < 128 || c2 > 191 || c3 < 128 || c3 > 191) return -1
+                glen = 4; return (o - 240) * 262144 + (c1 - 128) * 4096 + (c2 - 128) * 64 + c3 - 128
+            }
+            return -1
+        }
+        # testing/match.go isSpace: not the Unicode Z class (U+0085 is one,
+        # and so is every rune of U+2000..U+200A).
+        function gospace(cp) {
+            if (cp < 8192) return cp == 32 || cp >= 9 && cp <= 13 || cp == 133 || cp == 160 || cp == 5760
+            if (cp <= 8202) return 1
+            return cp == 8232 || cp == 8233 || cp == 8239 || cp == 8287 || cp == 12288
+        }
+        # Whether strconv.IsPrint rejects cp: a binary search of the ranges gonp stored.
+        function gononprint(cp,   lo, hi, mid) {
+            lo = 1; hi = nnp
+            while (lo <= hi) {
+                mid = int((lo + hi) / 2)
+                if (cp < nplo[mid]) hi = mid - 1
+                else if (cp > nphi[mid]) lo = mid + 1
+                else return 1
+            }
+            return 0
+        }
+        # strconv.QuoteRune of a rune it escapes, without the quotes. Its other
+        # short escapes (\f \n \r \t \v) are spaces, rewritten before this.
+        function goquote(cp) {
+            if (cp == 7) return "\\a"
+            if (cp == 8) return "\\b"
+            if (cp < 32 || cp == 127) return sprintf("\\x%02x", cp)
+            if (cp < 65536) return sprintf("\\u%04x", cp)
+            return sprintf("\\U%08x", cp)
+        }
+        # Stores the ranges of a list of code points (decimal, "lo-hi" or one).
+        function gonp(list,   k, m, r, d) {
+            m = split(list, r, " ")
+            for (k = 1; k <= m; k++) {
+                d = index(r[k], "-"); nnp++
+                if (d) { nplo[nnp] = substr(r[k], 1, d - 1) + 0; nphi[nnp] = substr(r[k], d + 1) + 0 }
+                else { nplo[nnp] = r[k] + 0; nphi[nnp] = nplo[nnp] }
+            }
+        }
+        function goinit(   i) {
+            for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
+            nnp = 0
+            # The code points strconv.IsPrint rejects (Go 1.26, Unicode 15.0.0),
+            # as ascending ranges: the control, format, private-use, surrogate
+            # and unassigned code points and the spaces but U+0020.
+            gonp("0-31 127-160 173 888-889 896-899 907 909 930 1328 1367-1368 1419-1420 1424 1480-1487")
+            gonp("1515-1518 1525-1541 1564 1757 1806-1807 1867-1868 1970-1983 2043-2044 2094-2095 2111")
+            gonp("2140-2141 2143 2155-2159 2191-2199 2274 2436 2445-2446 2449-2450 2473 2481 2483-2485")
+            gonp("2490-2491 2501-2502 2505-2506 2511-2518 2520-2523 2526 2532-2533 2559-2560 2564 2571-2574")
+            gonp("2577-2578 2601 2609 2612 2615 2618-2619 2621 2627-2630 2633-2634 2638-2640 2642-2648 2653")
+            gonp("2655-2661 2679-2688 2692 2702 2706 2729 2737 2740 2746-2747 2758 2762 2766-2767 2769-2783")
+            gonp("2788-2789 2802-2808 2816 2820 2829-2830 2833-2834 2857 2865 2868 2874-2875 2885-2886")
+            gonp("2889-2890 2894-2900 2904-2907 2910 2916-2917 2936-2945 2948 2955-2957 2961 2966-2968 2971")
+            gonp("2973 2976-2978 2981-2983 2987-2989 3002-3005 3011-3013 3017 3022-3023 3025-3030 3032-3045")
+            gonp("3067-3071 3085 3089 3113 3130-3131 3141 3145 3150-3156 3159 3163-3164 3166-3167 3172-3173")
+            gonp("3184-3190 3213 3217 3241 3252 3258-3259 3269 3273 3278-3284 3287-3292 3295 3300-3301 3312")
+            gonp("3316-3327 3341 3345 3397 3401 3408-3411 3428-3429 3456 3460 3479-3481 3506 3516 3518-3519")
+            gonp("3527-3529 3531-3534 3541 3543 3552-3557 3568-3569 3573-3584 3643-3646 3676-3712 3715 3717")
+            gonp("3723 3748 3750 3774-3775 3781 3783 3791 3802-3803 3808-3839 3912 3949-3952 3992 4029 4045")
+            gonp("4059-4095 4294 4296-4300 4302-4303 4681 4686-4687 4695 4697 4702-4703 4745 4750-4751 4785")
+            gonp("4790-4791 4799 4801 4806-4807 4823 4881 4886-4887 4955-4956 4989-4991 5018-5023 5110-5111")
+            gonp("5118-5119 5760 5789-5791 5881-5887 5910-5918 5943-5951 5972-5983 5997 6001 6004-6015")
+            gonp("6110-6111 6122-6127 6138-6143 6158 6170-6175 6265-6271 6315-6319 6390-6399 6431 6444-6447")
+            gonp("6460-6463 6465-6467 6510-6511 6517-6527 6572-6575 6602-6607 6619-6621 6684-6685 6751")
+            gonp("6781-6782 6794-6799 6810-6815 6830-6831 6863-6911 6989-6991 7039 7156-7163 7224-7226")
+            gonp("7242-7244 7305-7311 7355-7356 7368-7375 7419-7423 7958-7959 7966-7967 8006-8007 8014-8015")
+            gonp("8024 8026 8028 8030 8062-8063 8117 8133 8148-8149 8156 8176-8177 8181 8191-8207 8232-8239")
+            gonp("8287-8303 8306-8307 8335 8349-8351 8385-8399 8433-8447 8588-8591 9255-9279 9291-9311")
+            gonp("11124-11125 11158 11508-11512 11558 11560-11564 11566-11567 11624-11630 11633-11646")
+            gonp("11671-11679 11687 11695 11703 11711 11719 11727 11735 11743 11870-11903 11930 12020-12031")
+            gonp("12246-12271 12284-12288 12352 12439-12440 12544-12548 12592 12687 12772-12783 12831")
+            gonp("42125-42127 42183-42191 42540-42559 42744-42751 42955-42959 42962 42964 42970-42993")
+            gonp("43053-43055 43066-43071 43128-43135 43206-43213 43226-43231 43348-43358 43389-43391 43470")
+            gonp("43482-43485 43519 43575-43583 43598-43599 43610-43611 43715-43738 43767-43776 43783-43784")
+            gonp("43791-43792 43799-43807 43815 43823 43884-43887 44014-44015 44026-44031 55204-55215")
+            gonp("55239-55242 55292-63743 64110-64111 64218-64255 64263-64274 64280-64284 64311 64317 64319")
+            gonp("64322 64325 64451-64466 64912-64913 64968-64974 64976-65007 65050-65055 65107 65127")
+            gonp("65132-65135 65141 65277-65280 65471-65473 65480-65481 65488-65489 65496-65497 65501-65503")
+            gonp("65511 65519-65531 65534-65535 65548 65575 65595 65598 65614-65615 65630-65663 65787-65791")
+            gonp("65795-65798 65844-65846 65935 65949-65951 65953-65999 66046-66175 66205-66207 66257-66271")
+            gonp("66300-66303 66340-66348 66379-66383 66427-66431 66462 66500-66503 66518-66559 66718-66719")
+            gonp("66730-66735 66772-66775 66812-66815 66856-66863 66916-66926 66939 66955 66963 66966 66978")
+            gonp("66994 67002 67005-67071 67383-67391 67414-67423 67432-67455 67462 67505 67515-67583")
+            gonp("67590-67591 67593 67638 67641-67643 67645-67646 67670 67743-67750 67760-67807 67827")
+            gonp("67830-67834 67868-67870 67898-67902 67904-67967 68024-68027 68048-68049 68100 68103-68107")
+            gonp("68116 68120 68150-68151 68155-68158 68169-68175 68185-68191 68256-68287 68327-68330")
+            gonp("68343-68351 68406-68408 68438-68439 68467-68471 68498-68504 68509-68520 68528-68607")
+            gonp("68681-68735 68787-68799 68851-68857 68904-68911 68922-69215 69247 69290 69294-69295")
+            gonp("69298-69372 69416-69423 69466-69487 69514-69551 69580-69599 69623-69631 69710-69713")
+            gonp("69750-69758 69821 69827-69839 69865-69871 69882-69887 69941 69960-69967 70007-70015 70112")
+            gonp("70133-70143 70162 70210-70271 70279 70281 70286 70302 70314-70319 70379-70383 70394-70399")
+            gonp("70404 70413-70414 70417-70418 70441 70449 70452 70458 70469-70470 70473-70474 70478-70479")
+            gonp("70481-70486 70488-70492 70500-70501 70509-70511 70517-70655 70748 70754-70783 70856-70863")
+            gonp("70874-71039 71094-71095 71134-71167 71237-71247 71258-71263 71277-71295 71354-71359")
+            gonp("71370-71423 71451-71452 71468-71471 71495-71679 71740-71839 71923-71934 71943-71944")
+            gonp("71946-71947 71956 71959 71990 71993-71994 72007-72015 72026-72095 72104-72105 72152-72153")
+            gonp("72165-72191 72264-72271 72355-72367 72441-72447 72458-72703 72713 72759 72774-72783")
+            gonp("72813-72815 72848-72849 72872 72887-72959 72967 72970 73015-73017 73019 73022 73032-73039")
+            gonp("73050-73055 73062 73065 73103 73106 73113-73119 73130-73439 73465-73471 73489 73531-73533")
+            gonp("73562-73647 73649-73663 73714-73726 74650-74751 74863 74869-74879 75076-77711 77811-77823")
+            gonp("78896-78911 78934-82943 83527-92159 92729-92735 92767 92778-92781 92863 92874-92879")
+            gonp("92910-92911 92918-92927 92998-93007 93018 93026 93048-93052 93072-93759 93851-93951")
+            gonp("94027-94030 94088-94094 94112-94175 94181-94191 94194-94207 100344-100351 101590-101631")
+            gonp("101641-110575 110580 110588 110591 110883-110897 110899-110927 110931-110932 110934-110947")
+            gonp("110952-110959 111356-113663 113771-113775 113789-113791 113801-113807 113818-113819")
+            gonp("113824-118527 118574-118575 118599-118607 118724-118783 119030-119039 119079-119080")
+            gonp("119155-119162 119275-119295 119366-119487 119508-119519 119540-119551 119639-119647")
+            gonp("119673-119807 119893 119965 119968-119969 119971-119972 119975-119976 119981 119994 119996")
+            gonp("120004 120070 120075-120076 120085 120093 120122 120127 120133 120135-120137 120145")
+            gonp("120486-120487 120780-120781 121484-121498 121504 121520-122623 122655-122660 122667-122879")
+            gonp("122887 122905-122906 122914 122917 122923-122927 122990-123022 123024-123135 123181-123183")
+            gonp("123198-123199 123210-123213 123216-123535 123567-123583 123642-123646 123648-124111")
+            gonp("124154-124895 124903 124908 124911 124927 125125-125126 125143-125183 125260-125263")
+            gonp("125274-125277 125280-126064 126133-126208 126270-126463 126468 126496 126499 126501-126502")
+            gonp("126504 126515 126520 126522 126524-126529 126531-126534 126536 126538 126540 126544 126547")
+            gonp("126549-126550 126552 126554 126556 126558 126560 126563 126565-126566 126571 126579 126584")
+            gonp("126589 126591 126602 126620-126624 126628 126634 126652-126703 126706-126975 127020-127023")
+            gonp("127124-127135 127151-127152 127168 127184 127222-127231 127406-127461 127491-127503")
+            gonp("127548-127551 127561-127567 127570-127583 127590-127743 128728-128731 128749-128751")
+            gonp("128765-128767 128887-128890 128986-128991 129004-129007 129009-129023 129036-129039")
+            gonp("129096-129103 129114-129119 129160-129167 129198-129199 129202-129279 129620-129631")
+            gonp("129646-129647 129661-129663 129673-129679 129726 129734-129741 129756-129759 129769-129775")
+            gonp("129785-129791 129939 129995-130031 130042-131071 173792-173823 177978-177983 178206-178207")
+            gonp("183970-183983 191457-194559 195102-196607 201547-201551 205744-917759 918000-1114111")
+        }
+        # gofy:end
         # Whether the Go subtest name n is what Go makes of a title whose
         # rewrite is b: b itself, or b with the "#01", "#02", ... Go appends
         # (once or more) to a name already taken in the run.
@@ -264,10 +413,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
         }
         BEGIN {
             dir = ENVIRON["CAUSE_DIR"]
-            for (i = 1; i < 32; i++) ord[sprintf("%c", i)] = i
-            ord[sprintf("%c", 127)] = 127
-            for (i = 128; i < 256; i++) ord[sprintf("%c", i)] = i
-            esc[7] = "a"; esc[8] = "b"; esc[12] = "f"; esc[10] = "n"; esc[13] = "r"; esc[9] = "t"; esc[11] = "v"
+            goinit()
             m = split(ENVIRON["CAUSE_LISTS"], raw, "\n")
             for (i = 1; i <= m; i++) {
                 t = raw[i]; c = ""; d = 0; legs = ""
