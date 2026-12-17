@@ -315,7 +315,7 @@ function validColumn(item: unknown, seen: Set<WidgetKey>): DockColumn | undefine
 }
 
 function validColumns(raw: unknown): DockColumn[] | undefined {
-  if (!Array.isArray(raw) || raw.length < MIN_COLUMNS || raw.length > MAX_COLUMNS) return undefined;
+  if (!columnCountHolds(raw)) return undefined;
   const seen = new Set<WidgetKey>();
   const columns: DockColumn[] = [];
   for (const item of raw) {
@@ -323,15 +323,20 @@ function validColumns(raw: unknown): DockColumn[] | undefined {
     if (column === undefined) return undefined;
     columns.push(column);
   }
-  if (seen.size === WIDGETS.length - 1 && !seen.has('conflicts')) seen.add(withConflicts(columns));
+  addConflicts(columns, seen);
   return seen.size === WIDGETS.length && widthsHold(columns) ? columns : undefined;
 }
 
+function columnCountHolds(raw: unknown): raw is unknown[] {
+  return Array.isArray(raw) && raw.length >= MIN_COLUMNS && raw.length <= MAX_COLUMNS;
+}
+
 /** A layout stored before the Conflicts widget existed: it goes in right after In flight. */
-function withConflicts(columns: DockColumn[]): WidgetKey {
+function addConflicts(columns: DockColumn[], seen: Set<WidgetKey>): void {
+  if (seen.size !== WIDGETS.length - 1 || seen.has('conflicts')) return;
   const col = columns.find((c) => c.widgets.includes('flight'))!;
   col.widgets.splice(col.widgets.indexOf('flight') + 1, 0, 'conflicts');
-  return 'conflicts';
+  seen.add('conflicts');
 }
 
 /** Stored widths add up to 1 (floating-point noise aside) and none is under MIN_WIDTH. */
