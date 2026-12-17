@@ -76,8 +76,15 @@ when the cache is unhealthy. `trivyDBArgs` (`ci/qualitycheck/trivydb.go`) is the
 function that builds Trivy's database flags from them. With a variable set it yields
 `--db-repository "$DEPS_TRIVY_DB_REPOSITORY,<default list>"` and/or
 `--java-db-repository "$DEPS_TRIVY_JAVA_DB_REPOSITORY,<default list>"`: the cache first,
-then Trivy's own default repositories, so a database the cache does not hold is fetched
-from upstream. With both unset it yields no flag. The default lists are written once, in
+then Trivy's own default repositories. With both unset it yields no flag.
+
+Trivy (0.72.0) tries the next repository in the list only after a temporary registry
+error from the one before it: HTTP 429, 500, 502 or 503 on the manifest, or a failed
+layer download. A 404 (the cache does not hold that database), a 401 or 403, or a
+refused connection ends the download with an error, and the gate fails without trying
+upstream. So a cache that is down or unhealthy is kept out by the health probe above,
+which drops both variables and leaves Trivy on its defaults alone, and a healthy cache
+must hold both databases. The default lists are written once, in
 that file, beside `trivyVersion` (the release `ci/Dockerfile` pins). The `trivy fs` and
 `trivy image` gates, the two calls that download a database, take their flags from it;
 the SBOM gates and `ci/release-build.sh` scan licenses only and download none.

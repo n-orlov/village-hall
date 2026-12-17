@@ -3,7 +3,10 @@
 // DEPS_TRIVY_JAVA_DB_REPOSITORY (ci/run.sh forwards both; ci/deps-env.sh drops
 // them when the cache is unhealthy). trivyDBArgs is the one function that turns
 // them into trivy flags: the cache's repository first, trivy's own default list
-// behind it, so a cache that does not hold a database falls through to upstream.
+// behind it. Trivy 0.72.0 moves to the next repository only after a temporary
+// registry error (429, 500, 502, 503, a failed layer download); a 404, 401, 403
+// or refused connection fails the download, so an unhealthy cache is kept out by
+// the deps-env.sh probe, not by this list.
 // Every trivy call in ci/ that downloads a database takes its flags from here.
 package main
 
