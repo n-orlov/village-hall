@@ -233,16 +233,27 @@
     );
   }
 
-  function heightKey(e: KeyboardEvent, key: WidgetKey) {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
-    let next: NowLayout;
-    if (e.key === 'Home') next = setHeight(layout, key, undefined);
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') next = setHeight(layout, key, (layout.heights[key] ?? measured[key] ?? MIN_HEIGHT) + (e.key === 'ArrowUp' ? -HEIGHT_STEP : HEIGHT_STEP));
-    else return;
-    e.preventDefault();
+  // Home on the bar, or a double click on it: the widget takes the height of its content again.
+  function autoHeight(key: WidgetKey) {
+    const next = setHeight(layout, key, undefined);
     if (next === layout) return;
     onchange(next, true);
-    status = e.key === 'Home' ? `${WIDGET_TITLES[key]} takes the height of its content` : `${WIDGET_TITLES[key]} is ${next.heights[key]} pixels high`;
+    status = `${WIDGET_TITLES[key]} takes the height of its content`;
+  }
+
+  function heightKey(e: KeyboardEvent, key: WidgetKey) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === 'Home') {
+      e.preventDefault();
+      autoHeight(key);
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const next = setHeight(layout, key, (layout.heights[key] ?? measured[key] ?? MIN_HEIGHT) + (e.key === 'ArrowUp' ? -HEIGHT_STEP : HEIGHT_STEP));
+    if (next === layout) return;
+    onchange(next, true);
+    status = `${WIDGET_TITLES[key]} is ${next.heights[key]} pixels high`;
   }
 
   const shown = $derived(visibleLayout(layout, hidden));
@@ -316,6 +327,7 @@
         data-testid="height-handle"
         onpointerdown={(e) => startHeight(e, key)}
         onkeydown={(e) => heightKey(e, key)}
+        ondblclick={() => autoHeight(key)}
       >
         <span class="h-1 w-10 rounded-full bg-border group-hover:bg-text-muted"></span>
       </div>

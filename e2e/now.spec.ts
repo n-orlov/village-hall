@@ -827,6 +827,21 @@ test.describe('the dock on the desktop', () => {
     await expect(resetLayout(page)).toBeEnabled();
   });
 
+  test('a double click on the bar gives the widget the height of its content, kept after a reload', async ({ page, playwright, baseURL }) => {
+    await openDock(page, playwright, baseURL, 'auto');
+    const bar = band(page, 'asks').getByTestId('height-handle');
+    await dragTo(page, bar, (await centre(bar)).x, (await centre(bar)).y + 120);
+    await expect.poll(async () => (await layoutOf(page))?.heights.asks ?? 0, FIVE_SECONDS).toBeGreaterThan(0);
+
+    await bar.dblclick();
+    await expect(page.getByTestId('dock-status')).toHaveText('Open asks takes the height of its content');
+    await expect.poll(async () => (await layoutOf(page))!.heights, FIVE_SECONDS).toEqual({});
+
+    await page.reload();
+    await expect(band(page, 'asks')).toBeVisible(FIVE_SECONDS);
+    expect((await layoutOf(page))!.heights).toEqual({});
+  });
+
   test('Reset layout restores the default columns, widths, heights and open states, then disables itself', async ({ page, playwright, baseURL }) => {
     await openDock(page, playwright, baseURL, 'reset');
     const defaultWidth = (await dockColumn(page, 0).boundingBox())!.width;
