@@ -95,6 +95,9 @@ type trivyOptions struct {
 	// download its vulnerability database (zero: no pause; the gate
 	// itself sets trivyDBRetryDelay).
 	DBRetryDelay time.Duration
+	// DBArgs are the database flags trivyDBArgs built from the environment;
+	// both scan commands put them on the command line.
+	DBArgs []string
 }
 
 // trivyDBAttempts is how many times one gate run tries trivy when the
@@ -228,6 +231,7 @@ func trivyArgs(o trivyOptions) []string {
 		"--skip-version-check",
 		"--no-progress",
 	}
+	args = append(args, o.DBArgs...)
 	for _, d := range trivySkipDirs {
 		args = append(args, "--skip-dirs", d)
 	}

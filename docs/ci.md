@@ -68,6 +68,23 @@ case (healthy, 503, a server that never answers, a refused connection, no health
 a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what reaches
 the sibling, and pins that both scripts source it before they forward anything.
 
+### How Trivy reaches its databases
+
+`ci/run.sh` forwards `DEPS_TRIVY_DB_REPOSITORY` and `DEPS_TRIVY_JAVA_DB_REPOSITORY` to
+the sibling by name, the same way as `GOPROXY`; the probe above has already dropped them
+when the cache is unhealthy. `trivyDBArgs` (`ci/qualitycheck/trivydb.go`) is the one
+function that builds Trivy's database flags from them. With a variable set it yields
+`--db-repository "$DEPS_TRIVY_DB_REPOSITORY,<default list>"` and/or
+`--java-db-repository "$DEPS_TRIVY_JAVA_DB_REPOSITORY,<default list>"`: the cache first,
+then Trivy's own default repositories, so a database the cache does not hold is fetched
+from upstream. With both unset it yields no flag. The default lists are written once, in
+that file, beside `trivyVersion` (the release `ci/Dockerfile` pins). The `trivy fs` and
+`trivy image` gates, the two calls that download a database, take their flags from it;
+the SBOM gates and `ci/release-build.sh` scan licenses only and download none.
+`ci/qualitycheck/trivydb_test.go` checks the exact arguments for the four combinations of
+the two variables; `ci/repocheck/trivydb_test.go` pins the forwarding and the use of the
+function.
+
 ## The database matrix and the docker socket
 
 The scenarios in `features/` run on two database legs, chosen by

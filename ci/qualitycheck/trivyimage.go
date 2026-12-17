@@ -25,6 +25,7 @@ func trivyImageArgs(o trivyOptions) []string {
 		"--skip-version-check",
 		"--no-progress",
 	}
+	args = append(args, o.DBArgs...)
 	if _, err := os.Stat(o.IgnoreFile); err == nil {
 		args = append(args, "--ignorefile", o.IgnoreFile)
 	}

@@ -1,0 +1,43 @@
+// How trivy reaches its databases (SPEC 15.3). The Jenkins site points trivy at
+// the LAN dependency cache through DEPS_TRIVY_DB_REPOSITORY and
+// DEPS_TRIVY_JAVA_DB_REPOSITORY (ci/run.sh forwards both; ci/deps-env.sh drops
+// them when the cache is unhealthy). trivyDBArgs is the one function that turns
+// them into trivy flags: the cache's repository first, trivy's own default list
+// behind it, so a cache that does not hold a database falls through to upstream.
+// Every trivy call in ci/ that downloads a database takes its flags from here.
+package main
+
+import "strings"
+
+// trivyVersion is the trivy release ci/Dockerfile pins; the defaults below are
+// the ones that release ships (`trivy image --help`). A repocheck test fails when
+// the two version numbers differ, so bumping the pin means re-reading the lists.
+const trivyVersion = "0.72.0"
+
+// trivyDefaultDBRepositories and trivyDefaultJavaDBRepositories are trivy's
+// default --db-repository and --java-db-repository lists, in its order of priority.
+// They are written here and nowhere else in ci/.
+var (
+	trivyDefaultDBRepositories     = []string{"mirror.gcr.io/aquasec/trivy-db:2", "ghcr.io/aquasecurity/trivy-db:2"}
+	trivyDefaultJavaDBRepositories = []string{"mirror.gcr.io/aquasec/trivy-java-db:1", "ghcr.io/aquasecurity/trivy-java-db:1"}
+)
+
+// trivyDBArgs returns the database flags for getenv's view of the environment:
+// --db-repository "<DEPS_TRIVY_DB_REPOSITORY>,<default list>" when that variable
+// is set and non-empty, --java-db-repository likewise for
+// DEPS_TRIVY_JAVA_DB_REPOSITORY, and no flag for a variable that is unset or empty.
+func trivyDBArgs(getenv func(string) string) []string {
+	var args []string
+	for _, f := range []struct {
+		flag, env string
+		defaults  []string
+	}{
+		{"--db-repository", "DEPS_TRIVY_DB_REPOSITORY", trivyDefaultDBRepositories},
+		{"--java-db-repository", "DEPS_TRIVY_JAVA_DB_REPOSITORY", trivyDefaultJavaDBRepositories},
+	} {
+		if cache := getenv(f.env); cache != "" {
+			args = append(args, f.flag, strings.Join(append([]string{cache}, f.defaults...), ","))
+		}
+	}
+	return args
+}

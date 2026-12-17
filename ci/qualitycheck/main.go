@@ -113,6 +113,7 @@ func main() {
 	flag.StringVar(&sbomBase.OutDir, "sbom-outdir", "ci-results", "directory the SBOM gates write their CycloneDX files into")
 	flag.Parse()
 	sbomBase.Binary, sbomBase.CacheDir = trivyBase.Binary, trivyBase.CacheDir
+	trivyBase.DBArgs = trivyDBArgs(os.Getenv)
 
 	report, exitCode, err := run(*configPath, *profilePath)
 	if err != nil {
