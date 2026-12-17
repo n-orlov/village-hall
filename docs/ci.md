@@ -78,11 +78,19 @@ function that builds Trivy's database flags from them. With a variable set it yi
 `--java-db-repository "$DEPS_TRIVY_JAVA_DB_REPOSITORY,<default list>"`: the cache first,
 then Trivy's own default repositories. With both unset it yields no flag.
 
-Trivy (0.72.0) tries the next repository in the list only after a temporary registry
-error from the one before it: HTTP 429, 500, 502 or 503 on the manifest, or a failed
-layer download. A 404 (the cache does not hold that database), a 401 or 403, or a
-refused connection ends the download with an error, and the gate fails without trying
-upstream. So a cache that is down or unhealthy is kept out by the health probe above,
+Trivy (0.72.0) tries the next repository in the list only when the one before it
+answers a manifest or layer request with a retryable OCI registry error:
+
+- an error body whose OCI codes are all `UNKNOWN`, `UNAVAILABLE`, `TOOMANYREQUESTS` or
+  `BLOB_UPLOAD_INVALID`;
+- a body with no OCI error code and HTTP status 408, 429, 500, 502, 503 or 504;
+- an error that carries `BLOB_UNKNOWN`.
+
+The status alone does not decide it: a 503 carrying `MANIFEST_UNKNOWN` is not
+retryable. Every other failure ends the download with an error, and the gate fails
+without trying upstream: a 404 with `MANIFEST_UNKNOWN`, `NAME_UNKNOWN` or no code (the
+cache does not hold that database), a 401 or 403, a refused connection, and a layer that
+breaks off part-way (an unexpected EOF is not a registry error). So a cache that is down or unhealthy is kept out by the health probe above,
 which drops both variables and leaves Trivy on its defaults alone, and a healthy cache
 must hold both databases. The default lists are written once, in
 that file, beside `trivyVersion` (the release `ci/Dockerfile` pins). The `trivy fs` and
