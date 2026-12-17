@@ -7,7 +7,7 @@ IDENTITY
   Unset VH_ACTOR acts as agent:<host>:<ppid>. Subagents use the parent's handle (`vh whoami`).
 
 START, PING, FINISH
-  Every turn that will change something: `vh now` first; start the task again if its lease ended.
+  Each turn that changes things: `vh now` first; start the task again if its lease ended or expired.
   Search first, never duplicate an open task: `vh init ls`, `vh task ls <slug>` (one initiative),
   `vh task ls --q "<keywords>"` (every initiative). `vh task ls --ready` lists what can start now
   in backlog order; `vh task move <ref> --top` (or --bottom, --before <ref>, --after <ref>) reorders

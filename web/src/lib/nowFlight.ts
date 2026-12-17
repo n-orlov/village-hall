@@ -1,6 +1,7 @@
-// The right column of the Now view (PRD R1, SPEC 11): In flight (one row per task with a live lease, its leases nested)
-// and Recently touched (tasks with no live lease touched within the window), both shaped here from the one
-// `GET /attention/now` answer, and the window switch (8h, 24h or 3d) remembered under `vh.now.window.v1`.
+// The right column of the Now view (PRD R1, SPEC 11): In flight (one row per task with a live lease, its leases nested),
+// Conflicts (one row per resource two or more live leases hold, for information only) and Recently touched (tasks with no
+// live lease touched within the window), all shaped here from the one `GET /attention/now` answer, and the window switch
+// (8h, 24h or 3d) remembered under `vh.now.window.v1`.
 import type { components } from './api/schema';
 import { expiresIn } from './durations';
 import { relativeTime } from './format';
@@ -10,6 +11,7 @@ type NowBoard = components['schemas']['AttentionNow'];
 export type NowWindow = components['schemas']['NowWindow'];
 export type InFlight = NowBoard['in_flight'][number];
 export type Recent = NowBoard['recent'][number];
+export type Conflict = components['schemas']['AttentionConflict'];
 
 export const WINDOWS: readonly { value: NowWindow; label: string }[] = [
   { value: '8h', label: '8h' },
@@ -89,6 +91,35 @@ export function flightRows(items: readonly InFlight[], now: Date): FlightRow[] {
     initiative: item.task.initiative,
     href: taskHref(item.task.task),
     leases: item.leases.map((l) => ({ lease: l.lease, holder: l.holder.handle, intent: l.intent, ttl: expiresIn(l.expires_at, now) })),
+  }));
+}
+
+/** One holder of a contested resource: the lease, who holds it, on which task (with its link) and why. */
+export interface HolderRow {
+  lease: string;
+  holder: string;
+  task: string;
+  href: string;
+  intent: string;
+}
+
+/** One Conflicts row: a resource and every live lease that holds it, in the server's (lease-number) order. */
+export interface ConflictRow {
+  resource: string;
+  holders: HolderRow[];
+  /** When the contest began (the newest start among its holders): what the sort by time reads. */
+  at: string;
+  /** The handle of its first holder: what the sort by actor reads. */
+  by: string;
+}
+
+/** The Conflicts rows in the server's order; the attention section's own shape, with nothing to act on. */
+export function conflictRows(items: readonly Conflict[]): ConflictRow[] {
+  return items.map((c) => ({
+    resource: c.resource,
+    at: c.since,
+    by: c.holders[0]?.actor.handle ?? '',
+    holders: c.holders.map((h) => ({ lease: h.lease, holder: h.actor.handle, task: h.task, href: taskHref(h.task), intent: h.intent })),
   }));
 }
 

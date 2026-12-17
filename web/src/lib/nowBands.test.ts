@@ -36,26 +36,26 @@ const band = (key: BandKey) => BANDS.find((b) => b.key === key)!;
 
 describe('band assignment and order', () => {
   it('has the four bands in order, Done, not closed last', () => {
-    expect(BANDS.map((b) => b.title)).toEqual(['Open asks', 'Expired leases and conflicts', 'Overdue watches', 'Done, not closed']);
+    expect(BANDS.map((b) => b.title)).toEqual(['Open asks', 'Expired leases', 'Overdue watches', 'Done, not closed']);
     expect(BANDS.map((b) => b.key)).toEqual(['asks', 'expired', 'watches', 'done']);
   });
 
-  it('puts every attention section in exactly one band', () => {
+  it('puts every attention section but conflicts in exactly one band, and conflicts in none', () => {
     const all: SectionKey[] = ['open_asks', 'expired_leases', 'conflicts', 'overdue_watches', 'done_not_closed'];
-    expect(BANDS.flatMap((b) => [...b.sections]).sort()).toEqual([...all].sort());
-    expect(all.map(bandOf)).toEqual(['asks', 'expired', 'expired', 'watches', 'done']);
+    expect(BANDS.flatMap((b) => [...b.sections]).sort()).toEqual(all.filter((s) => s !== 'conflicts').sort());
+    expect(all.map(bandOf)).toEqual(['asks', 'expired', undefined, 'watches', 'done']);
   });
 
-  it('counts a band as the counts of its sections added', () => {
-    expect(BANDS.map((b) => bandCount(counts, b))).toEqual([2, 3, 3, 1]);
+  it('counts a band as the counts of its sections added, conflicts in none of them', () => {
+    expect(BANDS.map((b) => bandCount(counts, b))).toEqual([2, 1, 3, 1]);
+    expect(bandCount({ ...counts, conflicts: 40 }, band('expired'))).toBe(1);
+    expect(BANDS.reduce((sum, b) => sum + bandCount(counts, b), 0)).toBe(counts.total - counts.conflicts);
   });
 
-  it('lists expired leases before conflicts in the shared band, each row tagged with its section', () => {
+  it('lists only the expired leases in Expired leases, each row tagged with its section', () => {
     const rows = bandRows(band('expired'), attention, NOW);
-    expect(rows.map((r) => [r.section, r.row.id])).toEqual([
-      ['expired_leases', 'L4'],
-      ['conflicts', 'db/main'],
-    ]);
+    expect(rows.map((r) => [r.section, r.row.id])).toEqual([['expired_leases', 'L4']]);
+    expect(band('expired').empty).toBe('No expired leases to acknowledge.');
     expect(bandRows(band('asks'), attention, NOW).map((r) => r.section)).toEqual(['open_asks']);
     expect(bandRows(band('done'), attention, NOW).map((r) => r.row.id)).toEqual(['aa-2']);
     expect(bandRows(band('watches'), attention, NOW)).toEqual([]);
@@ -71,7 +71,14 @@ describe('default open states', () => {
     expect(keys.map((k) => defaultOpen(k, 'wide', 0))).toEqual([true, true, true, false]);
   });
 
-  it('opens only Open asks and Expired leases and conflicts, and only when not empty, on a narrow one', () => {
+  it('starts Conflicts closed on either screen, however many there are', () => {
+    for (const count of [0, 1, 2, 40]) {
+      expect(defaultOpen('conflicts', 'wide', count)).toBe(false);
+      expect(defaultOpen('conflicts', 'narrow', count)).toBe(false);
+    }
+  });
+
+  it('opens only Open asks and Expired leases, and only when not empty, on a narrow one', () => {
     expect(keys.map((k) => defaultOpen(k, 'narrow', 5))).toEqual([true, true, false, false]);
     expect(keys.map((k) => defaultOpen(k, 'narrow', 0))).toEqual([false, false, false, false]);
   });
@@ -83,7 +90,7 @@ describe('default open states', () => {
     }
   });
 
-  it('on a narrow screen opens no fold but a nonempty Open asks or Expired leases and conflicts', () => {
+  it('on a narrow screen opens no fold but a nonempty Open asks or Expired leases', () => {
     for (const key of FOLD_KEYS) {
       for (const count of [0, 1, 11]) {
         expect(defaultOpen(key, 'narrow', count)).toBe((key === 'asks' || key === 'expired') && count > 0);
@@ -103,8 +110,8 @@ describe('default open states', () => {
     }
   });
 
-  it('folds the four bands, then In flight and Recently touched', () => {
-    expect(FOLD_KEYS).toEqual(['asks', 'expired', 'watches', 'done', 'flight', 'recent']);
+  it('folds the four bands, then In flight, Conflicts and Recently touched', () => {
+    expect(FOLD_KEYS).toEqual(['asks', 'expired', 'watches', 'done', 'flight', 'conflicts', 'recent']);
   });
 
   it('maps the media query to a layout', () => {
@@ -176,6 +183,7 @@ describe('remembered open state', () => {
     }
     expect(parseBandPrefs('{"wide":{"asks":false,"ghost":true,"done":"yes"},"narrow":{"done":true}}')).toEqual({ wide: { asks: false }, narrow: { done: true } });
     expect(parseBandPrefs('{"wide":{"flight":false,"recent":1},"narrow":{"recent":true,"flight":null}}')).toEqual({ wide: { flight: false }, narrow: { recent: true } });
+    expect(parseBandPrefs('{"wide":{"conflicts":true},"narrow":{"conflicts":"no"}}')).toEqual({ wide: { conflicts: true }, narrow: {} });
   });
 
   it('survives storage that throws', () => {

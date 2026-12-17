@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
 import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
 
 // Helpers for the Now view's Needs me bands (SPEC 11). The open state of a band is remembered under this key, apart for
@@ -7,21 +9,22 @@ export const BANDS_KEY = 'vh.now.bands.v1';
 export const BAND_KEYS = ['asks', 'expired', 'watches', 'done'] as const;
 export type BandKey = (typeof BAND_KEYS)[number];
 
-// Which band holds each attention section.
+// Which band holds each attention section. Conflicts are in no band: they have a panel of their own after In flight.
 export const BAND_OF = {
   open_asks: 'asks',
   expired_leases: 'expired',
-  conflicts: 'expired',
   overdue_watches: 'watches',
   done_not_closed: 'done',
 } as const;
+export type Section = keyof typeof BAND_OF | 'conflicts';
 
 // The desktop dock keeps its open states in the layout, the stacked view in the bands key: seed both.
 export const LAYOUT_KEY = 'vh.now.layout.v1';
 
 function seedAllOpen(keys: { bands: string; layout: string }): void {
   try {
-    const open = { asks: true, expired: true, watches: true, done: true };
+    // Conflicts starts closed on every screen.
+    const open = { asks: true, expired: true, watches: true, done: true, conflicts: true };
     // On the stacked view In flight and Recently touched fold too (both start closed on a phone).
     const folds = { ...open, flight: true, recent: true };
     if (localStorage.getItem(keys.bands) === null) localStorage.setItem(keys.bands, JSON.stringify({ wide: folds, narrow: folds }));
@@ -29,7 +32,7 @@ function seedAllOpen(keys: { bands: string; layout: string }): void {
       const layout = {
         columns: [
           { width: 0.5, widgets: ['asks', 'expired', 'watches', 'done'] },
-          { width: 0.5, widgets: ['flight', 'recent'] },
+          { width: 0.5, widgets: ['flight', 'conflicts', 'recent'] },
         ],
         heights: {},
         open,
@@ -51,9 +54,14 @@ export async function showAllBands(page: Page): Promise<void> {
 
 export const band = (page: Page, key: BandKey): Locator => page.getByTestId(`band-${key}`);
 
-/** The items of one attention section: the band holds them, and each item names its section. */
-export const items = (page: Page, section: keyof typeof BAND_OF): Locator =>
-  band(page, BAND_OF[section]).locator(`[data-testid=attention-item][data-section=${section}]`);
+/** The Conflicts panel: shown only while there are conflicts, for information, with no actions. */
+export const conflictsPanel = (page: Page): Locator => page.getByTestId('now-conflicts-panel');
+
+/** The items of one attention section: the band holds them, and each item names its section; a conflict is a row of the Conflicts panel. */
+export const items = (page: Page, section: Section): Locator =>
+  section === 'conflicts'
+    ? conflictsPanel(page).getByTestId('conflict-row')
+    : band(page, BAND_OF[section]).locator(`[data-testid=attention-item][data-section=${section}]`);
 
 /** Opens a band when it is closed (a phone starts with some closed). */
 export async function openBand(page: Page, key: BandKey): Promise<void> {
@@ -63,9 +71,9 @@ export async function openBand(page: Page, key: BandKey): Promise<void> {
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 }
 
-/** Opens In flight or Recently touched when it is closed (a phone starts with both closed). */
-export async function openFold(page: Page, key: 'flight' | 'recent'): Promise<void> {
-  const toggle = page.getByTestId(`now-${key}`).getByTestId('widget-toggle');
+/** Opens In flight, Conflicts or Recently touched when it is closed (a phone starts with all three closed). */
+export async function openFold(page: Page, key: 'flight' | 'conflicts' | 'recent'): Promise<void> {
+  const toggle = (key === 'conflicts' ? conflictsPanel(page) : page.getByTestId(`now-${key}`)).getByTestId('widget-toggle');
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -84,17 +92,32 @@ export async function created<T = { ref: string }>(api: APIRequestContext, path:
   return (await response.json()) as T;
 }
 
+// Runs a lease out the way the Go scenarios do: its expiry moves into the past in the e2e store, then an API read expires it.
+export async function expireLease(api: APIRequestContext, ref: string): Promise<void> {
+  const db = new DatabaseSync(join(process.env.E2E_WORK!, 'board.db'));
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    const changed = db.prepare('UPDATE leases SET expires_at = ? WHERE n = ?').run(Date.now() - 30_000, Number(ref.slice(1)));
+    expect(changed.changes).toBe(1);
+  } finally {
+    db.close();
+  }
+  expect((await api.get('/api/v1/leases?state=expired')).status()).toBe(200);
+}
+
 export interface NeedsSeed {
   slug: string;
   ask: string;
   doneTask: string;
   watchTask: string;
+  expiredTask: string;
   conflictTasks: string[];
 }
 
 /**
- * One initiative of this test's own with one item in each band: an open ask, a done task that is not closed, an overdue
- * watch and a conflict (two actors holding one resource). Filter the view to `slug` to see only these.
+ * One initiative of this test's own with one item in each band: an open ask, an expired lease, a done task that is not
+ * closed and an overdue watch; and a conflict (two actors holding one resource), which is in no band but the Conflicts
+ * panel. Filter the view to `slug` to see only these.
  */
 export async function seedNeedsMe(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, name: string): Promise<NeedsSeed> {
   const slug = `e2e-now-${name}`;
@@ -106,6 +129,9 @@ export async function seedNeedsMe(playwright: PlaywrightTestArgs['playwright'], 
   const doneTask = await task('Finished work');
   expect((await a.post(`/api/v1/tasks/${doneTask}/done`, { data: {} })).status()).toBe(200);
   const watchTask = await task('Slow watch', { kind: 'watch', cadence_seconds: 900, next_check_at: '2020-01-01T00:00:00Z' });
+  const expiredTask = await task('Ran out of time');
+  const expired = await created<{ lease: { ref: string } }>(a, '/api/v1/leases', { task: expiredTask, intent: 'long edit', resources: [`repo:old-now-${name}`] });
+  await expireLease(a, expired.lease.ref);
   const resource = `repo:now-${name}`;
   const first = await task('Conflict one');
   const second = await task('Conflict two');
@@ -113,7 +139,7 @@ export async function seedNeedsMe(playwright: PlaywrightTestArgs['playwright'], 
   await created(b, '/api/v1/leases', { task: second, intent: 'second edit', resources: [resource] });
   await a.dispose();
   await b.dispose();
-  return { slug, ask, doneTask, watchTask, conflictTasks: [first, second] };
+  return { slug, ask, doneTask, watchTask, expiredTask, conflictTasks: [first, second] };
 }
 
 export const FLIGHT_KEY = 'vh.now.window.v1';

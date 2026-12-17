@@ -11,6 +11,7 @@ import {
   filterFromQuery,
   filterToQuery,
   isFiltered,
+  needsMeTotal,
   sectionCount,
   type AttentionFilter,
   type TaskAttention,
@@ -63,6 +64,11 @@ describe('the sections', () => {
   it('read their count from the counts', () => {
     const counts = { open_asks: 1, done_not_closed: 2, expired_leases: 3, overdue_watches: 4, conflicts: 5, total: 15 };
     expect(SECTIONS.map((s) => sectionCount(counts, s.key))).toEqual([1, 2, 3, 4, 5]);
+  });
+  it('leave the conflicts out of the Needs me total of the nav badge', () => {
+    expect(needsMeTotal({ open_asks: 1, done_not_closed: 2, expired_leases: 3, overdue_watches: 4, conflicts: 5, total: 15 })).toBe(10);
+    expect(needsMeTotal({ open_asks: 0, done_not_closed: 0, expired_leases: 0, overdue_watches: 0, conflicts: 2, total: 2 })).toBe(0);
+    expect(needsMeTotal({ open_asks: 1, done_not_closed: 0, expired_leases: 0, overdue_watches: 0, conflicts: 0, total: 1 })).toBe(1);
   });
 });
 

@@ -2,7 +2,8 @@
   // The dock of the Now view on a wide screen (PRD R4, SPEC 11): the widgets in 1 to 4 columns, each moved by its handle (a
   // pointer drag, or the arrow keys on the focused handle), the columns resized by the splitters between them and a widget's
   // height by the bar under it. The layout itself is `lib/nowLayout.ts`; this draws it and turns pointer and key input into
-  // its moves. What a widget holds is the `body` snippet.
+  // its moves. What a widget holds is the `body` snippet. A `hidden` widget (Conflicts, while there are none) is not drawn, and
+  // every move and announcement is of the widgets on show (`throughVisible`).
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { BANDS } from './lib/nowBands';
   import {
@@ -17,6 +18,8 @@
     pruneEmpty,
     resizeColumns,
     setHeight,
+    throughVisible,
+    visibleLayout,
     type Direction,
     type Drop,
     type NowLayout,
@@ -25,6 +28,7 @@
 
   let {
     layout,
+    hidden,
     count,
     open,
     onchange,
@@ -32,6 +36,8 @@
     body,
   }: {
     layout: NowLayout;
+    /** The widgets not drawn now; the layout keeps their place. */
+    hidden: ReadonlySet<WidgetKey>;
     count: (key: WidgetKey) => number;
     open: (key: WidgetKey) => boolean;
     /** A new layout; `final` is false while a pointer drag is still going on (nothing is saved until it ends). */
@@ -48,7 +54,8 @@
   const KEYS: Record<string, Direction> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
   const isBand = (key: WidgetKey) => BANDS.some((band) => band.key === key);
-  const sectionId = (key: WidgetKey) => (isBand(key) ? `band-${key}` : key === 'flight' ? 'now-flight' : 'now-recent');
+  const WIDGET_IDS: Partial<Record<WidgetKey, string>> = { flight: 'now-flight', conflicts: 'now-conflicts-panel', recent: 'now-recent' };
+  const sectionId = (key: WidgetKey) => WIDGET_IDS[key] ?? `band-${key}`;
   const toggleId = (key: WidgetKey) => (isBand(key) ? 'band-toggle' : 'widget-toggle');
   const countId = (key: WidgetKey) => (isBand(key) ? 'band-count' : `${key}-count`);
 
@@ -66,7 +73,7 @@
   onDestroy(() => stop?.());
 
   function announce(next: NowLayout, key: WidgetKey, suffix = '') {
-    status = `${positionLabel(next, key)}${suffix}`;
+    status = `${positionLabel(visibleLayout(next, hidden), key)}${suffix}`;
   }
 
   async function refocus(key: WidgetKey) {
@@ -157,7 +164,7 @@
         const dropped = drag?.drop;
         drag = undefined;
         if (!commit || dropped === undefined) return;
-        const next = pruneEmpty(moveWidget(layout, key, dropped));
+        const next = throughVisible(layout, hidden, (shown) => pruneEmpty(moveWidget(shown, key, dropped)));
         if (next === layout) return;
         onchange(next, true);
         announce(next, key);
@@ -170,7 +177,7 @@
     const dir = KEYS[e.key];
     if (dir === undefined || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
-    const next = pruneEmpty(nudgeWidget(layout, key, dir));
+    const next = throughVisible(layout, hidden, (shown) => pruneEmpty(nudgeWidget(shown, key, dir)));
     if (next === layout) {
       announce(layout, key, `, cannot move ${dir}`);
       return;
@@ -226,19 +233,31 @@
     );
   }
 
-  function heightKey(e: KeyboardEvent, key: WidgetKey) {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
-    let next: NowLayout;
-    if (e.key === 'Home') next = setHeight(layout, key, undefined);
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') next = setHeight(layout, key, (layout.heights[key] ?? measured[key] ?? MIN_HEIGHT) + (e.key === 'ArrowUp' ? -HEIGHT_STEP : HEIGHT_STEP));
-    else return;
-    e.preventDefault();
+  // Home on the bar, or a double click on it: the widget takes the height of its content again.
+  function autoHeight(key: WidgetKey) {
+    const next = setHeight(layout, key, undefined);
     if (next === layout) return;
     onchange(next, true);
-    status = e.key === 'Home' ? `${WIDGET_TITLES[key]} takes the height of its content` : `${WIDGET_TITLES[key]} is ${next.heights[key]} pixels high`;
+    status = `${WIDGET_TITLES[key]} takes the height of its content`;
   }
 
-  const tracks = $derived(layout.columns.map((col) => `minmax(0, ${col.width}fr)`).join(` ${SPLITTER}px `));
+  function heightKey(e: KeyboardEvent, key: WidgetKey) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === 'Home') {
+      e.preventDefault();
+      autoHeight(key);
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const next = setHeight(layout, key, (layout.heights[key] ?? measured[key] ?? MIN_HEIGHT) + (e.key === 'ArrowUp' ? -HEIGHT_STEP : HEIGHT_STEP));
+    if (next === layout) return;
+    onchange(next, true);
+    status = `${WIDGET_TITLES[key]} is ${next.heights[key]} pixels high`;
+  }
+
+  const shown = $derived(visibleLayout(layout, hidden));
+  const tracks = $derived(shown.columns.map((col) => `minmax(0, ${col.width}fr)`).join(` ${SPLITTER}px `));
 </script>
 
 {#snippet widget(key: WidgetKey)}
@@ -308,6 +327,7 @@
         data-testid="height-handle"
         onpointerdown={(e) => startHeight(e, key)}
         onkeydown={(e) => heightKey(e, key)}
+        ondblclick={() => autoHeight(key)}
       >
         <span class="h-1 w-10 rounded-full bg-border group-hover:bg-text-muted"></span>
       </div>
@@ -319,14 +339,14 @@
 <p role="status" class="sr-only" data-testid="dock-status">{status}</p>
 
 <div bind:this={row} class="grid items-start {drag !== undefined ? 'select-none' : ''}" style:grid-template-columns={tracks} data-testid="now-dock">
-  {#each layout.columns as col, c (c)}
+  {#each shown.columns as col, c (c)}
     <div class="flex min-w-0 flex-col gap-3" data-dock-col={c} data-testid="dock-column">
       {#each col.widgets as key (key)}
         {@render widget(key)}
       {/each}
     </div>
-    {#if c < layout.columns.length - 1}
-      {@const pair = col.width + layout.columns[c + 1]!.width}
+    {#if c < shown.columns.length - 1}
+      {@const pair = col.width + shown.columns[c + 1]!.width}
       <div
         role="slider"
         tabindex="0"

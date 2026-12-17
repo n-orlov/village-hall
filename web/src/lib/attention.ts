@@ -29,9 +29,17 @@ export function emptyText(key: SectionKey): string {
   return SECTIONS.find((s) => s.key === key)!.empty;
 }
 
-/** The count a section shows in its heading and the nav badge shows as the total. */
+/** The count a section shows in its heading. */
 export function sectionCount(counts: AttentionCounts, key: SectionKey): number {
   return counts[key];
+}
+
+/**
+ * The Needs me total the nav badge shows: the server's total less the conflicts, which are for information only (the Now
+ * view lists them in their own Conflicts panel, outside the bands). The server and the CLI still count them in `total`.
+ */
+export function needsMeTotal(counts: AttentionCounts): number {
+  return counts.total - counts.conflicts;
 }
 
 const MINUTE = 60;

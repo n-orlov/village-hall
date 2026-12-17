@@ -2,20 +2,23 @@
 // the column widths (each at least 18%), the band heights and the band open states, with the default, the
 // is-default check Reset layout hangs on, and the moves a pointer drag or an arrow key makes. Pure functions: the
 // components keep the layout in state and save it under `vh.now.layout.v1`. A stored value that does not parse, or
-// that breaks the model, is replaced by the default.
+// that breaks the model, is replaced by the default. A widget can be hidden (Conflicts, while there are none): the dock
+// draws and moves the layout without it (`visibleLayout`, `throughVisible`), and it keeps its place behind the widget it
+// followed.
 import type { BandKey } from './nowBands';
 
 /** The Needs me bands and the parts of the In flight column, each one draggable by its handle. */
-export type WidgetKey = BandKey | 'flight' | 'recent';
+export type WidgetKey = BandKey | 'flight' | 'conflicts' | 'recent';
 
-export const WIDGETS: readonly WidgetKey[] = ['asks', 'expired', 'watches', 'done', 'flight', 'recent'];
+export const WIDGETS: readonly WidgetKey[] = ['asks', 'expired', 'watches', 'done', 'flight', 'conflicts', 'recent'];
 
 export const WIDGET_TITLES: Record<WidgetKey, string> = {
   asks: 'Open asks',
-  expired: 'Expired leases and conflicts',
+  expired: 'Expired leases',
   watches: 'Overdue watches',
   done: 'Done, not closed',
   flight: 'In flight',
+  conflicts: 'Conflicts',
   recent: 'Recently touched',
 };
 
@@ -52,12 +55,12 @@ const DEFAULT_TOLERANCE = 0.005;
 /** A stored width is checked exactly: only floating-point noise is forgiven, never a width under 18%. */
 const STORED_TOLERANCE = 1e-6;
 
-/** Needs me on the left, In flight on the right, half each, nothing sized and nothing toggled. */
+/** Needs me on the left, In flight (then Conflicts) on the right, half each, nothing sized and nothing toggled. */
 export function defaultLayout(): NowLayout {
   return {
     columns: [
       { width: 0.5, widgets: ['asks', 'expired', 'watches', 'done'] },
-      { width: 0.5, widgets: ['flight', 'recent'] },
+      { width: 0.5, widgets: ['flight', 'conflicts', 'recent'] },
     ],
     heights: {},
     open: {},
@@ -69,9 +72,9 @@ export function resetLayout(): NowLayout {
   return defaultLayout();
 }
 
-/** Whether a widget is open when the person has not chosen: every one but Done, not closed. */
+/** Whether a widget is open when the person has not chosen: every one but Done, not closed and Conflicts. */
 export function defaultWidgetOpen(key: WidgetKey): boolean {
-  return key !== 'done';
+  return key !== 'done' && key !== 'conflicts';
 }
 
 /** Whether a widget is open under a layout: the person's choice, else the default. */
@@ -249,6 +252,40 @@ function clampHeight(height: number): number {
   return Math.round(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, height)));
 }
 
+/** The layout as the dock draws it: the hidden widgets left out of their columns (a column keeps its place and width). */
+export function visibleLayout(layout: NowLayout, hidden: ReadonlySet<WidgetKey>): NowLayout {
+  if (hidden.size === 0) return layout;
+  return { ...layout, columns: layout.columns.map((col) => ({ width: col.width, widgets: col.widgets.filter((key) => !hidden.has(key)) })) };
+}
+
+/** Where a hidden widget goes back: after the shown widget it followed, else before the one after it, else its column. */
+function restore(columns: DockColumn[], from: DockColumn, at: number, key: WidgetKey, hidden: ReadonlySet<WidgetKey>, col: number): void {
+  const before = from.widgets.slice(0, at).reverse().find((k) => !hidden.has(k));
+  const after = from.widgets.slice(at + 1).find((k) => !hidden.has(k));
+  const anchor = before ?? after;
+  const place = columns.findIndex((c) => anchor !== undefined && c.widgets.includes(anchor));
+  if (place < 0) {
+    columns[Math.min(col, columns.length - 1)]!.widgets.push(key);
+    return;
+  }
+  const widgets = columns[place]!.widgets;
+  widgets.splice(widgets.indexOf(anchor!) + (before !== undefined ? 1 : 0), 0, key);
+}
+
+/**
+ * A move made on what the dock shows, applied to the whole layout: `move` gets the visible layout, and every hidden widget
+ * goes back behind the shown widget it followed (before the next one when it led its column). A move that changes
+ * nothing returns the layout as it was.
+ */
+export function throughVisible(layout: NowLayout, hidden: ReadonlySet<WidgetKey>, move: (visible: NowLayout) => NowLayout): NowLayout {
+  const visible = visibleLayout(layout, hidden);
+  const next = move(visible);
+  if (next === visible || hidden.size === 0) return next === visible ? layout : next;
+  const columns = next.columns.map((col) => ({ width: col.width, widgets: [...col.widgets] }));
+  layout.columns.forEach((col, c) => col.widgets.forEach((key, i) => hidden.has(key) && restore(columns, col, i, key, hidden, c)));
+  return { ...next, columns };
+}
+
 /** Sets a widget's height, kept between MIN_HEIGHT and MAX_HEIGHT; undefined gives it back its content height. */
 export function setHeight(layout: NowLayout, key: WidgetKey, height: number | undefined): NowLayout {
   const heights = { ...layout.heights };
@@ -286,7 +323,15 @@ function validColumns(raw: unknown): DockColumn[] | undefined {
     if (column === undefined) return undefined;
     columns.push(column);
   }
+  if (seen.size === WIDGETS.length - 1 && !seen.has('conflicts')) seen.add(withConflicts(columns));
   return seen.size === WIDGETS.length && widthsHold(columns) ? columns : undefined;
+}
+
+/** A layout stored before the Conflicts widget existed: it goes in right after In flight. */
+function withConflicts(columns: DockColumn[]): WidgetKey {
+  const col = columns.find((c) => c.widgets.includes('flight'))!;
+  col.widgets.splice(col.widgets.indexOf('flight') + 1, 0, 'conflicts');
+  return 'conflicts';
 }
 
 /** Stored widths add up to 1 (floating-point noise aside) and none is under MIN_WIDTH. */

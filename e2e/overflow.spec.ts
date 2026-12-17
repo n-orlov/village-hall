@@ -435,7 +435,7 @@ const PHASE2_STATES: Phase2State[] = [
       await expect(page.getByTestId('band-empty')).toHaveCount(0);
       await expect(page.getByTestId('actor-handle').filter({ hasText: P2_ACTOR }).first()).toBeVisible();
       await expect(page.getByTestId('actor-way-back').filter({ hasText: P2_WAY_BACK }).first()).toBeVisible();
-      await expect(page.getByTestId('actor-handle').filter({ hasText: P2_HOLDER }).first()).toBeVisible();
+      await expect(page.getByTestId('holder-handle').filter({ hasText: P2_HOLDER }).first()).toBeVisible(); // the second holder of the conflict, in the Conflicts panel
     },
   },
   {
