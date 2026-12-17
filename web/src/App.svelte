@@ -13,6 +13,7 @@
   import Shell from './Shell.svelte';
   import TaskPage from './TaskPage.svelte';
   import Tasks from './Tasks.svelte';
+  import { needsMeTotal } from './lib/attention';
   import { live } from './lib/live';
   import { watchLiveTasks } from './lib/liveTasks';
   import { readNotices, watchNotices, type Notice } from './lib/notices';
@@ -55,7 +56,7 @@
   let param = $state(routeParam(window.location.hash, ROUTES));
   let signOutFailed = $state(false);
 
-  // The Needs me badge in the navigation: the total of the stream's latest `attention` message.
+  // The Needs me badge in the navigation: the total of the stream's latest `attention` message, less its conflicts.
   let attentionTotal = $state(0);
   // The green badge: how many open tasks hold a live lease, read when the shell is up and on every task_* or lease_* live event.
   let liveTasks = $state(0);
@@ -70,7 +71,7 @@
     void session.start();
   });
 
-  $effect(() => live().onAttention((counts) => (attentionTotal = counts.total)));
+  $effect(() => live().onAttention((counts) => (attentionTotal = needsMeTotal(counts))));
 
   $effect(() => {
     if (auth.kind !== 'signed-in') return;

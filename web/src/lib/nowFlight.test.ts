@@ -3,6 +3,7 @@ import {
   DEFAULT_WINDOW,
   WINDOW_STORAGE_KEY,
   WINDOWS,
+  conflictRows,
   flightRows,
   loadWindow,
   parseWindow,
@@ -10,6 +11,7 @@ import {
   recentRows,
   saveWindow,
   withoutClosed,
+  type Conflict,
   type InFlight,
   type Recent,
 } from './nowFlight';
@@ -59,6 +61,37 @@ describe('the window preference', () => {
 });
 
 const task = (ref: string, title = `Title ${ref}`) => ({ task: ref, title, initiative: 'aa', status: 'open' as const, kind: 'work' as const, tags: [], tag_marks: [] });
+
+describe('conflictRows', () => {
+  const items: Conflict[] = [
+    {
+      resource: 'repo:board',
+      since: '2026-01-01T11:10:00Z',
+      tasks: ['aa-1', 'bb/2'],
+      holders: [
+        { lease: 'L3', actor: { handle: 'sue', way_back: 'w' }, task: 'aa-1', intent: 'edit', expires_at: '2026-01-01T12:41:00Z' },
+        { lease: 'L8', actor: { handle: 'bob' }, task: 'bb/2', intent: 'review', expires_at: '2026-01-01T12:10:00Z' },
+      ],
+    },
+    { resource: 'svc:empty', since: '2026-01-01T10:00:00Z', tasks: [], holders: [] },
+  ];
+
+  it('makes one row per resource with every holder, its intent and a link to its task, in the server order', () => {
+    const rows = conflictRows(items);
+    expect(rows.map((r) => r.resource)).toEqual(['repo:board', 'svc:empty']);
+    expect(rows[0]).toEqual({
+      resource: 'repo:board',
+      at: '2026-01-01T11:10:00Z',
+      by: 'sue',
+      holders: [
+        { lease: 'L3', holder: 'sue', task: 'aa-1', href: '#/t/aa-1', intent: 'edit' },
+        { lease: 'L8', holder: 'bob', task: 'bb/2', href: '#/t/bb%2F2', intent: 'review' },
+      ],
+    });
+    expect(rows[1]).toEqual({ resource: 'svc:empty', at: '2026-01-01T10:00:00Z', by: '', holders: [] });
+    expect(conflictRows([])).toEqual([]);
+  });
+});
 
 describe('flightRows', () => {
   const items: InFlight[] = [

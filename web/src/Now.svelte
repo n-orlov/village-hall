@@ -74,7 +74,7 @@
   } from './lib/nowLayout';
   import { live } from './lib/live';
   import { NOW_CHOICES, NOW_COLUMNS, loadOrder, orderToSort, saveOrder, sortByOrder, sortToOrder, type NowOrder } from './lib/nowSort';
-  import { WINDOWS, flightRows, loadWindow, recentEmptyText, recentRows, saveWindow, withoutClosed, type NowWindow } from './lib/nowFlight';
+  import { WINDOWS, conflictRows, flightRows, loadWindow, recentEmptyText, recentRows, saveWindow, withoutClosed, type NowWindow } from './lib/nowFlight';
   import { absoluteTime } from './lib/format';
   import { resolveRoute, ROUTES } from './lib/routes';
   import { currentBrowser } from './lib/session';
@@ -402,8 +402,14 @@
   const marks = $derived(view.marks);
   const flightList = $derived(sortByOrder(flightRows(view.flight ?? [], now), order, (r) => r));
   const recentList = $derived(sortByOrder(recentRows(withoutClosed(view.recent ?? [], excludeClosed), now), order, (r) => r));
+  // Conflicts are for information only: their own panel after In flight, drawn only while there are some, in no band's count.
+  const conflictList = $derived(sortByOrder(conflictRows(view.attention?.conflicts ?? []), order, (r) => r));
+  const NO_HIDDEN: ReadonlySet<WidgetKey> = new Set();
+  const CONFLICTS_HIDDEN: ReadonlySet<WidgetKey> = new Set(['conflicts']);
+  const hiddenWidgets = $derived(conflictList.length === 0 ? CONFLICTS_HIDDEN : NO_HIDDEN);
   function widgetCount(key: WidgetKey, data: Attention): number {
     if (key === 'flight') return flightList.length;
+    if (key === 'conflicts') return conflictList.length;
     if (key === 'recent') return recentList.length;
     return bandCount(data.counts, BANDS.find((band) => band.key === key)!);
   }
@@ -491,6 +497,26 @@
   {/if}
 {/snippet}
 
+{#snippet conflictsBody()}
+  <p class="text-sm text-text-muted">Two or more live leases hold each of these resources. Nothing needs doing: a conflict is a warning, never a lock.</p>
+  <ul class="flex flex-col gap-3" aria-labelledby="band-toggle-conflicts" data-testid="conflict-list">
+    {#each conflictList as row (row.resource)}
+      <li class="vh-card flex flex-col gap-2 rounded-md border border-border bg-surface p-4 wrap-anywhere" data-testid="conflict-row" data-resource={row.resource}>
+        <p class="font-mono font-medium" data-testid="conflict-resource">{row.resource}</p>
+        <ul class="flex flex-col gap-1">
+          {#each row.holders as holder (holder.lease)}
+            <li class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" data-testid="conflict-holder" data-lease={holder.lease}>
+              <span class="font-medium" data-testid="holder-handle">{holder.holder}</span>
+              <span data-testid="holder-intent">{holder.intent}</span>
+              <a class="inline-flex min-h-11 min-w-11 items-center text-accent hover:underline" href={holder.href} data-testid="holder-task">{holder.task}</a>
+            </li>
+          {/each}
+        </ul>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
 {#snippet recentBody()}
   <div class="flex flex-wrap items-end gap-3">
     <SegmentedRadio legend="Window" name="now-window" options={WINDOWS} value={view.window} onchoose={chooseWindow} testid="now-window" />
@@ -533,6 +559,8 @@
 {#snippet widgetBody(key: WidgetKey)}
   {#if key === 'flight'}
     {@render flightBody()}
+  {:else if key === 'conflicts'}
+    {@render conflictsBody()}
   {:else if key === 'recent'}
     {@render recentBody()}
   {:else if view.attention !== undefined}
@@ -540,7 +568,7 @@
   {/if}
 {/snippet}
 
-<!-- One card of the narrow accordion: a Needs me band, In flight or Recently touched. Its heading is one 44 px button that
+<!-- One card of the narrow accordion: a Needs me band, In flight, Conflicts or Recently touched. Its heading is one 44 px button that
      opens and closes the panel; the open state is the person's choice for narrow screens, else the default. -->
 {#snippet fold(key: FoldKey, title: string, count: number, testid: string, toggleId: string, countId: string, level: 'h3' | 'h4')}
   {@const open = isOpen(prefs, key, layout, count)}
@@ -604,7 +632,7 @@
   {:else}
     {@const data = view.attention}
     {#if docked}
-      <NowDock layout={dock} count={(key) => widgetCount(key, data)} open={(key) => widgetOpen(dock, key)} onchange={arrange} ontoggle={toggleWidget} body={widgetBody} />
+      <NowDock layout={dock} hidden={hiddenWidgets} count={(key) => widgetCount(key, data)} open={(key) => widgetOpen(dock, key)} onchange={arrange} ontoggle={toggleWidget} body={widgetBody} />
     {:else}
       <div class="grid gap-6">
         <section aria-labelledby="needs-heading" class="min-w-0" data-testid="now-needs">
@@ -618,6 +646,9 @@
         </section>
         <section aria-label="In flight and recently touched" class="flex min-w-0 flex-col gap-3" data-testid="now-activity">
           {@render fold('flight', 'In flight', flightList.length, 'now-flight', 'widget-toggle', 'flight-count', 'h3')}
+          {#if conflictList.length > 0}
+            {@render fold('conflicts', 'Conflicts', conflictList.length, 'now-conflicts-panel', 'widget-toggle', 'conflicts-count', 'h3')}
+          {/if}
           {@render fold('recent', 'Recently touched', recentList.length, 'now-recent', 'widget-toggle', 'recent-count', 'h3')}
         </section>
       </div>

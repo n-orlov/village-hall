@@ -4,7 +4,7 @@ import { test } from './fixtures';
 import { BANDS_KEY, LAYOUT_KEY, band, seedFlight, seedNeedsMe } from './now';
 
 // The narrow Now view folds In flight and Recently touched like the Needs me bands (PRD R1, R4, SPEC 11): counted accordion
-// headers; only a nonempty Open asks or Expired leases and conflicts starts open, so In flight and Recently touched start
+// headers; only a nonempty Open asks or Expired leases starts open, so In flight, Conflicts and Recently touched start
 // closed however much they hold; and a choice that is remembered under `vh.now.bands.v1` apart from the wide choices and
 // the desktop dock's own layout. Each test seeds an initiative of its own.
 const FIVE_SECONDS = { timeout: 5000 };
@@ -99,14 +99,15 @@ test.describe('phone 390x844', () => {
     await expect(page.getByTestId('recent-empty')).toBeVisible();
   });
 
-  test('with something in every part only Open asks and Expired leases and conflicts start open', async ({ page, playwright, baseURL }) => {
+  test('with something in every part only Open asks and Expired leases start open, Conflicts closed', async ({ page, playwright, baseURL }) => {
     const s = await seedNeedsMe(playwright, baseURL, 'fold-every');
     await page.goto(`/#/now?initiative=${s.slug}`);
     await expect(page.getByTestId('band-count')).toHaveText(['1', '1', '1', '1'], FIVE_SECONDS);
     await expect(page.getByTestId('flight-count')).toHaveText('2', FIVE_SECONDS); // the two conflicting leases
     const expanded = page.locator('[data-testid=band-toggle], [data-testid=widget-toggle]');
-    await expect(expanded).toHaveCount(6);
-    expect(await expanded.evaluateAll((all) => all.map((el) => el.getAttribute('aria-expanded')))).toEqual(['true', 'true', 'false', 'false', 'false', 'false']);
+    await expect(page.getByTestId('conflicts-count')).toHaveText('1');
+    await expect(expanded).toHaveCount(7);
+    expect(await expanded.evaluateAll((all) => all.map((el) => el.getAttribute('aria-expanded')))).toEqual(['true', 'true', 'false', 'false', 'false', 'false', 'false']);
     await expect(band(page, 'watches').getByTestId('attention-item')).toBeHidden();
     await expect(flight(page).getByTestId('flight-row').first()).toBeHidden();
   });

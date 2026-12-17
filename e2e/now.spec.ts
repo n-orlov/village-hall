@@ -5,8 +5,8 @@ import { catalogRead, initiativeChip, openChips, pickInitiative, pickTag, tagChi
 import { BANDS_KEY, FLIGHT_KEY, LAYOUT_KEY, actorApi, band, created, openBand, openFold, seedFlight, seedNeedsMe, showAllBands } from './now';
 
 // The Now view's Needs me bands (PRD R1, SPEC 11): the four bands in order with their counts, every band open on the desktop
-// but Done, not closed, an accordion on the phone (Open asks and Expired leases and conflicts open when they hold something,
-// the others closed), `#/attention` and `#/` landing on `#/now` with any filter kept, and the open state of a band remembered
+// but Done, not closed, an accordion on the phone (Open asks and Expired leases open when they hold something, the others
+// closed), the Conflicts panel apart from Needs me, `#/attention` and `#/` landing on `#/now` with any filter kept, and the open state of a band remembered
 // across a reload, apart for wide and narrow screens. The board is shared, so each test filters to an initiative of its own.
 const FIVE_SECONDS = { timeout: 5000 };
 const PHONE = { width: 390, height: 844 };
@@ -25,7 +25,7 @@ test.describe('desktop 1440x900', () => {
     await page.goto(`/#/now?initiative=${s.slug}`);
     await expect(page.getByRole('heading', { level: 2, name: 'Now' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 3, name: 'Open asks' })).toBeVisible();
-    await expect(page.getByTestId('band-toggle')).toHaveText([/^\s*Open asks\s*1\s*$/, /^\s*Expired leases and conflicts\s*1\s*$/, /^\s*Overdue watches\s*1\s*$/, /^\s*Done, not closed\s*1\s*$/], FIVE_SECONDS);
+    await expect(page.getByTestId('band-toggle')).toHaveText([/^\s*Open asks\s*1\s*$/, /^\s*Expired leases\s*1\s*$/, /^\s*Overdue watches\s*1\s*$/, /^\s*Done, not closed\s*1\s*$/], FIVE_SECONDS);
     expect(await expanded(page)).toEqual(['true', 'true', 'true', 'false']);
 
     // Top to bottom in band order, Done, not closed last; each open band shows its item, the closed one hides it.
@@ -566,10 +566,10 @@ for (const vp of [
       await b.dispose();
       await showAllBands(page);
       await page.goto(`/#/now?initiative=${slug}`);
-      await openBand(page, 'expired');
-      const rows = band(page, 'expired').getByTestId('attention-item');
+      await openFold(page, 'conflicts');
+      const rows = page.getByTestId('now-conflicts-panel').getByTestId('conflict-row');
       await expect(rows).toHaveCount(2, FIVE_SECONDS);
-      const order = async () => (await rows.locator('p.font-medium').allInnerTexts()).map((t) => resources.findIndex((r) => t.includes(r)));
+      const order = async () => (await rows.getByTestId('conflict-resource').allInnerTexts()).map((t) => resources.indexOf(t.trim()));
       expect(await order()).toEqual([1, 0]);
       const select = page.getByTestId('now-sort').getByTestId('sort-select');
       await select.selectOption({ label: 'Oldest first' });
@@ -592,6 +592,87 @@ for (const vp of [
   });
 }
 
+// The Conflicts panel (SPEC 11): two live leases on one resource are for information, not for the operator to act on, so
+// they sit in a panel of their own after In flight, in no Needs me band and in no Needs me count. The panel is drawn only
+// while there are conflicts, starts closed, and has no action buttons: each row is the resource and its holders, their
+// intents and a link to each lease's task.
+for (const vp of [
+  { name: 'phone', size: PHONE },
+  { name: 'desktop', size: DESKTOP },
+]) {
+  test.describe(`the Conflicts panel, ${vp.name}`, () => {
+    test.use({ viewport: vp.size });
+
+    test('two leases on one resource show the panel, and the Needs me counts stay as they were', async ({ page, playwright, baseURL }) => {
+      const again = test.info().repeatEachIndex;
+      const name = again === 0 ? `conflicts-${vp.name}` : `conflicts-${vp.name}-${again}`;
+      const s = await seedFlight(playwright, baseURL, name);
+      const b = await actorApi(playwright, baseURL, s.holders[1]);
+      const resource = `repo:conflict-${name}`;
+      const task = async (title: string) => (await created(s.api, '/api/v1/tasks', { initiative: s.slug, title })).ref;
+      await created(s.api, '/api/v1/leases', { task: await task('First on the resource'), intent: 'first holder', resources: [resource] });
+      await page.goto(`/#/now?initiative=${s.slug}`);
+      await expect(page.getByTestId('flight-count')).toHaveText('2', FIVE_SECONDS);
+      await expect(page.getByTestId('band-count')).toHaveText(['0', '0', '0', '0']);
+      await expect(page.getByTestId('now-conflicts-panel')).toHaveCount(0); // no conflict, no panel and no empty state
+
+      const second = await task('Second on the resource');
+      await created(b, '/api/v1/leases', { task: second, intent: 'second holder', resources: [resource] });
+      await page.reload();
+      const panel = page.getByTestId('now-conflicts-panel');
+      await expect(panel).toBeVisible(FIVE_SECONDS);
+      await expect(page.getByTestId('flight-count')).toHaveText('3');
+      await expect(page.getByTestId('band-count')).toHaveText(['0', '0', '0', '0']);
+      const toggle = panel.getByTestId('widget-toggle');
+      await expect(toggle).toHaveText(/^\s*Conflicts\s*1\s*$/);
+      await expect(panel.getByTestId('conflicts-count')).toHaveText('1');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      if (vp.name === 'phone') expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+      // After In flight, before Recently touched.
+      const top = async (testid: string) => (await page.getByTestId(testid).boundingBox())!.y;
+      expect(await top('now-conflicts-panel')).toBeGreaterThan(await top('now-flight'));
+      expect(await top('now-recent')).toBeGreaterThan(await top('now-conflicts-panel'));
+
+      await toggle.click();
+      const row = panel.getByTestId('conflict-row');
+      await expect(row).toHaveCount(1);
+      await expect(row.getByTestId('conflict-resource')).toHaveText(resource);
+      await expect(row.getByTestId('holder-handle')).toHaveText(s.holders);
+      await expect(row.getByTestId('holder-intent')).toHaveText(['first holder', 'second holder']);
+      await expect(row.getByTestId('holder-task').nth(1)).toHaveAttribute('href', `#/t/${second}`);
+      if (vp.name === 'phone') for (const link of await row.getByTestId('holder-task').all()) expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await expect(panel.getByTestId('band-panel').locator('button')).toHaveCount(0); // for information: no actions
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      await b.dispose();
+      await s.api.dispose();
+    });
+  });
+}
+
+test.describe('the Conflicts panel and a layout stored before it', () => {
+  test.use({ viewport: DESKTOP });
+
+  test('a six-widget layout gets Conflicts right after In flight, and keeps the rest of its arrangement', async ({ page, playwright, baseURL }) => {
+    const old = JSON.stringify({
+      columns: [
+        { width: 0.4, widgets: ['flight', 'asks', 'expired'] },
+        { width: 0.6, widgets: ['watches', 'done', 'recent'] },
+      ],
+      heights: {},
+      open: { conflicts: true },
+    });
+    await page.addInitScript(([key, value]) => localStorage.getItem(key!) === null && localStorage.setItem(key!, value!), [LAYOUT_KEY, old]);
+    const again = test.info().repeatEachIndex;
+    const s = await seedNeedsMe(playwright, baseURL, again === 0 ? 'conflicts-old' : `conflicts-old-${again}`);
+    await page.goto(`/#/now?initiative=${s.slug}`);
+    const panel = page.getByTestId('now-conflicts-panel');
+    await expect(panel.getByTestId('conflict-row')).toHaveCount(1, FIVE_SECONDS);
+    await expect(page.locator('[data-dock-col="0"] [data-handle]')).toHaveCount(4);
+    expect(await page.locator('[data-dock-col="0"] [data-handle]').evaluateAll((all) => all.map((el) => el.getAttribute('data-handle')))).toEqual(['flight', 'conflicts', 'asks', 'expired']);
+  });
+});
+
 // The dock (PRD R4, SPEC 11): from lg the widgets sit in 1 to 4 columns the person arranges by dragging a handle, by the
 // splitters and height bars, or from the keyboard, and the arrangement is kept under `vh.now.layout.v1`. Drags use the mouse API.
 interface StoredLayout {
@@ -604,7 +685,7 @@ const columnsOf = async (page: Page) => (await layoutOf(page))!.columns.map((c) 
 const handle = (page: Page, key: string) => page.locator(`[data-handle="${key}"]`);
 const dockColumn = (page: Page, n: number) => page.locator(`[data-dock-col="${n}"]`);
 const resetLayout = (page: Page) => page.getByTestId('reset-layout');
-const DEFAULT_COLUMNS = ['asks,expired,watches,done', 'flight,recent'];
+const DEFAULT_COLUMNS = ['asks,expired,watches,done', 'flight,conflicts,recent'];
 
 async function centre(target: ReturnType<Page['locator']>) {
   const box = (await target.boundingBox())!;
@@ -661,7 +742,9 @@ test.describe('the dock on the desktop', () => {
 
   test('every widget has a handle, two columns start at half each with a splitter between, and Reset layout is disabled', async ({ page, playwright, baseURL }) => {
     await openDock(page, playwright, baseURL, 'default');
+    // Seven widgets, but Conflicts is drawn only while there are conflicts, and this board has none.
     await expect(page.getByTestId('widget-handle')).toHaveCount(6);
+    await expect(page.getByTestId('now-conflicts-panel')).toHaveCount(0);
     await expect(page.getByTestId('dock-column')).toHaveCount(2);
     await expect(page.getByTestId('column-splitter')).toHaveCount(1);
     await expect(resetLayout(page)).toBeVisible();
@@ -678,12 +761,12 @@ test.describe('the dock on the desktop', () => {
     await dragTo(page, handle(page, 'asks'), target.x, target.box.y + 6);
     await expect(dockColumn(page, 1).getByTestId('band-asks')).toBeVisible();
     await expect(dockColumn(page, 0).getByTestId('band-asks')).toHaveCount(0);
-    expect(await columnsOf(page)).toEqual(['expired,watches,done', 'asks,flight,recent']);
+    expect(await columnsOf(page)).toEqual(['expired,watches,done', 'asks,flight,conflicts,recent']);
     await expect(resetLayout(page)).toBeEnabled();
 
     await page.reload();
     await expect(dockColumn(page, 1).getByTestId('band-asks')).toBeVisible(FIVE_SECONDS);
-    expect(await columnsOf(page)).toEqual(['expired,watches,done', 'asks,flight,recent']);
+    expect(await columnsOf(page)).toEqual(['expired,watches,done', 'asks,flight,conflicts,recent']);
     await expect(resetLayout(page)).toBeEnabled();
     const asks = (await band(page, 'asks').boundingBox())!;
     const flightBox = (await page.getByTestId('now-flight').boundingBox())!;
@@ -695,7 +778,7 @@ test.describe('the dock on the desktop', () => {
     const dock = (await page.getByTestId('now-dock').boundingBox())!;
     await dragTo(page, handle(page, 'recent'), dock.x + dock.width - 12, dock.y + 60);
     await expect(page.getByTestId('dock-column')).toHaveCount(3);
-    expect(await columnsOf(page)).toEqual(['asks,expired,watches,done', 'flight', 'recent']);
+    expect(await columnsOf(page)).toEqual(['asks,expired,watches,done', 'flight,conflicts', 'recent']);
     await expect(dockColumn(page, 2).getByTestId('now-recent')).toBeVisible();
     const widths = (await layoutOf(page))!.columns.map((c) => c.width);
     expect(widths.reduce((x, y) => x + y, 0)).toBeCloseTo(1, 6);
@@ -704,7 +787,7 @@ test.describe('the dock on the desktop', () => {
     const first = await centre(dockColumn(page, 0));
     await dragTo(page, handle(page, 'flight'), first.x, first.box.y + 6);
     await expect(page.getByTestId('dock-column')).toHaveCount(2);
-    expect(await columnsOf(page)).toEqual(['flight,asks,expired,watches,done', 'recent']);
+    expect(await columnsOf(page)).toEqual(['flight,conflicts,asks,expired,watches,done', 'recent']); // the hidden Conflicts goes with In flight
   });
 
   test('a splitter resizes the columns, kept at least 18% and after a reload', async ({ page, playwright, baseURL }) => {
@@ -798,7 +881,7 @@ test.describe('the dock on the desktop', () => {
     await page.keyboard.press('ArrowDown');
     await expect(status).toHaveText('Open asks, column 1 of 2, position 2 of 4');
     await expect(handle(page, 'asks')).toBeFocused();
-    expect(await columnsOf(page)).toEqual(['expired,asks,watches,done', 'flight,recent']);
+    expect(await columnsOf(page)).toEqual(['expired,asks,watches,done', 'flight,conflicts,recent']);
     await page.keyboard.press('ArrowUp');
     await expect(status).toHaveText('Open asks, column 1 of 2, position 1 of 4');
 
@@ -811,7 +894,7 @@ test.describe('the dock on the desktop', () => {
     await expect(status).toHaveText('Done, not closed, column 3 of 3, position 1 of 1');
     await expect(page.getByTestId('dock-column')).toHaveCount(3);
     await expect(dockColumn(page, 2).getByTestId('band-done')).toBeVisible();
-    expect(await columnsOf(page)).toEqual(['asks,expired,watches', 'flight,recent', 'done']);
+    expect(await columnsOf(page)).toEqual(['asks,expired,watches', 'flight,conflicts,recent', 'done']);
     await page.keyboard.press('ArrowRight');
     await expect(status).toHaveText('Done, not closed, column 3 of 3, position 1 of 1, cannot move right');
     await page.keyboard.press('ArrowLeft'); // back across: the lone widget's column closes
@@ -821,7 +904,7 @@ test.describe('the dock on the desktop', () => {
 
     await page.reload();
     await expect(dockColumn(page, 1).getByTestId('band-done')).toBeVisible(FIVE_SECONDS);
-    expect(await columnsOf(page)).toEqual(['asks,expired,watches', 'done,flight,recent']);
+    expect(await columnsOf(page)).toEqual(['asks,expired,watches', 'done,flight,conflicts,recent']);
   });
 
   test('a splitter and a height bar take the arrow keys and say their value', async ({ page, playwright, baseURL }) => {

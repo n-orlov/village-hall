@@ -16,6 +16,8 @@ import {
   nudgeWidget,
   parseLayout,
   pruneEmpty,
+  throughVisible,
+  visibleLayout,
   widgetOpen,
   positionLabel,
   removeColumn,
@@ -40,7 +42,7 @@ const store = (initial?: string) => {
 describe('the default layout', () => {
   it('is Needs me on the left and In flight on the right, half each, with every widget once', () => {
     const d = defaultLayout();
-    expect(names(d)).toEqual(['asks,expired,watches,done', 'flight,recent']);
+    expect(names(d)).toEqual(['asks,expired,watches,done', 'flight,conflicts,recent']);
     expect(widths(d)).toEqual([0.5, 0.5]);
     expect(d.columns.flatMap((c) => c.widgets).sort()).toEqual([...WIDGETS].sort());
     expect(d.heights).toEqual({});
@@ -65,6 +67,9 @@ describe('the default layout', () => {
     expect(isDefaultLayout(setOpen(setOpen(defaultLayout(), 'asks', false), 'asks', true))).toBe(true);
     expect(isDefaultLayout(setOpen(defaultLayout(), 'done', false))).toBe(true);
     expect(isDefaultLayout(setOpen(defaultLayout(), 'recent', false))).toBe(false);
+    expect(widgetOpen(defaultLayout(), 'conflicts')).toBe(false);
+    expect(isDefaultLayout(setOpen(defaultLayout(), 'conflicts', false))).toBe(true);
+    expect(isDefaultLayout(setOpen(defaultLayout(), 'conflicts', true))).toBe(false);
   });
 
   it('counts a layout dragged back to the default widths as the default', () => {
@@ -75,15 +80,15 @@ describe('the default layout', () => {
 describe('docking', () => {
   it('docks a widget into another column at a position', () => {
     const l = moveWidget(defaultLayout(), 'asks', { kind: 'col', col: 1, index: 1 });
-    expect(names(l)).toEqual(['expired,watches,done', 'flight,asks,recent']);
+    expect(names(l)).toEqual(['expired,watches,done', 'flight,asks,conflicts,recent']);
     expect(locate(l, 'asks')).toEqual({ col: 1, index: 1 });
   });
 
   it('docks at the top and the end of another column, clamping an index out of range', () => {
     const d = defaultLayout();
-    expect(names(moveWidget(d, 'done', { kind: 'col', col: 1, index: 0 }))[1]).toBe('done,flight,recent');
-    expect(names(moveWidget(d, 'done', { kind: 'col', col: 1, index: 99 }))[1]).toBe('flight,recent,done');
-    expect(names(moveWidget(d, 'done', { kind: 'col', col: 1, index: -5 }))[1]).toBe('done,flight,recent');
+    expect(names(moveWidget(d, 'done', { kind: 'col', col: 1, index: 0 }))[1]).toBe('done,flight,conflicts,recent');
+    expect(names(moveWidget(d, 'done', { kind: 'col', col: 1, index: 99 }))[1]).toBe('flight,conflicts,recent,done');
+    expect(names(moveWidget(d, 'done', { kind: 'col', col: 1, index: -5 }))[1]).toBe('done,flight,conflicts,recent');
   });
 
   it('reorders within a column, the index counting the column as it was before the move', () => {
@@ -101,16 +106,17 @@ describe('docking', () => {
   it('keeps a column that is left empty (it stays a place to drop into)', () => {
     let l = defaultLayout();
     l = moveWidget(l, 'flight', { kind: 'col', col: 0, index: 0 });
+    l = moveWidget(l, 'conflicts', { kind: 'col', col: 0, index: 0 });
     l = moveWidget(l, 'recent', { kind: 'col', col: 0, index: 0 });
-    expect(names(l)).toEqual(['recent,flight,asks,expired,watches,done', '']);
+    expect(names(l)).toEqual(['recent,conflicts,flight,asks,expired,watches,done', '']);
     expect(l.columns).toHaveLength(2);
   });
 
   it('opens a new column at an edge when a widget is dropped there', () => {
     const left = moveWidget(defaultLayout(), 'recent', { kind: 'new', side: 'left' });
-    expect(names(left)).toEqual(['recent', 'asks,expired,watches,done', 'flight']);
+    expect(names(left)).toEqual(['recent', 'asks,expired,watches,done', 'flight,conflicts']);
     const right = moveWidget(defaultLayout(), 'asks', { kind: 'new', side: 'right' });
-    expect(names(right)).toEqual(['expired,watches,done', 'flight,recent', 'asks']);
+    expect(names(right)).toEqual(['expired,watches,done', 'flight,conflicts,recent', 'asks']);
     for (const l of [left, right]) {
       expect(sum(l)).toBeCloseTo(1, 9);
       expect(Math.min(...widths(l))).toBeGreaterThanOrEqual(MIN_WIDTH - 1e-9);
@@ -203,16 +209,16 @@ describe('columns from 1 to 4', () => {
     l = removeColumn(l, 2);
     expect(l.columns).toHaveLength(2);
     l = removeColumn(l, 1);
-    expect(names(l)).toEqual(['asks,expired,watches,done,flight,recent']);
+    expect(names(l)).toEqual(['asks,expired,watches,done,flight,conflicts,recent']);
     expect(widths(l)).toEqual([1]);
     expect(removeColumn(l, 0)).toBe(l);
   });
 
   it('gives a removed first column to the one on its right, and a later one to the one on its left', () => {
-    expect(names(removeColumn(defaultLayout(), 0))).toEqual(['flight,recent,asks,expired,watches,done']);
-    expect(names(removeColumn(defaultLayout(), 1))).toEqual(['asks,expired,watches,done,flight,recent']);
+    expect(names(removeColumn(defaultLayout(), 0))).toEqual(['flight,conflicts,recent,asks,expired,watches,done']);
+    expect(names(removeColumn(defaultLayout(), 1))).toEqual(['asks,expired,watches,done,flight,conflicts,recent']);
     const three = moveWidget(defaultLayout(), 'recent', { kind: 'new', side: 'right' });
-    expect(names(removeColumn(three, 1))).toEqual(['asks,expired,watches,done,flight', 'recent']);
+    expect(names(removeColumn(three, 1))).toEqual(['asks,expired,watches,done,flight,conflicts', 'recent']);
   });
 
   it('gives a removed column its width to the neighbour and keeps 18% and a sum of 1', () => {
@@ -276,20 +282,20 @@ describe('keyboard moves, one position at a time', () => {
 
   it('moves right and left into the next column at the same place', () => {
     const right = nudgeWidget(d, 'expired', 'right');
-    expect(names(right)).toEqual(['asks,watches,done', 'flight,expired,recent']);
+    expect(names(right)).toEqual(['asks,watches,done', 'flight,expired,conflicts,recent']);
     expect(locate(right, 'expired')).toEqual({ col: 1, index: 1 });
-    const left = nudgeWidget(d, 'recent', 'left');
-    expect(names(left)).toEqual(['asks,recent,expired,watches,done', 'flight']);
-    expect(locate(left, 'recent')).toEqual({ col: 0, index: 1 });
+    const left = nudgeWidget(d, 'conflicts', 'left');
+    expect(names(left)).toEqual(['asks,conflicts,expired,watches,done', 'flight,recent']);
+    expect(locate(left, 'conflicts')).toEqual({ col: 0, index: 1 });
   });
 
   it('puts a widget at the end of a shorter next column', () => {
-    expect(names(nudgeWidget(d, 'done', 'right'))[1]).toBe('flight,recent,done');
+    expect(names(nudgeWidget(d, 'done', 'right'))[1]).toBe('flight,conflicts,recent,done');
   });
 
   it('opens a new column off the edge, and refuses at four columns or for a lone widget', () => {
-    expect(names(nudgeWidget(d, 'asks', 'left'))).toEqual(['asks', 'expired,watches,done', 'flight,recent']);
-    expect(names(nudgeWidget(d, 'recent', 'right'))).toEqual(['asks,expired,watches,done', 'flight', 'recent']);
+    expect(names(nudgeWidget(d, 'asks', 'left'))).toEqual(['asks', 'expired,watches,done', 'flight,conflicts,recent']);
+    expect(names(nudgeWidget(d, 'recent', 'right'))).toEqual(['asks,expired,watches,done', 'flight,conflicts', 'recent']);
     const four = addColumn(addColumn(d));
     expect(nudgeWidget(four, 'asks', 'left')).toBe(four);
     const lone = nudgeWidget(d, 'asks', 'left');
@@ -306,7 +312,7 @@ describe('keyboard moves, one position at a time', () => {
 
   it('announces the widget, its column and its position', () => {
     expect(positionLabel(d, 'asks')).toBe('Open asks, column 1 of 2, position 1 of 4');
-    expect(positionLabel(nudgeWidget(d, 'asks', 'right'), 'asks')).toBe('Open asks, column 2 of 2, position 1 of 3');
+    expect(positionLabel(nudgeWidget(d, 'asks', 'right'), 'asks')).toBe('Open asks, column 2 of 2, position 1 of 4');
   });
 });
 
@@ -471,9 +477,9 @@ describe('a stored layout', () => {
 
 describe('pruneEmpty', () => {
   it('drops a column a move emptied and gives its width to a neighbour', () => {
-    const emptied = { ...defaultLayout(), columns: [{ width: 0.2, widgets: [] }, { width: 0.3, widgets: ['asks', 'expired', 'watches', 'done'] as WidgetKey[] }, { width: 0.5, widgets: ['flight', 'recent'] as WidgetKey[] }] };
+    const emptied = { ...defaultLayout(), columns: [{ width: 0.2, widgets: [] }, { width: 0.3, widgets: ['asks', 'expired', 'watches', 'done'] as WidgetKey[] }, { width: 0.5, widgets: ['flight', 'conflicts', 'recent'] as WidgetKey[] }] };
     const out = pruneEmpty(emptied);
-    expect(names(out)).toEqual(['asks,expired,watches,done', 'flight,recent']);
+    expect(names(out)).toEqual(['asks,expired,watches,done', 'flight,conflicts,recent']);
     expect(sum(out)).toBeCloseTo(1, 9);
     expect(widths(out)[0]).toBeCloseTo(0.5, 9);
   });
@@ -485,8 +491,78 @@ describe('pruneEmpty', () => {
 
   it('turns a lone widget moved across into one fewer column', () => {
     const three = moveWidget(defaultLayout(), 'done', { kind: 'new', side: 'right' });
-    expect(names(three)).toEqual(['asks,expired,watches', 'flight,recent', 'done']);
+    expect(names(three)).toEqual(['asks,expired,watches', 'flight,conflicts,recent', 'done']);
     const back = pruneEmpty(moveWidget(three, 'done', { kind: 'col', col: 1, index: 0 }));
-    expect(names(back)).toEqual(['asks,expired,watches', 'done,flight,recent']);
+    expect(names(back)).toEqual(['asks,expired,watches', 'done,flight,conflicts,recent']);
+  });
+});
+
+describe('a hidden widget', () => {
+  const hidden: ReadonlySet<WidgetKey> = new Set(['conflicts']);
+  const none: ReadonlySet<WidgetKey> = new Set();
+
+  it('is left out of what the dock draws, every column kept with its width', () => {
+    const d = defaultLayout();
+    expect(names(visibleLayout(d, hidden))).toEqual(['asks,expired,watches,done', 'flight,recent']);
+    expect(widths(visibleLayout(d, hidden))).toEqual([0.5, 0.5]);
+    expect(visibleLayout(d, none)).toBe(d);
+    const alone = { ...d, columns: [{ width: 0.5, widgets: WIDGETS.filter((k) => k !== 'conflicts') }, { width: 0.5, widgets: ['conflicts'] as WidgetKey[] }] };
+    expect(names(visibleLayout(alone, hidden))).toEqual(['asks,expired,watches,done,flight,recent', '']);
+  });
+
+  it('is not counted in the place a move announces', () => {
+    const moved = throughVisible(defaultLayout(), hidden, (shown) => nudgeWidget(shown, 'recent', 'up'));
+    expect(names(moved)).toEqual(['asks,expired,watches,done', 'recent,flight,conflicts']);
+    expect(positionLabel(visibleLayout(moved, hidden), 'recent')).toBe('Recently touched, column 2 of 2, position 1 of 2');
+  });
+
+  it('stays behind the widget it followed when the widgets around it move', () => {
+    const d = defaultLayout();
+    const down = throughVisible(d, hidden, (shown) => nudgeWidget(shown, 'flight', 'down'));
+    expect(names(down)).toEqual(['asks,expired,watches,done', 'recent,flight,conflicts']);
+    const across = throughVisible(d, hidden, (shown) => pruneEmpty(moveWidget(shown, 'flight', { kind: 'col', col: 0, index: 0 })));
+    expect(names(across)).toEqual(['flight,conflicts,asks,expired,watches,done', 'recent']);
+  });
+
+  it('goes before the next widget when it led its column, and stays in its column when it is alone there', () => {
+    const first = { ...defaultLayout(), columns: [{ width: 0.5, widgets: ['asks', 'expired', 'watches', 'done'] as WidgetKey[] }, { width: 0.5, widgets: ['conflicts', 'flight', 'recent'] as WidgetKey[] }] };
+    const moved = throughVisible(first, hidden, (shown) => nudgeWidget(shown, 'flight', 'down'));
+    expect(names(moved)).toEqual(['asks,expired,watches,done', 'recent,conflicts,flight']);
+    const alone = { ...defaultLayout(), columns: [{ width: 0.5, widgets: WIDGETS.filter((k) => k !== 'conflicts') }, { width: 0.5, widgets: ['conflicts'] as WidgetKey[] }] };
+    const nudged = throughVisible(alone, hidden, (shown) => nudgeWidget(shown, 'asks', 'down'));
+    expect(names(nudged)).toEqual(['expired,asks,watches,done,flight,recent', 'conflicts']);
+    const pruned = throughVisible(alone, hidden, (shown) => pruneEmpty(nudgeWidget(shown, 'asks', 'down')));
+    expect(names(pruned)).toEqual(['expired,asks,watches,done,flight,recent,conflicts']);
+  });
+
+  it('gives back the layout itself for a move that cannot happen, and the move as it is when nothing is hidden', () => {
+    const d = defaultLayout();
+    expect(throughVisible(d, hidden, (shown) => nudgeWidget(shown, 'asks', 'up'))).toBe(d);
+    const plain = nudgeWidget(d, 'asks', 'down');
+    expect(throughVisible(d, none, () => plain)).toBe(plain);
+    expect(throughVisible(d, none, (shown) => shown)).toBe(d);
+  });
+});
+
+describe('a layout stored before the Conflicts widget', () => {
+  it('gets Conflicts right after In flight, wherever In flight is', () => {
+    const old = (columns: { width: number; widgets: string[] }[]) => parseLayout(JSON.stringify({ columns, heights: { asks: 300 }, open: { done: true } }));
+    const two = old([
+      { width: 0.5, widgets: ['asks', 'expired', 'watches', 'done'] },
+      { width: 0.5, widgets: ['flight', 'recent'] },
+    ]);
+    expect(names(two)).toEqual(['asks,expired,watches,done', 'flight,conflicts,recent']);
+    expect(two.heights).toEqual({ asks: 300 });
+    expect(two.open).toEqual({ done: true });
+    const moved = old([
+      { width: 0.3, widgets: ['recent', 'asks'] },
+      { width: 0.7, widgets: ['expired', 'watches', 'done', 'flight'] },
+    ]);
+    expect(names(moved)).toEqual(['recent,asks', 'expired,watches,done,flight,conflicts']);
+  });
+
+  it('is still the default when another widget is missing', () => {
+    const broken = JSON.stringify({ columns: [{ width: 0.5, widgets: ['asks', 'expired', 'watches'] }, { width: 0.5, widgets: ['flight', 'recent'] }] });
+    expect(parseLayout(broken)).toEqual(defaultLayout());
   });
 });

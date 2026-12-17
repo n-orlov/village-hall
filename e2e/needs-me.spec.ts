@@ -125,7 +125,9 @@ for (const vp of viewports) {
       // The stacked view heads its bands with Needs me; the desktop dock has no such column, each band is a widget.
       await expect(page.getByRole('heading', { level: 3, name: vp.size.width >= 1024 ? /^Open asks/ : 'Needs me' })).toBeVisible();
       await expect(page.getByTestId('band-toggle')).toHaveText(BANDS.map((x) => new RegExp(`^\\s*${x.title}\\s*\\d+\\s*$`)), FIVE_SECONDS);
-      await expect(page.getByTestId('band-count')).toHaveText(['1', '2', '1', '1'], FIVE_SECONDS);
+      // The conflict is in no band: Expired leases counts only the expired lease, and the conflict has its own panel.
+      await expect(page.getByTestId('band-count')).toHaveText(['1', '1', '1', '1'], FIVE_SECONDS);
+      await expect(page.getByTestId('conflicts-count')).toHaveText('1');
       await expect(page.getByTestId('band-empty')).toHaveCount(0);
       for (const key of ['open_asks', 'done_not_closed', 'expired_leases', 'overdue_watches', 'conflicts'] as const) {
         await expect(items(page, key)).toHaveCount(1);
@@ -156,9 +158,11 @@ for (const vp of viewports) {
       await expect(watch.getByTestId('actor-handle')).toHaveText(s.asker);
 
       const conflict = items(page, 'conflicts');
-      await expect(conflict).toContainText(s.resource);
-      await expect(conflict.getByTestId('actor-handle')).toHaveText([s.asker, s.other]);
-      await expect(conflict.getByTestId('copy-way-back')).toHaveCount(2);
+      await expect(conflict.getByTestId('conflict-resource')).toHaveText(s.resource);
+      await expect(conflict.getByTestId('holder-handle')).toHaveText([s.asker, s.other]);
+      await expect(conflict.getByTestId('holder-task')).toHaveCount(2);
+      for (const link of await conflict.getByTestId('holder-task').all()) await expect(link).toHaveAttribute('href', /^#\/t\//);
+      await expect(conflict.locator('button')).toHaveCount(0);
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     });
