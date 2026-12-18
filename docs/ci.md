@@ -146,8 +146,11 @@ frontend SBOMs (`trivy fs --scanners license`, over the staged manifests only) t
 --scanners license` per binary, `trivy image --scanners license`). The shell script gets the
 flags from the same function: inside the sibling that runs each call it runs `go run
 ./ci/qualitycheck -trivy-db-args`, which prints them on one line, so they follow the health
-probe that sibling's `ci/run.sh` made. With the variables unset the line is empty and Trivy
-uses its defaults. Whether the Java database is requested is a property of the input:
+probe that sibling's `ci/run.sh` made. The sibling checks that command's exit status before
+Trivy runs: if it fails (a non-zero exit, a signal, no `go`), the sibling prints
+`ci/qualitycheck -trivy-db-args failed` and exits 1 without running Trivy, and the release
+build stops, so a configured cache is never bypassed. With the variables unset the line is
+empty and Trivy uses its defaults. Whether the Java database is requested is a property of the input:
 a Java-free image or root filesystem requests no database, one holding a JAR requests the
 Java database from the cache repository first, and a license-only scan never requests the
 vulnerability database. `TestTrivyAsksForTheJavaDatabaseOnlyForJavaInputs`
@@ -156,7 +159,11 @@ logs requests, over an image tar and a root filesystem, each with and without a 
 Quality image SBOM, the release image and root filesystem license scans and the image
 vulnerability gate; the SBOM argument lists carry the flags (same file). `ci/qualitycheck/trivydb_test.go` checks the exact arguments for the four
 combinations of the two variables; `ci/repocheck/trivydb_test.go` pins the forwarding, the
-inventory of Trivy calls in `ci/` and that each takes its flags from the function.
+inventory of Trivy calls in `ci/` and that each takes its flags from the function;
+`ci/repocheck/releasetrivyflags_test.go` replays the script's two Trivy siblings against a stub
+Trivy, with the real helper (cache-first flags, or none when unset) and with a helper that
+exits 47, prints flags and then fails, is missing or is killed (Trivy never runs, the sibling
+fails).
 
 ## The database matrix and the docker socket
 

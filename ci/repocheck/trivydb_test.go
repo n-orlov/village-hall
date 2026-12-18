@@ -150,8 +150,8 @@ func TestDatabaseDownloadingTrivyCallsUseTheFunction(t *testing.T) {
 		}
 	}
 	release := files["ci/release-build.sh"]
-	if !strings.Contains(release, "db_args='$(go run ./ci/qualitycheck -trivy-db-args)'") {
-		t.Errorf("ci/release-build.sh does not build db_args from ci/qualitycheck -trivy-db-args")
+	if !strings.Contains(release, "db_args_set='db_args=$(go run ./ci/qualitycheck -trivy-db-args) || {") {
+		t.Errorf("ci/release-build.sh does not build db_args from ci/qualitycheck -trivy-db-args, checking its exit status")
 	}
 	if n := len(regexp.MustCompile(`trivy (rootfs|image) [^\n]*\$db_args`).FindAllString(release, -1)); n != 2 {
 		t.Errorf("ci/release-build.sh has %d trivy calls with $db_args, want 2 (rootfs per binary, image)", n)
