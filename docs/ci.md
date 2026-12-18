@@ -52,7 +52,10 @@ The Jenkins site (the job's folder, outside this repository) can point the build
 dependency cache on the LAN. It provides `GOPROXY` (the cache first, a `|`, then the
 upstream list), `npm_config_registry`, `COREPACK_NPM_REGISTRY`,
 `DEPS_TRIVY_DB_REPOSITORY`, `DEPS_TRIVY_JAVA_DB_REPOSITORY` and `DEPS_HEALTH_URL`, the
-cache's health endpoint. Every address comes from the environment; none is written in
+cache's health endpoint. It may also set `npm_config_fetch_timeout` and
+`npm_config_fetch_retries` for npm's requests; `ci/run.sh` forwards both and
+`ci/jenkins-image.sh` passes them as build args, and an unhealthy cache leaves them as
+they are (they are not addresses). Every address comes from the environment; none is written in
 this repository.
 
 `ci/run.sh` and `ci/jenkins-image.sh` source `ci/deps-env.sh` before they forward a
