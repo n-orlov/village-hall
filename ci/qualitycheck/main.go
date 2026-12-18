@@ -111,9 +111,15 @@ func main() {
 	flag.BoolVar(&mutationDeferred, "mutation-deferred", false, "report the mutation gates as judged by the Mutation stage (ci/mutation.sh) instead of reading its reports")
 	flag.StringVar(&unitResultsDir, "unit-results", "", "directory the units left their results in; a failed or cut unit is named in a units section (empty: off)")
 	flag.StringVar(&sbomBase.OutDir, "sbom-outdir", "ci-results", "directory the SBOM gates write their CycloneDX files into")
+	printDBArgs := flag.Bool("trivy-db-args", false, "print the trivy database flags trivyDBArgs builds from the environment, one line, and exit (ci/release-build.sh)")
 	flag.Parse()
+	if *printDBArgs {
+		fmt.Println(dbArgsLine(os.Getenv))
+		return
+	}
 	sbomBase.Binary, sbomBase.CacheDir = trivyBase.Binary, trivyBase.CacheDir
 	trivyBase.DBArgs = trivyDBArgs(os.Getenv)
+	sbomBase.DBArgs = trivyBase.DBArgs
 
 	report, exitCode, err := run(*configPath, *profilePath)
 	if err != nil {

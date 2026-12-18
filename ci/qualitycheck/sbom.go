@@ -24,6 +24,7 @@ type sbomOptions struct {
 	OutDir   string   // directory the CycloneDX file is written into
 	OutFile  string   // file name inside OutDir
 	Extra    []string // "fs": further trivy flags
+	DBArgs   []string // the database flags trivyDBArgs built from the environment
 }
 
 // sbomBase carries the flag-supplied options shared by the three gates.
@@ -101,7 +102,7 @@ func sbomArgs(o sbomOptions, out string) (args []string, cleanup func(), problem
 		if _, serr := os.Stat(o.Input); serr != nil {
 			return nil, func() {}, "input missing: " + o.Input + " (the image tar the image stage builds)", nil
 		}
-		return append([]string{"image", "--input", o.Input}, common...), func() {}, "", nil
+		return append(append([]string{"image", "--input", o.Input}, common...), o.DBArgs...), func() {}, "", nil
 	}
 	if missing := missingFiles(o.Files); len(missing) > 0 {
 		return nil, func() {}, "input missing: " + strings.Join(missing, ", "), nil
@@ -115,7 +116,8 @@ func sbomArgs(o sbomOptions, out string) (args []string, cleanup func(), problem
 		return nil, cleanup, "", err
 	}
 	args = append([]string{"fs", "--scanners", "license"}, o.Extra...)
-	return append(append(args, common...), stage), cleanup, "", nil
+	args = append(append(args, common...), o.DBArgs...)
+	return append(args, stage), cleanup, "", nil
 }
 
 // missingFiles lists the files that do not exist.

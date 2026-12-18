@@ -9,10 +9,19 @@
 // 429, 500, 502, 503 or 504; or any BLOB_UNKNOWN). A 404, 401, 403, a refused
 // connection or a truncated layer fails the download, so an unhealthy cache is
 // kept out by the deps-env.sh probe, not by this list.
-// Every trivy call in ci/ that downloads a database takes its flags from here.
+// Every trivy call in ci/ that can reach a database takes its flags from here: the two
+// gates that scan for vulnerabilities, and the SBOM and license scans, which request the
+// Java database whenever the scanned tree or image holds a Java archive.
 package main
 
 import "strings"
+
+// dbArgsLine is trivyDBArgs as one line of space-separated words, what
+// `ci/qualitycheck -trivy-db-args` prints for ci/release-build.sh. No flag value holds
+// a space, so the shell can split it.
+func dbArgsLine(getenv func(string) string) string {
+	return strings.Join(trivyDBArgs(getenv), " ")
+}
 
 // trivyVersion is the trivy release ci/Dockerfile pins; the defaults below are
 // the ones that release ships (`trivy image --help`). A repocheck test fails when

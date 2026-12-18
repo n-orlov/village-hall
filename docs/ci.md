@@ -135,24 +135,28 @@ cache does not hold that database), a 401 or 403, a refused connection, and a la
 breaks off part-way (an unexpected EOF is not a registry error). So a cache that is down or unhealthy is kept out by the health probe above,
 which drops both variables and leaves Trivy on its defaults alone, and a healthy cache
 must hold both databases. The default lists are written once, in
-that file, beside `trivyVersion` (the release `ci/Dockerfile` pins). The `trivy fs` and
-`trivy image` gates, the two calls that download a database, take their flags from it;
-the SBOM calls download none from their current inputs, which hold no Java archive. That
-is a property of the inputs, not of the mode. The Quality image CycloneDX inventory
-(`trivy image --input <tar> --format cyclonedx`) names no scanner, so Trivy 0.72.0 leaves the
-license and vulnerability scanners off and lists packages only. The Quality module and frontend
-SBOMs (`trivy fs --scanners license`, over the staged manifests only) and the explicit license
-scans of `ci/release-build.sh` (`trivy rootfs --scanners license`, `trivy image --scanners
-license`) run the license scanner. None runs the vulnerability scanner, so none requests the
-vulnerability database. A Java archive in a scanned image or root filesystem makes Trivy 0.72.0
-request the Java database in either mode, with or without `--scanners license`, and fail when
-it cannot get it. The Go binaries and the Quality image carry none today, so no Java database
-is requested; a call whose input gained one would have to take its flags from `trivyDBArgs`.
-This was probed against Trivy 0.72.0 with a loopback registry that logs requests, over an
-image tar and a root filesystem, each with and without a JAR.
-`ci/qualitycheck/trivydb_test.go` checks the exact arguments for the four combinations of
-the two variables; `ci/repocheck/trivydb_test.go` pins the forwarding and the use of the
-function.
+that file, beside `trivyVersion` (the release `ci/Dockerfile` pins). Every Trivy call in `ci/` that can reach a database takes its flags from `trivyDBArgs`.
+The `trivy fs` and `trivy image` gates download the vulnerability database. The SBOM and
+license scans do not run the vulnerability scanner, but a Java archive in what they scan
+makes Trivy 0.72.0 request the Java database in either mode, with or without `--scanners
+license`, and fail when it cannot get it, so they take the same flags: the Quality image
+CycloneDX inventory (`trivy image --input <tar> --format cyclonedx`), the Quality module and
+frontend SBOMs (`trivy fs --scanners license`, over the staged manifests only) through
+`sbomOptions.DBArgs`, and the explicit license scans of `ci/release-build.sh` (`trivy rootfs
+--scanners license` per binary, `trivy image --scanners license`). The shell script gets the
+flags from the same function: inside the sibling that runs each call it runs `go run
+./ci/qualitycheck -trivy-db-args`, which prints them on one line, so they follow the health
+probe that sibling's `ci/run.sh` made. With the variables unset the line is empty and Trivy
+uses its defaults. Whether the Java database is requested is a property of the input:
+a Java-free image or root filesystem requests no database, one holding a JAR requests the
+Java database from the cache repository first, and a license-only scan never requests the
+vulnerability database. `TestTrivyAsksForTheJavaDatabaseOnlyForJavaInputs`
+(`ci/qualitycheck/trivyjava_test.go`) runs the pinned Trivy against a loopback registry that
+logs requests, over an image tar and a root filesystem, each with and without a JAR, for the
+Quality image SBOM, the release image and root filesystem license scans and the image
+vulnerability gate; the SBOM argument lists carry the flags (same file). `ci/qualitycheck/trivydb_test.go` checks the exact arguments for the four
+combinations of the two variables; `ci/repocheck/trivydb_test.go` pins the forwarding, the
+inventory of Trivy calls in `ci/` and that each takes its flags from the function.
 
 ## The database matrix and the docker socket
 

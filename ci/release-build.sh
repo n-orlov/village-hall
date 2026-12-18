@@ -86,10 +86,16 @@ for target in $targets; do
 done
 
 # Trivy reads the module list a Go binary carries; the license scanner needs no
-# vulnerability database. Its cache directory is in the sibling's own /tmp, on no volume.
+# vulnerability database, but a Java archive in the scanned tree or image makes Trivy ask for the
+# Java database in either scanner mode. Every call therefore takes its database flags from the one
+# function (trivyDBArgs, printed by ci/qualitycheck -trivy-db-args inside the same sibling, so they
+# follow the health probe that sibling's ci/run.sh made). The cache directory is in the sibling's
+# own /tmp, on no volume.
+# shellcheck disable=SC2016 # the substitution is meant for the sibling's shell
+db_args='$(go run ./ci/qualitycheck -trivy-db-args)'
 for target in $targets; do
 	echo "ci/release-build.sh: SBOM of vh_$target.tar.gz"
-	ci/run.sh sh -c "rm -rf /tmp/sbom && mkdir -p /tmp/sbom/vh_$target && cp '$work/$target/vh' /tmp/sbom/vh_$target/ && trivy rootfs --scanners license --format cyclonedx --output '$rel/vh_$target.cdx.json' --cache-dir /tmp/trivy-cache --skip-version-check --quiet /tmp/sbom/vh_$target"
+	ci/run.sh sh -c "rm -rf /tmp/sbom && mkdir -p /tmp/sbom/vh_$target && cp '$work/$target/vh' /tmp/sbom/vh_$target/ && trivy rootfs --scanners license --format cyclonedx --output '$rel/vh_$target.cdx.json' --cache-dir /tmp/trivy-cache --skip-version-check --quiet $db_args /tmp/sbom/vh_$target"
 done
 
 mkdir -p "$outdir/image"
@@ -111,8 +117,7 @@ else
 	image_tar="$rel/image/board-image.tar"
 fi
 echo "ci/release-build.sh: SBOM of the image"
-ci/run.sh trivy image --input "$image_tar" --scanners license --format cyclonedx \
-	--output "$rel/village-hall-image.cdx.json" --cache-dir /tmp/trivy-cache --skip-version-check --quiet
+ci/run.sh sh -c "trivy image --input '$image_tar' --scanners license --format cyclonedx --output '$rel/village-hall-image.cdx.json' --cache-dir /tmp/trivy-cache --skip-version-check --quiet $db_args"
 # The docker-save tar only fed the SBOM; the OCI layout is the image's artifact.
 rm -f "$outdir/image/board-image.tar"
 

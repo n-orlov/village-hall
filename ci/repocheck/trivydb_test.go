@@ -100,11 +100,14 @@ func TestTrivyDefaultListsAreWrittenOnce(t *testing.T) {
 	}
 }
 
-// TestDatabaseDownloadingTrivyCallsUseTheFunction: the two gates that download a
-// database (trivy fs, trivy image) add trivyDBArgs' flags through trivyOptions.DBArgs,
-// main.go fills that from the environment through the function, no other file in ci/
-// spells a database flag, and no other trivy call in ci/ scans for vulnerabilities (the
-// Quality image SBOM names no scanner, the fs SBOMs and the release scans run the license scanner).
+// TestDatabaseDownloadingTrivyCallsUseTheFunction pins the full inventory of trivy calls in
+// ci/ that can reach a database, and that each takes its flags from trivyDBArgs: the two
+// vulnerability gates (trivy fs, trivy image) and the Quality SBOM gates through
+// trivyOptions.DBArgs / sbomOptions.DBArgs, which main.go fills from the environment through
+// the function, and every trivy call of ci/release-build.sh through `ci/qualitycheck
+// -trivy-db-args`, which prints the same function's flags. A license-only scan reaches the
+// Java database when it meets a JAR, so no call is exempt for being license-only. No other
+// file in ci/ spells a database flag or runs trivy.
 func TestDatabaseDownloadingTrivyCallsUseTheFunction(t *testing.T) {
 	files := ciSourceFiles(t)
 	for _, name := range []string{"ci/qualitycheck/trivy.go", "ci/qualitycheck/trivyimage.go"} {
@@ -112,30 +115,45 @@ func TestDatabaseDownloadingTrivyCallsUseTheFunction(t *testing.T) {
 			t.Errorf("%s builds a trivy command line without o.DBArgs", name)
 		}
 	}
-	if !strings.Contains(files["ci/qualitycheck/main.go"], "trivyBase.DBArgs = trivyDBArgs(os.Getenv)") {
-		t.Errorf("ci/qualitycheck/main.go does not fill trivyBase.DBArgs from trivyDBArgs(os.Getenv)")
+	sbom := files["ci/qualitycheck/sbom.go"]
+	if n := strings.Count(sbom, "o.DBArgs..."); n != 2 {
+		t.Errorf("ci/qualitycheck/sbom.go adds o.DBArgs to %d of its 2 trivy command lines (image, fs)", n)
+	}
+	main := files["ci/qualitycheck/main.go"]
+	for _, want := range []string{"trivyBase.DBArgs = trivyDBArgs(os.Getenv)", "sbomBase.DBArgs = trivyBase.DBArgs", `"trivy-db-args"`, "dbArgsLine(os.Getenv)"} {
+		if !strings.Contains(main, want) {
+			t.Errorf("ci/qualitycheck/main.go lacks %q", want)
+		}
 	}
 	for name, text := range files {
 		if name != "ci/qualitycheck/trivydb.go" && (strings.Contains(text, "--db-repository") || strings.Contains(text, "--java-db-repository")) {
 			t.Errorf("%s spells a trivy database flag itself; only trivyDBArgs builds them", name)
 		}
 	}
-	// The calls that do not use the function run no vulnerability scanner, so request no vulnerability database.
-	if !strings.Contains(files["ci/qualitycheck/sbom.go"], `[]string{"fs", "--scanners", "license"}`) {
-		t.Errorf("ci/qualitycheck/sbom.go: the fs SBOM scan is no longer license-only, so it would download a database without the function")
-	}
-	release := files["ci/release-build.sh"]
-	calls := 0
-	for _, line := range strings.Split(release, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") || !regexp.MustCompile(`\btrivy (rootfs|image|fs|sbom|config|repo|vm|k8s)\b`).MatchString(line) {
+	// The inventory outside ci/qualitycheck: every trivy invocation in a shell script of ci/.
+	call := regexp.MustCompile(`\btrivy (rootfs|image|fs|sbom|config|repo|vm|k8s)\b`)
+	for name, text := range files {
+		if !strings.HasSuffix(name, ".sh") {
 			continue
 		}
-		calls++
-		if !strings.Contains(line, "--scanners license") {
-			t.Errorf("ci/release-build.sh trivy call is not license-only (it would download a database without trivyDBArgs): %s", line)
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "#") || !call.MatchString(line) {
+				continue
+			}
+			if name != "ci/release-build.sh" {
+				t.Errorf("%s runs trivy; the inventory this pin covers is ci/qualitycheck and ci/release-build.sh: %s", name, line)
+				continue
+			}
+			if !strings.Contains(line, "$db_args") {
+				t.Errorf("ci/release-build.sh trivy call takes no database flags from the function: %s", line)
+			}
 		}
 	}
-	if calls == 0 {
-		t.Errorf("ci/release-build.sh has no trivy call this pin recognises: update the pin")
+	release := files["ci/release-build.sh"]
+	if !strings.Contains(release, "db_args='$(go run ./ci/qualitycheck -trivy-db-args)'") {
+		t.Errorf("ci/release-build.sh does not build db_args from ci/qualitycheck -trivy-db-args")
+	}
+	if n := len(regexp.MustCompile(`trivy (rootfs|image) [^\n]*\$db_args`).FindAllString(release, -1)); n != 2 {
+		t.Errorf("ci/release-build.sh has %d trivy calls with $db_args, want 2 (rootfs per binary, image)", n)
 	}
 }
