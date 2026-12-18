@@ -629,7 +629,9 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   (`stability-<i>`, at the build's commit, with the checkout's `origin` URL and
   refs) with its own `TMPDIR` and log (`ci-results/stability/run-<i>/`); their
   Postgres testcontainers publish random host ports, so the runs share
-  nothing but the Go and npm caches. The third runs at `go test -parallel 1`
+  nothing but the Go build cache on `/go-cache`: each run's `ci/run.sh` starts
+  its own sibling, whose Go module cache and npm cache (`/tmp/gomod`,
+  `/tmp/npm-cache`) are its own and go with it. The third runs at `go test -parallel 1`
   (`BOARD_STABILITY_PARALLEL=1`): there a `t.Parallel` subtest waits behind
   every other parallel test of its package, so a test that takes a wall-clock
   instant before it queues sees it pass (the race in `askwait_test.go` that
