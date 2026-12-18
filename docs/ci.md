@@ -34,7 +34,8 @@ the image above, on the host docker daemon:
   filled from the LAN dependency cache (or upstream) on each run; there is no npm
   volume;
 - every `BOARD_*` variable in the caller's environment is forwarded, and no
-  other variable is (bar the cache locations above, which `ci/run.sh` sets itself).
+  other variable is (bar the cache locations above, which `ci/run.sh` sets itself,
+  with or without the docker socket).
   `BOARD_CI_IMAGE` and `BOARD_CI_CACHE_VOLUME` override the image and the volume
   names;
 - when the docker socket exists (`/var/run/docker.sock`, or

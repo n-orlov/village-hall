@@ -92,7 +92,7 @@ if [ -S "$sock" ]; then
         --mount "type=bind,src=$sock,dst=/var/run/docker.sock" \
         --group-add "$sock_gid" \
         --add-host host.docker.internal:host-gateway
-    extra_env="BOARD_CI_DOCKER_HOST=host.docker.internal"
+    extra_env="$extra_env BOARD_CI_DOCKER_HOST=host.docker.internal"
 fi
 if [ -n "${RALPHD_RUN_ID:-}" ]; then
     extra_env="$extra_env BOARD_CI_RUN_ID=$RALPHD_RUN_ID"

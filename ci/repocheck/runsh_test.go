@@ -77,9 +77,47 @@ const sandboxCaches = "GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache"
 
 // TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume: the sibling's module cache and npm cache
 // resolve to the container's own filesystem (not under /go-cache, not on a named volume),
-// and the Dockerfile's defaults, GOCACHE and golangci-lint's cache on /go-cache, agree.
+// with and without the docker socket (the socket branch adds its own variables and must
+// keep these), and the Dockerfile's defaults, GOCACHE and golangci-lint's cache on
+// /go-cache, agree.
 func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
-	argv := runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", noSocket}, "true")
+	t.Run("no socket", func(t *testing.T) {
+		checkSandboxCaches(t, runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", noSocket}, "true"))
+	})
+	t.Run("docker socket", func(t *testing.T) {
+		argv := runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", "RALPHD_RUN_ID=run-42", "BOARD_CI_DOCKER_SOCK=" + listenOnSocket(t)}, "true")
+		if indexOf(argv, "--add-host") < 0 {
+			t.Fatalf("the socket branch did not run: %q", argv)
+		}
+		checkSandboxCaches(t, argv)
+	})
+
+	dockerfile := readRepoFile(t, "ci", "Dockerfile")
+	for _, want := range []string{"GOCACHE=/go-cache/build", "GOLANGCI_LINT_CACHE=/go-cache/golangci", "GOMODCACHE=/tmp/gomod", "npm_config_cache=/tmp/npm-cache", `VOLUME ["/go-cache"]`} {
+		if !strings.Contains(dockerfile, want) {
+			t.Errorf("ci/Dockerfile lacks %s", want)
+		}
+	}
+	if strings.Contains(dockerfile, `"/npm-cache"`) || strings.Contains(dockerfile, "=/npm-cache") {
+		t.Error("ci/Dockerfile still names a /npm-cache volume")
+	}
+	// Neither Trivy-calling script keeps its cache on the volume; govulncheck's stays there.
+	for _, f := range []string{"quality.sh", "release-build.sh"} {
+		body := readRepoFile(t, "ci", f)
+		if strings.Contains(body, "/go-cache/trivy") || strings.Contains(body, "trivy_cache=/go-cache") {
+			t.Errorf("ci/%s keeps a Trivy cache on /go-cache", f)
+		}
+	}
+	if !strings.Contains(readRepoFile(t, "ci", "quality.sh"), "govuln_cache=/go-cache/xdg-cache") {
+		t.Error("ci/quality.sh does not keep govulncheck's cache on /go-cache")
+	}
+}
+
+// checkSandboxCaches asserts that a recorded `docker run` argv sets GOMODCACHE and
+// npm_config_cache for the command, each outside /go-cache and every mounted volume, and
+// mounts no volume but the Go cache's.
+func checkSandboxCaches(t *testing.T, argv []string) {
+	t.Helper()
 	img := indexOf(argv, "board-ci:local")
 	if img < 0 {
 		t.Fatalf("image missing from argv %q", argv)
@@ -115,25 +153,8 @@ func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
 			}
 		}
 	}
-
-	dockerfile := readRepoFile(t, "ci", "Dockerfile")
-	for _, want := range []string{"GOCACHE=/go-cache/build", "GOLANGCI_LINT_CACHE=/go-cache/golangci", "GOMODCACHE=/tmp/gomod", "npm_config_cache=/tmp/npm-cache", `VOLUME ["/go-cache"]`} {
-		if !strings.Contains(dockerfile, want) {
-			t.Errorf("ci/Dockerfile lacks %s", want)
-		}
-	}
-	if strings.Contains(dockerfile, `"/npm-cache"`) || strings.Contains(dockerfile, "=/npm-cache") {
-		t.Error("ci/Dockerfile still names a /npm-cache volume")
-	}
-	// Neither Trivy-calling script keeps its cache on the volume; govulncheck's stays there.
-	for _, f := range []string{"quality.sh", "release-build.sh"} {
-		body := readRepoFile(t, "ci", f)
-		if strings.Contains(body, "/go-cache/trivy") || strings.Contains(body, "trivy_cache=/go-cache") {
-			t.Errorf("ci/%s keeps a Trivy cache on /go-cache", f)
-		}
-	}
-	if !strings.Contains(readRepoFile(t, "ci", "quality.sh"), "govuln_cache=/go-cache/xdg-cache") {
-		t.Error("ci/quality.sh does not keep govulncheck's cache on /go-cache")
+	if len(volumeDsts) != 1 || volumeDsts[0] != "/go-cache" {
+		t.Errorf("the sibling mounts volumes at %q, want only /go-cache", volumeDsts)
 	}
 }
 
