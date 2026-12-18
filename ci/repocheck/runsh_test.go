@@ -71,15 +71,15 @@ var assignmentRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 // of the rest of the argv does not depend on the host having one.
 const noSocket = "BOARD_CI_DOCKER_SOCK=/nonexistent/docker.sock"
 
-// sandboxCaches is what ci/run.sh sets for the module and npm caches: a directory in the
+// sandboxCaches is what ci/run.sh sets for the module, npm and golangci-lint caches: a directory in the
 // sibling's own filesystem, not under /go-cache and on no volume.
-const sandboxCaches = "GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache"
+const sandboxCaches = "GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache GOLANGCI_LINT_CACHE=/tmp/golangci"
 
 // TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume: the sibling's module cache and npm cache
 // resolve to the container's own filesystem (not under /go-cache, not on a named volume),
 // with and without the docker socket (the socket branch adds its own variables and must
-// keep these), and the Dockerfile's defaults, GOCACHE and golangci-lint's cache on
-// /go-cache, agree.
+// keep these), and the Dockerfile's defaults agree: only GOCACHE (and govulncheck's data) is
+// on /go-cache, and golangci-lint's cache is container-local.
 func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
 	t.Run("no socket", func(t *testing.T) {
 		checkSandboxCaches(t, runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", noSocket}, "true"))
@@ -93,13 +93,19 @@ func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
 	})
 
 	dockerfile := readRepoFile(t, "ci", "Dockerfile")
-	for _, want := range []string{"GOCACHE=/go-cache/build", "GOLANGCI_LINT_CACHE=/go-cache/golangci", "GOMODCACHE=/tmp/gomod", "npm_config_cache=/tmp/npm-cache", `VOLUME ["/go-cache"]`} {
+	for _, want := range []string{"GOCACHE=/go-cache/build", "GOLANGCI_LINT_CACHE=/tmp/golangci", "GOMODCACHE=/tmp/gomod", "npm_config_cache=/tmp/npm-cache", `VOLUME ["/go-cache"]`} {
 		if !strings.Contains(dockerfile, want) {
 			t.Errorf("ci/Dockerfile lacks %s", want)
 		}
 	}
 	if strings.Contains(dockerfile, `"/npm-cache"`) || strings.Contains(dockerfile, "=/npm-cache") {
 		t.Error("ci/Dockerfile still names a /npm-cache volume")
+	}
+	if strings.Contains(dockerfile, "GOLANGCI_LINT_CACHE=/go-cache") || strings.Contains(dockerfile, "/go-cache/golangci") {
+		t.Error("ci/Dockerfile keeps golangci-lint's cache on /go-cache")
+	}
+	for _, problem := range persistentCacheProblems(t, dockerfile) {
+		t.Error(problem)
 	}
 	// Neither Trivy-calling script keeps its cache on the volume; govulncheck's stays there.
 	for _, f := range []string{"quality.sh", "release-build.sh"} {
@@ -113,8 +119,8 @@ func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
 	}
 }
 
-// checkSandboxCaches asserts that a recorded `docker run` argv sets GOMODCACHE and
-// npm_config_cache for the command, each outside /go-cache and every mounted volume, and
+// checkSandboxCaches asserts that a recorded `docker run` argv sets GOMODCACHE,
+// npm_config_cache and GOLANGCI_LINT_CACHE for the command, each outside /go-cache and every mounted volume, and
 // mounts no volume but the Go cache's.
 func checkSandboxCaches(t *testing.T, argv []string) {
 	t.Helper()
@@ -138,7 +144,7 @@ func checkSandboxCaches(t *testing.T, argv []string) {
 			}
 		}
 	}
-	for _, name := range []string{"GOMODCACHE", "npm_config_cache"} {
+	for _, name := range []string{"GOMODCACHE", "npm_config_cache", "GOLANGCI_LINT_CACHE"} {
 		dir := set[name]
 		if dir == "" {
 			t.Errorf("ci/run.sh sets no %s for the sibling: %q", name, argv[img+1:])
@@ -221,7 +227,7 @@ func TestRunShSiblingArgv(t *testing.T) {
 		t.Errorf("BOARD_PROBE=x not forwarded: %q", tail)
 	}
 	for _, a := range tail {
-		if assignmentRE.MatchString(a) && !strings.HasPrefix(a, "BOARD_") && a != "GOMODCACHE=/tmp/gomod" && a != "npm_config_cache=/tmp/npm-cache" {
+		if assignmentRE.MatchString(a) && !strings.HasPrefix(a, "BOARD_") && a != "GOMODCACHE=/tmp/gomod" && a != "npm_config_cache=/tmp/npm-cache" && a != "GOLANGCI_LINT_CACHE=/tmp/golangci" {
 			t.Errorf("non-BOARD_ variable forwarded: %q", a)
 		}
 	}
@@ -329,5 +335,67 @@ func TestRunShMemoryCap(t *testing.T) {
 		if strings.HasPrefix(a, "--memory") {
 			t.Errorf("no BOARD_CI_MEMORY, yet argv caps memory: %q", argv)
 		}
+	}
+}
+
+// allowedPersistent is the whole set of directories the shared /go-cache volume may hold:
+// the Go build cache and govulncheck's data. Anything else (golangci-lint's cache, a Trivy
+// or module cache) is container-local.
+var allowedPersistent = []string{"/go-cache/build", "/go-cache/xdg-cache"}
+
+var goCachePathRE = regexp.MustCompile(`/go-cache(?:/[A-Za-z0-9._-]+)?`)
+
+// persistentCacheProblems lists what is wrong when the Dockerfile's ENV, or any ci/*.sh,
+// names a path under /go-cache other than the allowed set, or the Dockerfile sets a *_CACHE
+// variable there that is not GOCACHE.
+func persistentCacheProblems(t *testing.T, dockerfile string) []string {
+	t.Helper()
+	var problems []string
+	files := map[string]string{"ci/Dockerfile": dockerfile}
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatalf("repositoryRoot: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "ci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sh") {
+			files["ci/"+e.Name()] = readRepoFile(t, "ci", e.Name())
+		}
+	}
+	for name, body := range files {
+		for _, m := range goCachePathRE.FindAllString(body, -1) {
+			if m == "/go-cache" || indexOf(allowedPersistent, m) >= 0 {
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("%s names %s on the shared volume; only %q may persist", name, m, allowedPersistent))
+		}
+	}
+	for _, line := range strings.Split(dockerfile, "\n") {
+		if strings.Contains(line, "_CACHE=/go-cache") && !strings.Contains(line, "GOCACHE=/go-cache/build") {
+			problems = append(problems, fmt.Sprintf("ci/Dockerfile sets a cache variable on the volume: %q", strings.TrimSpace(line)))
+		}
+	}
+	return problems
+}
+
+// TestPersistentCacheSetRejectsOtherCachesOnTheVolume: the allowed-set check fails for the
+// lint cache under /go-cache (the finding's case) and for a Trivy and a module cache there,
+// and passes the Dockerfile as committed.
+func TestPersistentCacheSetRejectsOtherCachesOnTheVolume(t *testing.T) {
+	for _, bad := range []string{
+		"ENV GOLANGCI_LINT_CACHE=/go-cache/golangci",
+		"ENV TRIVY_CACHE_DIR=/go-cache/trivy",
+		"ENV GOMODCACHE=/go-cache/mod",
+	} {
+		if len(persistentCacheProblems(t, bad+"\n")) == 0 {
+			t.Errorf("%q passed the persistent cache set check", bad)
+		}
+	}
+	good := "ENV GOCACHE=/go-cache/build\n"
+	for _, p := range persistentCacheProblems(t, good) {
+		t.Errorf("a Dockerfile with only GOCACHE on the volume failed: %s", p)
 	}
 }

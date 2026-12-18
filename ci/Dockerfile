@@ -52,16 +52,16 @@ RUN mkdir -p /tmp/pw && cd /tmp/pw \
 # Trivy 0.72.0, pinned by digest.
 COPY --from=public.ecr.aws/aquasecurity/trivy@sha256:cffe3f5161a47a6823fbd23d985795b3ed72a4c806da4c4df16266c02accdd6f /usr/local/bin/trivy /usr/local/bin/trivy
 
-# /go-cache is the one named volume: the Go build cache, golangci-lint's cache and
-# govulncheck's. The module, npm and Trivy caches are in the container's own filesystem
+# /go-cache is the one named volume: the Go build cache and govulncheck's data. The
+# module, npm, Trivy and golangci-lint caches are in the container's own filesystem
 # (under /tmp) and go with it.
 ENV GOMODCACHE=/tmp/gomod \
     GOCACHE=/go-cache/build \
-    GOLANGCI_LINT_CACHE=/go-cache/golangci \
+    GOLANGCI_LINT_CACHE=/tmp/golangci \
     npm_config_cache=/tmp/npm-cache \
     HOME=/tmp
 
-RUN mkdir -p "$GOCACHE" "$GOLANGCI_LINT_CACHE" \
+RUN mkdir -p "$GOCACHE" \
     && chown -R 1000:1000 /go-cache
 
 # Non-root by default (Trivy DS-0002). ci/run.sh still passes --user uid:gid.

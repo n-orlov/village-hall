@@ -28,8 +28,9 @@ the image above, on the host docker daemon:
 - the sibling runs as the caller's `uid:gid`, so it leaves no root-owned files;
 - one named volume carries the one cache a download does not refill:
   `board-go-cache` (`/go-cache`: the Go build cache, `GOCACHE`, plus
-  govulncheck's and golangci-lint's caches). The Go module cache
-  (`GOMODCACHE=/tmp/gomod`), the npm cache (`/tmp/npm-cache`) and Trivy's cache
+  govulncheck's data). The Go module cache
+  (`GOMODCACHE=/tmp/gomod`), the npm cache (`/tmp/npm-cache`), golangci-lint's
+  cache (`GOLANGCI_LINT_CACHE=/tmp/golangci`) and Trivy's cache
   directory live in the sibling itself, which `--rm` removes with it, so they are
   filled from the LAN dependency cache (or upstream) on each run; there is no npm
   volume;
@@ -100,9 +101,9 @@ proxy each build was started with; it also pins the Dockerfile ordering.
 ### What the cache volume keeps, and the nightly trim
 
 `/go-cache` holds the Go build cache (`/go-cache/build`), govulncheck's cache
-(`/go-cache/xdg-cache`) and golangci-lint's (`/go-cache/golangci`). Everything a
-download refills (the Go module cache, the npm cache, Trivy's databases) is inside
-the sibling and goes with it. In the nightly Quality unit only (`CI_NIGHTLY`: the
+(`/go-cache/xdg-cache`), and nothing else. Everything a download refills (the Go
+module cache, the npm cache, Trivy's databases) and golangci-lint's cache
+(`/tmp/golangci`) are inside the sibling and go with it. In the nightly Quality unit only (`CI_NIGHTLY`: the
 timer and `EXTENDED=true`) the Jenkinsfile removes govulncheck's cached data and runs
 `ci/gocache-trim.sh`: it prints the size of `GOCACHE` in megabytes, runs
 `go clean -cache` when that is over `BOARD_CI_GOCACHE_MAX_MB` (default `8192`), and

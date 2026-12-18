@@ -12,8 +12,8 @@
 #     inside a ralphd job that path is $RALPHD_HOST_WORKSPACE, not /workspace
 #   - the sibling runs as the calling uid/gid, so it never leaves root-owned files
 #   - only the Go build cache (GOCACHE) and govulncheck's cache live in a named
-#     volume shared across runs (/go-cache); the Go module cache, the npm cache and
-#     the Trivy cache live inside the sibling and go with it, so the volume holds
+#     volume shared across runs (/go-cache); the Go module cache, the npm cache, golangci-lint's
+#     cache and the Trivy cache live inside the sibling and go with it, so the volume holds
 #     nothing a dependency download refills (SPEC 15.3)
 #   - a sibling starts with a fresh environment, so every BOARD_* variable the
 #     caller set in front of ci/run.sh is forwarded explicitly (see below), and
@@ -81,11 +81,11 @@ set -- "$@" docker run --rm \
 # siblings with the run id (BOARD_CI_RUN_ID). The socket's HOST path is the same
 # path the caller sees, since a ralphd job container mounts it at that path.
 sock=${BOARD_CI_DOCKER_SOCK:-/var/run/docker.sock}
-# The module, npm and Trivy caches sit in the sibling's own filesystem (not under /go-cache, on
+# The module, npm, golangci-lint and Trivy caches sit in the sibling's own filesystem (not under /go-cache, on
 # no volume): `docker run --rm` removes them with the container, and a download fills them
 # from the LAN cache or upstream. The Trivy cache is ci/quality.sh's and ci/release-build.sh's own
 # directory under the sibling's /tmp.
-extra_env="GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache"
+extra_env="GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache GOLANGCI_LINT_CACHE=/tmp/golangci"
 if [ -S "$sock" ]; then
     sock_gid=$(stat -c %g "$sock" 2>/dev/null || stat -f %g "$sock")
     set -- "$@" \
