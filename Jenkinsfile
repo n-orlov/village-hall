@@ -177,7 +177,7 @@
 //          three units, nproc/2 with at most two), nproc workers in all on
 //          int21h-ws once Stability has ended; Stryker, at the end of the
 //          fourth unit, runs nproc/2 test processes. Each unit has one attempt
-//          under 110 minutes and a hard memory cap (MUTATION_MEMORY).
+//          under 145 minutes and a hard memory cap (MUTATION_MEMORY).
 //          History: #242 ran 12 workers at 81-99% CPU and its three units took
 //          72-85 minutes; #244 halved the workers and a unit hit the
 //          110-minute limit; #325's three units (65.8, 74.8 and 59.4 minutes)
@@ -188,7 +188,13 @@
 //          (internal/tasks 27, Stryker 59), more than three units of 110. So
 //          the work is split in four units of at most 90 predicted minutes
 //          each (testdata/mutation_lane_minutes.json, re-measured from #638),
-//          with no bound or worker total raised.
+//          with no bound or worker total raised. #55 (EXTENDED, 7ed6f22, the
+//          node shared with other builds) cut core+streams+cli-core at the
+//          110-minute bound 46 minutes into internal/cli#core, its report
+//          missing, with logic at 108 and ops+cli at 102: on #53's minutes
+//          (same sha) the units ran at 81 to 88 % of 110, and the work, 335
+//          unit-minutes, fits no four units at 70 % of 110. So the bound is
+//          145 minutes, every unit predicted at most 70 % of it (board-61).
 //        - incremental (the nightly's default, MUTATION_MODE=incremental):
 //          the reference is the last successful build of this job whose
 //          description says mutation(full). The Mutation plan unit copies
@@ -247,17 +253,20 @@ import groovy.transform.Field
 // Full mutation's units (see the header): every lane of ci/quality.json's
 // mutation_go.lanes in exactly one unit (ci/repocheck checks the union), and
 // lane base carries Stryker, which ci/mutation.sh runs after the unit's
-// gremlins. Balanced from the per-lane minutes table
+// gremlins. Balanced from the per-package minutes table
 // ci/repocheck/testdata/mutation_lane_minutes.json (TestFullMutationUnitsAre
-// BalancedFromTheLaneTable sums it over these units and fails past 90 a unit).
-// Minutes per lane, measured in #638 (EXTENDED, 0c78522; three units side by
-// side beside Stability, each lane its covered runs plus gremlins'
-// elapsed_time): server-core 24.5, server-ops 36 (extrapolated: the run was
-// cut at 28 minutes), server-streams 22.5, logic 85 (80 measured over 16
-// packages, 5 estimated for the 6 that never ran), cli 37.1, cli-core 33.4,
-// base 20.5, Stryker 59.4, plus 2.7 a unit of overhead: 87.7, 75.8, 83.1 and
-// 82.6 minutes in the four units below, each at most 90, against the
-// 110-minute bound. Internal/server's parts are spread over the units (at
+// BalancedFromTheLaneTable and TestFullMutationUnitsKeepHeadroomUnderTheir
+// Bound sum it over these units by ci/quality.json's lanes and fail on a unit
+// predicted past 70 % of runFullMutation's 145-minute bound, 101.5 minutes).
+// Minutes per lane, measured in #53 (EXTENDED, 7ed6f22; three units side by
+// side beside Stability, each package its covered run plus gremlins'
+// elapsed_time): logic 92.3, server-ops 43.3, cli 45.0, server-core 35.5,
+// server-streams 18.8, cli-core 40.4, base 17.0, Stryker 43.2, plus 3.2 a
+// unit of overhead: 95.5, 91.5, 97.9 and 63.4 minutes in the four units
+// below (66, 63, 68 and 44 % of 145; #53 measured 95.5, 89.5, 96.3 and 61.6).
+// No other split does better: lane logic alone is 95.5, and server-streams in
+// the base+Stryker unit, which starts after Stability, would only end that
+// unit about 20 minutes later. Internal/server's parts are spread over the units (at
 // most two in one unit), so an incremental run with internal/server changed
 // runs them side by side where it can. The first three start together beside
 // the one Stability unit (4 executors); the fourth waits for Stability to end
@@ -763,7 +772,7 @@ def runFullMutation(Map plan) {
   def branches = [:]
   selected.each { m ->
     String lanes = plan == null ? m.lanes : plan['group.' + m.dir]
-    def u = [name: m.name, minutes: 110, maxAttempts: 1, waitFor: m.waitFor,
+    def u = [name: m.name, minutes: 145, maxAttempts: 1, waitFor: m.waitFor,
              needs: ['web-dist'],
              body: { unitSh(script: fullTune + " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") }]
     // 4 executors: Stability holds one, the three units without waitFor the rest;
@@ -867,7 +876,7 @@ pipeline {
     // nightly or parameterized one.
     disableConcurrentBuilds(abortPrevious: supersedable())
     // A backstop only: every unit has its own bound. Core (Suite's 120 on a nightly or E2E's 40
-    // minutes at worst, then Quality), the mutation plan, a 110-minute
+    // minutes at worst, then Quality), the mutation plan, a 145-minute
     // mutation unit after a stability wait, the gate, and Perf; a nightly
     // takes about an hour (incremental) to 130 minutes (full).
     timeout(time: 300, unit: 'MINUTES')
@@ -880,7 +889,7 @@ pipeline {
     booleanParam(name: 'MUTATION', defaultValue: false,
                  description: 'Mutation testing in diff mode: only the lines changed since the merge base with main (on main: since HEAD~1), after Core (beside Stability if extended)')
     booleanParam(name: 'MUTATION_FULL', defaultValue: false,
-                 description: 'Full mutation testing: every package and Stryker in three parallel units and one gate (110-minute limit per unit), as the nightly build of main does on Sundays')
+                 description: 'Full mutation testing: every package and Stryker in four parallel units and one gate (145-minute limit per unit), as the nightly build of main does on Sundays')
     choice(name: 'MUTATION_MODE', choices: ['incremental', 'full'],
            description: 'Mutation of the nightly of main (the timer, or EXTENDED=true on main): incremental reuses the last full run\'s reports of every package no change since could reach and runs the rest (full on Sundays, with no full run to reuse, or when a shared input changed); full runs every package')
   }

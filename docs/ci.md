@@ -776,31 +776,45 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     no build asks for a fifth executor (the 30-minute queue cap would end it);
     a build without Stability (`CI_NIGHTLY` not set) does not wait. The split is
     `logic`, `server-ops,cli`, `server-core,server-streams,cli-core` and `base`
-    (with Stryker), predicted at about 88, 76, 83 and 83 minutes, each at most
-    90 against the 110-minute bound; no unit holds all three `internal/server`
-    parts. History: #325's three units (65.8, 74.8 and 59.4 minutes) were
+    (with Stryker), predicted at about 96, 92, 98 and 63 minutes, each at most
+    70 % of the 145-minute bound (101.5 minutes); no unit holds all three
+    `internal/server` parts. History: #325's three units (65.8, 74.8 and 59.4 minutes) were
     balanced from a per-lane table; #638 (EXTENDED, the first full run of the
     Backlog phase) took 108 (cut at the bound, `internal/server#ops`
     unfinished, six small packages never run, so the gate failed on seven
     missing reports), 95 and 106 minutes, because the work had grown to about
     320 unit-minutes (`internal/tasks` 27, Stryker 59), more than three units
-    of 110. The prediction is the committed table of minutes per lane measured
-    in #638, in `ci/repocheck/testdata/mutation_lane_minutes.json`: a lane is
-    the sum over its packages of `ci/mutation.sh`'s covered run plus
-    gremlins' `elapsed_time` in the package's archived report, Stryker its own
-    run, and every unit is charged 2.7 minutes of overhead. Two rows are not
-    fully measured and say so in their basis: `server-ops` (cut, extrapolated
-    from 28 minutes) and `logic` (six packages estimated). Its per-lane
-    minutes: server-core 24.5, server-ops 36, server-streams 22.5, logic 85,
-    cli 37.1, cli-core 33.4, base 20.5, Stryker 59.4.
+    of 110. #55 (EXTENDED, 7ed6f22, the node shared with other builds) cut
+    `server-core,server-streams,cli-core` at its 110-minute bound 46 minutes
+    into `internal/cli#core` (its report missing, so the gate failed with no
+    failing test), with `logic` at 108 and `server-ops,cli` at 102 minutes;
+    #53, the same sha, had run the units at 81 to 88 % of 110. The work is
+    about 335 unit-minutes, which fits no four units at 70 % of 110, and no
+    other split has a smaller largest unit (`logic` alone is 95.5 minutes;
+    `server-streams` in the `base` unit, which starts after Stability, would
+    only end that unit about 20 minutes later), so board-61 kept the split
+    and raised the bound to 145. The prediction is the committed table of
+    minutes per package (or part) measured in #53, in
+    `ci/repocheck/testdata/mutation_lane_minutes.json`: a row is
+    `ci/mutation.sh`'s covered run plus gremlins' `elapsed_time` in the
+    package's archived report, a lane the sum of its packages'
+    rows, Stryker its own run, and every unit is charged 3.2 minutes of
+    overhead (the largest of #53's units, logic's). Its per-lane minutes:
+    logic 92.3, server-ops 43.3, cli 45.0, server-core 35.5, server-streams
+    18.8, cli-core 40.4, base 17.0, Stryker 43.2.
     `TestFullMutationUnitsAreBalancedFromTheLaneTable` sums the table over
-    `FULL_MUTATION`, and fails on a unit over 90 minutes, a lane in no unit or
-    two, other than four units, or all three parts of `internal/server` in one
-    unit. An EXTENDED build re-measures it. Each runs `nproc / 4` gremlins
+    `FULL_MUTATION`, and fails on a unit predicted over 70 % of the bound
+    read from `runFullMutation`, a lane in no unit or two, a package in two
+    lanes or with no row, a row no lane holds, other than four units, or all
+    three parts of `internal/server` in one unit;
+    `TestFullMutationUnitsKeepHeadroomUnderTheirBound` fails on the old
+    110-minute bound, on `internal/cli#core` moved into any other unit, and
+    on `internal/cli#core` and `#streams` 1.3 times slower. An EXTENDED build
+    re-measures it. Each runs `nproc / 4` gremlins
     workers at GOMAXPROCS 2 per worker (`BOARD_MUTATION_WORKERS`,
     `BOARD_MUTATION_TEST_CPU`; `nproc / 3` with three units, `nproc / 2` when
     at most two run), `nproc` workers in all on `int21h-ws`, at `nice 10`,
-    under a 110-minute limit and a single attempt; Stryker, at the end of the
+    under a 145-minute limit and a single attempt; Stryker, at the end of the
     unit with lane `base`, runs `nproc / 2` test processes at `nice 10`
     (`BOARD_MUTATION_STRYKER_CONCURRENCY`, read by `web/stryker.config.mjs` as
     `STRYKER_CONCURRENCY`; Stryker's own default is one per CPU less one).
@@ -986,8 +1000,8 @@ Suite, E2E and Image (E2E: Playwright alone, 40 minutes; Suite: 45, 120 `EXTENDE
 booleanParams, `disableConcurrentBuilds(abortPrevious: supersedable())`, the 300-minute timeout, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: one 45-minute
-unit over the lines changed since the merge base, `HEAD~1` on `main`; full: three
-110-minute single-attempt units whose lanes cover every lane exactly once, Stryker
+unit over the lines changed since the merge base, `HEAD~1` on `main`; full: four
+145-minute single-attempt units whose lanes cover every lane exactly once, Stryker
 included, and the gate over all of them; incremental: the reference search, the
 plan, the selected units and the gate over them and the reused reports) and that
 Mutation runs only for `MUTATION`, `MUTATION_FULL` or the nightly of `main`; that the job

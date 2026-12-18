@@ -1,42 +1,135 @@
 {
-  "about": "Measured minutes per full-mutation lane on int21h-ws, from board/ci main #638 (EXTENDED=true, 0c78522, 3-4 Dec 2026: three units side by side beside the Stability unit). A unit's predicted minutes are the sum of its lanes' minutes (plus Stryker for the unit holding lane base) plus unit_overhead_minutes. Read by TestFullMutationUnitsAreBalancedFromTheLaneTable. Raw inputs: the build's console and ci-results/mutation/internal-*.json.",
-  "lane_minutes_about": "A gremlins lane is the sum over its packages (or parts) of ci/mutation.sh's covered run ('covered run of ./<pkg> took Ns' in the console) plus gremlins' elapsed_time in that package's archived report (ci-results/mutation/internal-<pkg>.json). Stryker is 'ci/mutation.sh: stryker over web/src/lib' to its 'MutationTestExecutor: Done in 59 minutes and 15 seconds' line.",
-  "scaling_about": "#638 is the first full run after the Backlog phase; no factor is applied. Two rows are not fully measured, see their basis: server-ops (the unit was cut at its 110-minute bound) and logic (six small packages never ran).",
-  "unit_overhead_minutes": 2.7,
-  "unit_overhead_about": "A unit's run minutes less its lanes' minutes in #638: streams+cli 95.1 - 93.0 = 2.1, core+base+Stryker 106.5 - 104.4 = 2.1 (container start, gremlins' work copies, the unit's own gate); #325 measured 1.4 to 2.7, and the largest is charged to every unit.",
-  "limit_minutes": 90,
-  "lanes": {
-    "server-core": {
-      "minutes": 24.5,
-      "basis": "internal/server#core: covered run 30 s + gremlins 24.0 min (#638 report elapsed_time)"
+  "about": "Measured minutes per mutation package (or part) on int21h-ws, from village-hall/ci main #53 (EXTENDED=true MUTATION_FULL=true, 7ed6f22, 18 Dec 2026: three units side by side beside the Stability unit, the fourth after it; every unit passed). A lane's minutes are the sum of its packages' rows (ci/quality.json mutation_go.lanes); a unit's predicted minutes are the sum of its lanes (plus Stryker for the unit holding lane base) plus unit_overhead_minutes, and must be at most headroom_fraction of the unit's bound in the Jenkinsfile (runFullMutation's minutes). Read by TestFullMutationUnitsAreBalancedFromTheLaneTable and TestFullMutationUnitsKeepHeadroomUnderTheirBound. Raw inputs: the build's console and ci-results/mutation/internal-*.json.",
+  "packages_about": "A row is ci/mutation.sh's covered run of the package ('covered run of ./<pkg> took Ns' in the console; internal/server#streams has none, it follows #core in the same unit) plus gremlins' elapsed_time in the package's archived report (ci-results/mutation/internal-<pkg>.json). Stryker is 'ci/mutation.sh: stryker over web/src/lib' to its 'MutationTestExecutor: Done in 43 minutes and 9 seconds' line.",
+  "measured_units_about": "#53's unit run minutes (ci-results/distributed/timing.md): logic 95.5, ops+cli 89.5, core+streams+cli-core 96.3, base+Stryker 61.6 (after 25.9 queued). #55 (same sha, the node shared with other builds) cut core+streams+cli-core at its 110-minute bound 46 minutes into internal/cli#core, with logic at 107.6 and ops+cli at 101.6: every unit ran at 81 to 98 % of 110, and the work (335 unit-minutes) cannot fit four units at 70 % of 110 (308), and no split of the lanes does better than about 95 minutes for its largest unit (lane logic alone is 92.3 plus overhead; moving server-streams into the base+Stryker unit would only end that unit, which starts after Stability, about 20 minutes later), so the plan stays and the bound was raised from 110 to 145 minutes (board-61).",
+  "unit_overhead_minutes": 3.2,
+  "unit_overhead_about": "A unit's run minutes less its rows' minutes in #53: logic 95.5 - 92.3 = 3.2 (22 packages), ops+cli 89.5 - 88.3 = 1.2, core+streams+cli-core 96.3 - 94.7 = 1.6, base+Stryker 61.6 - 60.2 = 1.4 (container start, gremlins' work copies, the unit's own gate); the largest is charged to every unit.",
+  "headroom_fraction": 0.7,
+  "headroom_about": "Each unit's prediction is at most 70 % of its bound, so a unit slowed by a shared node (#55 ran its packages up to 1.3 times #53's) still ends inside it.",
+  "stryker": {
+    "minutes": 43.2,
+    "basis": "web/src/lib: 14:47:08 to 15:30:35 in #53's console (Done in 43 minutes and 9 seconds); #55: 56 minutes 55 seconds"
+  },
+  "packages": {
+    "internal/domain": {
+      "minutes": 1.1,
+      "basis": "covered run 1 s + gremlins 1.1 min"
     },
-    "server-ops": {
-      "minutes": 36.0,
-      "basis": "internal/server#ops: EXTRAPOLATED. #638 cut the run at its 110-minute bound after 28 minutes (covered run 29 s, last file reached pingops.go of 19 listed ops files); a lower bound of 28, 36 charged"
+    "internal/store": {
+      "minutes": 15.7,
+      "basis": "covered run 43 s + gremlins 15.0 min"
     },
-    "server-streams": {
-      "minutes": 22.5,
-      "basis": "internal/server#streams: covered run 45 s + gremlins 21.5 min"
+    "internal/store/storetest": {
+      "minutes": 0.2,
+      "basis": "covered run 2 s + gremlins 0.2 min"
     },
-    "logic": {
-      "minutes": 85.0,
-      "basis": "22 packages: 80 minutes measured from asks to the start of internal/server#ops in #638 (16 packages; tasks 27.5, leases 10.9, checkin 8.6, notify 8.2, attention 4.3, roster 3.6, asks 3.2), plus 5 estimated for envvar, sweep, update, auth, actors and testport, which never ran"
+    "internal/asks": {
+      "minutes": 3.6,
+      "basis": "covered run 38 s + gremlins 2.9 min"
     },
-    "cli": {
-      "minutes": 37.1,
-      "basis": "internal/cli#views: gremlins 37.1 min (reuses #core's covered run)"
+    "internal/attention": {
+      "minutes": 3.9,
+      "basis": "covered run 16 s + gremlins 3.7 min"
     },
-    "cli-core": {
+    "internal/checkin": {
+      "minutes": 8.7,
+      "basis": "covered run 17 s + gremlins 8.4 min"
+    },
+    "internal/cursors": {
+      "minutes": 0.4,
+      "basis": "covered run 3 s + gremlins 0.3 min"
+    },
+    "internal/events": {
+      "minutes": 1.2,
+      "basis": "covered run 6 s + gremlins 1.1 min"
+    },
+    "internal/feed": {
+      "minutes": 1.7,
+      "basis": "covered run 7 s + gremlins 1.6 min"
+    },
+    "internal/idempotency": {
+      "minutes": 0.6,
+      "basis": "covered run 6 s + gremlins 0.5 min"
+    },
+    "internal/notes": {
+      "minutes": 3.2,
+      "basis": "covered run 9 s + gremlins 3.1 min"
+    },
+    "internal/notify": {
+      "minutes": 9.6,
+      "basis": "covered run 19 s + gremlins 9.2 min"
+    },
+    "internal/audit": {
+      "minutes": 1.4,
+      "basis": "covered run 7 s + gremlins 1.3 min"
+    },
+    "internal/initiatives": {
+      "minutes": 2.3,
+      "basis": "covered run 6 s + gremlins 2.2 min"
+    },
+    "internal/tasks": {
       "minutes": 33.4,
-      "basis": "internal/cli#core: covered run 32 s + gremlins 32.9 min"
+      "basis": "covered run 34 s + gremlins 32.8 min"
     },
-    "base": {
-      "minutes": 20.5,
-      "basis": "internal/domain 1 s + 1.2 min, internal/store 69 s + 17.8 min, internal/store/storetest 2 s + 0.3 min"
+    "internal/leases": {
+      "minutes": 11.5,
+      "basis": "covered run 26 s + gremlins 11.1 min"
     },
-    "stryker": {
-      "minutes": 59.4,
-      "basis": "web/src/lib: 21:36:27 to 22:35:49 in #638's console (Done in 59 minutes and 15 seconds)"
+    "internal/roster": {
+      "minutes": 4.4,
+      "basis": "covered run 5 s + gremlins 4.3 min"
+    },
+    "internal/timeline": {
+      "minutes": 2.6,
+      "basis": "covered run 8 s + gremlins 2.4 min"
+    },
+    "internal/version": {
+      "minutes": 0.1,
+      "basis": "covered run 1 s + gremlins 0.1 min"
+    },
+    "internal/envvar": {
+      "minutes": 0.1,
+      "basis": "covered run 1 s + gremlins 0.0 min"
+    },
+    "internal/sweep": {
+      "minutes": 0.4,
+      "basis": "covered run 3 s + gremlins 0.3 min"
+    },
+    "internal/update": {
+      "minutes": 1.0,
+      "basis": "covered run 2 s + gremlins 1.0 min"
+    },
+    "internal/auth": {
+      "minutes": 1.8,
+      "basis": "covered run 6 s + gremlins 1.7 min"
+    },
+    "internal/actors": {
+      "minutes": 0.2,
+      "basis": "covered run 3 s + gremlins 0.2 min"
+    },
+    "internal/testport": {
+      "minutes": 0.2,
+      "basis": "covered run 1 s + gremlins 0.2 min"
+    },
+    "internal/server#core": {
+      "minutes": 35.5,
+      "basis": "covered run 61 s + gremlins 34.4 min"
+    },
+    "internal/server#streams": {
+      "minutes": 18.8,
+      "basis": "no covered run of its own (gremlins reuses #core's) + gremlins 18.8 min"
+    },
+    "internal/server#ops": {
+      "minutes": 43.3,
+      "basis": "covered run 60 s + gremlins 42.3 min"
+    },
+    "internal/cli#views": {
+      "minutes": 45.0,
+      "basis": "covered run 28 s + gremlins 44.6 min"
+    },
+    "internal/cli#core": {
+      "minutes": 40.4,
+      "basis": "covered run 23 s + gremlins 40.0 min"
     }
   }
 }

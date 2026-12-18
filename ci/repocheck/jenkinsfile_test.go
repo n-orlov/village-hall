@@ -918,7 +918,7 @@ func groovyFunction(jf, decl string) (string, bool) {
 // fullMutationProblems: full mode (MUTATION_FULL, MUTATION_MODE=full, or a
 // nightly that cannot be incremental) is runFullMutation(null): the
 // FULL_MUTATION units side by side, each `ci/mutation.sh` over its lanes into
-// its own outdir, 110 minutes and a single attempt, nproc/4 gremlins workers
+// its own outdir, 145 minutes and a single attempt, nproc/4 gremlins workers
 // (nproc/3 with three units, nproc/2 when at most two run) at GOMAXPROCS 2 (nice 10 is
 // ci/mutation.sh's) under the hard memory cap MUTATION_MEMORY, then the
 // Mutation gate unit that merges and judges them with ci/mutation-merge.sh and
@@ -940,7 +940,7 @@ func fullMutationProblems(jf string) []string {
 		"String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +\n                    ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'",
 		"selected.each { m ->",
 		"String lanes = plan == null ? m.lanes : plan['group.' + m.dir]",
-		"def u = [name: m.name, minutes: 110, maxAttempts: 1, waitFor: m.waitFor,",
+		"def u = [name: m.name, minutes: 145, maxAttempts: 1, waitFor: m.waitFor,",
 		"body: { unitSh(script: fullTune + \" ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'\") }]",
 		"parallel branches",
 		"def gate = [name: 'Mutation gate', minutes: 15,",
@@ -991,9 +991,9 @@ func fullMutationProblems(jf string) []string {
 func TestFullMutationIsFourUnitsOverEveryPackage(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, fullMutationProblems, map[string]string{
-		"a shorter limit":            replaceOnce(t, jf, "minutes: 110, maxAttempts: 1, waitFor", "minutes: 30, maxAttempts: 1, waitFor"),
-		"a longer limit":             replaceOnce(t, jf, "minutes: 110, maxAttempts: 1, waitFor", "minutes: 360, maxAttempts: 1, waitFor"),
-		"more attempts":              replaceOnce(t, jf, "minutes: 110, maxAttempts: 1, waitFor", "minutes: 110, maxAttempts: 3, waitFor"),
+		"a shorter limit":            replaceOnce(t, jf, "minutes: 145, maxAttempts: 1, waitFor", "minutes: 30, maxAttempts: 1, waitFor"),
+		"a longer limit":             replaceOnce(t, jf, "minutes: 145, maxAttempts: 1, waitFor", "minutes: 360, maxAttempts: 1, waitFor"),
+		"more attempts":              replaceOnce(t, jf, "minutes: 145, maxAttempts: 1, waitFor", "minutes: 145, maxAttempts: 3, waitFor"),
 		"a different worker split":   replaceOnce(t, jf, "selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'", "selected.size() > 3 ? '6' : selected.size() > 2 ? '3' : '2'"),
 		"Stryker on every thread":    replaceOnce(t, jf, "STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'", "STRYKER_CONCURRENCY=$(( $(nproc) / 1 ))'"),
 		"no memory cap":              replaceOnce(t, jf, "String fullTune = MUTATION_MEMORY + ' BOARD", "String fullTune = ' BOARD"),
