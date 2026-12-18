@@ -116,9 +116,12 @@ concurrent builds share it. `ci/repocheck/gocachetrim_test.go` covers under the 
 `/go-cache/build`, `/go-cache/xdg-cache` and `/go-cache/xdg-cache/govulncheck`, with
 each path compared whole, so `/go-cache/xdg-cache/golangci` fails. They may set a
 `/go-cache` path only as `GOCACHE`, quality.sh's `govuln_cache` or the mount's `dst`.
-The test also runs `ci/golangci.sh` with a stub `golangci-lint` in the sibling's
-environment, with and without govulncheck's `XDG_CACHE_HOME` inherited. The cache the
-linter would use must resolve outside `/go-cache`.
+The test also runs `ci/golangci.sh` with a stub `golangci-lint` in the environment a
+sibling really gets: the CI image's `ENV` (read from `ci/Dockerfile`'s final stage, so
+`GOCACHE=/go-cache/build` and `HOME=/tmp` are set) overridden by the `NAME=value`
+arguments `ci/run.sh` passes, with and without govulncheck's `XDG_CACHE_HOME`
+inherited. The cache the linter would use must resolve outside `/go-cache`, so a path
+built from `$GOCACHE` fails too.
 
 ### How Trivy reaches its databases
 

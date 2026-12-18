@@ -478,10 +478,63 @@ func siblingCacheEnv(t *testing.T) []string {
 	return env
 }
 
+// dockerfileEnv is the environment the ENV instructions of dockerfile's final stage give
+// a container (both the NAME=value and the legacy "NAME value" form, continuation lines
+// joined, $NAME and ${NAME} expanded against earlier ENV values as docker does), in order.
+func dockerfileEnv(dockerfile string) []string {
+	joined := strings.ReplaceAll(dockerfile, "\\\n", " ")
+	var env []string
+	vals := map[string]string{}
+	set := func(k, v string) {
+		v = os.Expand(strings.Trim(v, `"'`), func(n string) string { return vals[n] })
+		vals[k] = v
+		env = append(env, k+"="+v)
+	}
+	for _, line := range strings.Split(joined, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch strings.ToUpper(fields[0]) {
+		case "FROM":
+			env, vals = nil, map[string]string{}
+		case "ENV":
+			if len(fields) < 2 {
+				continue
+			}
+			if !strings.Contains(fields[1], "=") {
+				set(fields[1], strings.Join(fields[2:], " "))
+				continue
+			}
+			for _, f := range fields[1:] {
+				if k, v, ok := strings.Cut(f, "="); ok {
+					set(k, v)
+				}
+			}
+		}
+	}
+	return env
+}
+
+// imageEnv is the environment the CI image (ci/Dockerfile's final stage) gives every
+// sibling before ci/run.sh's own assignments: GOCACHE=/go-cache/build among it. PATH is
+// left out, so the stub stays first.
+func imageEnv(t *testing.T) []string {
+	t.Helper()
+	var env []string
+	for _, kv := range dockerfileEnv(readRepoFile(t, "ci", "Dockerfile")) {
+		if !strings.HasPrefix(kv, "PATH=") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
 // lintCacheProblems runs script (a copy of ci/golangci.sh, from a scratch repository root
-// so its cd lands there) with the stub first on PATH, in the sibling's cache environment,
-// with and without govulncheck's XDG_CACHE_HOME on the volume inherited, and reports each
-// run whose lint cache resolves under /go-cache.
+// so its cd lands there) with the stub first on PATH, in the environment a sibling really
+// gets (the image's ENV, GOCACHE=/go-cache/build included, overridden by ci/run.sh's
+// NAME=value arguments), with and without govulncheck's XDG_CACHE_HOME on the volume
+// inherited, and reports each run whose lint cache resolves under /go-cache.
 func lintCacheProblems(t *testing.T, script string) []string {
 	t.Helper()
 	body, err := os.ReadFile(script)
@@ -505,7 +558,7 @@ func lintCacheProblems(t *testing.T, script string) []string {
 	if err := os.WriteFile(filepath.Join(bin, "golangci-lint"), []byte(lintStub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sibling := siblingCacheEnv(t)
+	sibling := append(imageEnv(t), siblingCacheEnv(t)...)
 	var problems []string
 	for _, extra := range [][]string{nil, {"XDG_CACHE_HOME=/go-cache/xdg-cache"}} {
 		log := filepath.Join(t.TempDir(), "cache.log")
@@ -553,6 +606,11 @@ func TestPersistentCacheSetRejectsOtherCachesOnTheVolume(t *testing.T) {
 		"nested in the build cache":            {"export GOLANGCI_LINT_CACHE=/go-cache/build/golangci\n" + runLint, true},
 		"XDG fallback on the volume":           {"unset GOLANGCI_LINT_CACHE\nexport XDG_CACHE_HOME=/go-cache/xdg-cache\n" + runLint, true},
 		"built from a variable":                {"v=/go-cache\nGOLANGCI_LINT_CACHE=\"$v/lint\" exec golangci-lint run ./...\n", false},
+		// Built from the image's GOCACHE=/go-cache/build, which only the image's ENV sets.
+		"finding: under the image's GOCACHE": {"GOLANGCI_LINT_CACHE=\"$GOCACHE/lint-index\" exec golangci-lint run ./...\n", false},
+		"beside the image's GOCACHE":         {"GOLANGCI_LINT_CACHE=\"$(dirname \"$GOCACHE\")/lint\" exec golangci-lint run ./...\n", false},
+		"XDG fallback from GOCACHE":          {"unset GOLANGCI_LINT_CACHE\nexport XDG_CACHE_HOME=\"${GOCACHE%/build}\"\n" + runLint, false},
+		"HOME fallback from GOCACHE":         {"unset GOLANGCI_LINT_CACHE XDG_CACHE_HOME\nexport HOME=\"$GOCACHE\"\n" + runLint, false},
 	}
 	for name, m := range lintMutations {
 		t.Run(name, func(t *testing.T) {
@@ -584,5 +642,23 @@ func TestPersistentCacheSetRejectsOtherCachesOnTheVolume(t *testing.T) {
 	good := "ENV GOCACHE=/go-cache/build\ngovuln_cache=/go-cache/xdg-cache\nrm -rf /go-cache/xdg-cache/govulncheck\n"
 	for _, p := range persistentCacheProblems(map[string]string{"x": good}) {
 		t.Errorf("the allowed set failed the check: %s", p)
+	}
+}
+
+// TestDockerfileEnvIsTheImageEnvironment: the lint run's base environment is the CI
+// image's own: the committed ci/Dockerfile yields GOCACHE on the volume and the
+// container-local lint cache and HOME, and the parser keeps only the final stage, joins
+// continuation lines, reads the legacy form and expands earlier values.
+func TestDockerfileEnvIsTheImageEnvironment(t *testing.T) {
+	got := imageEnv(t)
+	for _, want := range []string{"GOCACHE=/go-cache/build", "GOLANGCI_LINT_CACHE=/tmp/golangci", "GOMODCACHE=/tmp/gomod", "HOME=/tmp"} {
+		if indexOf(got, want) < 0 {
+			t.Errorf("the CI image environment %q lacks %s", got, want)
+		}
+	}
+	const df = "FROM a AS tools\nENV GOCACHE=/elsewhere\nFROM b\nENV GOCACHE=/go-cache/build \\\n    LINT=\"$GOCACHE/lint\"\nENV HOME /tmp\nENV X=${HOME}/x\n"
+	want := []string{"GOCACHE=/go-cache/build", "LINT=/go-cache/build/lint", "HOME=/tmp", "X=/tmp/x"}
+	if got := dockerfileEnv(df); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("dockerfileEnv = %q, want %q", got, want)
 	}
 }
