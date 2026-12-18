@@ -103,7 +103,8 @@ func TestTrivyDefaultListsAreWrittenOnce(t *testing.T) {
 // TestDatabaseDownloadingTrivyCallsUseTheFunction: the two gates that download a
 // database (trivy fs, trivy image) add trivyDBArgs' flags through trivyOptions.DBArgs,
 // main.go fills that from the environment through the function, no other file in ci/
-// spells a database flag, and every other trivy call in ci/ is license-only.
+// spells a database flag, and no other trivy call in ci/ scans for vulnerabilities (the
+// Quality image SBOM names no scanner, the fs SBOMs and the release scans run the license scanner).
 func TestDatabaseDownloadingTrivyCallsUseTheFunction(t *testing.T) {
 	files := ciSourceFiles(t)
 	for _, name := range []string{"ci/qualitycheck/trivy.go", "ci/qualitycheck/trivyimage.go"} {
@@ -119,7 +120,7 @@ func TestDatabaseDownloadingTrivyCallsUseTheFunction(t *testing.T) {
 			t.Errorf("%s spells a trivy database flag itself; only trivyDBArgs builds them", name)
 		}
 	}
-	// The calls that do not use the function download no database: license scanners only.
+	// The calls that do not use the function run no vulnerability scanner, so request no vulnerability database.
 	if !strings.Contains(files["ci/qualitycheck/sbom.go"], `[]string{"fs", "--scanners", "license"}`) {
 		t.Errorf("ci/qualitycheck/sbom.go: the fs SBOM scan is no longer license-only, so it would download a database without the function")
 	}

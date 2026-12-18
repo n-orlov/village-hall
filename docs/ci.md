@@ -95,7 +95,19 @@ which drops both variables and leaves Trivy on its defaults alone, and a healthy
 must hold both databases. The default lists are written once, in
 that file, beside `trivyVersion` (the release `ci/Dockerfile` pins). The `trivy fs` and
 `trivy image` gates, the two calls that download a database, take their flags from it;
-the SBOM gates and `ci/release-build.sh` scan licenses only and download none.
+the SBOM calls download none from their current inputs, which hold no Java archive. That
+is a property of the inputs, not of the mode. The Quality image CycloneDX inventory
+(`trivy image --input <tar> --format cyclonedx`) names no scanner, so Trivy 0.72.0 leaves the
+license and vulnerability scanners off and lists packages only. The Quality module and frontend
+SBOMs (`trivy fs --scanners license`, over the staged manifests only) and the explicit license
+scans of `ci/release-build.sh` (`trivy rootfs --scanners license`, `trivy image --scanners
+license`) run the license scanner. None runs the vulnerability scanner, so none requests the
+vulnerability database. A Java archive in a scanned image or root filesystem makes Trivy 0.72.0
+request the Java database in either mode, with or without `--scanners license`, and fail when
+it cannot get it. The Go binaries and the Quality image carry none today, so no Java database
+is requested; a call whose input gained one would have to take its flags from `trivyDBArgs`.
+This was probed against Trivy 0.72.0 with a loopback registry that logs requests, over an
+image tar and a root filesystem, each with and without a JAR.
 `ci/qualitycheck/trivydb_test.go` checks the exact arguments for the four combinations of
 the two variables; `ci/repocheck/trivydb_test.go` pins the forwarding and the use of the
 function.
