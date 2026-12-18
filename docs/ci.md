@@ -448,13 +448,18 @@ bring the count back to 1 if two cross 12.
 The report step checks out the build's revision on its node (`checkout scm`:
 it runs the build's own `ci/flakygate.sh`, `ci/cause.sh` and
 `ci/jenkins-report.sh`, and a report workspace no unit used has no checkout),
-and runs `ci/cause.sh ci-results` on the agent itself once
+and runs `ci/summary.sh --cause ci-results` on the agent itself once
 `ci-results/distributed/timing.md` is written, for a FAILURE build only. It
-appends `| cause: <cause>` to the build description. `ci/cause.sh` needs only a
+appends `| ` and what that prints to the build description.
+`ci/summary.sh --cause <results dir>` prints the line `ci/cause.sh` derives,
+whole, so the description's cause comes from `ci/summary.sh` and the Jenkinsfile
+runs no `ci/cause.sh` pipeline of its own. `ci/cause.sh` needs only a
 POSIX shell, `grep` and `awk`, never `ci/run.sh`, the CI image, Go or Docker,
 so a build that failed on infrastructure gets its cause while Docker is
-down. The cause is exactly one of four, derived from records the units
-already write and tried in this order:
+down. The line is `cause: ` followed by every cause that applies, in the fixed
+order `test`, `timing`, `flaky`, `infra`, joined by `, ` (for example
+`cause: test, flaky`); one cause prints as that single word (`cause: test`).
+The four are derived from records the units already write:
 
 | cause | the record |
 | --- | --- |
@@ -466,10 +471,17 @@ already write and tried in this order:
 An overrun under untrusted or unknown load, a failure of the gates
 themselves, a perf gate with no measurement (`measured` false) or a breached
 idle RSS is a `test` cause. When no record names a cause nothing is
-appended. `ci/cause/cause_test.go` runs the script with a `PATH` of only
-`sh`, `awk`, `grep` and `tr` and an unreachable `DOCKER_HOST`; it has the
-four fixture cases `test`, `timing`, `flaky` and `infra` (the `timing` one
-fails without the timing branch) and boundary cases (the perf ones included).
+appended. `flaky` and `test` apply together when a listed flaky or leg
+divergence explains some failures and a unit also failed on a command error no
+list explains (`cause: test, flaky`). `ci/cause/cause_test.go` runs the script
+with a `PATH` of only `sh`, `awk`, `grep` and `tr` and an unreachable
+`DOCKER_HOST`; it has the four fixture cases `test`, `timing`, `flaky` and
+`infra` (the `timing` one fails without the timing branch), one fixture per
+pair that can occur asserting its exact line (`test, flaky`, `timing, flaky`,
+`test, infra`) and boundary cases (the perf ones included).
+`ci/suitecheck/summarycause_test.go` runs `ci/summary.sh --cause` over records
+that yield `cause: test, flaky` and asserts the line arrives whole; it fails for
+a copy of the script that drops the line or cuts it at the `, `.
 `ci/cause/budget_test.go` runs the real judge and pkgtime through `ci/goexec.sh`
 and feeds their status and records to the script: a judge that cannot write
 `perf.json` back (read-only, or its size cut short by `ulimit -f`) exits 1 beside
@@ -479,8 +491,10 @@ not know) exits 2 beside the trusted record an earlier verdict left and is a `te
 cause too. It also checks that this page and SPEC §15.4 state the status pkgtime
 exits with for its trusted overrun and unknown-load lines.
 `ci/perf/judge_test.go` covers `timing_breach`; `ci/repocheck/cause_test.go`
-pins that the report node checks out the source before it calls the script,
-through no CI image or Docker, for a failed build, after the timing table.
+pins that the report node checks out the source before it calls
+`ci/summary.sh --cause`, that the description's cause comes from that call
+alone, through no CI image or Docker, for a failed build, after the timing
+table.
 
 ### What Quality and the report read from a failed or cut unit
 
@@ -1146,10 +1160,10 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 - `ci/goexec.sh <package> [args]`: `go run` that keeps the program's exit status (it builds
   the package into a temporary directory and runs it); the Jenkinsfile runs `ci/pkgtime` and
   `ci/perf/judge` through it, so their status 3 reaches the unit's outcome.
-- `ci/cause.sh`: derives one cause (`test`, `timing`, `flaky` or `infra`) for a failed build
+- `ci/cause.sh`: derives the causes (`test`, `timing`, `flaky`, `infra`, in that order, joined by `, `) for a failed build
   from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf-harness-rc.txt`, `perf.json`
   (its `timing_breach`) and the flaky lists, with a POSIX shell, `grep` and `awk` alone; the
-  report step runs it on the agent, without Docker, and appends it to the build description.
+  report step runs it through `ci/summary.sh --cause` on the agent, without Docker, and appends the line to the build description.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the

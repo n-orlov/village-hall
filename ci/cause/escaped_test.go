@@ -208,8 +208,8 @@ func TestCauseFlakygateEscapedTitles(t *testing.T) {
 		"a tab and a non-ASCII letter": {[]scenario{{"the café\tnote keeps its tab", false, true}}, "flaky"},
 		"two divergent escaped titles": {[]scenario{{finish, false, true}, {since, true, false}}, "flaky"},
 		// A scenario red on both legs is a test failure, escaped or not.
-		"an escaped scenario red on both legs beside the divergence": {[]scenario{{finish, false, true}, {stop, true, true}}, "test"},
-		"a title that differs only by its apostrophe":                {[]scenario{{"the actor's lease ends", false, true}, {"the actors lease ends", true, true}}, "test"},
+		"an escaped scenario red on both legs beside the divergence": {[]scenario{{finish, false, true}, {stop, true, true}}, "test, flaky"},
+		"a title that differs only by its apostrophe":                {[]scenario{{"the actor's lease ends", false, true}, {"the actors lease ends", true, true}}, "test, flaky"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -259,12 +259,12 @@ func TestCauseFlakygateComparesRecordsAsWritten(t *testing.T) {
 	for name, c := range map[string]struct{ divergence, failing, want string }{
 		"the same apostrophe":            {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor's_lease", "flaky"},
 		"the same spelled-out reference": {"TestFeatures/Copy_&#39;_into_the_note", pkg + " :: TestFeatures/Copy_&#39;_into_the_note", "flaky"},
-		"summary spells out &#39;":       {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor&#39;s_lease", "test"},
-		"summary spells out &#x27;":      {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor&#x27;s_lease", "test"},
-		"list spells out &#34;":          {"TestFeatures/start_&#34;mine&#34;", pkg + ` :: TestFeatures/start_"mine"`, "test"},
-		"summary spells out &#xE9;":      {"TestFeatures/the_café_note", pkg + " :: TestFeatures/the_caf&#xE9;_note", "test"},
-		"list spells out &amp;":          {"TestFeatures/notes_&amp;_asks", pkg + " :: TestFeatures/notes_&_asks", "test"},
-		"a reference to another letter":  {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor&#116;s_lease", "test"},
+		"summary spells out &#39;":       {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor&#39;s_lease", "test, flaky"},
+		"summary spells out &#x27;":      {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor&#x27;s_lease", "test, flaky"},
+		"list spells out &#34;":          {"TestFeatures/start_&#34;mine&#34;", pkg + ` :: TestFeatures/start_"mine"`, "test, flaky"},
+		"summary spells out &#xE9;":      {"TestFeatures/the_café_note", pkg + " :: TestFeatures/the_caf&#xE9;_note", "test, flaky"},
+		"list spells out &amp;":          {"TestFeatures/notes_&amp;_asks", pkg + " :: TestFeatures/notes_&_asks", "test, flaky"},
+		"a reference to another letter":  {"TestFeatures/another_actor's_lease", pkg + " :: TestFeatures/another_actor&#116;s_lease", "test, flaky"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := derive(t, map[string]string{
@@ -289,13 +289,13 @@ func TestCauseFlakygateSpelledOutReferences(t *testing.T) {
 		want      string
 	}{
 		// The finding's case.
-		"the apostrophe diverges, its spelled-out &#39; red on both": {[]scenario{{"Copy ' into the note", false, true}, {"Copy &#39; into the note", true, true}}, "test"},
+		"the apostrophe diverges, its spelled-out &#39; red on both": {[]scenario{{"Copy ' into the note", false, true}, {"Copy &#39; into the note", true, true}}, "test, flaky"},
 		// Further cases of the same rule.
-		"the spelled-out &#39; diverges, the apostrophe red on both": {[]scenario{{"Copy &#39; into the note", false, true}, {"Copy ' into the note", true, true}}, "test"},
-		"a double quote and its spelled-out &#34;":                   {[]scenario{{`start "mine" is refused`, true, false}, {"start &#34;mine&#34; is refused", true, true}}, "test"},
-		"an ampersand and its spelled-out &amp;":                     {[]scenario{{"notes & asks keep order", false, true}, {"notes &amp; asks keep order", true, true}}, "test"},
-		"a letter and its spelled-out &#xE9;":                        {[]scenario{{"the café note", false, true}, {"the caf&#xE9; note", true, true}}, "test"},
-		"a bracket and its spelled-out &lt;":                         {[]scenario{{"keeps E<n> later", false, true}, {"keeps E&lt;n> later", true, true}}, "test"},
+		"the spelled-out &#39; diverges, the apostrophe red on both": {[]scenario{{"Copy &#39; into the note", false, true}, {"Copy ' into the note", true, true}}, "test, flaky"},
+		"a double quote and its spelled-out &#34;":                   {[]scenario{{`start "mine" is refused`, true, false}, {"start &#34;mine&#34; is refused", true, true}}, "test, flaky"},
+		"an ampersand and its spelled-out &amp;":                     {[]scenario{{"notes & asks keep order", false, true}, {"notes &amp; asks keep order", true, true}}, "test, flaky"},
+		"a letter and its spelled-out &#xE9;":                        {[]scenario{{"the café note", false, true}, {"the caf&#xE9; note", true, true}}, "test, flaky"},
+		"a bracket and its spelled-out &lt;":                         {[]scenario{{"keeps E<n> later", false, true}, {"keeps E&lt;n> later", true, true}}, "test, flaky"},
 		// A spelled-out title is still its own scenario when it diverges alone.
 		"the sole divergence spells out &#39;":     {[]scenario{{"Copy &#39; into the note", false, true}, {"Copy ' into the note", false, false}}, "flaky"},
 		"the sole divergence spells out &amp;#39;": {[]scenario{{"Copy &amp;#39; into the note", true, false}}, "flaky"},

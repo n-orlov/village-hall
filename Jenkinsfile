@@ -1228,15 +1228,16 @@ exit $rc
                 }
                 writeFile file: 'ci-results/distributed/timing.md', text: timingReport()
                 echo timingReport()
-                // A failed build's description gets its one cause (ci/cause.sh, from
-                // the records the units wrote: timing.md, pkgtime.txt, perf.json, the
-                // flaky lists): test, timing, flaky or infra. It runs on the agent
-                // itself (a POSIX shell, grep and awk; no CI image, no Docker), so a
-                // build that failed on infrastructure still gets its cause. Never
-                // fatal to the report.
+                // A failed build's description gets its cause line (ci/summary.sh --cause,
+                // which prints ci/cause.sh's line whole, from the records the units
+                // wrote: timing.md, pkgtime.txt, perf.json, the flaky lists): every
+                // cause that applies, in the order test, timing, flaky, infra, joined
+                // by ", ". It runs on the agent itself (a POSIX shell, grep and awk;
+                // no CI image, no Docker), so a build that failed on infrastructure
+                // still gets its cause. Never fatal to the report.
                 if (currentBuild.currentResult == 'FAILURE') {
                   try {
-                    String cause = sh(returnStdout: true, script: 'ci/cause.sh "$BOARD_CI_OUT" | grep "^cause: " || true').trim()
+                    String cause = sh(returnStdout: true, script: 'ci/summary.sh --cause "$BOARD_CI_OUT"').trim()
                     if (cause) {
                       currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause
                     }

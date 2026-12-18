@@ -131,6 +131,60 @@ func TestCause(t *testing.T) {
 	}
 }
 
+// merge is the records of every fixture named, later names over earlier ones
+// for a file two of them hold (distributed/timing.md is joined by the callers).
+func merge(files ...map[string]string) map[string]string {
+	m := map[string]string{}
+	for _, f := range files {
+		for k, v := range f {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// TestCauseNamesEveryCause: the line names every cause that applies, in the
+// fixed order test, timing, flaky, infra joined by ", ", and a single cause
+// prints as the one word. Each pair that can occur has its own fixture.
+func TestCauseNamesEveryCause(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		// A listed divergence explains the Suite unit's failure; the Lint
+		// unit's own command error is no list's.
+		{"flaky with an independent command error", map[string]string{
+			"distributed/timing.md":  timingHead + row("Suite", "fail", 1, "fail:1") + row("Lint", "fail", 1, "fail:2"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/A_booked_slot_clashes"),
+		}, "test, flaky"},
+		{"a timing failure with a flaky list", merge(fixtures["timing"], map[string]string{
+			"flaky-go.txt": "TestSomething\n",
+		}), "timing, flaky"},
+		{"a command error with an infra ending", map[string]string{
+			"distributed/timing.md": timingHead + row("Suite", "fail", 1, "fail:1") +
+				row("E2E", "fail", 1, "infra:no-node") + row("E2E", "fail", 2, "infra:docker") + row("E2E", "fail", 3, "infra:agent-lost"),
+		}, "test, infra"},
+		{"the single test", fixtures["test"], "test"},
+		{"the single timing", fixtures["timing"], "timing"},
+		{"the single flaky", fixtures["flaky"], "flaky"},
+		{"the single infra", fixtures["infra"], "infra"},
+		{"all four, in order", merge(fixtures["timing"], map[string]string{
+			"distributed/timing.md": timingHead + row("Lint", "fail", 1, "fail:2") + row("Quality", "fail", 1, "fail:3") +
+				row("E2E", "fail", 1, "infra:no-node") + row("E2E", "fail", 2, "infra:docker") + row("E2E", "fail", 3, "infra:agent-lost"),
+			"flaky-go.txt": "TestSomething\n",
+		}), "test, timing, flaky, infra"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := derive(t, c.files); got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // perfFiles: a failed Perf unit whose perf.json ci/perf/judge wrote with
 // timing_breach as given (true: it failed under trusted load on measured latency
 // or throughput breaches alone), the unit ending on the judge's budget status 3.
@@ -170,7 +224,7 @@ func TestCauseTimingBoundaries(t *testing.T) {
 		"perf failure, no timing breach":     {perfFiles("false"), "test"},
 		"perf.json without the record":       {map[string]string{"distributed/timing.md": timingHead + row("Perf", "fail", 1, "fail:3"), "perf-harness-rc.txt": "0\n", "perf.json": `{"passed": false}`}, "test"},
 		"a perf timing breach, perf passed":  {map[string]string{"distributed/timing.md": timingHead + row("Perf", "pass", 1, "pass"), "perf.json": `{"timing_breach": true}`}, ""},
-		"a test beside a timing failure":     {with("distributed/timing.md", timingHead+row("Quality", "fail", 1, "fail:3")+row("Suite", "fail", 1, "fail:2")), "test"},
+		"a test beside a timing failure":     {with("distributed/timing.md", timingHead+row("Quality", "fail", 1, "fail:3")+row("Suite", "fail", 1, "fail:2")), "test, timing"},
 		"two infra attempts are no cause":    {map[string]string{"distributed/timing.md": timingHead + row("E2E", "fail", 1, "infra:docker") + row("E2E", "fail", 2, "infra:docker")}, ""},
 		"an empty flaky list is no cause":    {map[string]string{"flaky-go.txt": "\n"}, ""},
 		"leg divergence is flaky":            {map[string]string{"leg-divergence.txt": "scenario\n"}, "flaky"},
@@ -248,43 +302,43 @@ func TestCauseFlakygateConsequences(t *testing.T) {
 		"flaky list and a failed unit with no divergence, no summary": {map[string]string{
 			"distributed/timing.md": failed("E2E", "fail:1"),
 			"flaky-go.txt":          "TestSomething\n",
-		}, "test"},
+		}, "test, flaky"},
 		"divergence beside an unlisted failing test": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"leg-divergence.txt":     divergent,
 			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/A_booked_slot_clashes", "web :: renders the header"),
-		}, "test"},
+		}, "test, flaky"},
 		"divergence beside a truncated failure list": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"leg-divergence.txt":     divergent,
 			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/A_booked_slot_clashes") + "  ... and 40 more in the junit files\n",
-		}, "test"},
+		}, "test, flaky"},
 		"divergence, suite cut by its bound": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:timeout"),
 			"leg-divergence.txt":     divergent,
 			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures/A_booked_slot_clashes"),
-		}, "test"},
+		}, "test, flaky"},
 		"divergence beside another unit's own failure": {map[string]string{
 			"distributed/timing.md": failed("Web UI", "fail:1"),
 			"leg-divergence.txt":    divergent,
-		}, "test"},
+		}, "test, flaky"},
 		"divergence, another unit named an unlisted test": {map[string]string{
 			"distributed/timing.md":   failed("Web UI", "fail:1"),
 			"leg-divergence.txt":      divergent,
 			"unit-failure-web-ui.txt": suiteFailure("web :: renders the header"),
-		}, "test"},
+		}, "test, flaky"},
 		"flaky list, suite failed with nothing named": {map[string]string{
 			"distributed/timing.md":  failed("Suite", "fail:1"),
 			"flaky-go.txt":           "TestSomething\n",
 			"unit-failure-suite.txt": suiteFailure(),
-		}, "test"},
+		}, "test, flaky"},
 		"divergence with a suite failure and a trusted-load timing failure": {map[string]string{
 			"distributed/timing.md":  timingHead + row("Suite", "fail", 1, "fail:1") + row("Quality", "fail", 1, "fail:3"),
 			"pkgtime.txt":            trustedFail,
 			"quality-gates-rc.txt":   "0\n",
 			"leg-divergence.txt":     divergent,
 			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures"),
-		}, "timing"},
+		}, "timing, flaky"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -362,7 +416,7 @@ func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
 			"junit-features-postgres-gotestsum.xml: "+pkg+" :: "+blockSub,
 			"junit-features.xml: "+block,
 			"junit-features.xml: "+finish,
-		), "test"},
+		), "test, flaky"},
 		// The same rule the other way round: the divergent scenario is the
 		// shorter one, and the longer scenario failing on both legs contains it.
 		"an unlisted scenario whose title contains the divergent one": {divergence(blockSub), suiteSummary(
@@ -370,26 +424,26 @@ func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
 			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
 			"junit-features-postgres-gotestsum.xml: "+pkg+" :: "+finishSub,
 			"junit-features.xml: "+finish,
-		), "test"},
+		), "test, flaky"},
 		"gotestsum alone names a scenario that contains the divergent one": {divergence(blockSub), suiteSummary(
 			"junit-features-gotestsum.xml: "+pkg+" :: "+blockSub,
 			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
 			"junit-features-postgres-gotestsum.xml: "+pkg+" :: "+finishSub,
-		), "test"},
+		), "test, flaky"},
 		"only godog names the unlisted scenario": {divergence(finishSub), suiteSummary(
 			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
 			"junit-features.xml: "+block,
 			"junit-features.xml: "+finish,
-		), "test"},
+		), "test, flaky"},
 		// An aborted pass's marker is no scenario the divergence names.
 		"the aborted-pass marker beside a divergence": {divergence(finishSub), suiteSummary(
 			"junit-features-aborted.xml: features :: TestFeatures",
 			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
-		), "test"},
+		), "test, flaky"},
 		"a go test of the same name in another package": {divergence(finishSub), suiteSummary(
 			"junit-features-gotestsum.xml: "+pkg+" :: "+finishSub,
 			"junit-go.xml: github.com/n-orlov/village-hall/internal/cli :: "+finishSub,
-		), "test"},
+		), "test, flaky"},
 		// Outline rows: gotestsum numbers the second row #01, Godog #2.
 		"the divergent outline row": {divergence("TestFeatures/a_bad_field_is_400#01"), suiteSummary(
 			"junit-features-gotestsum.xml: "+pkg+" :: TestFeatures/a_bad_field_is_400#01",
@@ -399,7 +453,7 @@ func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
 			"junit-features-gotestsum.xml: "+pkg+" :: TestFeatures/a_bad_field_is_400#01",
 			"junit-features.xml: a bad field is 400 #2",
 			"junit-features.xml: a bad field is 400 #1",
-		), "test"},
+		), "test, flaky"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -416,8 +470,8 @@ func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
 	// A flaky test is the same test only under the same classname.
 	for name, c := range map[string]struct{ failing, want string }{
 		"same spec file":    {"tasks.spec.ts :: a task can be reopened", "flaky"},
-		"another spec file": {"archive.spec.ts :: a task can be reopened", "test"},
-		"a longer title":    {"tasks.spec.ts :: a task can be reopened twice", "test"},
+		"another spec file": {"archive.spec.ts :: a task can be reopened", "test, flaky"},
+		"a longer title":    {"tasks.spec.ts :: a task can be reopened twice", "test, flaky"},
 	} {
 		t.Run("flaky list, "+name, func(t *testing.T) {
 			got := derive(t, map[string]string{
@@ -434,7 +488,7 @@ func TestCauseFlakygateNamesTheSameTest(t *testing.T) {
 	// only that test: a longer title that contains it is another one.
 	for name, c := range map[string]struct{ failing, want string }{
 		"bare line, the same title": {"tasks.spec.ts :: a task can be reopened", "flaky"},
-		"bare line, a longer title": {"tasks.spec.ts :: a task can be reopened twice", "test"},
+		"bare line, a longer title": {"tasks.spec.ts :: a task can be reopened twice", "test, flaky"},
 	} {
 		t.Run("flaky list, "+name, func(t *testing.T) {
 			got := derive(t, map[string]string{
@@ -507,12 +561,12 @@ func TestCauseBudgetRecordBesideAnIndependentFailure(t *testing.T) {
 			"FAIL internal/store: no testsuite in junit-go.xml, so its test time is unknown (budget 40 s)\n"), "test"},
 		"quality: load unknown as well": {quality("fail:3", trustedFail+
 			"FAIL load unknown: no rows, so whether an overrun is the package's or the node's cannot be judged\n"), "test"},
-		// An independent test failure in another unit stays the cause.
+		// An independent test failure in another unit is a cause beside timing.
 		"timing breach, another unit's test failed": {func() map[string]string {
 			f := perf("fail:3", "0\n")
 			f["distributed/timing.md"] = timingHead + row("E2E", "fail", 1, "fail:1") + row("Perf", "fail", 1, "fail:3")
 			return f
-		}(), "test"},
+		}(), "test, timing"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

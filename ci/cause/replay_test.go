@@ -207,21 +207,21 @@ func TestCauseReplaysGodogAndGoNames(t *testing.T) {
 		"the punctuation neighbor red on both legs": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("review_allocation", "sqlite,postgres"),
 			"b.feature": "Feature: b\n\n" + scenarioText("review allocation", "sqlite"),
-		}, "test", "TestFeatures/review_allocation#01:", ""},
+		}, "test, flaky", "TestFeatures/review_allocation#01:", ""},
 		"the neighbor numbered #01 red on both legs": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("review_allocation", "sqlite"),
 			"b.feature": "Feature: b\n\n" + scenarioText("review allocation", "sqlite,postgres"),
-		}, "test", "TestFeatures/review_allocation:", ""},
+		}, "test, flaky", "TestFeatures/review_allocation:", ""},
 		"another row of the outline red on both legs": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("publish_draft", "none") + outlineText("publish draft", "sqlite,postgres", "sqlite", "none"),
-		}, "test", "TestFeatures/publish_draft#02:", ""},
+		}, "test, flaky", "TestFeatures/publish_draft#02:", ""},
 		"the same title in another feature red on both legs": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("the lease ends", "sqlite,postgres"),
 			"b.feature": "Feature: b\n\n" + scenarioText("the lease ends", "sqlite"),
-		}, "test", "TestFeatures/the_lease_ends#01:", ""},
+		}, "test, flaky", "TestFeatures/the_lease_ends#01:", ""},
 		"an apostrophe neighbor red on both legs": {map[string]string{
 			"a.feature": "Feature: a\n\n" + scenarioText("the actor's lease ends", "sqlite") + scenarioText("the actor-s lease ends", "sqlite,postgres"),
-		}, "test", "the_actor's_lease_ends:", ""},
+		}, "test, flaky", "the_actor's_lease_ends:", ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

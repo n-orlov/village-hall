@@ -2,12 +2,15 @@
 # ci/cause.sh <results dir> — the one cause of a failed Jenkins build, for the
 # build description (SPEC §15.4, docs/ci.md).
 #
-# It prints one line, "cause: <test|timing|flaky|infra>", and nothing when no
-# record names a cause. It reads only the records the units already write and
+# It prints one line, "cause: <cause>[, <cause>...]", and nothing when no record
+# names a cause. The line names every cause that applies, in the fixed order
+# test, timing, flaky, infra, joined by ", " ("cause: test, flaky"); one cause
+# prints as a single word. ci/summary.sh --cause carries the line into the
+# build description. It reads only the records the units already write and
 # needs nothing but a POSIX shell, grep and awk: the report step runs it on the
 # agent itself, with no CI image and no Docker, so a build whose units failed on
 # infrastructure (Docker gone among them) still gets its cause. The four causes,
-# tried in this order so the one a person can act on first wins:
+# listed in this order, the one a person can act on first leading:
 #
 #   test    a unit's command failed: its row of distributed/timing.md ended
 #           "fail" and its last attempt's outcome is fail:<status> or
@@ -465,23 +468,26 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 } else if (infras[u] >= 3) infra = 1
             }
             if (test) print "test"
-            else if (slow) print "timing"
-            else if (infra) print "infra"
+            if (slow) print "timing"
+            if (infra) print "infra"
         }' "$dir/distributed/timing.md")
 fi
 
-case $units in
-test | timing)
-    echo "cause: $units"
-    exit 0
-    ;;
-esac
+# Every cause that applies, in the fixed order test, timing, flaky, infra.
+flaky=0
 for list in "$dir"/flaky-*.txt "$dir"/leg-divergence.txt; do
     if [ -f "$list" ] && grep -q '[^[:space:]]' "$list"; then
-        echo "cause: flaky"
-        exit 0
+        flaky=1
     fi
 done
-if [ "$units" = infra ]; then
-    echo "cause: infra"
+causes=
+add_cause() {
+    if [ -z "$causes" ]; then causes=$1; else causes="$causes, $1"; fi
+}
+case $units in *test*) add_cause test ;; esac
+case $units in *timing*) add_cause timing ;; esac
+if [ "$flaky" = 1 ]; then add_cause flaky; fi
+case $units in *infra*) add_cause infra ;; esac
+if [ -n "$causes" ]; then
+    echo "cause: $causes"
 fi

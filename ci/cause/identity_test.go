@@ -62,8 +62,8 @@ func TestCauseReadsListTextLiterally(t *testing.T) {
 		"a trailing backslash":      {[]scenario{{`the line ends with a slash \`, false, true}}, "flaky"},
 		"a carriage return escape":  {[]scenario{{`a \r\n pair is shown raw`, false, true}}, "flaky"},
 		// A title with the escape spelled out is not the one with the character.
-		"escape text is not its character": {[]scenario{{`a\tb is spelled out`, false, true}, {"a\tb is spelled out", true, true}}, "test"},
-		"a backslash neighbor red on both": {[]scenario{{`the path C:\new\table is kept`, false, true}, {`the path C:\new\table is kept2`, true, true}}, "test"},
+		"escape text is not its character": {[]scenario{{`a\tb is spelled out`, false, true}, {"a\tb is spelled out", true, true}}, "test, flaky"},
+		"a backslash neighbor red on both": {[]scenario{{`the path C:\new\table is kept`, false, true}, {`the path C:\new\table is kept2`, true, true}}, "test, flaky"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -87,25 +87,25 @@ func TestCauseKeepsScenarioIdentity(t *testing.T) {
 		want      string
 	}{
 		// The finding's case: a punctuation neighbor red on both legs.
-		"punctuation neighbor red on both legs": {[]scenario{{"the actor's lease ends", false, true}, {"the actor-s lease ends", true, true}}, nil, "test"},
+		"punctuation neighbor red on both legs": {[]scenario{{"the actor's lease ends", false, true}, {"the actor-s lease ends", true, true}}, nil, "test, flaky"},
 		// Further cases of the same rule.
-		"a dash is not a space":               {[]scenario{{"a b lease ends", false, true}, {"a-b lease ends", true, true}}, nil, "test"},
-		"a dot is not a space":                {[]scenario{{"a b lease ends", false, true}, {"a.b lease ends", true, true}}, nil, "test"},
-		"case is part of the title":           {[]scenario{{"The lease ends", false, true}, {"the lease ends", true, true}}, nil, "test"},
-		"a longer title is another scenario":  {[]scenario{{"the lease ends", false, true}, {"the lease ends early", true, true}}, nil, "test"},
-		"a shorter title is another scenario": {[]scenario{{"the lease ends early", false, true}, {"the lease ends", true, true}}, nil, "test"},
-		"a word-break neighbor":               {[]scenario{{"done (once) is refused", false, true}, {"done once is refused", true, true}}, nil, "test"},
-		"a colon neighbor":                    {[]scenario{{"stop: it ends", false, true}, {"stop it ends", true, true}}, nil, "test"},
+		"a dash is not a space":               {[]scenario{{"a b lease ends", false, true}, {"a-b lease ends", true, true}}, nil, "test, flaky"},
+		"a dot is not a space":                {[]scenario{{"a b lease ends", false, true}, {"a.b lease ends", true, true}}, nil, "test, flaky"},
+		"case is part of the title":           {[]scenario{{"The lease ends", false, true}, {"the lease ends", true, true}}, nil, "test, flaky"},
+		"a longer title is another scenario":  {[]scenario{{"the lease ends", false, true}, {"the lease ends early", true, true}}, nil, "test, flaky"},
+		"a shorter title is another scenario": {[]scenario{{"the lease ends early", false, true}, {"the lease ends", true, true}}, nil, "test, flaky"},
+		"a word-break neighbor":               {[]scenario{{"done (once) is refused", false, true}, {"done once is refused", true, true}}, nil, "test, flaky"},
+		"a colon neighbor":                    {[]scenario{{"stop: it ends", false, true}, {"stop it ends", true, true}}, nil, "test, flaky"},
 		"a title with a double colon":         {[]scenario{{"pkg :: stop ends", false, true}}, nil, "flaky"},
 		"non-ASCII space is a space":          {[]scenario{{"the note\u00a0keeps its space", false, true}}, nil, "flaky"},
-		"non-ASCII letters stay distinct":     {[]scenario{{"the café note", false, true}, {"the cafè note", true, true}}, nil, "test"},
+		"non-ASCII letters stay distinct":     {[]scenario{{"the café note", false, true}, {"the cafè note", true, true}}, nil, "test, flaky"},
 		// Outline rows: Godog numbers them #1, #2, #3; gotestsum leaves the
 		// first unnumbered and calls the next ones #01, #02.
 		"the first outline row":                {[]scenario{{row, false, true}}, map[string]string{row: row + " #1"}, "flaky"},
 		"the third outline row":                {[]scenario{{row, false, false}, {row + "#01", false, false}, {row + "#02", false, true}}, map[string]string{row: row + " #1", row + "#01": row + " #2", row + "#02": row + " #3"}, "flaky"},
-		"another outline row red on both legs": {[]scenario{{row, false, false}, {row + "#01", true, true}, {row + "#02", false, true}}, map[string]string{row: row + " #1", row + "#01": row + " #2", row + "#02": row + " #3"}, "test"},
-		"an outline row is not its title":      {[]scenario{{row, false, true}, {row + "#01", true, true}}, map[string]string{row: row + " #1", row + "#01": row + " #2"}, "test"},
-		"a title that ends in a number":        {[]scenario{{"issue #12 is fixed", false, true}, {"issue #13 is fixed", true, true}}, nil, "test"},
+		"another outline row red on both legs": {[]scenario{{row, false, false}, {row + "#01", true, true}, {row + "#02", false, true}}, map[string]string{row: row + " #1", row + "#01": row + " #2", row + "#02": row + " #3"}, "test, flaky"},
+		"an outline row is not its title":      {[]scenario{{row, false, true}, {row + "#01", true, true}}, map[string]string{row: row + " #1", row + "#01": row + " #2"}, "test, flaky"},
+		"a title that ends in a number":        {[]scenario{{"issue #12 is fixed", false, true}, {"issue #13 is fixed", true, true}}, nil, "test, flaky"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

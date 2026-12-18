@@ -34,7 +34,25 @@
 #
 # An optional second argument is the Allure report link (R146 criterion 3);
 # omitted, the summary simply has no "Allure report" line.
+#
+#   ci/summary.sh --cause <results dir>
+#
+# prints the cause text a failed build's description gets: ci/cause.sh's one
+# line, whole ("cause: test, flaky": every cause that applies, in the order
+# test, timing, flaky, infra, joined by ", "), or nothing when no record names
+# a cause. The Jenkinsfile's report step appends exactly this text to the build
+# description; it needs only a POSIX shell, grep and awk (ci/cause.sh's own).
 set -eu
+
+if [ "${1:-}" = --cause ]; then
+    if [ $# -ne 2 ] || [ -z "$2" ]; then
+        echo "usage: ci/summary.sh --cause <results dir>" >&2
+        exit 2
+    fi
+    here=$(dirname "$0")
+    sh "$here/cause.sh" "$2" | grep '^cause: ' || true
+    exit 0
+fi
 
 outdir=${1:?"usage: ci/summary.sh <ci/suite.sh output dir> [<allure report link>]"}
 report_link=${2:-}
