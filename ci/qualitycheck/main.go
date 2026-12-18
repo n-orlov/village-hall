@@ -80,7 +80,7 @@ type config struct {
 // target, cache dir, ignore file); run fills in the severity from the
 // config and the clock. A package variable so run's signature, which
 // every other gate's tests use, stays put.
-var trivyBase = trivyOptions{Target: ".", IgnoreFile: ".trivyignore", CacheDir: "/go-cache/trivy", DBRetryDelay: trivyDBRetryDelay}
+var trivyBase = trivyOptions{Target: ".", IgnoreFile: ".trivyignore", CacheDir: "/tmp/board-trivy-cache", DBRetryDelay: trivyDBRetryDelay}
 
 // govulncheckBase carries the govulncheck gate's flag-supplied options.
 var govulncheckBase = govulncheckOptions{Target: "."}
@@ -101,7 +101,7 @@ func main() {
 	profilePath := flag.String("profile", "", "path to the merged coverage profile (required if an on gate needs it)")
 	flag.StringVar(&trivyBase.Binary, "trivy-bin", "trivy", "trivy executable")
 	flag.StringVar(&trivyBase.Target, "trivy-target", ".", "directory the trivy gate scans")
-	flag.StringVar(&trivyBase.CacheDir, "trivy-cache", "/go-cache/trivy", "trivy DB cache directory")
+	flag.StringVar(&trivyBase.CacheDir, "trivy-cache", "/tmp/board-trivy-cache", "trivy DB cache directory")
 	flag.StringVar(&trivyBase.IgnoreFile, "trivy-ignore", ".trivyignore", "trivy exceptions file")
 	flag.StringVar(&govulncheckBase.Binary, "govulncheck-bin", "govulncheck", "govulncheck executable")
 	flag.StringVar(&govulncheckBase.Target, "govulncheck-target", ".", "module root the govulncheck gate scans")

@@ -26,11 +26,17 @@ the image above, on the host docker daemon:
 
 - the bind source is `$RALPHD_HOST_WORKSPACE` (a HOST path), else `$PWD`;
 - the sibling runs as the caller's `uid:gid`, so it leaves no root-owned files;
-- two named volumes carry the caches: `board-go-cache` (`/go-cache`: Go module,
-  build and golangci-lint caches) and `board-npm-cache` (`/npm-cache`);
+- one named volume carries the one cache a download does not refill:
+  `board-go-cache` (`/go-cache`: the Go build cache, `GOCACHE`, plus
+  govulncheck's and golangci-lint's caches). The Go module cache
+  (`GOMODCACHE=/tmp/gomod`), the npm cache (`/tmp/npm-cache`) and Trivy's cache
+  directory live in the sibling itself, which `--rm` removes with it, so they are
+  filled from the LAN dependency cache (or upstream) on each run; there is no npm
+  volume;
 - every `BOARD_*` variable in the caller's environment is forwarded, and no
-  other variable is. `BOARD_CI_IMAGE`, `BOARD_CI_CACHE_VOLUME` and
-  `BOARD_CI_NPM_VOLUME` override the image and the volume names;
+  other variable is (bar the cache locations above, which `ci/run.sh` sets itself).
+  `BOARD_CI_IMAGE` and `BOARD_CI_CACHE_VOLUME` override the image and the volume
+  names;
 - when the docker socket exists (`/var/run/docker.sock`, or
   `BOARD_CI_DOCKER_SOCK`) it is bind-mounted into the sibling, the sibling joins
   the socket's group so its non-root uid can use it, and `host.docker.internal`
@@ -67,6 +73,19 @@ The line goes to standard error and never holds the health URL or a credential.
 case (healthy, 503, a server that never answers, a refused connection, no health URL,
 a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what reaches
 the sibling, and pins that both scripts source it before they forward anything.
+
+### What the cache volume keeps, and the nightly trim
+
+`/go-cache` holds the Go build cache (`/go-cache/build`), govulncheck's cache
+(`/go-cache/xdg-cache`) and golangci-lint's (`/go-cache/golangci`). Everything a
+download refills (the Go module cache, the npm cache, Trivy's databases) is inside
+the sibling and goes with it. In the nightly Quality unit only (`CI_NIGHTLY`: the
+timer and `EXTENDED=true`) the Jenkinsfile removes govulncheck's cached data and runs
+`ci/gocache-trim.sh`: it prints the size of `GOCACHE` in megabytes, runs
+`go clean -cache` when that is over `BOARD_CI_GOCACHE_MAX_MB` (default `8192`), and
+prints the size again after a clean. No other build trims the volume, because
+concurrent builds share it. `ci/repocheck/gocachetrim_test.go` covers under the cap
+(no clean), over it (clean) and an unset cap (8192).
 
 ### How Trivy reaches its databases
 
@@ -221,8 +240,8 @@ build's commit out into its own workspace on the one agent every unit uses
 (`int21h-ws`, reached through the single label constant `AMD`, `board-test &&
 amd64 && docker`, with 4 executors; no unit asks for an arm64 or any other
 label), builds `board-ci:local` (`ci/jenkins-image.sh`, cached by the Docker
-daemon; cache volumes `board-go-cache-jenkins` and `board-npm-cache-jenkins`,
-each chowned to the agent's uid once), runs, and removes the sibling and
+daemon; the cache volume `board-go-cache-jenkins`,
+chowned to the agent's uid once), runs, and removes the sibling and
 Testcontainers containers its attempt labelled (`ralphd.run=<attempt id>`, by
 exact ID; the id comes from `ci/attempt-id.sh` (job, build number, unit and attempt, tested by `ci/repocheck/attemptid_test.go`), so a build of another branch with the same number never matches). The Mutation units are no exception (each parallel unit has its own attempt id, so none reaps another's containers): `ci/mutation.sh` scrubs every `BOARD_*`
 variable but hands two on to gremlins: `BOARD_CI_RUN_ID` (the attempt id `ci/run.sh`
@@ -515,7 +534,8 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
 
 - **Core** runs on every build, a push build of `main` included. `EXTENDED=true`
   and the nightly timer also add `-race` (the Suite's limit goes from 45 to 120
-  minutes) and fresh vulnerability databases to Core.
+  minutes) to Core, and the Quality unit removes govulncheck's cached data and runs
+  `ci/gocache-trim.sh` first (below).
 - **Web UI** builds the web UI once per CI build (R9 l): the unit runs
   `ci/web-build.sh` (`npm ci` and `npm run build` in `web/`, which write
   `internal/webui/dist`, then a marker file `dist/.ci-stashed-build`, written only

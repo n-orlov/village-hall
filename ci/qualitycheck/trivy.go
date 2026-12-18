@@ -1,6 +1,6 @@
 // R190's trivy gate: `trivy fs` over the repo with vuln, secret and
 // misconfig scanners at HIGH,CRITICAL, --ignore-unfixed, its database
-// cache under the existing /go-cache volume. Exceptions live in
+// cache in a temp dir of the container it runs in. Exceptions live in
 // .trivyignore only: one entry per line, each with a reason and a
 // review-by date, and a date that has passed fails the gate (an
 // exception must be reviewed, never silently outlive its reason).
@@ -84,7 +84,7 @@ func localSkipArgs(dir string) []string {
 type trivyOptions struct {
 	Binary     string // trivy executable (default "trivy")
 	Target     string // directory to scan
-	CacheDir   string // --cache-dir (under /go-cache in the image)
+	CacheDir   string // --cache-dir (a temp dir of the container, on no volume)
 	IgnoreFile string // .trivyignore path; may be absent
 	Severity   string
 	Now        time.Time

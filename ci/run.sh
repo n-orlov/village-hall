@@ -11,8 +11,10 @@
 #   - the bind source must be a HOST path, because siblings run on the host daemon;
 #     inside a ralphd job that path is $RALPHD_HOST_WORKSPACE, not /workspace
 #   - the sibling runs as the calling uid/gid, so it never leaves root-owned files
-#   - the Go module/build cache and the npm cache live in named volumes shared
-#     across runs, so warm invocations skip dependency downloads
+#   - only the Go build cache (GOCACHE) and govulncheck's cache live in a named
+#     volume shared across runs (/go-cache); the Go module cache, the npm cache and
+#     the Trivy cache live inside the sibling and go with it, so the volume holds
+#     nothing a dependency download refills (SPEC 15.3)
 #   - a sibling starts with a fresh environment, so every BOARD_* variable the
 #     caller set in front of ci/run.sh is forwarded explicitly (see below), and
 #     nothing else is: without that, selectors like BOARD_GODOG_PATHS were
@@ -40,7 +42,6 @@ set -eu
 workspace=${RALPHD_HOST_WORKSPACE:-$PWD}
 image=${BOARD_CI_IMAGE:-board-ci:local}
 volume=${BOARD_CI_CACHE_VOLUME:-board-go-cache}
-npm_volume=${BOARD_CI_NPM_VOLUME:-board-npm-cache}
 memory=${BOARD_CI_MEMORY:-}
 cpus=${BOARD_CI_CPUS:-}
 
@@ -50,13 +51,10 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
     exit 1
 fi
 
-# Deliberately shared across runs: the caches are the whole point, so they are
-# named after the toolchain rather than a run id. Remove one to force a cold build.
+# Deliberately shared across runs: the Go build cache is the whole point, so the volume is
+# named after the toolchain rather than a run id. Remove it to force a cold build.
 if ! docker volume inspect "$volume" >/dev/null 2>&1; then
     docker volume create --label board.cache=go "$volume" >/dev/null
-fi
-if ! docker volume inspect "$npm_volume" >/dev/null 2>&1; then
-    docker volume create --label board.cache=npm "$npm_volume" >/dev/null
 fi
 
 # The sibling command is assembled by appending the docker prefix *after* the
@@ -69,7 +67,6 @@ set -- "$@" docker run --rm \
     --workdir /w \
     --mount "type=bind,src=$workspace,dst=/w" \
     --mount "type=volume,src=$volume,dst=/go-cache" \
-    --mount "type=volume,src=$npm_volume,dst=/npm-cache" \
     ${memory:+--memory=$memory --memory-swap=$memory} \
     ${cpus:+--cpus=$cpus} \
     ${RALPHD_RUN_ID:+--label ralphd.run=$RALPHD_RUN_ID} \
@@ -84,7 +81,11 @@ set -- "$@" docker run --rm \
 # siblings with the run id (BOARD_CI_RUN_ID). The socket's HOST path is the same
 # path the caller sees, since a ralphd job container mounts it at that path.
 sock=${BOARD_CI_DOCKER_SOCK:-/var/run/docker.sock}
-extra_env=""
+# The module, npm and Trivy caches sit in the sibling's own filesystem (not under /go-cache, on
+# no volume): `docker run --rm` removes them with the container, and a download fills them
+# from the LAN cache or upstream. The Trivy cache is ci/quality.sh's and ci/release-build.sh's own
+# directory under the sibling's /tmp.
+extra_env="GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache"
 if [ -S "$sock" ]; then
     sock_gid=$(stat -c %g "$sock" 2>/dev/null || stat -f %g "$sock")
     set -- "$@" \

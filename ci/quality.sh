@@ -60,18 +60,16 @@ done
 
 profile="$outdir/coverage-merged.out"
 
-# Trivy's DB cache lives under the image's /go-cache volume so a warm run
-# is fast (R190); outside the image (no /go-cache) it falls back to a
-# temp dir. TRIVY_CACHE_DIR overrides both.
+# Trivy's database cache is a temp dir in the container the script runs in, not on the
+# /go-cache volume: the databases come from the LAN cache (or upstream) on every run and
+# go with the container. TRIVY_CACHE_DIR overrides it.
 if [ -n "${TRIVY_CACHE_DIR:-}" ]; then
     trivy_cache=$TRIVY_CACHE_DIR
-elif [ -d /go-cache ] && [ -w /go-cache ]; then
-    trivy_cache=/go-cache/trivy
 else
     trivy_cache=${TMPDIR:-/tmp}/board-trivy-cache
 fi
 
-# govulncheck's vuln-DB cache goes to the same volume (it follows
+# govulncheck's vuln-DB cache goes to the /go-cache volume (it follows
 # XDG_CACHE_HOME); outside the image it inherits the caller's own cache.
 govuln_cache=
 if [ -d /go-cache ] && [ -w /go-cache ]; then

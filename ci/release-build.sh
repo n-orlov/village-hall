@@ -86,10 +86,10 @@ for target in $targets; do
 done
 
 # Trivy reads the module list a Go binary carries; the license scanner needs no
-# vulnerability database. The cache lives in the CI image's /go-cache volume.
+# vulnerability database. Its cache directory is in the sibling's own /tmp, on no volume.
 for target in $targets; do
 	echo "ci/release-build.sh: SBOM of vh_$target.tar.gz"
-	ci/run.sh sh -c "rm -rf /tmp/sbom && mkdir -p /tmp/sbom/vh_$target && cp '$work/$target/vh' /tmp/sbom/vh_$target/ && trivy rootfs --scanners license --format cyclonedx --output '$rel/vh_$target.cdx.json' --cache-dir /go-cache/trivy --skip-version-check --quiet /tmp/sbom/vh_$target"
+	ci/run.sh sh -c "rm -rf /tmp/sbom && mkdir -p /tmp/sbom/vh_$target && cp '$work/$target/vh' /tmp/sbom/vh_$target/ && trivy rootfs --scanners license --format cyclonedx --output '$rel/vh_$target.cdx.json' --cache-dir /tmp/trivy-cache --skip-version-check --quiet /tmp/sbom/vh_$target"
 done
 
 mkdir -p "$outdir/image"
@@ -112,7 +112,7 @@ else
 fi
 echo "ci/release-build.sh: SBOM of the image"
 ci/run.sh trivy image --input "$image_tar" --scanners license --format cyclonedx \
-	--output "$rel/village-hall-image.cdx.json" --cache-dir /go-cache/trivy --skip-version-check --quiet
+	--output "$rel/village-hall-image.cdx.json" --cache-dir /tmp/trivy-cache --skip-version-check --quiet
 # The docker-save tar only fed the SBOM; the OCI layout is the image's artifact.
 rm -f "$outdir/image/board-image.tar"
 

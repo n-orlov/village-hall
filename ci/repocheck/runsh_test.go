@@ -71,6 +71,72 @@ var assignmentRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 // of the rest of the argv does not depend on the host having one.
 const noSocket = "BOARD_CI_DOCKER_SOCK=/nonexistent/docker.sock"
 
+// sandboxCaches is what ci/run.sh sets for the module and npm caches: a directory in the
+// sibling's own filesystem, not under /go-cache and on no volume.
+const sandboxCaches = "GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache"
+
+// TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume: the sibling's module cache and npm cache
+// resolve to the container's own filesystem (not under /go-cache, not on a named volume),
+// and the Dockerfile's defaults, GOCACHE and golangci-lint's cache on /go-cache, agree.
+func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
+	argv := runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", noSocket}, "true")
+	img := indexOf(argv, "board-ci:local")
+	if img < 0 {
+		t.Fatalf("image missing from argv %q", argv)
+	}
+	set := map[string]string{}
+	for _, a := range argv[img+1:] {
+		if k, v, ok := strings.Cut(a, "="); ok && assignmentRE.MatchString(a) {
+			set[k] = v
+		}
+	}
+	var volumeDsts []string
+	for i, a := range argv {
+		if a == "--mount" && i+1 < len(argv) && strings.HasPrefix(argv[i+1], "type=volume,") {
+			for _, f := range strings.Split(argv[i+1], ",") {
+				if dst, ok := strings.CutPrefix(f, "dst="); ok {
+					volumeDsts = append(volumeDsts, dst)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"GOMODCACHE", "npm_config_cache"} {
+		dir := set[name]
+		if dir == "" {
+			t.Errorf("ci/run.sh sets no %s for the sibling: %q", name, argv[img+1:])
+			continue
+		}
+		if dir == "/go-cache" || strings.HasPrefix(dir, "/go-cache/") {
+			t.Errorf("%s=%s is under /go-cache, on the volume", name, dir)
+		}
+		for _, dst := range volumeDsts {
+			if dir == dst || strings.HasPrefix(dir, dst+"/") {
+				t.Errorf("%s=%s is on the volume mounted at %s", name, dir, dst)
+			}
+		}
+	}
+
+	dockerfile := readRepoFile(t, "ci", "Dockerfile")
+	for _, want := range []string{"GOCACHE=/go-cache/build", "GOLANGCI_LINT_CACHE=/go-cache/golangci", "GOMODCACHE=/tmp/gomod", "npm_config_cache=/tmp/npm-cache", `VOLUME ["/go-cache"]`} {
+		if !strings.Contains(dockerfile, want) {
+			t.Errorf("ci/Dockerfile lacks %s", want)
+		}
+	}
+	if strings.Contains(dockerfile, `"/npm-cache"`) || strings.Contains(dockerfile, "=/npm-cache") {
+		t.Error("ci/Dockerfile still names a /npm-cache volume")
+	}
+	// Neither Trivy-calling script keeps its cache on the volume; govulncheck's stays there.
+	for _, f := range []string{"quality.sh", "release-build.sh"} {
+		body := readRepoFile(t, "ci", f)
+		if strings.Contains(body, "/go-cache/trivy") || strings.Contains(body, "trivy_cache=/go-cache") {
+			t.Errorf("ci/%s keeps a Trivy cache on /go-cache", f)
+		}
+	}
+	if !strings.Contains(readRepoFile(t, "ci", "quality.sh"), "govuln_cache=/go-cache/xdg-cache") {
+		t.Error("ci/quality.sh does not keep govulncheck's cache on /go-cache")
+	}
+}
+
 func TestRunShSiblingArgv(t *testing.T) {
 	argv := runShRun(t, []string{
 		"RALPHD_HOST_WORKSPACE=/host/path/board",
@@ -114,6 +180,15 @@ func TestRunShSiblingArgv(t *testing.T) {
 	if !goCache {
 		t.Errorf("want a named volume board-go-cache at /go-cache, got %q", volumes)
 	}
+	// /go-cache is the only volume: no npm cache volume, nothing at /npm-cache.
+	if len(volumes) != 1 {
+		t.Errorf("want exactly one named volume (the Go build cache), got %q", volumes)
+	}
+	for _, a := range argv {
+		if strings.Contains(a, "npm-cache") && strings.HasPrefix(a, "type=") || strings.Contains(a, "dst=/npm-cache") {
+			t.Errorf("ci/run.sh still mounts an npm cache volume: %q", a)
+		}
+	}
 
 	// The command after the image: env carries BOARD_PROBE=x and only BOARD_ names.
 	img := indexOf(argv, "board-ci:local")
@@ -125,7 +200,7 @@ func TestRunShSiblingArgv(t *testing.T) {
 		t.Errorf("BOARD_PROBE=x not forwarded: %q", tail)
 	}
 	for _, a := range tail {
-		if assignmentRE.MatchString(a) && !strings.HasPrefix(a, "BOARD_") {
+		if assignmentRE.MatchString(a) && !strings.HasPrefix(a, "BOARD_") && a != "GOMODCACHE=/tmp/gomod" && a != "npm_config_cache=/tmp/npm-cache" {
 			t.Errorf("non-BOARD_ variable forwarded: %q", a)
 		}
 	}
@@ -142,8 +217,8 @@ func TestRunShSiblingArgv(t *testing.T) {
 func TestRunShWithoutBoardVariablesAddsNoEnv(t *testing.T) {
 	argv := runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", noSocket}, "true")
 	img := indexOf(argv, "board-ci:local")
-	if img < 0 || strings.Join(argv[img+1:], " ") != "env "+noSocket+" true" {
-		t.Errorf("want only the caller's BOARD_ variable and command after the image, got %q", argv)
+	if img < 0 || strings.Join(argv[img+1:], " ") != "env "+sandboxCaches+" "+noSocket+" true" {
+		t.Errorf("want only the cache locations, the caller's BOARD_ variable and the command after the image, got %q", argv)
 	}
 	for _, a := range argv {
 		if strings.Contains(a, "docker.sock") && !strings.HasPrefix(a, "BOARD_CI_DOCKER_SOCK=") || a == "--group-add" || a == "--add-host" {

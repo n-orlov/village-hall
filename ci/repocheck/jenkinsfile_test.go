@@ -226,10 +226,11 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 		"a unit per stability run":         replaceOnce(t, jf, "              unitMarkingStage(u)\n              env.STABILITY_RESULT", "              parallel([1, 2, 3].collectEntries { [(\"Stability ${it}\"): unitBranch(u + [name: \"Stability ${it}\"])] })\n              env.STABILITY_RESULT"),
 	})
 	script := readRepoFile(t, "ci", "jenkins-image.sh")
-	for _, v := range []string{"BOARD_CI_CACHE_VOLUME", "BOARD_CI_NPM_VOLUME"} {
-		if !strings.Contains(script, `fix_volume "$`+v+`"`) {
-			t.Errorf("ci/jenkins-image.sh does not make $%s usable by the agent's uid", v)
-		}
+	if !strings.Contains(script, `fix_volume "$BOARD_CI_CACHE_VOLUME"`) {
+		t.Error("ci/jenkins-image.sh does not make $BOARD_CI_CACHE_VOLUME usable by the agent's uid")
+	}
+	if strings.Contains(script, "NPM_VOLUME") || strings.Contains(script, "/npm-cache") {
+		t.Error("ci/jenkins-image.sh still handles an npm cache volume: the npm cache is in the sibling (SPEC 15.3)")
 	}
 	if !strings.Contains(script, "-t board-ci:local -f ci/Dockerfile ci") {
 		t.Error("ci/jenkins-image.sh does not build board-ci:local from ci/Dockerfile")
@@ -283,10 +284,9 @@ func shapeProblems(jf string) []string {
 		"booleanParam(name: 'EXTENDED', defaultValue: false",
 		"booleanParam(name: 'MUTATION', defaultValue: false",
 		"booleanParam(name: 'MUTATION_FULL', defaultValue: false",
-		// ci/run.sh mounts both cache volumes; the agent's uid owns neither
-		// until ci/jenkins-image.sh chowns them.
+		// ci/run.sh mounts the one cache volume (the Go build cache); the agent's uid
+		// does not own it until ci/jenkins-image.sh chowns it.
 		"BOARD_CI_CACHE_VOLUME = 'board-go-cache-jenkins'",
-		"BOARD_CI_NPM_VOLUME = 'board-npm-cache-jenkins'",
 		// Each attempt's containers carry the attempt id and are removed by exact ID.
 		// The id names the job: build numbers repeat across branches, so without it
 		// one branch's cleanup removes another branch's containers.
@@ -365,7 +365,7 @@ func nightlyProblems(jf string) []string {
 		"env.CI_NIGHTLY = nightly ? 'true' : 'false'",
 		"env.BOARD_CI_GO_EXTRA_FLAGS = nightly ? '-race' : ''",
 		"if (env.CI_NIGHTLY == 'true') {",
-		"rm -rf /go-cache/trivy/db /go-cache/trivy/java-db /go-cache/xdg-cache/govulncheck",
+		"rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh",
 	} {
 		if !strings.Contains(jf, want) {
 			problems = append(problems, "lacks "+want)
@@ -374,12 +374,23 @@ func nightlyProblems(jf string) []string {
 	if n := strings.Count(jf, "cron("); n != 1 {
 		problems = append(problems, "has "+strconv.Itoa(n)+" cron() triggers, want one")
 	}
+	// The nightly Quality unit is the only place the volume is trimmed, and nothing is kept
+	// under /go-cache/trivy any more, so nothing removes it.
+	if n := strings.Count(jf, "gocache-trim.sh"); n != 1 {
+		problems = append(problems, "mentions ci/gocache-trim.sh "+strconv.Itoa(n)+" times, want once (the nightly Quality branch)")
+	}
+	if strings.Contains(jf, "/go-cache/trivy") {
+		problems = append(problems, "still removes or reads /go-cache/trivy")
+	}
+	if i, j := strings.Index(jf, "if (env.CI_NIGHTLY == 'true') {\n                             // Nightly only"), strings.Index(jf, "gocache-trim.sh"); i < 0 || j < i || j-i > 600 {
+		problems = append(problems, "the trim is not inside the Quality unit's `if (env.CI_NIGHTLY == 'true')` branch")
+	}
 	return problems
 }
 
 // TestJenkinsfileNightlyLane: main is built nightly at 00:17 (and no other
-// branch has a timer), and a nightly or EXTENDED build adds -race, drops the
-// vulnerability databases and runs the Stability phase.
+// branch has a timer), and a nightly or EXTENDED build adds -race, trims the Go
+// build cache and runs the Stability phase.
 func TestJenkinsfileNightlyLane(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, nightlyProblems, map[string]string{
@@ -389,7 +400,10 @@ func TestJenkinsfileNightlyLane(t *testing.T) {
 		"a second timer":                      replaceOnce(t, jf, "  triggers {", "  triggers {\n    cron('5 5 * * *')"),
 		"a nightly decided by the timer only": replaceOnce(t, jf, "params.EXTENDED || timer", "timer"),
 		"no -race":                            replaceOnce(t, jf, "nightly ? '-race' : ''", "''"),
-		"cached vulnerability databases":      replaceOnce(t, jf, "rm -rf /go-cache/trivy/db", "rm -rf /go-cache/trivy/none"),
+		"cached govulncheck data":             replaceOnce(t, jf, "rm -rf /go-cache/xdg-cache/govulncheck && ", ""),
+		"a trim outside the nightly branch":   replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n                             // Nightly only", "if (true) {\n                             // Nightly only"),
+		"a second trim":                       replaceOnce(t, jf, "runUnit([name: 'Quality'", "sh 'ci/run.sh sh ci/gocache-trim.sh'\n                runUnit([name: 'Quality'"),
+		"a Trivy removal":                     replaceOnce(t, jf, "rm -rf /go-cache/xdg-cache/govulncheck && ", "rm -rf /go-cache/trivy/db && "),
 	})
 }
 

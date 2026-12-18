@@ -892,7 +892,6 @@ pipeline {
   environment {
     BOARD_CI_OUT = 'ci-results'
     BOARD_CI_CACHE_VOLUME = 'board-go-cache-jenkins'
-    BOARD_CI_NPM_VOLUME = 'board-npm-cache-jenkins'
     BOARD_CI_RUN_URL = "${env.BUILD_URL}"
     BOARD_CI_BUILD_NAME = "${env.JOB_NAME} #${env.BUILD_NUMBER}"
   }
@@ -991,7 +990,9 @@ pipeline {
                 runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: ['res-suite', 'res-e2e', 'res-image', 'image', 'web-dist'],
                          body: {
                            if (env.CI_NIGHTLY == 'true') {
-                             sh "ci/run.sh sh -c 'rm -rf /go-cache/trivy/db /go-cache/trivy/java-db /go-cache/xdg-cache/govulncheck'"
+                             // Nightly only (concurrent builds share the volume): fresh govulncheck
+                             // data, and the Go build cache bounded by BOARD_CI_GOCACHE_MAX_MB.
+                             sh "ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'"
                            }
                            // Quality builds no web UI: it unstashes the Web UI unit's dist
                            // (needs above). It runs `npm ci` only because crap-ts and the
