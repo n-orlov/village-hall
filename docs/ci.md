@@ -33,9 +33,17 @@ the image above, on the host docker daemon:
   directory live in the sibling itself, which `--rm` removes with it, so they are
   filled from the LAN dependency cache (or upstream) on each run; there is no npm
   volume;
-- every `BOARD_*` variable in the caller's environment is forwarded, and no
-  other variable is (bar the cache locations above, which `ci/run.sh` sets itself,
-  with or without the docker socket).
+- every `BOARD_*` variable in the caller's environment is forwarded, and so is
+  each dependency-cache setting the caller has once `ci/deps-env.sh` has run (next
+  section): `GOPROXY`, `npm_config_registry`, `COREPACK_NPM_REGISTRY`,
+  `npm_config_fetch_timeout`, `npm_config_fetch_retries`,
+  `DEPS_TRIVY_DB_REPOSITORY` and `DEPS_TRIVY_JAVA_DB_REPOSITORY`. An unhealthy
+  cache has already unset the addresses among them (and cut `GOPROXY` to its
+  upstream part); with `DEPS_HEALTH_URL` unset they pass through as the caller set
+  them. `DEPS_HEALTH_URL` itself is not forwarded, since `ci/run.sh` probes it
+  before the sibling starts. No other variable is forwarded (bar the cache
+  locations above, which `ci/run.sh` sets itself, with or without the docker
+  socket).
   `BOARD_CI_IMAGE` and `BOARD_CI_CACHE_VOLUME` override the image and the volume
   names;
 - when the docker socket exists (`/var/run/docker.sock`, or
