@@ -66,8 +66,8 @@ cache's health endpoint. It may also set `npm_config_fetch_timeout` and
 they are (they are not addresses). Every address comes from the environment; none is written in
 this repository.
 
-`ci/run.sh` and `ci/jenkins-image.sh` source `ci/deps-env.sh` before they forward a
-variable to the sibling or pass a build arg to `docker build`. Once per call, the script
+`ci/run.sh`, `ci/jenkins-image.sh` and `ci/image-build.sh` source `ci/deps-env.sh` before they
+forward a variable to the sibling or pass a build arg to `docker build` or `docker buildx build`. Once per call, the script
 probes `DEPS_HEALTH_URL` with `curl` (3 seconds to connect, 5 seconds in all):
 
 - HTTP 200: every variable stays as it is, and the script prints `deps: cache healthy`;
@@ -84,7 +84,18 @@ The line goes to standard error and never holds the health URL or a credential.
 `ci/repocheck/depsenv_test.go` sources the script against a loopback server for each
 case (healthy, 503, a server that never answers, a refused connection, no health URL,
 a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what reaches
-the sibling, and pins that both scripts source it before they forward anything.
+the sibling, and pins that all three scripts source it before they forward anything.
+
+The Image unit calls `ci/image-build.sh` directly, so that script probes the cache itself
+and passes `GOPROXY` by name (`--build-arg GOPROXY`, no value on the command line) to both
+of its `docker buildx build` calls, the two-platform OCI build and the amd64 load. The root
+`Dockerfile`'s `build` stage declares `ARG GOPROXY` before `go mod download`, so a healthy
+cache serves the module downloads and an unhealthy or unconfigured one leaves Go on its
+default upstream; the final stage is `scratch` and carries neither the argument nor an
+address, and the script prints only the probe's one line. `ci/repocheck/imagegoproxy_test.go`
+runs the real script against a stub `docker` for a healthy cache, a 503, a refused
+connection, no health URL, a `GOPROXY` with no `|` and no `GOPROXY` at all, and reads the
+proxy each build was started with; it also pins the Dockerfile ordering.
 
 ### What the cache volume keeps, and the nightly trim
 

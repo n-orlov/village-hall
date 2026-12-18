@@ -227,7 +227,7 @@ func TestDepsEnvGoproxyWithoutAPipeEndsUnset(t *testing.T) {
 	assertDepsRun(t, run, want, "deps: cache unhealthy (503), upstream")
 }
 
-// TestDepsEnvSourcedBeforeForwarding pins the order in the two scripts that forward
+// TestDepsEnvSourcedBeforeForwarding pins the order in the three scripts that forward
 // the cache variables: the probe runs before the first line that forwards or passes
 // any of them, so a dropped cache never reaches the sibling or the image build.
 func TestDepsEnvSourcedBeforeForwarding(t *testing.T) {
@@ -238,6 +238,7 @@ func TestDepsEnvSourcedBeforeForwarding(t *testing.T) {
 	for _, c := range []struct{ script, forwards string }{
 		{"run.sh", "forwarded=$(env"},
 		{"jenkins-image.sh", "docker build"},
+		{"image-build.sh", "--build-arg GOPROXY"},
 	} {
 		raw, err := os.ReadFile(filepath.Join(root, "ci", c.script))
 		if err != nil {

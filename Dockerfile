@@ -39,6 +39,10 @@ ARG REVISION=
 # passes its CPU cap): a BuildKit step cgroup does not show Go the builder's cpu quota, so
 # without it each cross-compile starts a thread per hardware thread. Unset: Go's default.
 ARG GOMAXPROCS
+# GOPROXY is the LAN Go module cache the Jenkins site provides, when ci/deps-env.sh found
+# it healthy (ci/image-build.sh passes it by name; unset: Go's default). It is a build
+# stage ARG only: the final stage is scratch and carries neither the value nor the ARG.
+ARG GOPROXY
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

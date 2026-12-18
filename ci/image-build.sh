@@ -32,10 +32,21 @@
 # Go and the two cross-compiles would otherwise run a thread per hardware thread
 # each (28 runnable compile threads in #310's first minutes, load 22).
 #
+# GOPROXY (the Jenkins site's LAN Go module cache, once ci/deps-env.sh has judged it
+# healthy; upstream otherwise) reaches both builds by name, so no address is written
+# here or in the command line; the Dockerfile's `build` stage consumes it for
+# `go mod download`, and only the final scratch stage is kept, so the image holds none.
+#
 #   ci/image-build.sh [amd64-tar]    # default ci-results/board-image.tar
 set -eu
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
+# The LAN dependency cache is probed once, before the two builds below pass GOPROXY by
+# name: an unhealthy cache is dropped (GOPROXY keeps only its upstream part), so the
+# Dockerfile's `go mod download` reaches upstream. Sourced before the cd, which a
+# relative $0 would not survive.
+# shellcheck disable=SC1091 # linted on its own, as ci/deps-env.sh
+. "$(dirname "$0")/deps-env.sh"
 cd "$repo_root"
 
 # Pinned by digest, like every image here. Bumping either is this file's only edit.
@@ -98,12 +109,14 @@ rm -f "$tar_path" "$oci_path"
 docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts \
 	--platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
 	--build-arg "VERSION=$version" --build-arg "REVISION=$revision" \
+	--build-arg GOPROXY \
 	--output "type=oci,dest=$oci_path${oci_name:+,name=$oci_name}" .
 # The amd64 image again, from the builder's cache: loaded and saved.
 # shellcheck disable=SC2086
 docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts \
 	--platform linux/amd64 --provenance=false --sbom=false \
 	--build-arg "VERSION=$version" --build-arg "REVISION=$revision" \
+	--build-arg GOPROXY \
 	--tag "$tag" --load .
 docker save -o "$tar_path" "$tag"
 
