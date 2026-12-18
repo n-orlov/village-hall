@@ -207,7 +207,7 @@ func TestImageEmbedsTheStashedWebBuildAndRunsNoWebBuild(t *testing.T) {
 		"an image-build.sh that gives no context": {
 			dockerfile, strings.ReplaceAll(script, "$web_opts", "")},
 		"an image-build.sh that gives the context to the OCI build only": {
-			dockerfile, replaceOnce(t, script, "-f Dockerfile $procs_arg $web_opts \\\n\t--platform linux/amd64 --provenance", "-f Dockerfile $procs_arg \\\n\t--platform linux/amd64 --provenance")},
+			dockerfile, replaceOnce(t, script, "-f Dockerfile $procs_arg $web_opts $secret_opts $target_opts \\\n\t--platform linux/amd64 --provenance", "-f Dockerfile $procs_arg $secret_opts $target_opts \\\n\t--platform linux/amd64 --provenance")},
 		"an image-build.sh that names the wrong stage": {
 			dockerfile, strings.ReplaceAll(script, "--build-context web=", "--build-context webui=")},
 		"an image-build.sh that names a directory outside the checkout's dist": {

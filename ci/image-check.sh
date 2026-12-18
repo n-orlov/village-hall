@@ -13,7 +13,10 @@
 #      0315466 schema) starts it and it serves that database: ci/imagecheck's
 #      imagedeploy test, run through ci/run.sh, its JUnit in
 #      <dir>/junit-image-deployed.xml;
-#   4. a container of it answers GET /healthz with 200.
+#   4. a container of it answers GET /healthz with 200;
+#   5. the Jenkins site's Go proxy reaches the image build when its cache is healthy,
+#      upstream is used when it is not, and the address is kept nowhere
+#      (ci/image-goproxy-check.sh, against a fake proxy and a scratch module).
 #
 # On the Jenkins agent, outside ci/run.sh for the docker parts (they need the
 # docker CLI), in the Quality stage after ci/image-build.sh.
@@ -33,6 +36,9 @@ ci/run.sh go run ./ci/imagecheck "$dir/board-image-oci.tar"
 
 echo "ci/image-check.sh: vh version"
 docker run --rm "$tag" version
+
+echo "ci/image-check.sh: the Go proxy reaches the image build and is kept nowhere"
+ci/image-goproxy-check.sh
 
 echo "ci/image-check.sh: the deployed configuration on a database written at 0315466"
 rm -f "$dir/junit-image-deployed.xml"

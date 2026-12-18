@@ -33,9 +33,18 @@
 # each (28 runnable compile threads in #310's first minutes, load 22).
 #
 # GOPROXY (the Jenkins site's LAN Go module cache, once ci/deps-env.sh has judged it
-# healthy; upstream otherwise) reaches both builds by name, so no address is written
-# here or in the command line; the Dockerfile's `build` stage consumes it for
-# `go mod download`, and only the final scratch stage is kept, so the image holds none.
+# healthy; upstream otherwise) reaches both builds as the BuildKit secret `goproxy`, read
+# from the environment by name (--secret id=goproxy,env=GOPROXY), so no address is on a
+# command line, and the Dockerfile's `build` stage mounts it for `go mod download` only.
+# A secret, not a build arg: an arg is kept in the build's metadata and in the history of
+# the stage's image, a secret in neither. ci/image-goproxy-check.sh runs this script
+# against a fake proxy and looks for the address everywhere it could have been kept.
+# GOPROXY unset: no secret is passed and Go uses its default.
+#
+# Two settings for that probe, unset in CI: BOARD_IMAGE_BUILDER names a builder the
+# caller created (in the caller's own DOCKER_CONFIG, which must hold the buildx plugin),
+# which is then used and left alone instead of one this script creates and removes; and
+# BOARD_IMAGE_TARGET builds that Dockerfile stage instead of the final one.
 #
 #   ci/image-build.sh [amd64-tar]    # default ci-results/board-image.tar
 set -eu
@@ -69,28 +78,34 @@ oci_name=${BOARD_IMAGE_NAME:-}
 builder="board-image-$$"
 work=$(mktemp -d)
 cleanup() {
-	docker buildx rm --force "$builder" >/dev/null 2>&1 || true
+	[ -n "${BOARD_IMAGE_BUILDER:-}" ] || docker buildx rm --force "$builder" >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
 
-# The buildx CLI plugin, from the pinned image, in a docker config of its own.
-# $DOCKER_CONFIG's other contents are not needed: every image here is public.
-mkdir -p "$work/config/cli-plugins"
-holder=$(docker create "$buildx_image" /buildx)
-docker cp "$holder:/buildx" "$work/config/cli-plugins/docker-buildx"
-docker rm "$holder" >/dev/null
-export DOCKER_CONFIG="$work/config"
+if [ -n "${BOARD_IMAGE_BUILDER:-}" ]; then
+	builder=$BOARD_IMAGE_BUILDER
+else
+	# The buildx CLI plugin, from the pinned image, in a docker config of its own.
+	# $DOCKER_CONFIG's other contents are not needed: every image here is public.
+	mkdir -p "$work/config/cli-plugins"
+	holder=$(docker create "$buildx_image" /buildx)
+	docker cp "$holder:/buildx" "$work/config/cli-plugins/docker-buildx"
+	docker rm "$holder" >/dev/null
+	export DOCKER_CONFIG="$work/config"
 
-cpu_opts=""
+	cpu_opts=""
+	if [ -n "${BOARD_CI_CPUS:-}" ]; then
+		cpu_opts="--driver-opt cpu-period=100000 --driver-opt cpu-quota=$((BOARD_CI_CPUS * 100000))"
+	fi
+	# shellcheck disable=SC2086 # cpu_opts is two words per option, by design
+	docker buildx create --name "$builder" --driver docker-container \
+		--driver-opt "image=$buildkit_image" $cpu_opts >/dev/null
+fi
 procs_arg=""
 if [ -n "${BOARD_CI_CPUS:-}" ]; then
 	procs_arg="--build-arg GOMAXPROCS=$BOARD_CI_CPUS"
-	cpu_opts="--driver-opt cpu-period=100000 --driver-opt cpu-quota=$((BOARD_CI_CPUS * 100000))"
 fi
-# shellcheck disable=SC2086 # cpu_opts is two words per option, by design
-docker buildx create --name "$builder" --driver docker-container \
-	--driver-opt "image=$buildkit_image" $cpu_opts >/dev/null
 
 # web_opts is the named build context (two words), or empty; unquoted below on
 # purpose (SC2086); an absolute path, because the context directory is named to buildx.
@@ -100,23 +115,32 @@ if [ -f internal/webui/dist/.ci-stashed-build ] && [ -f internal/webui/dist/inde
 	echo "ci/image-build.sh: embedding the stashed web UI build (no web build in the image)"
 fi
 
+# secret_opts hands the Go proxy over by name (the value is read from the environment by
+# buildx and never appears in an argument); target_opts picks the probe's stage.
+secret_opts=""
+if [ -n "${GOPROXY:-}" ]; then
+	secret_opts="--secret id=goproxy,env=GOPROXY"
+fi
+target_opts=""
+if [ -n "${BOARD_IMAGE_TARGET:-}" ]; then
+	target_opts="--target $BOARD_IMAGE_TARGET"
+fi
+
 mkdir -p "$(dirname "$tar_path")"
 rm -f "$tar_path" "$oci_path"
 
-# procs_arg is one word-pair, or empty, by design (SC2086 below).
+# procs_arg, secret_opts and target_opts are word groups, or empty, by design (SC2086 below).
 # Both platforms in one build: the OCI layout holds an image index with both.
 # shellcheck disable=SC2086
-docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts \
+docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts $secret_opts $target_opts \
 	--platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
 	--build-arg "VERSION=$version" --build-arg "REVISION=$revision" \
-	--build-arg GOPROXY \
 	--output "type=oci,dest=$oci_path${oci_name:+,name=$oci_name}" .
 # The amd64 image again, from the builder's cache: loaded and saved.
 # shellcheck disable=SC2086
-docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts \
+docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts $secret_opts $target_opts \
 	--platform linux/amd64 --provenance=false --sbom=false \
 	--build-arg "VERSION=$version" --build-arg "REVISION=$revision" \
-	--build-arg GOPROXY \
 	--tag "$tag" --load .
 docker save -o "$tar_path" "$tag"
 

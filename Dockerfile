@@ -39,13 +39,27 @@ ARG REVISION=
 # passes its CPU cap): a BuildKit step cgroup does not show Go the builder's cpu quota, so
 # without it each cross-compile starts a thread per hardware thread. Unset: Go's default.
 ARG GOMAXPROCS
-# GOPROXY is the LAN Go module cache the Jenkins site provides, when ci/deps-env.sh found
-# it healthy (ci/image-build.sh passes it by name; unset: Go's default). It is a build
-# stage ARG only: the final stage is scratch and carries neither the value nor the ARG.
-ARG GOPROXY
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+# GOPROXY is the LAN Go module cache the Jenkins site provides, when ci/deps-env.sh found
+# it healthy (ci/image-build.sh hands it over as the BuildKit secret `goproxy`; no secret:
+# Go's default). A secret mount, not an ARG: an ARG is recorded in the build's metadata and
+# in the image history of this stage, a mount is in neither. A failing download would print
+# the proxy's URL, host and address, so its output is held back and printed only without
+# the lines that name any part of GOPROXY (its elements, hosts and userinfo).
+RUN --mount=type=secret,id=goproxy,env=GOPROXY,required=false \
+    if ! go mod download >/tmp/download.log 2>&1; then \
+      awk 'BEGIN { n = split(ENVIRON["GOPROXY"], el, /[|,]/); \
+            for (i = 1; i <= n; i++) { e = el[i]; if (e == "" || e == "direct" || e == "off") continue; \
+              needle[++m] = e; h = e; sub(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, "", h); \
+              if (h ~ /@/) { u = h; sub(/@.*/, "", u); needle[++m] = u; sub(/^[^@]*@/, "", h) } \
+              sub(/[\/?#].*/, "", h); needle[++m] = h; sub(/:[0-9]*$/, "", h); needle[++m] = h } } \
+          { for (i = 1; i <= m; i++) if (needle[i] != "" && index($0, needle[i])) { \
+              print "go mod download: a line naming the module proxy is withheld"; next } print }' \
+        /tmp/download.log >&2; \
+      exit 1; \
+    fi; \
+    rm -f /tmp/download.log
 COPY . .
 COPY --from=web / internal/webui/dist/
 # timetzdata embeds the time zone database, so the scratch image needs no

@@ -238,7 +238,7 @@ func TestDepsEnvSourcedBeforeForwarding(t *testing.T) {
 	for _, c := range []struct{ script, forwards string }{
 		{"run.sh", "forwarded=$(env"},
 		{"jenkins-image.sh", "docker build"},
-		{"image-build.sh", "--build-arg GOPROXY"},
+		{"image-build.sh", `secret_opts="--secret`},
 	} {
 		raw, err := os.ReadFile(filepath.Join(root, "ci", c.script))
 		if err != nil {

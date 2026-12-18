@@ -1,9 +1,12 @@
 // imagegoproxy_test.go: the Image unit calls ci/image-build.sh directly, not through
 // ci/run.sh or ci/jenkins-image.sh, so the script itself must hand the Dockerfile's Go
 // stage the Go proxy that ci/deps-env.sh chose: the Jenkins site's LAN cache when it
-// is healthy, upstream when it is not or none is configured. Each test runs the real
+// is healthy, upstream when it is not or none is configured. It does so as the BuildKit
+// secret `goproxy`, read from the environment by name: a build arg would be kept in the
+// build's metadata and in the history of the Go stage's image. Each test runs the real
 // script against a stub docker that logs its arguments and the GOPROXY it was started
-// with, and none of those lines may carry a cache address.
+// with, and none of those lines may carry a cache address. What a real build keeps is
+// ci/image-goproxy-check.sh's to show (ci/repocheck/goproxyscan_test.go pins its wiring).
 package repocheck
 
 import (
@@ -69,24 +72,33 @@ func runImageBuildForGoproxy(t *testing.T, env []string) imageGoproxyRun {
 }
 
 // assertImageGoproxy checks both builds (the two-platform OCI build and the amd64
-// load): each passes GOPROXY by name, never with a value, and starts with want.
+// load): with a Go proxy chosen each passes it as the secret read from the environment
+// by name, never as a build arg and never with a value, and starts with it in its
+// environment; with none chosen (want is depsUnset) neither passes any secret.
 func assertImageGoproxy(t *testing.T, run imageGoproxyRun, want string) {
 	t.Helper()
 	if len(run.builds) != 2 {
 		t.Fatalf("%d buildx builds, want 2\n%s", len(run.builds), run.allLines)
 	}
 	for i, build := range run.builds {
-		named := false
+		secrets := 0
 		for _, f := range strings.Fields(build) {
-			if f == "GOPROXY" {
-				named = true
+			if f == "id=goproxy,env=GOPROXY" {
+				secrets++
 			}
-			if strings.HasPrefix(f, "GOPROXY=") {
+			if strings.Contains(f, "GOPROXY=") && f != "id=goproxy,env=GOPROXY" {
 				t.Errorf("build %d passes GOPROXY with a value: %s", i+1, f)
 			}
 		}
-		if !named {
-			t.Errorf("build %d does not pass --build-arg GOPROXY: %s", i+1, build)
+		if strings.Contains(build, "--build-arg GOPROXY") {
+			t.Errorf("build %d passes GOPROXY as a build arg, which BuildKit keeps in its metadata: %s", i+1, build)
+		}
+		wantSecrets := 1
+		if want == depsUnset {
+			wantSecrets = 0
+		}
+		if secrets != wantSecrets || strings.Count(build, "--secret") != wantSecrets {
+			t.Errorf("build %d passes %d goproxy secrets (%d --secret flags), want %d: %s", i+1, secrets, strings.Count(build, "--secret"), wantSecrets, build)
 		}
 		if run.proxies[i] != want {
 			t.Errorf("build %d started with GOPROXY %q, want %q", i+1, run.proxies[i], want)
@@ -140,33 +152,28 @@ func TestImageBuildPassesTheHealthSelectedGoProxy(t *testing.T) {
 	}
 }
 
-// The Dockerfile's Go stage consumes the argument before it downloads modules, and the
-// image the build keeps (the final stage) neither declares nor sets it, so the address
-// is never persisted in the image.
-func TestDockerfileGoStageTakesGoproxyBeforeDownloading(t *testing.T) {
+// The Dockerfile's Go stage takes the proxy as a secret mount on the very RUN that
+// downloads modules, declares no ARG for it (an ARG is kept in the image's history and
+// the build's metadata), and the image the build keeps (the final stage) never mentions it.
+func TestDockerfileGoStageTakesGoproxyAsASecretMount(t *testing.T) {
 	stages := dockerfileStages(readRepoFile(t, "Dockerfile"))
-	var goStage *stage
-	for i := range stages {
-		for _, in := range stages[i].each("RUN") {
-			if strings.Contains(strings.Join(in, " "), "go mod download") {
-				goStage = &stages[i]
+	downloads := 0
+	for _, st := range stages {
+		for _, in := range st.instructions {
+			line := strings.Join(in, " ")
+			if strings.EqualFold(in[0], "ARG") && strings.Contains(line, "GOPROXY") {
+				t.Errorf("a Dockerfile stage declares %q: a build arg is kept in the image history and the build metadata", line)
+			}
+			if strings.EqualFold(in[0], "RUN") && strings.Contains(line, "go mod download") {
+				downloads++
+				if !strings.Contains(line, "--mount=type=secret,id=goproxy,env=GOPROXY") {
+					t.Errorf("the go mod download step does not mount the goproxy secret as GOPROXY: %s", line)
+				}
 			}
 		}
 	}
-	if goStage == nil {
-		t.Fatal("no Dockerfile stage runs go mod download")
-	}
-	arg, download := -1, -1
-	for i, in := range goStage.instructions {
-		switch {
-		case strings.EqualFold(in[0], "ARG") && len(in) == 2 && in[1] == "GOPROXY":
-			arg = i
-		case strings.EqualFold(in[0], "RUN") && strings.Contains(strings.Join(in, " "), "go mod download"):
-			download = i
-		}
-	}
-	if arg < 0 || arg > download {
-		t.Errorf("the go mod download stage declares ARG GOPROXY at %d, the download is at %d", arg, download)
+	if downloads != 1 {
+		t.Errorf("%d RUN steps download modules, want 1", downloads)
 	}
 	final := stages[len(stages)-1]
 	for _, in := range final.instructions {

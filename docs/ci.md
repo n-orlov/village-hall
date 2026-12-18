@@ -88,15 +88,44 @@ a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what r
 the sibling, and pins that all three scripts source it before they forward anything.
 
 The Image unit calls `ci/image-build.sh` directly, so that script probes the cache itself
-and passes `GOPROXY` by name (`--build-arg GOPROXY`, no value on the command line) to both
-of its `docker buildx build` calls, the two-platform OCI build and the amd64 load. The root
-`Dockerfile`'s `build` stage declares `ARG GOPROXY` before `go mod download`, so a healthy
-cache serves the module downloads and an unhealthy or unconfigured one leaves Go on its
-default upstream; the final stage is `scratch` and carries neither the argument nor an
-address, and the script prints only the probe's one line. `ci/repocheck/imagegoproxy_test.go`
-runs the real script against a stub `docker` for a healthy cache, a 503, a refused
-connection, no health URL, a `GOPROXY` with no `|` and no `GOPROXY` at all, and reads the
-proxy each build was started with; it also pins the Dockerfile ordering.
+and hands `GOPROXY` to both of its `docker buildx build` calls, the two-platform OCI build
+and the amd64 load, as the BuildKit secret `goproxy` (`--secret id=goproxy,env=GOPROXY`:
+buildx reads the value from the environment, so no address is on a command line; with
+`GOPROXY` unset no secret is passed). The root `Dockerfile`'s `build` stage mounts it as
+`GOPROXY` on the one `RUN` that downloads modules (`--mount=type=secret,id=goproxy,
+env=GOPROXY,required=false`), so a healthy cache serves the module downloads and an
+unhealthy or unconfigured one leaves Go on its default upstream. It is a secret and not a
+build arg because BuildKit keeps a build arg in the build's metadata (`docker buildx
+history inspect`) and in the history of the Go stage's image, while a secret mount is in
+neither; the stage declares no `ARG GOPROXY`, and the final stage is `scratch`. A failed
+download prints the proxy's URL, host and address, so the step holds its output back and
+prints only the lines that name no part of `GOPROXY` (each element, its userinfo, its host
+with and without the port), saying a line was withheld, and fails the build; the script
+prints only the probe's one line.
+`ci/repocheck/imagegoproxy_test.go` runs the real script against a stub `docker` for a
+healthy cache, a 503, a refused connection, no health URL, a `GOPROXY` with no `|` and no
+`GOPROXY` at all, and reads the secret flag and the proxy each build was started with; it
+also pins the Dockerfile (the secret mount on the download, no `ARG GOPROXY`, no mention
+in the final stage).
+
+What a real build keeps is shown by `ci/image-goproxy-check.sh`, which `ci/image-check.sh`
+runs in the Image unit (it needs the docker CLI). A throwaway
+container of the Dockerfile's Go image serves a fake proxy on two ports of its bridge
+address, 8080 for the cache (it also answers `/healthy` 200 and `/unhealthy` 503 for
+`DEPS_HEALTH_URL`) and 8081 for upstream, each answering every module 404 and logging the
+request. The probe runs the real `ci/image-build.sh` and `Dockerfile` in a scratch
+repository of one module on a builder of its own (`BOARD_IMAGE_BUILDER`, which
+`ci/image-build.sh` then uses and leaves alone), for three cases: a healthy cache (the
+cache is asked, then upstream), an unhealthy one (only upstream is asked, since
+`ci/deps-env.sh` dropped the cache) and no `GOPROXY` (the fake proxy is not asked). With a
+proxy it runs one failing download (a module no proxy has) and two successful builds, one
+of the final image and one of the Go stage (`BOARD_IMAGE_TARGET=build`, the intermediate
+image where a build arg would be kept). `ci/goproxy-leak-scan.sh` then fails the probe when
+any part of that case's `GOPROXY` (the whole value, an element, userinfo, host with port,
+bare host) appears in the failing build's output, in any build's `docker buildx history
+inspect` record, or in any image's `docker history --no-trunc` or `docker image inspect`;
+its report names the place and line, never the address. `ci/repocheck/goproxyscan_test.go`
+gives the scanner each part in each place, and pins the probe's wiring.
 
 ### What the cache volume keeps, and the nightly trim
 
