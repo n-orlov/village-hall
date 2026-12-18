@@ -6,6 +6,7 @@ package repocheck
 
 import (
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -104,8 +105,24 @@ func TestRunShKeepsOnlyTheGoBuildCacheOnTheVolume(t *testing.T) {
 	if strings.Contains(dockerfile, "GOLANGCI_LINT_CACHE=/go-cache") || strings.Contains(dockerfile, "/go-cache/golangci") {
 		t.Error("ci/Dockerfile keeps golangci-lint's cache on /go-cache")
 	}
-	for _, problem := range persistentCacheProblems(t, dockerfile) {
+	cacheFiles := repoCacheFiles(t)
+	for _, f := range []string{"ci/golangci.sh", "ci/run.sh", "ci/quality.sh", "ci/Dockerfile", "ci/qualitycheck/govulncheck.go", "Jenkinsfile"} {
+		if _, ok := cacheFiles[f]; !ok {
+			t.Errorf("the persistent cache scan does not read %s", f)
+		}
+	}
+	for _, problem := range persistentCacheProblems(cacheFiles) {
 		t.Error(problem)
+	}
+	// The lint gate's one invocation, run with a stub golangci-lint in the environment
+	// ci/run.sh gives the sibling, resolves its cache off the volume, also when the
+	// govulncheck XDG_CACHE_HOME on the volume is in that environment.
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatalf("repositoryRoot: %v", err)
+	}
+	for _, p := range lintCacheProblems(t, filepath.Join(root, "ci", "golangci.sh")) {
+		t.Error(p)
 	}
 	// Neither Trivy-calling script keeps its cache on the volume; govulncheck's stays there.
 	for _, f := range []string{"quality.sh", "release-build.sh"} {
@@ -338,64 +355,234 @@ func TestRunShMemoryCap(t *testing.T) {
 	}
 }
 
-// allowedPersistent is the whole set of directories the shared /go-cache volume may hold:
-// the Go build cache and govulncheck's data. Anything else (golangci-lint's cache, a Trivy
-// or module cache) is container-local.
-var allowedPersistent = []string{"/go-cache/build", "/go-cache/xdg-cache"}
+// allowedPersistent is the whole set of paths under the shared /go-cache volume that any CI
+// file may name: the volume itself, the Go build cache, and govulncheck's data (its
+// XDG_CACHE_HOME and the govulncheck directory in it, which the nightly removes). Every
+// other path there, including one nested inside an allowed directory
+// (/go-cache/xdg-cache/golangci, /go-cache/build/lint), is a cache that must not persist.
+var allowedPersistent = []string{"/go-cache", "/go-cache/build", "/go-cache/xdg-cache", "/go-cache/xdg-cache/govulncheck"}
 
-var goCachePathRE = regexp.MustCompile(`/go-cache(?:/[A-Za-z0-9._-]+)?`)
+// allowedCacheAssignments is every NAME=/go-cache... assignment a CI file may carry, by
+// name: GOCACHE (the image's ENV), quality.sh's govulncheck XDG_CACHE_HOME and ci/run.sh's
+// mount target for the volume itself.
+var allowedCacheAssignments = map[string]string{
+	"GOCACHE":      "/go-cache/build",
+	"govuln_cache": "/go-cache/xdg-cache",
+	"dst":          "/go-cache",
+}
 
-// persistentCacheProblems lists what is wrong when the Dockerfile's ENV, or any ci/*.sh,
-// names a path under /go-cache other than the allowed set, or the Dockerfile sets a *_CACHE
-// variable there that is not GOCACHE.
-func persistentCacheProblems(t *testing.T, dockerfile string) []string {
+// goCachePathRE matches a whole /go-cache path, every segment of it.
+var goCachePathRE = regexp.MustCompile(`/go-cache(?:/[A-Za-z0-9._-]+)*`)
+
+// goCacheAssignRE matches NAME=/go-cache... (quoted or not, with or without -e/--env/ENV).
+var goCacheAssignRE = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)=["']?(/go-cache(?:/[A-Za-z0-9._-]+)*)`)
+
+// goCacheFlagRE matches a --cache-dir style flag pointed at the volume.
+var goCacheFlagRE = regexp.MustCompile(`--[a-z-]*cache[a-z-]*[= ]["']?/go-cache`)
+
+// repoCacheFiles is every file that can decide where a CI cache lives: every non-test
+// file under ci/ (scripts, the image's Dockerfile, the Go gates; testdata and _test.go
+// files excluded), the Jenkinsfile and the root Dockerfile.
+func repoCacheFiles(t *testing.T) map[string]string {
 	t.Helper()
-	var problems []string
-	files := map[string]string{"ci/Dockerfile": dockerfile}
 	root, err := repositoryRoot()
 	if err != nil {
 		t.Fatalf("repositoryRoot: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "ci"))
+	files := map[string]string{
+		"Jenkinsfile": readRepoFile(t, "Jenkinsfile"),
+		"Dockerfile":  readRepoFile(t, "Dockerfile"),
+	}
+	repo, err := os.OpenRoot(root)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open %s: %v", root, err)
 	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sh") {
-			files["ci/"+e.Name()] = readRepoFile(t, "ci", e.Name())
+	defer repo.Close()
+	tree := repo.FS()
+	err = fs.WalkDir(tree, "ci", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		if d.IsDir() {
+			if d.Name() == "testdata" || d.Name() == "node_modules" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		raw, err := fs.ReadFile(tree, path)
+		if err != nil {
+			return err
+		}
+		files[path] = string(raw)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk ci/: %v", err)
 	}
+	return files
+}
+
+// persistentCacheProblems lists every place in files (name -> body) that puts a cache on
+// the shared volume other than the allowed set: a /go-cache path outside allowedPersistent
+// (compared whole, so a directory nested in an allowed one is caught), a NAME=/go-cache...
+// assignment other than allowedCacheAssignments, or a --cache-dir style flag on the volume.
+func persistentCacheProblems(files map[string]string) []string {
+	var problems []string
 	for name, body := range files {
 		for _, m := range goCachePathRE.FindAllString(body, -1) {
-			if m == "/go-cache" || indexOf(allowedPersistent, m) >= 0 {
-				continue
+			if indexOf(allowedPersistent, m) < 0 {
+				problems = append(problems, fmt.Sprintf("%s names %s on the shared volume; only %q may persist", name, m, allowedPersistent))
 			}
-			problems = append(problems, fmt.Sprintf("%s names %s on the shared volume; only %q may persist", name, m, allowedPersistent))
 		}
-	}
-	for _, line := range strings.Split(dockerfile, "\n") {
-		if strings.Contains(line, "_CACHE=/go-cache") && !strings.Contains(line, "GOCACHE=/go-cache/build") {
-			problems = append(problems, fmt.Sprintf("ci/Dockerfile sets a cache variable on the volume: %q", strings.TrimSpace(line)))
+		for _, m := range goCacheAssignRE.FindAllStringSubmatch(body, -1) {
+			if allowedCacheAssignments[m[1]] != m[2] {
+				problems = append(problems, fmt.Sprintf("%s sets %s=%s on the shared volume; only %v may", name, m[1], m[2], allowedCacheAssignments))
+			}
+		}
+		for _, m := range goCacheFlagRE.FindAllString(body, -1) {
+			problems = append(problems, fmt.Sprintf("%s points a cache flag at the shared volume: %q", name, m))
 		}
 	}
 	return problems
 }
 
-// TestPersistentCacheSetRejectsOtherCachesOnTheVolume: the allowed-set check fails for the
-// lint cache under /go-cache (the finding's case) and for a Trivy and a module cache there,
-// and passes the Dockerfile as committed.
+// lintStub stands in for golangci-lint: it records the cache directory the real one would
+// use (GOLANGCI_LINT_CACHE, else os.UserCacheDir()/golangci-lint, which is
+// $XDG_CACHE_HOME/golangci-lint, else $HOME/.cache/golangci-lint).
+const lintStub = `#!/bin/sh
+if [ -n "${GOLANGCI_LINT_CACHE:-}" ]; then d=$GOLANGCI_LINT_CACHE
+elif [ -n "${XDG_CACHE_HOME:-}" ]; then d=$XDG_CACHE_HOME/golangci-lint
+else d=$HOME/.cache/golangci-lint
+fi
+printf '%s\n' "$d" > "$STUB_LINT_CACHE_LOG"
+`
+
+// siblingCacheEnv is the cache environment ci/run.sh hands the sibling (its NAME=value
+// arguments after the image, from a run against the stub docker).
+func siblingCacheEnv(t *testing.T) []string {
+	t.Helper()
+	argv := runShRun(t, []string{"RALPHD_HOST_WORKSPACE=/host/ws", noSocket}, "true")
+	img := indexOf(argv, "board-ci:local")
+	if img < 0 {
+		t.Fatalf("image missing from argv %q", argv)
+	}
+	var env []string
+	for _, a := range argv[img+1:] {
+		if assignmentRE.MatchString(a) && !strings.HasPrefix(a, "BOARD_") {
+			env = append(env, a)
+		}
+	}
+	return env
+}
+
+// lintCacheProblems runs script (a copy of ci/golangci.sh, from a scratch repository root
+// so its cd lands there) with the stub first on PATH, in the sibling's cache environment,
+// with and without govulncheck's XDG_CACHE_HOME on the volume inherited, and reports each
+// run whose lint cache resolves under /go-cache.
+func lintCacheProblems(t *testing.T, script string) []string {
+	t.Helper()
+	body, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatalf("read %s: %v", script, err)
+	}
+	repo := t.TempDir()
+	scratch, err := os.OpenRoot(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scratch.Close()
+	if err := scratch.Mkdir("ci", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := scratch.WriteFile("ci/golangci.sh", body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(repo, "ci", "golangci.sh")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "golangci-lint"), []byte(lintStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sibling := siblingCacheEnv(t)
+	var problems []string
+	for _, extra := range [][]string{nil, {"XDG_CACHE_HOME=/go-cache/xdg-cache"}} {
+		log := filepath.Join(t.TempDir(), "cache.log")
+		cmd := exec.Command("sh", copyPath)
+		cmd.Dir = repo
+		cmd.Env = append(append([]string{
+			"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME=/tmp",
+			"STUB_LINT_CACHE_LOG=" + log,
+		}, sibling...), extra...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			problems = append(problems, fmt.Sprintf("ci/golangci.sh with %q failed: %v\n%s", extra, err, out))
+			continue
+		}
+		raw, err := os.ReadFile(log)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("ci/golangci.sh with %q never ran golangci-lint: %v", extra, err))
+			continue
+		}
+		dir := filepath.Clean(strings.TrimSpace(string(raw)))
+		if dir == "/go-cache" || strings.HasPrefix(dir, "/go-cache/") {
+			problems = append(problems, fmt.Sprintf("golangci-lint's cache resolves to %s, on the shared volume (env %q)", dir, extra))
+		}
+	}
+	return problems
+}
+
+// TestPersistentCacheSetRejectsOtherCachesOnTheVolume: both checks fail for golangci-lint's
+// cache on the volume however a script puts it there (the finding's
+// /go-cache/xdg-cache/golangci, a directory inside the build cache, the XDG fallback with
+// GOLANGCI_LINT_CACHE dropped, a path built from a variable), the path check fails for a
+// Trivy and a module cache, a cache flag or a nested path in any file, and both pass the
+// committed tree's own content.
 func TestPersistentCacheSetRejectsOtherCachesOnTheVolume(t *testing.T) {
+	const runLint = "exec golangci-lint run ./...\n"
+	committed := readRepoFile(t, "ci", "golangci.sh")
+	if !strings.Contains(committed, runLint) {
+		t.Fatalf("ci/golangci.sh no longer ends with %q; update the mutations", runLint)
+	}
+	lintMutations := map[string]struct {
+		line    string
+		literal bool // the text check sees it as well
+	}{
+		"finding: nested in govulncheck's dir": {"GOLANGCI_LINT_CACHE=/go-cache/xdg-cache/golangci exec golangci-lint run ./...\n", true},
+		"nested in the build cache":            {"export GOLANGCI_LINT_CACHE=/go-cache/build/golangci\n" + runLint, true},
+		"XDG fallback on the volume":           {"unset GOLANGCI_LINT_CACHE\nexport XDG_CACHE_HOME=/go-cache/xdg-cache\n" + runLint, true},
+		"built from a variable":                {"v=/go-cache\nGOLANGCI_LINT_CACHE=\"$v/lint\" exec golangci-lint run ./...\n", false},
+	}
+	for name, m := range lintMutations {
+		t.Run(name, func(t *testing.T) {
+			mutated := strings.Replace(committed, runLint, m.line, 1)
+			script := filepath.Join(t.TempDir(), "golangci.sh")
+			if err := os.WriteFile(script, []byte(mutated), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if len(lintCacheProblems(t, script)) == 0 {
+				t.Errorf("the run check passed golangci.sh with %q", m.line)
+			}
+			if m.literal && len(persistentCacheProblems(map[string]string{"ci/golangci.sh": mutated})) == 0 {
+				t.Errorf("the text check passed golangci.sh with %q", m.line)
+			}
+		})
+	}
 	for _, bad := range []string{
 		"ENV GOLANGCI_LINT_CACHE=/go-cache/golangci",
 		"ENV TRIVY_CACHE_DIR=/go-cache/trivy",
 		"ENV GOMODCACHE=/go-cache/mod",
+		"ENV XDG_CACHE_HOME=/go-cache/xdg-cache",
+		`sh "ci/run.sh trivy fs --cache-dir /go-cache/xdg-cache ."`,
+		`extra_env="GOMODCACHE=/tmp/gomod GOLANGCI_LINT_CACHE=/go-cache/build"`,
 	} {
-		if len(persistentCacheProblems(t, bad+"\n")) == 0 {
+		if len(persistentCacheProblems(map[string]string{"x": bad + "\n"})) == 0 {
 			t.Errorf("%q passed the persistent cache set check", bad)
 		}
 	}
-	good := "ENV GOCACHE=/go-cache/build\n"
-	for _, p := range persistentCacheProblems(t, good) {
-		t.Errorf("a Dockerfile with only GOCACHE on the volume failed: %s", p)
+	good := "ENV GOCACHE=/go-cache/build\ngovuln_cache=/go-cache/xdg-cache\nrm -rf /go-cache/xdg-cache/govulncheck\n"
+	for _, p := range persistentCacheProblems(map[string]string{"x": good}) {
+		t.Errorf("the allowed set failed the check: %s", p)
 	}
 }

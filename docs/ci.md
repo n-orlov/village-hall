@@ -111,6 +111,15 @@ prints the size again after a clean. No other build trims the volume, because
 concurrent builds share it. `ci/repocheck/gocachetrim_test.go` covers under the cap
 (no clean), over it (clean) and an unset cap (8192).
 
+`ci/repocheck/runsh_test.go` holds the volume to that set. Every non-test file under
+`ci/`, the `Jenkinsfile` and the root `Dockerfile` may name only `/go-cache`,
+`/go-cache/build`, `/go-cache/xdg-cache` and `/go-cache/xdg-cache/govulncheck`, with
+each path compared whole, so `/go-cache/xdg-cache/golangci` fails. They may set a
+`/go-cache` path only as `GOCACHE`, quality.sh's `govuln_cache` or the mount's `dst`.
+The test also runs `ci/golangci.sh` with a stub `golangci-lint` in the sibling's
+environment, with and without govulncheck's `XDG_CACHE_HOME` inherited. The cache the
+linter would use must resolve outside `/go-cache`.
+
 ### How Trivy reaches its databases
 
 `ci/run.sh` forwards `DEPS_TRIVY_DB_REPOSITORY` and `DEPS_TRIVY_JAVA_DB_REPOSITORY` to
