@@ -41,6 +41,12 @@ func TestFeatures(t *testing.T) {
 	t.Run("agrees", func(t *testing.T) {})
 	t.Run("diverges", func(t *testing.T) {
 		if red == "both" || (red != "" && red == leg) {
+			// Godog names a failed scenario in its "--- Failed steps:"
+			// summary, so ci/suite.sh records the leg as failing on named
+			// scenarios. The "N scenarios (...)" line after it is left out:
+			// it would have ci/suite.sh look for coverage counters this
+			// fixture never writes.
+			fmt.Print("--- Failed steps:\n\n  Scenario: diverges # fixture.feature:7\n    Then it gives the same answer # fixture.feature:8\n      Error: red\n\n")
 			t.Fatalf("scenario is red on the %s leg", leg)
 		}
 	})

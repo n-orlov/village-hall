@@ -159,6 +159,15 @@ func TestCauseNamesEveryCause(t *testing.T) {
 			"leg-divergence.txt":     divergent,
 			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/A_booked_slot_clashes"),
 		}, "test, flaky"},
+		// The same pair inside the one unit: ci/suite.sh recorded the legs
+		// disagreeing and, beside it, a report converter that failed, which
+		// no list explains.
+		{"flaky with a command error in the same unit", map[string]string{
+			"distributed/timing.md":  timingHead + row("Suite", "fail", 1, "fail:1"),
+			"leg-divergence.txt":     divergent,
+			"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/A_booked_slot_clashes"),
+			"suite-failures.txt":     "scenarios postgres\ndivergence\nerror: junit2allure on junit-go.xml\n",
+		}, "test, flaky"},
 		{"a timing failure with a flaky list", merge(fixtures["timing"], map[string]string{
 			"flaky-go.txt": "TestSomething\n",
 		}), "timing, flaky"},
@@ -179,6 +188,43 @@ func TestCauseNamesEveryCause(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if got := derive(t, c.files); got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestCauseReadsTheSuiteFailureRecord: the Suite unit's failure is the leg
+// divergence's consequence only while every reason ci/suite.sh recorded is the
+// divergence itself or a leg failing on named scenarios; any other reason is a
+// command error, a test cause beside the flaky one.
+func TestCauseReadsTheSuiteFailureRecord(t *testing.T) {
+	base := map[string]string{
+		"distributed/timing.md":  timingHead + row("Suite", "fail", 1, "fail:1"),
+		"leg-divergence.txt":     divergent,
+		"unit-failure-suite.txt": suiteFailure("board/features :: TestFeatures", "board/features :: TestFeatures/A_booked_slot_clashes"),
+	}
+	cases := map[string]struct {
+		record string
+		want   string
+	}{
+		"no record (older results)":            {"", "flaky"},
+		"the divergence alone":                 {"divergence\n", "flaky"},
+		"a leg's scenarios and the divergence": {"scenarios postgres\ndivergence\n", "flaky"},
+		"an empty record":                      {"\n", "flaky"},
+		"a converter error beside them":        {"scenarios postgres\ndivergence\nerror: junit2allure on junit-go.xml\n", "test, flaky"},
+		"the Go package matrix beside them":    {"error: Go package matrix\ndivergence\n", "test, flaky"},
+		"legcompare could not compare":         {"scenarios postgres\nerror: ci/legcompare exit 2\n", "test, flaky"},
+		"a leg with no scenario location":      {"error: features/ on the postgres leg, no scenario location\ndivergence\n", "test, flaky"},
+		"a scenarios line of no leg":           {"scenarios\ndivergence\n", "test, flaky"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			files := merge(base, map[string]string{})
+			if c.record != "" {
+				files["suite-failures.txt"] = c.record
+			}
+			if got := derive(t, files); got != c.want {
 				t.Fatalf("derived cause %q, want %q", got, c.want)
 			}
 		})

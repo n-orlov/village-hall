@@ -277,8 +277,12 @@ func TestSuiteOverlapsPlaywrightWithTheGoPassesAndWaitsBeforeMerging(t *testing.
 		t.Errorf("ci/suite.sh: the Playwright messages must be replayed to stderr")
 	}
 	after := suite[wait:]
-	failure, mergeAfter := strings.Index(after, "overall_status=1"), strings.Index(after, "merged_out")
+	// fail_with sets overall_status and records the reason (suite-failures.txt).
+	failure, mergeAfter := strings.Index(after, `fail_with "error: Playwright"`), strings.Index(after, "merged_out")
 	if failure < 0 || (mergeAfter >= 0 && failure > mergeAfter) {
 		t.Errorf("ci/suite.sh: a failed Playwright step must set overall_status at the wait, before the merge")
+	}
+	if !strings.Contains(suite, "fail_with() {\n    overall_status=1\n") {
+		t.Errorf("ci/suite.sh: fail_with must set overall_status=1")
 	}
 }

@@ -165,6 +165,27 @@ outdir=$(cd "$outdir" && pwd)
 echo "ci/suite.sh: writing JUnit/log files to $outdir"
 
 overall_status=0
+# suite-failures.txt (R5): one line for each reason this run fails, written as
+# it happens, so that ci/cause.sh can tell a failure a leg divergence explains
+# from a command error beside it. "divergence" is ci/legcompare's verdict that
+# the database legs disagree; "scenarios <leg>" is a features/ leg that failed
+# on scenarios Godog named (ci/cause.sh still checks each one against the
+# lists); "error: <what>" is every other failure (the Go package matrix, Vitest,
+# Playwright, an install or build, a report converter, a run with no scenario
+# location, missing coverage), which no list explains. A run that passes leaves
+# the file empty. The E2E unit (BOARD_CI_PLAYWRIGHT=only) writes none: its
+# results share the report step's directory with the Suite unit's.
+failures="$outdir/suite-failures.txt"
+if [ "$playwright_mode" != only ]; then
+    : > "$failures"
+fi
+# fail_with <reason>: the run fails, for that reason.
+fail_with() {
+    overall_status=1
+    if [ "$playwright_mode" != only ]; then
+        printf '%s\n' "$1" >> "$failures"
+    fi
+}
 
 # --- 0. the web UI: build it into the binary's embed directory, then Vitest ---
 # (task 007, R11). The build comes first so every Go pass below compiles and
@@ -197,20 +218,20 @@ if [ -f web/package.json ]; then
         echo "ci/suite.sh: using the stashed web UI build (internal/webui/dist), no web build"
         if [ "$playwright_mode" != only ] && ! (cd web && npm ci --no-audit --no-fund) > "$web_build_log" 2>&1; then
             echo "ci/suite.sh: web npm ci failed (see $web_build_log)" >&2
-            overall_status=1
+            fail_with "error: web npm ci"
         fi
     elif ! (cd web && npm ci --no-audit --no-fund && npm run build) > "$web_build_log" 2>&1; then
         echo "ci/suite.sh: web build failed (see $web_build_log)" >&2
-        overall_status=1
+        fail_with "error: web build"
     fi
     if [ "$playwright_mode" != only ]; then
         if ! (cd web && WEB_JUNIT_FILE="$vitest_junit" WEB_COVERAGE_DIR="$outdir/web-coverage" npm run test) > "$vitest_log" 2>&1; then
             echo "ci/suite.sh: Vitest failed (see $vitest_log)" >&2
-            overall_status=1
+            fail_with "error: Vitest"
         fi
         if [ ! -s "$vitest_junit" ]; then
             echo "ci/suite.sh: Vitest wrote no JUnit file at $vitest_junit" >&2
-            overall_status=1
+            fail_with "error: no Vitest JUnit"
         fi
     fi
 fi
@@ -423,11 +444,11 @@ if [ -n "$pkgs" ]; then
 
     if [ "$go_status" -ne 0 ]; then
         echo "ci/suite.sh: Go package matrix failed (exit $go_status)" >&2
-        overall_status=1
+        fail_with "error: Go package matrix"
     fi
 else
     echo "ci/suite.sh: no Go packages found (go list ./... returned nothing)" >&2
-    overall_status=1
+    fail_with "error: no Go packages"
 fi
 
 # --- 2. features/TestFeatures: one run per database leg, no rerun ---
@@ -555,10 +576,14 @@ fi
 
 if [ "$features_status" -ne 0 ]; then
     echo "ci/suite.sh: features/ failed (see $features_log)" >&2
-    overall_status=1
+    if [ "$features_aborted_without_locations" -eq 1 ]; then
+        fail_with "error: features/ on the sqlite leg, no scenario location"
+    else
+        fail_with "scenarios sqlite"
+    fi
 fi
 if ! require_feature_counters sqlite "$features_log" "$sqlite_counters_before"; then
-    overall_status=1
+    fail_with "error: no feature coverage counters on the sqlite leg"
 fi
 
 # --- 2b. every other database leg: the same scenarios against Postgres (task 013, R4) ---
@@ -591,10 +616,14 @@ for leg in $db_legs; do
     extra_legs="$extra_legs $leg"
     if ! run_extra_leg "$leg"; then
         echo "ci/suite.sh: features/ failed on the $leg leg" >&2
-        overall_status=1
+        if [ -n "$leg_locations" ]; then
+            fail_with "scenarios $leg"
+        else
+            fail_with "error: features/ on the $leg leg, no scenario location"
+        fi
     fi
     if ! require_feature_counters "$leg" "$outdir/features-$leg.log" "$leg_counters_before"; then
-        overall_status=1
+        fail_with "error: no feature coverage counters on the $leg leg"
     fi
 done
 features_leg=sqlite
@@ -605,7 +634,7 @@ if [ -n "$playwright_pid" ]; then
     wait "$playwright_pid" || playwright_rc=$?
     cat "$playwright_messages" >&2
     if [ "$playwright_rc" -ne 0 ]; then
-        overall_status=1
+        fail_with "error: Playwright"
     fi
 fi
 
@@ -739,13 +768,20 @@ for leg in $extra_legs; do
     leg_args="$leg_args $leg=$merged_dir/junit-features-$leg.xml"
 done
 if [ -n "$extra_legs" ]; then
+    legcompare_rc=0
     # shellcheck disable=SC2086 # one <leg>=<path> word per leg, paths hold no spaces
-    if go run ./ci/legcompare $leg_args > "$outdir/leg-divergence.txt"; then
+    go run ./ci/legcompare $leg_args > "$outdir/leg-divergence.txt" || legcompare_rc=$?
+    if [ "$legcompare_rc" -eq 0 ]; then
         echo "ci/suite.sh: every scenario gave the same answer on all database legs ($leg_args)"
     else
         cat "$outdir/leg-divergence.txt" >&2
         echo "ci/suite.sh: the database legs disagree, or could not be compared (see $outdir/leg-divergence.txt)" >&2
-        overall_status=1
+        # 1: a scenario disagrees; anything else: the legs could not be compared.
+        if [ "$legcompare_rc" -eq 1 ]; then
+            fail_with divergence
+        else
+            fail_with "error: ci/legcompare exit $legcompare_rc"
+        fi
     fi
 fi
 
@@ -768,14 +804,14 @@ done
 if [ -s "$merged_dir/junit-go.xml" ]; then
     go run ./ci/junit2allure -group unit -o "$allure_dir" "$merged_dir/junit-go.xml" || {
         echo "ci/suite.sh: could not convert $merged_dir/junit-go.xml to Allure results" >&2
-        overall_status=1
+        fail_with "error: junit2allure on junit-go.xml"
     }
 fi
 if [ "$features_native" -eq 0 ] && [ -s "$merged_dir/junit-features.xml" ]; then
     echo "ci/suite.sh: no native features/ Allure results; converting $merged_dir/junit-features.xml instead" >&2
-    go run ./ci/junit2allure -group features -o "$allure_dir" "$merged_dir/junit-features.xml" || overall_status=1
+    go run ./ci/junit2allure -group features -o "$allure_dir" "$merged_dir/junit-features.xml" || fail_with "error: junit2allure on junit-features.xml"
 elif [ -s "$outdir/junit-features-aborted.xml" ]; then
-    go run ./ci/junit2allure -group features -o "$allure_dir" "$outdir/junit-features-aborted.xml" || overall_status=1
+    go run ./ci/junit2allure -group features -o "$allure_dir" "$outdir/junit-features-aborted.xml" || fail_with "error: junit2allure on junit-features-aborted.xml"
 fi
 
 # environment.properties: Allure's Environment widget. -race says whether the
@@ -833,7 +869,7 @@ fi
 ensure_legacy_profile "$features_coverprofile"
 if [ "$feature_scenarios_ran" -eq 1 ] && [ "$(($(wc -l < "$features_coverprofile") - 1))" -le 0 ]; then
     echo "ci/suite.sh: features/ ran scenarios but $features_coverprofile has no blocks: no usable feature coverage, so the merged profile would be unit-only" >&2
-    overall_status=1
+    fail_with "error: no feature coverage blocks"
 fi
 if ! go tool covdata textfmt -i="$unit_covdir" -o="$unit_coverprofile" 2>"$outdir/covdata-unit-textfmt.log"; then
     echo "ci/suite.sh: no unit coverage data in $unit_covdir (see $outdir/covdata-unit-textfmt.log)" >&2
@@ -865,7 +901,7 @@ ensure_legacy_profile "$merged_coverprofile"
 merged_blocks=$(($(wc -l < "$merged_coverprofile") - 1))
 if [ "$merged_blocks" -le 0 ]; then
     echo "ci/suite.sh: merged coverage profile $merged_coverprofile has no blocks (unit+features coverage data was empty)" >&2
-    overall_status=1
+    fail_with "error: no merged coverage blocks"
 fi
 
 # coverage_table <unit-profile> <features-profile>: prints one

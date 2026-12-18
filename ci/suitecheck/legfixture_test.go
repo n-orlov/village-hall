@@ -23,6 +23,20 @@ type legFixtureRun struct {
 
 func runLegFixture(t *testing.T, redOn string, extraEnv ...string) legFixtureRun {
 	t.Helper()
+	module, run, env := legFixtureModule(t, redOn, extraEnv...)
+	cmd := exec.Command("sh", filepath.Join(module, "ci", "suite.sh"))
+	cmd.Dir = module
+	cmd.Env = env
+	run.out, run.err = cmd.CombinedOutput()
+	t.Logf("ci/suite.sh output:\n%s", run.out)
+	return run
+}
+
+// legFixtureModule lays out the fixture module (the real ci/suite.sh and the
+// tools it runs) and returns its directory, its run's paths and the
+// environment ci/suite.sh runs with.
+func legFixtureModule(t *testing.T, redOn string, extraEnv ...string) (string, legFixtureRun, []string) {
+	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatalf("go toolchain not on PATH: %v", err)
 	}
@@ -53,13 +67,7 @@ func runLegFixture(t *testing.T, redOn string, extraEnv ...string) legFixtureRun
 	env = append(env, "GOWORK=off", "BOARD_CI_OUT="+run.outdir, "BOARD_CI_GO_PACKAGES=./unit/",
 		"LEGFIXTURE_RED_ON="+redOn, "LEGFIXTURE_LEG_LOG="+run.legLog)
 	env = append(env, extraEnv...)
-
-	cmd := exec.Command("sh", filepath.Join(module, "ci", "suite.sh"))
-	cmd.Dir = module
-	cmd.Env = env
-	run.out, run.err = cmd.CombinedOutput()
-	t.Logf("ci/suite.sh output:\n%s", run.out)
-	return run
+	return module, run, env
 }
 
 func (r legFixtureRun) read(t *testing.T, rel string) string {

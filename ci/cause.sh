@@ -73,7 +73,13 @@
 #           TestFeatures is named by a divergence of its own package. The Suite
 #           unit with a divergence and no failing test named at all is one too.
 #           A unit that also names an unlisted failing test (a scenario red on
-#           both legs among them), or ran out its bound, is a test cause.
+#           both legs among them), or ran out its bound, is a test cause. So is
+#           a Suite unit whose suite-failures.txt (ci/suite.sh writes one line
+#           per reason it fails) holds a reason other than "divergence" or
+#           "scenarios <leg>": a command error beside the list (a report
+#           converter that failed, the Go package matrix, Vitest, an install,
+#           missing coverage) that no list explains, so the line is
+#           "cause: test, flaky".
 #   infra   a unit ended "fail" with three attempts whose outcome is infra:*.
 #
 # Exit 0: a cause or none. Exit 2: a usage error.
@@ -393,6 +399,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
         function consequence(u,   f, line, t, file, ok, named) {
             if (nlists == 0) return 0
             if (last[u] !~ /^fail:[0-9]+$/) return 0
+            if (u == "Suite" && !suite_list_failures()) return 0
             f = dir "/unit-failure-" slug(u) ".txt"
             ok = 1; ng = 0
             while ((getline line < f) > 0) {
@@ -412,6 +419,22 @@ if [ -f "$dir/distributed/timing.md" ]; then
             # files): the divergence alone explains the Suite unit, nothing else.
             if (named == 0) return u == "Suite" && diverged
             if (ok && ng > 0) ok = godog_paired()
+            return ok
+        }
+        # Whether every reason ci/suite.sh recorded for its failure
+        # (suite-failures.txt, one per line) is one a list can explain: the
+        # legs disagreeing ("divergence") or a leg failing on scenarios Godog
+        # named ("scenarios <leg>", each then checked against the lists). Any
+        # other line is a command error no list explains (a report converter
+        # among them). Records from before the file existed hold none of it,
+        # and are read as they were.
+        function suite_list_failures(   f, line, ok) {
+            f = dir "/suite-failures.txt"
+            ok = 1
+            while ((getline line < f) > 0) {
+                if (line !~ /^(divergence|scenarios [A-Za-z0-9_-]+)$/ && line ~ /[^ \t]/) ok = 0
+            }
+            close(f)
             return ok
         }
         BEGIN {
