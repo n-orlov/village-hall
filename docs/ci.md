@@ -209,7 +209,12 @@ the other legs write files named for them: `features-<leg>.log` and
 write a merged JUnit, `junit-merged/junit-features-<leg>.xml`, kept apart so that
 one scenario run on both legs is never read as a retry of itself, and
 `ci/legcompare` reads them: a scenario green on one leg and red on another is
-written to `leg-divergence.txt` and fails the suite. A scenario red on both legs
+written to `leg-divergence.txt` and fails the suite. `ci/suite.sh` builds the
+tool and runs the binary, never `go run` (which exits 1 for any failing status),
+so it keeps the tool's own exit status: 1 is the divergence, recorded as
+`divergence` in `suite-failures.txt`; 2 (an input error, a leg's merged JUnit
+missing among them) is `error: ci/legcompare exit 2`, and a tool that does not
+build is `error: ci/legcompare build`. A scenario red on both legs
 fails its legs, not the comparison, and one that only some legs run is not
 compared. `ci/summary.sh` counts every leg. Allure covers the SQLite leg only:
 the same scenario on a second leg would share a history id with it and read as
@@ -486,6 +491,12 @@ the real `ci/suite.sh` through `ci/unitrun.sh` on the database-leg fixture with
 a scenario red on the Postgres leg alone and a `ci/junit2allure` that exits 42:
 `ci/summary.sh --cause` prints `cause: test, flaky` (the divergence alone
 `cause: flaky`, the converter error alone `cause: test`).
+`ci/suitecheck/legcompareerror_test.go` runs it with a scenario red on the
+SQLite leg alone and a flaky list naming that failure: a `ci/legcompare` that
+exits 2 records `error: ci/legcompare exit 2`, one that does not build records
+`error: ci/legcompare build`, and both make `ci/summary.sh --cause` print
+`cause: test, flaky`; the real tool records `divergence` and the line is
+`cause: flaky`.
 `ci/suitecheck/summarycause_test.go` runs `ci/summary.sh --cause` over records
 that yield `cause: test, flaky` and asserts the line arrives whole; it fails for
 a copy of the script that drops the line or cuts it at the `, `.

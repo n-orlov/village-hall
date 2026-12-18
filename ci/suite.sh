@@ -768,10 +768,23 @@ for leg in $extra_legs; do
     leg_args="$leg_args $leg=$merged_dir/junit-features-$leg.xml"
 done
 if [ -n "$extra_legs" ]; then
+    # ci/legcompare is built, then run, never `go run`: go run exits 1 whatever
+    # non-zero status the program exits with, so its input error (2) would read
+    # as the divergence verdict (1). A build that fails is a command error too.
     legcompare_rc=0
-    # shellcheck disable=SC2086 # one <leg>=<path> word per leg, paths hold no spaces
-    go run ./ci/legcompare $leg_args > "$outdir/leg-divergence.txt" || legcompare_rc=$?
-    if [ "$legcompare_rc" -eq 0 ]; then
+    legcompare_dir=$(mktemp -d "${TMPDIR:-/tmp}/board-ci-legcompare.XXXXXX")
+    if go build -o "$legcompare_dir/legcompare" ./ci/legcompare; then
+        # shellcheck disable=SC2086 # one <leg>=<path> word per leg, paths hold no spaces
+        "$legcompare_dir/legcompare" $leg_args > "$outdir/leg-divergence.txt" || legcompare_rc=$?
+    else
+        : > "$outdir/leg-divergence.txt"
+        legcompare_rc=build
+    fi
+    rm -rf "$legcompare_dir"
+    if [ "$legcompare_rc" = build ]; then
+        echo "ci/suite.sh: ci/legcompare did not build, so the database legs were not compared" >&2
+        fail_with "error: ci/legcompare build"
+    elif [ "$legcompare_rc" -eq 0 ]; then
         echo "ci/suite.sh: every scenario gave the same answer on all database legs ($leg_args)"
     else
         cat "$outdir/leg-divergence.txt" >&2

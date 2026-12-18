@@ -23,15 +23,24 @@ const brokenConverter = "package main\n\nimport \"os\"\n\nfunc main() { os.Exit(
 // ci/summary.sh --cause prints for its results.
 func suiteCause(t *testing.T, redOn string, converterFails bool) string {
 	t.Helper()
-	root, err := repositoryRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
 	module, run, env := legFixtureModule(t, redOn, "BOARD_CI_PLAYWRIGHT=skip")
 	if converterFails {
 		if err := os.WriteFile(filepath.Join(module, "ci", "junit2allure", "main.go"), []byte(brokenConverter), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	return suiteCauseIn(t, module, run, env, nil)
+}
+
+// suiteCauseIn runs the Suite unit, as the Jenkinsfile does, in a fixture
+// module legFixtureModule made, writes the records named in extra (a flaky
+// list another unit's gate would leave, by name under the results directory)
+// beside its results, and returns the cause line ci/summary.sh --cause prints.
+func suiteCauseIn(t *testing.T, module string, run legFixtureRun, env []string, extra map[string]string) string {
+	t.Helper()
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatal(err)
 	}
 	copyFile(t, filepath.Join(root, "ci", "unitrun.sh"), filepath.Join(module, "ci", "unitrun.sh"), 0o755)
 	cmd := exec.Command("sh", filepath.Join(module, "ci", "unitrun.sh"), "Suite", "600", run.outdir, "--",
@@ -57,6 +66,11 @@ func suiteCause(t *testing.T, redOn string, converterFails bool) string {
 	}
 	if err := os.WriteFile(timing, []byte(causeTimingHead+"| Suite | "+result+" | 1 | int21h-ws | 0.1 | 5.0 | "+outcome+" |\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	for name, text := range extra {
+		if err := os.WriteFile(filepath.Join(run.outdir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return causeOf(t, filepath.Join(root, "ci", "summary.sh"), run.outdir)
 }
