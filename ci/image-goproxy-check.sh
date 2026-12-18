@@ -19,8 +19,10 @@
 # the final image and one of the Dockerfile's Go stage (BOARD_IMAGE_TARGET=build; the
 # intermediate image is where a build arg would be kept). Then ci/goproxy-leak-scan.sh looks
 # for any part of the case's GOPROXY in: the failing build's output, the BuildKit build
-# record of every build (`docker buildx history inspect`: build args, secrets, frontend
-# attributes), and each image's `docker history --no-trunc` and `docker image inspect`.
+# record of every build each ci/image-build.sh run started (ci/buildx-records.sh: every
+# ref its history gained, both builds of a successful run, so `docker buildx history
+# inspect` of each: build args, secrets, frontend attributes), and each image's
+# `docker history --no-trunc` and `docker image inspect`.
 #
 #   ci/image-goproxy-check.sh
 set -eu
@@ -31,6 +33,7 @@ cd "$repo_root"
 buildx_image='docker/buildx-bin:0.27.0@sha256:d989e4378c270b8ae1b05ee52c99b9be6a75f1aa06fd5564beac05cddbedb86b'
 buildkit_image='moby/buildkit:v0.26.0@sha256:93da6a53287490dd3b35952f73a109654ed9f260f2e6434db925125fa3ac6b2a'
 # The Dockerfile's `build` stage image: it runs the fake proxy too, so nothing new is pulled.
+# shellcheck disable=SC2016 # $BUILDPLATFORM is the Dockerfile's own text, matched literally
 go_image=$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*\) AS build$/\1/p' Dockerfile)
 [ -n "$go_image" ] || { echo "ci/image-goproxy-check.sh: no golang image on the Dockerfile's build stage" >&2; exit 1; }
 
@@ -116,25 +119,30 @@ scratch_repo() {
 	printf '<!doctype html>\n' >"$dir/internal/webui/dist/index.html"
 }
 
-# record <file-prefix> <image-tag|"">: the build record of the newest build, and the
-# history and configuration of the image it loaded.
-record() {
-	ref=$(docker buildx history ls --builder "$builder" --format '{{.Ref}}' 2>/dev/null | head -n 1 || true)
-	if [ -n "$ref" ]; then
-		docker buildx history inspect "$ref" --builder "$builder" --format json >"$1.record" 2>&1 || true
-	else
-		: >"$1.record"
-	fi
-	if [ -n "$2" ]; then
-		docker history --no-trunc --format '{{.CreatedBy}}' "$2" >"$1.history"
-		docker image inspect "$2" >"$1.inspect"
-	fi
-}
-
 problems=0
 fail() {
 	echo "ci/image-goproxy-check.sh: $*" >&2
 	problems=$((problems + 1))
+}
+
+# snapshot <file-prefix>: the refs of every build the builder has run so far, taken before
+# a ci/image-build.sh run.
+snapshot() {
+	sh ci/buildx-records.sh refs "$builder" >"$1.before" ||
+		fail "the build history of the probe's builder cannot be listed"
+}
+
+# record <file-prefix> <builds> <image-tag|"">: the build record of every build that run
+# started (at least <builds> of them; ci/image-build.sh runs two when it succeeds, the
+# multi-platform OCI build and the amd64 load, and stops after the first when it fails),
+# and the history and configuration of the image it loaded.
+record() {
+	sh ci/buildx-records.sh since "$builder" "$1.before" "$2" "$1.record" ||
+		fail "the build records of $1 are missing or cannot be read"
+	if [ -n "$3" ]; then
+		docker history --no-trunc --format '{{.CreatedBy}}' "$3" >"$1.history"
+		docker image inspect "$3" >"$1.inspect"
+	fi
 }
 
 # run_case <name> <health-path|""> <GOPROXY|""> <proxy-is-used: cache|upstream|none>
@@ -161,16 +169,25 @@ run_case() {
 
 	if [ -n "$proxy" ]; then
 		scratch_repo "$out/fail" yes "$name fail"
+		snapshot "$out/fail"
 		if (cd "$out/fail" && BOARD_IMAGE_BUILDER=$builder sh ci/image-build.sh "$out/fail/out/board-image.tar") >"$out/fail.out" 2>&1; then
 			fail "$name: the build of a module no proxy has succeeded"
 		fi
-		record "$out/fail" ""
+		record "$out/fail" 1 ""
 		requests=$(docker logs "$server" 2>&1 | tail -n +"$((before + 1))" | grep -v ' /\(un\)\{0,1\}healthy$' || true)
 		cache=$(printf '%s\n' "$requests" | grep -c '^cache ' || true)
 		upstream=$(printf '%s\n' "$requests" | grep -c '^upstream ' || true)
 		case $asked in
-		cache) [ "$cache" -gt 0 ] && [ "$upstream" -gt 0 ] || fail "$name: the cache saw $cache requests and upstream $upstream, want some of each" ;;
-		upstream) [ "$cache" -eq 0 ] && [ "$upstream" -gt 0 ] || fail "$name: the cache saw $cache requests and upstream $upstream, want none and some" ;;
+		cache)
+			if [ "$cache" -eq 0 ] || [ "$upstream" -eq 0 ]; then
+				fail "$name: the cache saw $cache requests and upstream $upstream, want some of each"
+			fi
+			;;
+		upstream)
+			if [ "$cache" -ne 0 ] || [ "$upstream" -eq 0 ]; then
+				fail "$name: the cache saw $cache requests and upstream $upstream, want none and some"
+			fi
+			;;
 		esac
 		if ! grep -q 'go mod download' "$out/fail.out"; then
 			fail "$name: the failing build's output does not show the go mod download step"
@@ -183,10 +200,11 @@ run_case() {
 		scratch_repo "$out/ok$n" no "$name ok $n"
 		tag="board-goproxy-probe:$name-$n-$$"
 		images="$images $tag"
+		snapshot "$out/ok$n"
 		(cd "$out/ok$n" && BOARD_IMAGE_BUILDER=$builder BOARD_IMAGE_TARGET=$target BOARD_IMAGE_TAG=$tag \
 			sh ci/image-build.sh "$out/ok$n/out/board-image.tar") >"$out/ok$n.out" 2>&1 ||
 			{ cat "$out/ok$n.out" >&2; fail "$name: the build of a module with no dependencies failed"; continue; }
-		record "$out/ok$n" "$tag"
+		record "$out/ok$n" 2 "$tag"
 	done
 
 	if [ "$asked" = none ]; then

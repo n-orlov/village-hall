@@ -122,10 +122,17 @@ proxy it runs one failing download (a module no proxy has) and two successful bu
 of the final image and one of the Go stage (`BOARD_IMAGE_TARGET=build`, the intermediate
 image where a build arg would be kept). `ci/goproxy-leak-scan.sh` then fails the probe when
 any part of that case's `GOPROXY` (the whole value, an element, userinfo, host with port,
-bare host) appears in the failing build's output, in any build's `docker buildx history
-inspect` record, or in any image's `docker history --no-trunc` or `docker image inspect`;
-its report names the place and line, never the address. `ci/repocheck/goproxyscan_test.go`
-gives the scanner each part in each place, and pins the probe's wiring.
+bare host) appears in the failing build's output, in the `docker buildx history inspect`
+record of every build a run started, or in any image's `docker history --no-trunc` or
+`docker image inspect`; its report names the place and line, never the address. The
+records come from `ci/buildx-records.sh`, which lists the builder's history before each
+`ci/image-build.sh` run and inspects every build the run added, so both builds of a
+successful run (the multi-platform OCI build and the amd64 load) are scanned, not only the
+newest; fewer new records than the run started (two, or one for the failing download), or
+one that cannot be listed or inspected, fails the probe. `ci/repocheck/goproxyscan_test.go`
+gives the scanner each part in each place, runs `ci/buildx-records.sh` against a stub
+`docker` (a `GOPROXY` build arg kept only in the OCI build's record, the older of the two,
+is found; a missing or unreadable record fails), and pins the probe's wiring.
 
 ### What the cache volume keeps, and the nightly trim
 
