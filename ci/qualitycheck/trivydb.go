@@ -14,13 +14,28 @@
 // Java database whenever the scanned tree or image holds a Java archive.
 package main
 
-import "strings"
+import (
+	"fmt"
+	"io"
+	"strings"
+)
 
 // dbArgsLine is trivyDBArgs as one line of space-separated words, what
 // `ci/qualitycheck -trivy-db-args` prints for ci/release-build.sh. No flag value holds
 // a space, so the shell can split it.
 func dbArgsLine(getenv func(string) string) string {
 	return strings.Join(trivyDBArgs(getenv), " ")
+}
+
+// printDBArgsMode is the -trivy-db-args mode of main: when requested it writes
+// dbArgsLine's line, newline-terminated, to w and reports true, meaning the run
+// is over; otherwise it writes nothing and reports false.
+func printDBArgsMode(requested bool, getenv func(string) string, w io.Writer) (stop bool) {
+	if !requested {
+		return false
+	}
+	_, _ = fmt.Fprintln(w, dbArgsLine(getenv))
+	return true
 }
 
 // trivyVersion is the trivy release ci/Dockerfile pins; the defaults below are

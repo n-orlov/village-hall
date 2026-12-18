@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"fmt"
 	"os"
 	"os/exec"
@@ -113,21 +114,30 @@ func main() {
 	flag.StringVar(&sbomBase.OutDir, "sbom-outdir", "ci-results", "directory the SBOM gates write their CycloneDX files into")
 	printDBArgs := flag.Bool("trivy-db-args", false, "print the trivy database flags trivyDBArgs builds from the environment, one line, and exit (ci/release-build.sh)")
 	flag.Parse()
-	if *printDBArgs {
-		fmt.Println(dbArgsLine(os.Getenv))
+	if printDBArgsMode(*printDBArgs, os.Getenv, os.Stdout) {
 		return
 	}
 	sbomBase.Binary, sbomBase.CacheDir = trivyBase.Binary, trivyBase.CacheDir
 	trivyBase.DBArgs = trivyDBArgs(os.Getenv)
 	sbomBase.DBArgs = trivyBase.DBArgs
 
-	report, exitCode, err := run(*configPath, *profilePath)
+	os.Exit(finish(run(*configPath, *profilePath)))
+}
+
+// finish writes run's outcome and returns the process exit code: a usage error
+// goes to stderr as "qualitycheck: <err>", anything else prints the report.
+func finish(report string, exitCode int, err error) int {
+	return finishTo(os.Stdout, os.Stderr, report, exitCode, err)
+}
+
+// finishTo is finish with its two streams named, so a test can read them.
+func finishTo(stdout, stderr io.Writer, report string, exitCode int, err error) int {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "qualitycheck:", err)
-		os.Exit(exitCode)
+		_, _ = fmt.Fprintln(stderr, "qualitycheck:", err)
+		return exitCode
 	}
-	fmt.Print(report)
-	os.Exit(exitCode)
+	_, _ = fmt.Fprint(stdout, report)
+	return exitCode
 }
 
 // gateResult is one gate's outcome: its report section and whether it

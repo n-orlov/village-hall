@@ -120,7 +120,7 @@ func TestDatabaseDownloadingTrivyCallsUseTheFunction(t *testing.T) {
 		t.Errorf("ci/qualitycheck/sbom.go adds o.DBArgs to %d of its 2 trivy command lines (image, fs)", n)
 	}
 	main := files["ci/qualitycheck/main.go"]
-	for _, want := range []string{"trivyBase.DBArgs = trivyDBArgs(os.Getenv)", "sbomBase.DBArgs = trivyBase.DBArgs", `"trivy-db-args"`, "dbArgsLine(os.Getenv)"} {
+	for _, want := range []string{"trivyBase.DBArgs = trivyDBArgs(os.Getenv)", "sbomBase.DBArgs = trivyBase.DBArgs", `"trivy-db-args"`, "printDBArgsMode(*printDBArgs, os.Getenv, os.Stdout)"} {
 		if !strings.Contains(main, want) {
 			t.Errorf("ci/qualitycheck/main.go lacks %q", want)
 		}

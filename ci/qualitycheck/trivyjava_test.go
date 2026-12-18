@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,6 +70,47 @@ func TestDBArgsLine(t *testing.T) {
 	got := dbArgsLine(envOf(map[string]string{"DEPS_TRIVY_JAVA_DB_REPOSITORY": testCacheJava}))
 	if want := "--java-db-repository " + testCacheJava + "," + defaultJava; got != want {
 		t.Errorf("dbArgsLine = %q, want %q", got, want)
+	}
+}
+
+// TestPrintDBArgsMode: -trivy-db-args prints the function's line and stops the run;
+// without the flag nothing is printed and the run goes on.
+func TestPrintDBArgsMode(t *testing.T) {
+	cases := []struct {
+		name      string
+		requested bool
+		env       map[string]string
+		wantOut   string
+		wantStop  bool
+	}{
+		{"requested, set", true, map[string]string{"DEPS_TRIVY_JAVA_DB_REPOSITORY": testCacheJava},
+			"--java-db-repository " + testCacheJava + "," + defaultJava + "\n", true},
+		{"requested, unset", true, nil, "\n", true},
+		{"not requested, set", false, map[string]string{"DEPS_TRIVY_DB_REPOSITORY": testCacheDB}, "", false},
+		{"not requested, unset", false, nil, "", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out strings.Builder
+			stop := printDBArgsMode(c.requested, envOf(c.env), &out)
+			if stop != c.wantStop || out.String() != c.wantOut {
+				t.Errorf("printDBArgsMode = (stop %v, %q), want (%v, %q)", stop, out.String(), c.wantStop, c.wantOut)
+			}
+		})
+	}
+}
+
+// TestFinishTo: a usage error goes to stderr with its exit code and prints no report;
+// a finished run prints its report to stdout and returns its code.
+func TestFinishTo(t *testing.T) {
+	var out, errOut strings.Builder
+	if got := finishTo(&out, &errOut, "ignored", 2, errors.New("boom")); got != 2 || out.String() != "" || errOut.String() != "qualitycheck: boom\n" {
+		t.Errorf("error: code %d stdout %q stderr %q", got, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if got := finishTo(&out, &errOut, "report\n", 1, nil); got != 1 || out.String() != "report\n" || errOut.String() != "" {
+		t.Errorf("report: code %d stdout %q stderr %q", got, out.String(), errOut.String())
 	}
 }
 
