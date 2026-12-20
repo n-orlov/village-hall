@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialFocusIndex, keyAction, nextFocusIndex, returnFocusTarget } from './focustrap.ts';
+import { initialFocusIndex, keyAction, nextFocusIndex, refocusAfterBatch, returnFocusTarget } from './focustrap.ts';
 
 describe('initialFocusIndex', () => {
   it('focuses the first element by default', () => {
@@ -60,6 +60,22 @@ describe('returnFocusTarget', () => {
   });
   it('is null with neither opener nor fallback', () => {
     expect(returnFocusTarget<string>(null, usable, null)).toBeNull();
+  });
+});
+
+describe('refocusAfterBatch', () => {
+  const usable = (el: string) => el !== 'gone';
+  it('returns to the opener when focus was left nowhere', () => {
+    expect(refocusAfterBatch('opener', usable, true)).toBe('opener');
+  });
+  it('leaves a focus the operator moved during the batch alone', () => {
+    expect(refocusAfterBatch('opener', usable, false)).toBeNull();
+  });
+  it('is null when the opener is no longer usable', () => {
+    expect(refocusAfterBatch('gone', usable, true)).toBeNull();
+  });
+  it('is null when there was no opener', () => {
+    expect(refocusAfterBatch<string>(null, usable, true)).toBeNull();
   });
 });
 

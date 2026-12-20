@@ -30,6 +30,16 @@ export function returnFocusTarget<T>(opener: T | null, isUsable: (el: T) => bool
   return opener !== null && isUsable(opener) ? opener : fallback;
 }
 
+/**
+ * Element focus goes back to once a batch a confirm started has ended. The confirm's opener (Close all, Close selected) is
+ * disabled while the batch runs, so the dialog's own return on close finds it unusable and focus falls to the page: the
+ * opener takes it back when the batch ends, if it is still usable and focus was left nowhere meanwhile (`idle`). Null
+ * otherwise, so a focus the operator moved during the batch stays where it is.
+ */
+export function refocusAfterBatch<T>(opener: T | null, isUsable: (el: T) => boolean, idle: boolean): T | null {
+  return idle ? returnFocusTarget(opener, isUsable, null) : null;
+}
+
 /** The action for a key pressed while focus sits at `current` of `count` focusable elements. */
 export function keyAction(key: string, shiftKey: boolean, current: number, count: number): KeyAction {
   if (key === 'Escape') return { kind: 'close' };

@@ -25,7 +25,7 @@
     type ActionKind,
     type ActionsState,
   } from './lib/attentionActions';
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { nowHash, type AttentionFilter } from './lib/attention';
   import { chipsActive, initiativeChoices, withCurrentSources, withFreshSources, withoutSource, type ChipState, type TagChoice } from './lib/chipFilter';
   import {
@@ -48,6 +48,7 @@
   import { CatalogReads } from './lib/catalogReads';
   import { copyText } from './lib/clipboard';
   import { BatchRunner } from './lib/batch';
+  import { refocusAfterBatch } from './lib/focustrap';
   import { Selection } from './lib/selection';
   import {
     bulkDisabled,
@@ -462,17 +463,25 @@
   $effect(() => selection.setStale(bulkOff));
   $effect(() => selection.setVisible(doneRows.map((r) => r.row.id)));
 
+  // The button that opened the confirm: the batch disables it, so focus is handed back to it when the batch ends.
+  let closeOpener: HTMLElement | null = null;
   function openClose(refs: ReadonlySet<string> | undefined) {
     if (bulkOff || runner.running) return;
     const rows = doneRows.filter((r) => refs === undefined || refs.has(r.row.id)).map((r) => r.row);
-    if (rows.length > 0) closing = openCloseConfirm(rows);
+    if (rows.length === 0) return;
+    closeOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closing = openCloseConfirm(rows);
   }
   async function closeBatch() {
     const confirm = closing;
     closing = undefined;
     if (confirm === undefined) return;
+    const opener = closeOpener;
     const result = await runner.run(closeItems(confirm), closeStep(actionsApi, confirm), { selection, verb: 'Closed' });
     if (result !== undefined) toast = result.summary;
+    await tick();
+    const idle = document.activeElement === null || document.activeElement === document.body;
+    refocusAfterBatch<HTMLElement>(opener, (el) => el.isConnected && !el.matches(':disabled'), idle)?.focus();
   }
 
   const action = 'min-h-11 min-w-11 rounded-md border border-border bg-surface-raised px-3 text-sm font-medium text-text';

@@ -104,6 +104,8 @@ for (const vp of layoutViewports) {
       await expect(page.getByRole('dialog')).toBeHidden();
       await expect(count(page)).toHaveText('1 selected');
       await expect(rowBox(page, s.tasks[0])).toBeChecked();
+      await expect(rowBox(page, s.tasks[1])).not.toBeChecked();
+      await expect(page.getByRole('button', { name: 'Close selected (1)' })).toBeFocused();
       expect(await taskOf(s.api, s.tasks[0].ref)).toMatchObject({ status: 'done' });
       await s.api.dispose();
     });
@@ -112,7 +114,11 @@ for (const vp of layoutViewports) {
       const s = await seed(playwright, baseURL, `${vp.name}-fail`);
       const refused = s.tasks[1];
       await page.route(`**/api/v1/tasks/${refused.ref}/close`, (route) =>
-        route.fulfill({ status: 409, contentType: 'application/problem+json', body: JSON.stringify({ title: 'Conflict', status: 409, detail: 'already closed elsewhere' }) }),
+        route.fulfill({
+          status: 409,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ type: 'about:blank', title: 'Conflict', status: 409, detail: 'already closed elsewhere', next: 'Read what exists, or choose another name.' }),
+        }),
       );
       await openDone(page, s.first);
       await page.getByRole('button', { name: 'Close all (2)', exact: true }).click();
@@ -122,8 +128,41 @@ for (const vp of layoutViewports) {
       await expect(rowBox(page, refused)).toBeChecked();
       await expect(count(page)).toHaveText('1 selected');
       await expect(band(page, 'done').getByTestId('bulk-row-error')).toHaveText('already closed elsewhere');
+      // The batch disabled Close all while it ran; focus comes back to it once the batch ends (SPEC 11, the dialog's opener).
+      await expect(page.getByRole('button', { name: 'Close all (1)', exact: true })).toBeFocused();
       expect(await taskOf(s.api, s.tasks[0].ref)).toMatchObject({ status: 'closed' });
       expect(await taskOf(s.api, refused.ref)).toMatchObject({ status: 'done' });
+      await s.api.dispose();
+    });
+
+    test('the confirm keeps its list when a listed task closes elsewhere, and focus returns to Close selected', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-frozen`);
+      await openDone(page, s.first, s.second);
+      for (const task of s.tasks) await rowBox(page, task).check();
+      await page.getByRole('button', { name: 'Close selected (2)' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Close tasks' });
+      await expect(dialog.getByTestId('bulk-close-row')).toHaveCount(2);
+      expect((await s.api.post(`/api/v1/tasks/${s.tasks[0].ref}/close`, { data: { resolution: 'completed' } })).status()).toBe(200);
+      await expect(rows(page)).toHaveCount(2, FIVE_SECONDS);
+      await expect(dialog.getByTestId('bulk-close-row')).toHaveCount(2);
+      await dialog.getByRole('button', { name: 'Close 2', exact: true }).click();
+      await expect(page.getByTestId('toast')).toHaveText(new RegExp(`^Closed 1, 1 failed: ${s.tasks[0].ref} `), FIVE_SECONDS);
+      await expect(rows(page)).toHaveCount(1, FIVE_SECONDS);
+      // Nothing failed is still shown, so nothing is ticked and the bar has gone: focus has nowhere to come back to.
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await rowBox(page, s.other).check();
+      await page.getByRole('button', { name: 'Close selected (1)' }).click();
+      await page.route(`**/api/v1/tasks/${s.other.ref}/close`, (route) =>
+        route.fulfill({
+          status: 409,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ type: 'about:blank', title: 'Conflict', status: 409, detail: 'refused here', next: 'Read what exists, or choose another name.' }),
+        }),
+      );
+      await dialog.getByRole('button', { name: 'Close 1', exact: true }).click();
+      await expect(page.getByTestId('toast')).toHaveText(`Closed 0, 1 failed: ${s.other.ref} refused here`, FIVE_SECONDS);
+      await expect(rowBox(page, s.other)).toBeChecked();
+      await expect(page.getByRole('button', { name: 'Close selected (1)' })).toBeFocused();
       await s.api.dispose();
     });
 
@@ -175,13 +214,13 @@ for (const vp of layoutViewports) {
       await boxes.nth(0).check();
       await expect(selectAll(page)).toHaveAttribute('aria-checked', 'mixed');
       expect(await selectAll(page).evaluate((el: HTMLInputElement) => el.indeterminate)).toBe(true);
-      await boxes.nth(2).click({ modifiers: ['Shift'], force: true });
+      await boxes.nth(2).click({ modifiers: ["Shift"] });
       await expect(count(page)).toHaveText('3 selected');
       for (let n = 0; n < 3; n++) await expect(boxes.nth(n)).toBeChecked();
       await expect(selectAll(page)).toHaveAttribute('aria-checked', 'true');
-      await selectAll(page).click({ force: true });
+      await selectAll(page).click();
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
-      await selectAll(page).click({ force: true });
+      await selectAll(page).click();
       await expect(count(page)).toHaveText('3 selected');
       await s.api.dispose();
     });
