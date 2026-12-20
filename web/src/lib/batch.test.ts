@@ -162,6 +162,50 @@ describe("batch runner", () => {
     expect(runner.total).toBe(0);
   });
 
+  it("runs only the selection of the run in flight, and none when idle", async () => {
+    const runner = new BatchRunner();
+    const mine = selected(["board-1"]);
+    const other = selected(["board-2"]);
+    expect(runner.runs(mine)).toBe(false);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const first = runner.run(items(["board-1"]), async () => gate, {
+      selection: mine,
+      verb: "Acknowledged",
+    });
+    expect(runner.runs(mine)).toBe(true);
+    expect(runner.runs(other)).toBe(false);
+    const refused = await runner.run(items(["board-2"]), async () => undefined, {
+      selection: other,
+      verb: "Closed",
+    });
+    expect(refused).toBeUndefined();
+    expect(runner.runs(mine)).toBe(true);
+    expect(runner.runs(other)).toBe(false);
+    release();
+    await first;
+    expect(runner.runs(mine)).toBe(false);
+    const second = runner.run(items(["board-2"]), async () => undefined, {
+      selection: other,
+      verb: "Closed",
+    });
+    expect(runner.runs(other)).toBe(true);
+    expect(runner.runs(mine)).toBe(false);
+    await second;
+    expect(runner.runs(other)).toBe(false);
+  });
+
+  it("runs no selection once a run is cancelled", async () => {
+    const runner = new BatchRunner();
+    const mine = selected(["board-1"]);
+    await runner.run(items(["board-1"]), async () => undefined, {
+      selection: mine,
+      verb: "Closed",
+      confirm: () => false,
+    });
+    expect(runner.runs(mine)).toBe(false);
+  });
+
   it("frees the runner when a run is cancelled or throws out of the confirm", async () => {
     const runner = new BatchRunner();
     await expect(

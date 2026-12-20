@@ -1,6 +1,7 @@
 // The wording and the guards of the bulk bar (BulkBar.svelte, PRD R3): the `N selected` count, the `Closing 3 of 11` progress
 // line, whether the bar is drawn and whether its buttons may be used, and the clear handler. No DOM, no Svelte.
 
+import type { BatchRunner } from './batch';
 import type { Selection } from './selection';
 
 /** The count label of the bar: `3 selected`. */
@@ -11,6 +12,14 @@ export function countLabel(count: number): string {
 /** The progress line of a batch in flight: `Closing 3 of 11`. */
 export function progressLabel(verb: string, at: number, total: number): string {
   return `${verb} ${at} of ${total}`;
+}
+
+/**
+ * The progress a bar shows: `Closing 3 of 11` while the runner runs this bar's own batch (the one reconciling with its
+ * selection), empty otherwise, so the bar of another band locked by the shared runner shows no progress of its own.
+ */
+export function barProgress(runner: BatchRunner, selection: Selection, verb: string): string {
+  return runner.runs(selection) ? progressLabel(verb, runner.current, runner.total) : '';
 }
 
 /** The bar is drawn only with something ticked and its band open. */

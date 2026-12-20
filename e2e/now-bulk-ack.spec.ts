@@ -177,6 +177,70 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    test('a batch in one band locks the other band and only the running band reports its progress', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-lock`);
+      const ref = (await created(s.api, '/api/v1/tasks', { initiative: s.first, title: 'Finished beside' })).ref;
+      expect((await s.api.post(`/api/v1/tasks/${ref}/done`, { data: {} })).status()).toBe(200);
+      await openExpired(page, s.first);
+      const doneBox = band(page, 'done').getByRole('checkbox', { name: `Select ${ref} Finished beside`, exact: true });
+      await expect(doneBox).toBeVisible(FIVE_SECONDS);
+      const doneBar = band(page, 'done').getByTestId('bulk-bar');
+      const expiredBar = band(page, 'expired').getByTestId('bulk-bar');
+      const closeSelected = doneBar.getByRole('button', { name: 'Close selected (1)' });
+      const ackSelected = expiredBar.getByRole('button', { name: 'Acknowledge selected (1)' });
+      await doneBox.check();
+      await rowBox(page, s.leases[0]).check();
+      await rowBox(page, s.leases[1]).check();
+      await rowBox(page, s.leases[1]).uncheck();
+      await expect(expiredBar.getByTestId('bulk-count')).toHaveText('1 selected');
+      if (vp.name === 'phone') {
+        // On the phone each open band with ticks keeps room for its bar under its rows.
+        const pad = (key: 'done' | 'expired') => band(page, key).getByTestId('band-rows').evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
+        for (const [key, bar] of [['done', doneBar], ['expired', expiredBar]] as const) {
+          const height = (await bar.boundingBox())!.height;
+          expect(height).toBeGreaterThan(0);
+          await expect.poll(() => pad(key), FIVE_SECONDS).toBeCloseTo(height, 0);
+        }
+      }
+      // The acknowledge is held at a gate: the Expired bar reports it, the Done bar is locked and reports nothing.
+      let releaseAck: () => void = () => undefined;
+      const ackGate = new Promise<void>((resolve) => (releaseAck = resolve));
+      await page.route(`**/api/v1/leases/${s.leases[0].lease}/ack`, async (route) => {
+        await ackGate;
+        await route.continue();
+      });
+      await ackSelected.click();
+      await page.getByRole('dialog', { name: 'Acknowledge 1 expired lease?' }).getByRole('button', { name: 'Acknowledge', exact: true }).click();
+      await expect(expiredBar.getByTestId('bulk-progress')).toHaveText('Acknowledging 1 of 1', FIVE_SECONDS);
+      await expect(doneBar.getByTestId('bulk-progress')).toHaveCount(0);
+      await expect(doneBar.getByTestId('bulk-count')).toHaveText('1 selected');
+      await expect(closeSelected).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Close all (1)', exact: true })).toBeDisabled();
+      releaseAck();
+      await expect(page.getByTestId('toast')).toHaveText('Acknowledged 1', FIVE_SECONDS);
+      await expect(closeSelected).toBeEnabled(FIVE_SECONDS);
+      // Now the other way round: the close is held, the Done bar reports it and the Expired bar reports nothing.
+      await rowBox(page, s.leases[1]).check();
+      let releaseClose: () => void = () => undefined;
+      const closeGate = new Promise<void>((resolve) => (releaseClose = resolve));
+      await page.route(`**/api/v1/tasks/${ref}/close`, async (route) => {
+        await closeGate;
+        await route.continue();
+      });
+      await closeSelected.click();
+      await page.getByRole('dialog', { name: 'Close tasks' }).getByRole('button', { name: 'Close 1', exact: true }).click();
+      await expect(doneBar.getByTestId('bulk-progress')).toHaveText('Closing 1 of 1', FIVE_SECONDS);
+      await expect(expiredBar.getByTestId('bulk-progress')).toHaveCount(0);
+      await expect(expiredBar.getByRole('button', { name: 'Acknowledge selected (1)' })).toBeDisabled();
+      await expect(page.getByRole('button', { name: 'Acknowledge all (1)', exact: true })).toBeDisabled();
+      releaseClose();
+      await expect(page.getByTestId('toast')).toHaveText('Closed 1', FIVE_SECONDS);
+      await expect(expiredBar.getByRole('button', { name: 'Acknowledge selected (1)' })).toBeEnabled(FIVE_SECONDS);
+      expect(await leaseState(s.api, s.leases[0].lease)).toMatchObject({ acknowledged: true });
+      expect(await leaseState(s.api, s.leases[1].lease)).toMatchObject({ acknowledged: false });
+      await s.api.dispose();
+    });
+
     test('shift-click ticks a range and the select-all checkbox goes mixed, then all', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-range`);
       await openExpired(page, s.first, s.second);

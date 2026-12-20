@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { actionsDisabled, barShown, clearDisabled, clearSelection, countLabel, progressLabel } from './bulkBar';
+import { BatchRunner } from './batch';
+import { actionsDisabled, barProgress, barShown, clearDisabled, clearSelection, countLabel, progressLabel } from './bulkBar';
 import { Selection } from './selection';
 
 function ticked(): Selection {
@@ -20,6 +21,31 @@ describe('bulk bar labels', () => {
   it('words the progress', () => {
     expect(progressLabel('Closing', 3, 11)).toBe('Closing 3 of 11');
     expect(progressLabel('Acknowledging', 1, 1)).toBe('Acknowledging 1 of 1');
+  });
+});
+
+describe('bulk bar progress', () => {
+  it('shows the progress of its own batch only, and none when idle', async () => {
+    const runner = new BatchRunner();
+    const done = ticked();
+    const expired = ticked();
+    expect(barProgress(runner, expired, 'Acknowledging')).toBe('');
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const run = runner.run(
+      [
+        { key: 'a', ref: 'lease-1' },
+        { key: 'b', ref: 'lease-2' },
+      ],
+      async () => gate,
+      { selection: expired, verb: 'Acknowledged' },
+    );
+    expect(barProgress(runner, expired, 'Acknowledging')).toBe('Acknowledging 1 of 2');
+    expect(barProgress(runner, done, 'Closing')).toBe('');
+    release();
+    await run;
+    expect(barProgress(runner, expired, 'Acknowledging')).toBe('');
+    expect(barProgress(runner, done, 'Closing')).toBe('');
   });
 });
 

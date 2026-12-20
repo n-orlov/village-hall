@@ -81,6 +81,7 @@ export class BatchRunner {
   private busy = false;
   private at = 0;
   private of = 0;
+  private owner: Selection | undefined;
   private listeners = new Set<(self: BatchRunner) => void>();
 
   /** Svelte store contract: calls `run` now and after every change; the returned function stops it. */
@@ -111,6 +112,14 @@ export class BatchRunner {
     return this.of;
   }
 
+  /**
+   * Whether the run in flight is the one reconciling with `selection`. Views share one runner so a running batch locks every
+   * bar, but only the bar of the batch actually running reports its progress.
+   */
+  runs(selection: Selection): boolean {
+    return this.busy && this.owner === selection;
+  }
+
   /** The progress text, `Closing 3 of 11`, empty when idle. */
   progress(verb: string): string {
     return this.busy ? `${verb} ${this.at} of ${this.of}` : '';
@@ -123,6 +132,7 @@ export class BatchRunner {
   async run(items: readonly BatchItem[], step: Step, options: RunOptions): Promise<RunResult | undefined> {
     if (this.busy) return undefined;
     this.busy = true;
+    this.owner = options.selection;
     try {
       if (options.confirm !== undefined && !(await options.confirm())) return undefined;
       this.of = items.length;
@@ -139,6 +149,7 @@ export class BatchRunner {
       return { outcomes, summary: summarize(options.verb, outcomes) };
     } finally {
       this.busy = false;
+      this.owner = undefined;
       this.at = 0;
       this.of = 0;
       this.changed();
