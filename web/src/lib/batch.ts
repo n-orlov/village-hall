@@ -44,17 +44,18 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-const LINE_BOUNDARIES = '\\n\\r\\v\\f\\u001c-\\u001e\\u0085\\u2028\\u2029';
-const BOUNDARY_RUN = new RegExp(`[${LINE_BOUNDARIES}]+`, 'gu');
-const BOUNDARY_END = new RegExp(`^[${LINE_BOUNDARIES}]+|[${LINE_BOUNDARIES}]+$`, 'gu');
+// Every line boundary and control character: \p{Cc} is the C0 controls U+0000 to U+001F (TAB, LF, VT, FF, CR and the
+// U+001C to U+001E separators among them), DEL and the C1 controls U+0080 to U+009F (NEL among them); U+2028 and U+2029 are
+// the two line boundaries outside it.
+const CONTROL_RUN = /[\p{Cc}\u2028\u2029]+/gu;
 
 /**
- * Text on one line: every run of line boundaries (CR, LF, CRLF, VT, FF, the C0 separators U+001C to U+001E, NEL, U+2028, U+2029,
- * the ones a line splitter honours) becomes one space, and one at either end of the text is dropped. Nothing else is touched:
- * a text that is already one line comes back as it was, tabs, runs of spaces and other whitespace included.
+ * Text on one line: each maximal run of line boundaries and control characters becomes one space, at either end too. Every
+ * other character is kept as is (spaces, runs of spaces, NBSP and the other space separators included), so a text with no
+ * line boundary or control character comes back byte for byte, untrimmed.
  */
 export function oneLine(text: string): string {
-  return text.replace(BOUNDARY_END, '').replace(BOUNDARY_RUN, ' ');
+  return text.replace(CONTROL_RUN, ' ');
 }
 
 /** The one-line summary of a run: `Closed 11, 1 failed: board-12 already closed, and 2 more, 3 skipped`. */
