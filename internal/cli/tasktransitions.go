@@ -248,6 +248,9 @@ func (e *noAnswer) Error() string { return e.detail }
 func severalFailure(answer, worded error) error {
 	var hint *hintError
 	if errors.As(worded, &hint) {
+		if status := answeredStatus(worded); status != 0 {
+			return &received{status: status, err: errors.New(hint.Detail)}
+		}
 		return errors.New(hint.Detail)
 	}
 	var got, ae *apiError
@@ -270,8 +273,9 @@ type closeEntry struct {
 }
 
 // closeResult is the entry of one ref: the task document when err is nil, else
-// the detail and next of the refusal. A failure that is not an API answer (a
-// transport error) has status 0 and no next.
+// the detail and next of the refusal. A failure that is not an API answer has
+// no next; its status is the one of the last answer received (a body that could
+// not be read or decoded keeps its status), and 0 when no answer came.
 func closeResult(ref string, raw json.RawMessage, err error) closeEntry {
 	if err == nil {
 		return closeEntry{Ref: ref, OK: true, Status: http.StatusOK, Task: raw}
@@ -280,7 +284,7 @@ func closeResult(ref string, raw json.RawMessage, err error) closeEntry {
 	if errors.As(err, &ae) {
 		return closeEntry{Ref: ref, Status: ae.Status, Error: ae.Detail, Next: ae.Next}
 	}
-	return closeEntry{Ref: ref, Error: err.Error()}
+	return closeEntry{Ref: ref, Status: answeredStatus(err), Error: err.Error()}
 }
 
 // printCloseLine writes the text line of one ref: ok on stdout, error on stderr.

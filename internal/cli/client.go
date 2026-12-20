@@ -211,7 +211,45 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 		return unretry(err)
 	}
 	time.Sleep(retryPause)
-	return unretry(c.attempt(ctx, method, target, key, raw, out))
+	return keepAnswered(unretry(err), unretry(c.attempt(ctx, method, target, key, raw, out)))
+}
+
+// received is a failure after the server's answer arrived whose own error is
+// not an apiError (the body could not be read or decoded, or the resend got no
+// answer): it words as the wrapped error does and carries the HTTP status of
+// the last answer received, which a batch reports.
+type received struct {
+	status int
+	err    error
+}
+
+func (e *received) Error() string { return e.err.Error() }
+func (e *received) Unwrap() error { return e.err }
+
+// answeredStatus is the HTTP status of the last answer an error came after: the
+// status of an apiError or of a received one, 0 when no answer came.
+func answeredStatus(err error) int {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae.Status
+	}
+	var rc *received
+	if errors.As(err, &rc) {
+		return rc.status
+	}
+	return 0
+}
+
+// keepAnswered is the error of a resend: when it carries no status of its own
+// (no answer came) and the first attempt was answered, it keeps that status.
+func keepAnswered(first, second error) error {
+	if second == nil || answeredStatus(second) != 0 {
+		return second
+	}
+	if status := answeredStatus(first); status != 0 {
+		return &received{status: status, err: second}
+	}
+	return second
 }
 
 // errRetry marks the failure of an attempt after which a write may be sent again.
@@ -274,7 +312,7 @@ func (c *client) finish(req *http.Request, out any) error {
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return fmt.Errorf("reading the server's answer: %w", err)
+		return &received{status: resp.StatusCode, err: fmt.Errorf("reading the server's answer: %w", err)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		failure := withNext(newAPIError(resp.StatusCode, raw), http.StatusUnauthorized, authNext)
@@ -287,7 +325,7 @@ func (c *client) finish(req *http.Request, out any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("the server's answer is not the expected JSON: %w", err)
+		return &received{status: resp.StatusCode, err: fmt.Errorf("the server's answer is not the expected JSON: %w", err)}
 	}
 	return nil
 }

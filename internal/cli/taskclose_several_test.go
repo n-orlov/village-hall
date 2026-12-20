@@ -549,3 +549,145 @@ func TestOneRefCloseWithNoClientKeepsItsSingleFailure(t *testing.T) {
 		t.Errorf("no address: got %d stdout %q stderr %q", code, out, errs)
 	}
 }
+
+// truncated answers status with a body shorter than its Content-Length, so the
+// client receives the status but cannot read the body.
+func truncated(status int, body string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+}
+
+func jsonBody(status int, body string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+// TestSeveralCloseJSONStatusIsTheAnswerReceivedWhateverItsBody pins that the
+// status of an entry is the HTTP status of the answer that came, whether or not
+// its body could be read or decoded, and that the text run exits the same.
+func TestSeveralCloseJSONStatusIsTheAnswerReceivedWhateverItsBody(t *testing.T) {
+	cases := []struct {
+		name   string
+		answer func(http.ResponseWriter)
+		status float64
+	}{
+		{"200 body is not JSON", jsonBody(200, "not json"), 200},
+		{"200 body cut short", truncated(200, `{"id":`), 200},
+		{"201 body is not JSON", jsonBody(201, "<html>"), 201},
+		{"409 body cut short", truncated(409, `{"detail":"x"`), 409},
+		{"404 body cut short", truncated(404, `{"detail":"x"`), 404},
+		{"500 body is not a problem", jsonBody(500, "boom"), 500},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			table := map[string]func(http.ResponseWriter){"aa-1": tc.answer, "aa-2": jsonBody(200, taskJSON(2))}
+			code, out, errs := runClose(t, &closeAnswers{answer: byRef(table)}, "aa-1", "aa-2", "--json")
+			if errs != "" {
+				t.Fatalf("stderr %q", errs)
+			}
+			got := closeEntries(t, out)
+			if len(got) != 2 || got[0]["ok"] != false || got[0]["status"] != tc.status || got[0]["task"] != nil {
+				t.Errorf("entry %v, want status %v", got[0], tc.status)
+			}
+			if got[1]["ok"] != true || got[1]["status"] != float64(200) {
+				t.Errorf("next entry %v", got[1])
+			}
+			textCode, _, _ := runClose(t, &closeAnswers{answer: byRef(table)}, "aa-1", "aa-2")
+			if textCode != code {
+				t.Errorf("text exit %d, json exit %d", textCode, code)
+			}
+		})
+	}
+}
+
+// TestSeveralCloseJSONStatusAfterAResend pins the status of a ref whose first
+// answer was a 502: the one of the resend's answer, and the 502 when the resend
+// got none.
+func TestSeveralCloseJSONStatusAfterAResend(t *testing.T) {
+	drop := func(w http.ResponseWriter) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
+	cases := []struct {
+		name   string
+		second func(http.ResponseWriter)
+		status float64
+	}{
+		{"resend body is not JSON", jsonBody(200, "no"), 200},
+		{"resend body cut short", truncated(200, `{"id"`), 200},
+		{"resend is refused", problemAnswer(409, "closed", ""), 409},
+		{"resend gets no answer", drop, 502},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := func(ref string, n int, w http.ResponseWriter, _ *http.Request) {
+				if ref == "aa-1" && n == 0 {
+					jsonBody(502, "bad gateway")(w)
+					return
+				}
+				if ref == "aa-1" {
+					tc.second(w)
+					return
+				}
+				_, _ = w.Write([]byte(taskJSON(2)))
+			}
+			c := &closeAnswers{answer: answer}
+			_, out, _ := runClose(t, c, "aa-1", "aa-2", "--json")
+			got := closeEntries(t, out)
+			if got[0]["ok"] != false || got[0]["status"] != tc.status {
+				t.Errorf("entry %v, want status %v", got[0], tc.status)
+			}
+			if c.paths[0] != "aa-1" || c.paths[1] != "aa-1" || c.paths[len(c.paths)-1] != "aa-2" {
+				t.Errorf("requests %v, want aa-1 sent again before aa-2", c.paths)
+			}
+		})
+	}
+}
+
+// TestSeveralCloseJSONNoAnswerStaysStatusZero pins that a ref no answer came
+// for, even after a resend, has status 0.
+func TestSeveralCloseJSONNoAnswerStaysStatusZero(t *testing.T) {
+	answer := func(ref string, _ int, w http.ResponseWriter, _ *http.Request) {
+		if ref == "aa-1" {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		_, _ = w.Write([]byte(taskJSON(2)))
+	}
+	_, out, _ := runClose(t, &closeAnswers{answer: answer}, "aa-1", "aa-2", "--json")
+	if got := closeEntries(t, out); got[0]["status"] != float64(0) || got[1]["status"] != float64(200) {
+		t.Errorf("entries %v", got)
+	}
+}
+
+func TestAnsweredStatus(t *testing.T) {
+	if got := answeredStatus(&received{status: 201, err: io.EOF}); got != 201 {
+		t.Errorf("received: %d", got)
+	}
+	if got := answeredStatus(&apiError{Status: 409}); got != 409 {
+		t.Errorf("apiError: %d", got)
+	}
+	if got := answeredStatus(io.EOF); got != 0 {
+		t.Errorf("plain error: %d", got)
+	}
+	if got := answeredStatus(nil); got != 0 {
+		t.Errorf("nil: %d", got)
+	}
+}
