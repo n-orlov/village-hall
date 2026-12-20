@@ -183,10 +183,11 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 	for _, ref := range refs {
 		var raw json.RawMessage
 		var err error
+		status := 0
 		if cerr != nil {
 			err = commandWideFailure(cerr)
 		} else {
-			err = c.do(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
+			status, err = c.send(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
 		}
 		if err != nil {
 			if cerr == nil {
@@ -195,7 +196,7 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 			failed = append(failed, ref)
 			codes = append(codes, failureExit(err))
 		}
-		entries = append(entries, closeResult(ref, raw, err))
+		entries = append(entries, closeResult(ref, status, raw, err))
 		if !asJSON {
 			printCloseLine(ref, body["resolution"], err, stdout, stderr)
 		}
@@ -248,9 +249,6 @@ func (e *noAnswer) Error() string { return e.detail }
 func severalFailure(answer, worded error) error {
 	var hint *hintError
 	if errors.As(worded, &hint) {
-		if status := answeredStatus(worded); status != 0 {
-			return &received{status: status, err: errors.New(hint.Detail)}
-		}
 		return errors.New(hint.Detail)
 	}
 	var got, ae *apiError
@@ -272,19 +270,20 @@ type closeEntry struct {
 	Next   string          `json:"next,omitempty"`
 }
 
-// closeResult is the entry of one ref: the task document when err is nil, else
-// the detail and next of the refusal. A failure that is not an API answer has
-// no next; its status is the one of the last answer received (a body that could
-// not be read or decoded keeps its status), and 0 when no answer came.
-func closeResult(ref string, raw json.RawMessage, err error) closeEntry {
+// closeResult is the entry of one ref: its status is the HTTP status of the
+// last answer received for it (send's), whether a success or not and whatever
+// its body, and 0 when no answer came; then the task document when err is nil,
+// else the detail and next of the refusal (a failure that is not an API answer
+// has no next).
+func closeResult(ref string, status int, raw json.RawMessage, err error) closeEntry {
 	if err == nil {
-		return closeEntry{Ref: ref, OK: true, Status: http.StatusOK, Task: raw}
+		return closeEntry{Ref: ref, OK: true, Status: status, Task: raw}
 	}
 	var ae *apiError
 	if errors.As(err, &ae) {
-		return closeEntry{Ref: ref, Status: ae.Status, Error: ae.Detail, Next: ae.Next}
+		return closeEntry{Ref: ref, Status: status, Error: ae.Detail, Next: ae.Next}
 	}
-	return closeEntry{Ref: ref, Status: answeredStatus(err), Error: err.Error()}
+	return closeEntry{Ref: ref, Status: status, Error: err.Error()}
 }
 
 // printCloseLine writes the text line of one ref: ok on stdout, error on stderr.

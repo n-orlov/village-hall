@@ -677,17 +677,107 @@ func TestSeveralCloseJSONNoAnswerStaysStatusZero(t *testing.T) {
 	}
 }
 
-func TestAnsweredStatus(t *testing.T) {
-	if got := answeredStatus(&received{status: 201, err: io.EOF}); got != 201 {
-		t.Errorf("received: %d", got)
+// TestSeveralCloseJSONSuccessStatusIsTheAnswerReceived pins that a closed
+// ref's entry reports the 2xx status that actually came, not a fixed 200: on a
+// first answer and on the resend after a 502, 503 or 504, with the task
+// document kept and the text run exiting the same.
+func TestSeveralCloseJSONSuccessStatusIsTheAnswerReceived(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  int
+		second int
+		status float64
+	}{
+		{"202 at once", 202, 0, 202},
+		{"201 at once", 201, 0, 201},
+		{"203 at once", 203, 0, 203},
+		{"200 at once", 200, 0, 200},
+		{"203 after a 503", 503, 203, 203},
+		{"202 after a 502", 502, 202, 202},
+		{"201 after a 504", 504, 201, 201},
+		{"200 after a 503", 503, 200, 200},
 	}
-	if got := answeredStatus(&apiError{Status: 409}); got != 409 {
-		t.Errorf("apiError: %d", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := func(ref string, n int, w http.ResponseWriter, _ *http.Request) {
+				if ref == "aa-1" && n == 0 && tc.second != 0 {
+					jsonBody(tc.first, "busy")(w)
+					return
+				}
+				if ref == "aa-1" {
+					jsonBody(lastAnswered(tc.first, tc.second), taskJSON(1))(w)
+					return
+				}
+				_, _ = w.Write([]byte(taskJSON(2)))
+			}
+			c := &closeAnswers{answer: answer}
+			code, out, errs := runClose(t, c, "aa-1", "aa-2", "--json")
+			if code != ExitOK || errs != "" {
+				t.Fatalf("exit %d, stderr %q", code, errs)
+			}
+			got := closeEntries(t, out)
+			if len(got) != 2 || got[0]["ok"] != true || got[0]["status"] != tc.status || got[0]["task"] == nil {
+				t.Errorf("entry %v, want ok with status %v and the task", got[0], tc.status)
+			}
+			if got[1]["ok"] != true || got[1]["status"] != float64(200) {
+				t.Errorf("next entry %v", got[1])
+			}
+			wantSent := 2
+			if tc.second != 0 {
+				wantSent = 3
+			}
+			if len(c.paths) != wantSent {
+				t.Errorf("requests %v, want %d", c.paths, wantSent)
+			}
+			textCode, text, _ := runClose(t, &closeAnswers{answer: answer}, "aa-1", "aa-2")
+			if textCode != code || !strings.Contains(text, "ok aa-1 closed (completed)") {
+				t.Errorf("text exit %d (json %d), stdout %q", textCode, code, text)
+			}
+		})
 	}
-	if got := answeredStatus(io.EOF); got != 0 {
-		t.Errorf("plain error: %d", got)
+}
+
+// TestSeveralCloseJSONStatusIsTheLastAnswerOfTwo pins the status of a ref
+// answered 503 then refused, or 504 then given an unreadable 2xx: the second
+// answer's, never the first's.
+func TestSeveralCloseJSONStatusIsTheLastAnswerOfTwo(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  int
+		second func(http.ResponseWriter)
+		status float64
+	}{
+		{"503 then 409", 503, problemAnswer(409, "already closed", ""), 409},
+		{"504 then 202 not JSON", 504, jsonBody(202, "<html>"), 202},
+		{"503 then 503", 503, jsonBody(503, "busy"), 503},
 	}
-	if got := answeredStatus(nil); got != 0 {
-		t.Errorf("nil: %d", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := func(ref string, n int, w http.ResponseWriter, _ *http.Request) {
+				if ref == "aa-1" && n == 0 {
+					jsonBody(tc.first, "busy")(w)
+					return
+				}
+				if ref == "aa-1" {
+					tc.second(w)
+					return
+				}
+				_, _ = w.Write([]byte(taskJSON(2)))
+			}
+			_, out, _ := runClose(t, &closeAnswers{answer: answer}, "aa-1", "aa-2", "--json")
+			if got := closeEntries(t, out); got[0]["ok"] != false || got[0]["status"] != tc.status {
+				t.Errorf("entry %v, want status %v", got[0], tc.status)
+			}
+		})
+	}
+}
+
+func TestLastAnswered(t *testing.T) {
+	for _, tc := range []struct{ first, second, want int }{
+		{0, 0, 0}, {502, 0, 502}, {0, 201, 201}, {503, 202, 202}, {504, 409, 409},
+	} {
+		if got := lastAnswered(tc.first, tc.second); got != tc.want {
+			t.Errorf("lastAnswered(%d, %d) = %d, want %d", tc.first, tc.second, got, tc.want)
+		}
 	}
 }

@@ -191,11 +191,19 @@ func retryable(status int) bool {
 // answer at all, or a 502, 503 or 504, is sent once more with the same key, so
 // a dropped answer never makes the effect happen twice.
 func (c *client) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	_, err := c.send(ctx, method, path, query, in, out)
+	return err
+}
+
+// send is do that also returns the HTTP status of the last answer received,
+// whatever its body and whether or not it is a success: the resend's when it
+// was answered, else the first attempt's, and 0 when no answer came at all.
+func (c *client) send(ctx context.Context, method, path string, query url.Values, in, out any) (int, error) {
 	var raw []byte
 	if in != nil {
 		var err error
 		if raw, err = json.Marshal(in); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	target := c.base + path
@@ -206,50 +214,22 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	if isWrite(method) {
 		key = rand.Text()
 	}
-	err := c.attempt(ctx, method, target, key, raw, out)
+	status, err := c.attempt(ctx, method, target, key, raw, out)
 	if key == "" || !errors.Is(err, errRetry) || ctx.Err() != nil {
-		return unretry(err)
+		return status, unretry(err)
 	}
 	time.Sleep(retryPause)
-	return keepAnswered(unretry(err), unretry(c.attempt(ctx, method, target, key, raw, out)))
+	again, err := c.attempt(ctx, method, target, key, raw, out)
+	return lastAnswered(status, again), unretry(err)
 }
 
-// received is a failure after the server's answer arrived whose own error is
-// not an apiError (the body could not be read or decoded, or the resend got no
-// answer): it words as the wrapped error does and carries the HTTP status of
-// the last answer received, which a batch reports.
-type received struct {
-	status int
-	err    error
-}
-
-func (e *received) Error() string { return e.err.Error() }
-func (e *received) Unwrap() error { return e.err }
-
-// answeredStatus is the HTTP status of the last answer an error came after: the
-// status of an apiError or of a received one, 0 when no answer came.
-func answeredStatus(err error) int {
-	var ae *apiError
-	if errors.As(err, &ae) {
-		return ae.Status
-	}
-	var rc *received
-	if errors.As(err, &rc) {
-		return rc.status
-	}
-	return 0
-}
-
-// keepAnswered is the error of a resend: when it carries no status of its own
-// (no answer came) and the first attempt was answered, it keeps that status.
-func keepAnswered(first, second error) error {
-	if second == nil || answeredStatus(second) != 0 {
+// lastAnswered is the status of the last answer of a request sent twice: the
+// second's when one came, else the first's (0 when neither was answered).
+func lastAnswered(first, second int) int {
+	if second != 0 {
 		return second
 	}
-	if status := answeredStatus(first); status != 0 {
-		return &received{status: status, err: second}
-	}
-	return second
+	return first
 }
 
 // errRetry marks the failure of an attempt after which a write may be sent again.
@@ -272,15 +252,16 @@ func unretry(err error) error {
 	return err
 }
 
-// attempt sends the request once.
-func (c *client) attempt(ctx context.Context, method, target, key string, raw []byte, out any) error {
+// attempt sends the request once and returns the HTTP status of its answer, 0
+// when none came.
+func (c *client) attempt(ctx context.Context, method, target, key string, raw []byte, out any) (int, error) {
 	var body io.Reader
 	if raw != nil {
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return &hintError{Detail: fmt.Sprintf("bad %s %q", envvar.URL.Name(), c.base), Next: "export " + envvar.URL.Name() + " (the address of the board server)"}
+		return 0, &hintError{Detail: fmt.Sprintf("bad %s %q", envvar.URL.Name(), c.base), Next: "export " + envvar.URL.Name() + " (the address of the board server)"}
 	}
 	c.headers(req, raw != nil)
 	if key != "" {
@@ -304,15 +285,21 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 	}
 }
 
-func (c *client) finish(req *http.Request, out any) error {
+func (c *client) finish(req *http.Request, out any) (int, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
+		return 0, &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode, decodeAnswer(resp, out)
+}
+
+// decodeAnswer reads an answer that came: a problem for a status outside 2xx
+// (marked for a resend on a 502, 503 or 504), else the JSON body into out.
+func decodeAnswer(resp *http.Response, out any) error {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return &received{status: resp.StatusCode, err: fmt.Errorf("reading the server's answer: %w", err)}
+		return fmt.Errorf("reading the server's answer: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		failure := withNext(newAPIError(resp.StatusCode, raw), http.StatusUnauthorized, authNext)
@@ -325,7 +312,7 @@ func (c *client) finish(req *http.Request, out any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return &received{status: resp.StatusCode, err: fmt.Errorf("the server's answer is not the expected JSON: %w", err)}
+		return fmt.Errorf("the server's answer is not the expected JSON: %w", err)
 	}
 	return nil
 }
