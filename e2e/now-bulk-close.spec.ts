@@ -191,17 +191,35 @@ for (const vp of layoutViewports) {
         await gate;
         await route.continue();
       });
-      await openDone(page, s.first);
-      await page.getByRole('button', { name: 'Close all (2)', exact: true }).click();
+      // Three rows shown: the held task and its neighbour ticked, the other initiative's task left unticked, so a row stays
+      // drawn after the batch and the bar (drawn only while something is ticked) can show whether the held task came back.
+      await openDone(page, s.first, s.second);
+      await rowBox(page, held).check();
+      await rowBox(page, s.tasks[1]).check();
+      await expect(count(page)).toHaveText('2 selected');
+      await page.getByRole('button', { name: 'Close selected (2)' }).click();
       await page.getByRole('dialog', { name: 'Close tasks' }).getByRole('button', { name: 'Close 2', exact: true }).click();
       await arrived;
       expect((await s.api.post(`/api/v1/tasks/${held.ref}/close`, { data: { resolution: 'completed' } })).status()).toBe(200);
       await expect(rowBox(page, held)).toHaveCount(0, FIVE_SECONDS);
       release();
       await expect(page.getByTestId('toast')).toHaveText(new RegExp(`^Closed 1, 1 failed: ${held.ref} `), FIVE_SECONDS);
-      await expect(rows(page)).toHaveCount(0, FIVE_SECONDS);
-      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await expect(rows(page)).toHaveCount(1, FIVE_SECONDS);
       await expect(rowBox(page, held)).toHaveCount(0);
+      await expect(rowBox(page, s.other)).not.toBeChecked();
+      // Nothing is ticked: not the closed neighbour, and not the failed held task either, shown or not.
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await expect(selectAll(page)).not.toBeChecked();
+      // Ticking the one row left counts one, and the confirm lists that row alone.
+      await rowBox(page, s.other).check();
+      await expect(count(page)).toHaveText('1 selected');
+      await expect(selectAll(page)).toBeChecked();
+      await page.getByRole('button', { name: 'Close selected (1)' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Close tasks' });
+      await expect(dialog.getByTestId('bulk-close-row')).toHaveCount(1);
+      await expect(dialog.getByTestId('bulk-close-row')).toContainText(s.other.ref);
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await expect(count(page)).toHaveText('1 selected');
       expect(await taskOf(s.api, s.tasks[1].ref)).toMatchObject({ status: 'closed' });
       await s.api.dispose();
     });
