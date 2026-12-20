@@ -224,6 +224,85 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    // The filter changes to the first initiative alone while its read is held or refused: the rows drawn are still the ones the
+    // previous filter read, so the three controls are off and the ticks stay as they are until a read lands (SPEC 11).
+    const controls = (page: Page) => [
+      page.getByRole('button', { name: /^Close all \(\d+\)$/ }),
+      page.getByRole('button', { name: /^Close selected \(\d+\)$/ }),
+      selectAll(page),
+    ];
+    const firstOnly = (s: Seed) => (url: URL) => url.pathname === '/api/v1/attention/now' && url.searchParams.getAll('initiative').join(',') === s.first;
+
+    test('a filter change whose read is held turns Close all, Close selected and the header checkbox off, keeps the ticks, and turns them on when the read lands', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-held-read`);
+      await openDone(page, s.first, s.second);
+      for (const task of s.tasks) await rowBox(page, task).check();
+      await expect(count(page)).toHaveText('2 selected');
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let reached: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => (reached = resolve));
+      await page.route('**/api/v1/attention/now?**', async (route) => {
+        if (!firstOnly(s)(new URL(route.request().url()))) return route.continue();
+        reached();
+        await gate;
+        await route.continue();
+      });
+      await page.goto(`/#/now?initiative=${s.first}`);
+      await arrived;
+      for (const control of controls(page)) await expect(control).toBeDisabled(FIVE_SECONDS);
+      await expect(rows(page)).toHaveCount(3);
+      for (const task of s.tasks) await expect(rowBox(page, task)).toBeChecked();
+      await expect(count(page)).toHaveText('2 selected');
+      release();
+      await expect(rows(page)).toHaveCount(2, FIVE_SECONDS);
+      for (const control of controls(page)) await expect(control).toBeEnabled(FIVE_SECONDS);
+      for (const task of s.tasks) await expect(rowBox(page, task)).toBeChecked();
+      await expect(count(page)).toHaveText('2 selected');
+      await s.api.dispose();
+    });
+
+    test('a filter change whose read is refused with a 500 keeps the previous rows, the three controls off and the ticks', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-failed-read`);
+      await openDone(page, s.first, s.second);
+      for (const task of s.tasks) await rowBox(page, task).check();
+      await expect(count(page)).toHaveText('2 selected');
+      await page.route('**/api/v1/attention/now?**', (route) =>
+        firstOnly(s)(new URL(route.request().url()))
+          ? route.fulfill({
+              status: 500,
+              contentType: 'application/problem+json',
+              body: JSON.stringify({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'read refused', next: 'Try again.' }),
+            })
+          : route.continue(),
+      );
+      await page.goto(`/#/now?initiative=${s.first}`);
+      // The read has ended: the error is shown, and the rows are the previous filter's (the other initiative's still drawn).
+      await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible(FIVE_SECONDS);
+      await expect(rows(page)).toHaveCount(3);
+      for (const control of controls(page)) await expect(control).toBeDisabled();
+      for (const task of s.tasks) await expect(rowBox(page, task)).toBeChecked();
+      await expect(count(page)).toHaveText('2 selected');
+      await s.api.dispose();
+    });
+
+    test('collapsing the band hides the bulk bar, and opening it again shows the bar and the same ticked rows', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-collapse`);
+      await openDone(page, s.first);
+      for (const task of s.tasks) await rowBox(page, task).check();
+      await expect(count(page)).toHaveText('2 selected');
+      const toggle = band(page, 'done').getByTestId('band-toggle');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByTestId('bulk-bar')).toBeVisible();
+      await expect(count(page)).toHaveText('2 selected');
+      for (const task of s.tasks) await expect(rowBox(page, task)).toBeChecked();
+      await s.api.dispose();
+    });
+
     test('shift-click ticks a range and the select-all checkbox goes mixed, then all', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-range`);
       await openDone(page, s.first, s.second);
@@ -284,6 +363,30 @@ test.describe('phone 390x844: the checkbox and the title link', () => {
     const point = (await last.boundingBox())!;
     const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('data-testid') ?? '', [point.x + point.width / 2, point.y + point.height / 2]);
     expect(hit).toBe('action-close');
+    await s.api.dispose();
+  });
+
+  test("with the bar up, the last row's checkbox and title link are the elements at their points", async ({ page, playwright, baseURL }) => {
+    const s = await seed(playwright, baseURL, 'phone-last');
+    await openDone(page, s.first);
+    await rowBox(page, s.tasks[0]).tap();
+    await expect(page.getByTestId('bulk-bar')).toBeVisible();
+    const lastRow = rows(page).last();
+    const box = lastRow.getByTestId('select-row');
+    const link = lastRow.getByTestId('item-link');
+    await box.scrollIntoViewIfNeeded();
+    const bar = (await page.getByTestId('bulk-bar').boundingBox())!;
+    for (const target of [box, link]) {
+      const at = (await target.boundingBox())!;
+      // The control is above the bar, and the element at its centre is the control itself (or inside it).
+      expect(at.y + at.height).toBeLessThanOrEqual(bar.y + 1);
+      const own = await target.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return hit !== null && el.contains(hit);
+      });
+      expect(own).toBe(true);
+    }
     await s.api.dispose();
   });
 });
