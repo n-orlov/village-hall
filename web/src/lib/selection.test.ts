@@ -345,11 +345,71 @@ describe('the stale-read hold', () => {
     expect(s.count).toBe(0);
   });
 
-  it('still lets one row be ticked', () => {
+  it('refuses a row toggle while a read is pending and keeps the ticks', () => {
     const s = make();
+    s.toggle('b');
     s.setStale(true);
+    s.toggle('c');
+    expect(s.keys).toEqual(['b']);
     s.toggle('b');
     expect(s.keys).toEqual(['b']);
+    s.setStale(false);
+    s.toggle('c');
+    expect(s.keys).toEqual(['b', 'c']);
+  });
+
+  it('refuses a shift range while a read is pending and keeps the anchor for after it lands', () => {
+    const s = make();
+    s.toggle('b');
+    s.setStale(true);
+    s.toggle('d', { shift: true });
+    expect(s.keys).toEqual(['b']);
+    s.setStale(false);
+    s.toggle('d', { shift: true });
+    expect(s.keys).toEqual(['b', 'c', 'd']);
+  });
+
+  it('refuses row toggles after the read failed, with the previous rows drawn', () => {
+    const s = make();
+    s.toggle('a');
+    s.setStale(true); // the read failed: the hold stays on
+    s.toggle('a');
+    s.toggle('e');
+    s.toggle('c', { shift: true });
+    expect(s.actionsEnabled).toBe(false);
+    expect(s.keys).toEqual(['a']);
+  });
+
+  it('parks batch outcomes while a read is pending and applies them against the rows the read brought', () => {
+    const s = make();
+    s.toggle('a');
+    s.toggle('b');
+    s.toggle('c');
+    s.setStale(true);
+    s.succeed('a');
+    s.fail('b', 'refused');
+    s.fail('c', 'gone');
+    s.setVisible(['a', 'b', 'd']); // c left with the read
+    expect(s.keys).toEqual(['a', 'b', 'c']);
+    expect(s.reason('b')).toBeUndefined();
+    s.setStale(false);
+    expect(s.keys).toEqual(['b']);
+    expect(s.reason('b')).toBe('refused');
+    expect(s.reason('c')).toBeUndefined();
+  });
+
+  it('applies parked outcomes in order when the hold lifts with no new rows', () => {
+    const s = make();
+    s.toggle('a');
+    s.setStale(true);
+    s.fail('a', 'first');
+    s.succeed('a');
+    s.fail('d', 'second');
+    expect(s.keys).toEqual(['a']);
+    s.setStale(false);
+    expect(s.keys).toEqual(['d']);
+    expect(s.reason('a')).toBeUndefined();
+    expect(s.reason('d')).toBe('second');
   });
 
   it('lifts the hold without rows leaving the selection as it was', () => {
@@ -376,13 +436,16 @@ describe('subscribe', () => {
     expect(run).toHaveBeenCalledTimes(3);
   });
 
-  it('does not call for a refused select all', () => {
+  it('does not call for a refused select all, clear, toggle or parked outcome', () => {
     const s = make();
     s.setStale(true);
     const run = vi.fn();
     s.subscribe(run);
     s.selectAll();
     s.clear();
+    s.toggle('a');
+    s.fail('b', 'x');
+    s.succeed('b');
     expect(run).toHaveBeenCalledTimes(1);
   });
 });

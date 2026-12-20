@@ -2,7 +2,8 @@
 // this one class, keyed by the row's stable key (a task ref or a lease ref) over the ordered list of keys the view draws.
 // It holds the ticks, the anchor of a shift range, the reason text a failed or skipped item carries, and the stale-read hold:
 // while the rows shown do not answer the current filters (a read pending, or failed with the previous rows drawn) the bulk
-// actions are off and select-all, clear and the header click change nothing. No DOM, no Svelte; `subscribe` follows the
+// actions are off, and row toggles, select-all, clear and the header click change nothing: the ticked keys stay as they
+// are until the read lands (a batch outcome that arrives meanwhile is applied then, against the rows the read brought). No DOM, no Svelte; `subscribe` follows the
 // Svelte store contract so a component can read the state with `$store`.
 
 /** The state of the select-all checkbox over the visible keys. */
@@ -25,6 +26,8 @@ export class Selection {
   private stale = false;
   // The visible keys a `setVisible` brought while the hold was on; they replace the shown ones when the read lands.
   private pending: string[] | undefined;
+  // The batch outcomes (`fail`/`succeed`) that arrived while the hold was on, in order; applied when the read lands.
+  private parked: Array<() => void> = [];
   private listeners = new Set<(self: Selection) => void>();
 
   /** Svelte store contract: calls `run` now and after every change; the returned function stops it. */
@@ -88,19 +91,27 @@ export class Selection {
     return this.stale;
   }
 
-  /** Whether the bulk actions and the header checkbox may be used: false while the hold is on. */
+  /** Whether the bulk actions, the row checkboxes and the header checkbox may be used: false while the hold is on. */
   get actionsEnabled(): boolean {
     return !this.stale;
   }
 
-  /** Turns the stale-read hold on or off. Turning it off applies the visible keys that arrived during it, which prunes. */
+  /**
+   * Turns the stale-read hold on or off. Turning it off applies the visible keys that arrived during it, which prunes,
+   * then the batch outcomes parked during it, in order, against those keys.
+   */
   setStale(stale: boolean): void {
     if (stale === this.stale) return;
     this.stale = stale;
-    if (!stale && this.pending !== undefined) {
-      const keys = this.pending;
-      this.pending = undefined;
-      this.apply(keys);
+    if (!stale) {
+      if (this.pending !== undefined) {
+        const keys = this.pending;
+        this.pending = undefined;
+        this.apply(keys);
+      }
+      const parked = this.parked;
+      this.parked = [];
+      for (const outcome of parked) outcome();
     }
     this.changed();
   }
@@ -110,8 +121,12 @@ export class Selection {
     return this.reasons.get(key);
   }
 
-  /** Ticks or unticks one key; with `shift` and an anchor, the whole range from the anchor to `key` takes the state `key` takes. */
+  /**
+   * Ticks or unticks one key; with `shift` and an anchor, the whole range from the anchor to `key` takes the state `key`
+   * takes. Refused (nothing changes) while the stale-read hold is on.
+   */
   toggle(key: string, options: ToggleOptions = {}): void {
+    if (this.stale) return;
     const at = this.visible.indexOf(key);
     if (at < 0) return;
     const to = !this.ticked.has(key);
@@ -174,16 +189,31 @@ export class Selection {
     if (this.anchor !== undefined && !here.has(this.anchor)) this.anchor = undefined;
   }
 
-  /** What a batch does with a failed or skipped item: ticks it with its reason, only if it is still visible. */
+  /**
+   * What a batch does with a failed or skipped item: ticks it with its reason, only if it is still visible. While the
+   * hold is on it is parked and applied when the read lands, against the rows the read brought.
+   */
   fail(key: string, reason: string): void {
-    if (!this.visible.includes(key)) return;
-    this.ticked.add(key);
-    this.reasons.set(key, reason);
+    if (this.stale) {
+      this.parked.push(() => this.markFailed(key, reason));
+      return;
+    }
+    this.markFailed(key, reason);
     this.changed();
   }
 
-  /** What a batch does with an item that succeeded: unticks it and drops its reason. */
+  private markFailed(key: string, reason: string): void {
+    if (!this.visible.includes(key)) return;
+    this.ticked.add(key);
+    this.reasons.set(key, reason);
+  }
+
+  /** What a batch does with an item that succeeded: unticks it and drops its reason. Parked like `fail` during the hold. */
   succeed(key: string): void {
+    if (this.stale) {
+      this.parked.push(() => this.set(key, false));
+      return;
+    }
     this.set(key, false);
     this.changed();
   }
