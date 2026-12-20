@@ -26,6 +26,13 @@ const markup = (selection: Selection, runner = new BatchRunner(), collapsed = fa
 
 // The opening tag of the button with this label.
 const tagOf = (html: string, label: string) => html.match(new RegExp(`<button[^>]*>${label}</button>`))?.[0] ?? '';
+// The text of the polite live region, tags dropped and spans joined by one space.
+const live = (html: string) =>
+  (html.match(/<p[^>]*aria-live="polite"[^>]*>([\s\S]*?)<\/p>/)?.[1] ?? '')
+    .replace(/<\/span><span/g, '</span> <span')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 const isDisabled = (tag: string) => /\sdisabled(=|\s|>)/.test(tag);
 
 // A runner that is mid-batch: the step waits until released.
@@ -53,13 +60,14 @@ describe('BulkBar markup', () => {
 
   it('shows 3 selected inside the polite live region, the actions and Clear selection', () => {
     const html = markup(three());
-    expect(html).toMatch(/<p[^>]*aria-live="polite"[^>]*>\s*3 selected\s*<\/p>/);
+    expect(live(html)).toBe('3 selected');
     expect(html).toContain('Close selected');
     expect(html).toContain('Mark done');
     expect(html).toContain('Clear selection');
     expect(isDisabled(tagOf(html, 'Close selected'))).toBe(false);
     expect(isDisabled(tagOf(html, 'Mark done'))).toBe(false);
     expect(isDisabled(tagOf(html, 'Clear selection'))).toBe(false);
+    expect(html).not.toContain('bulk-progress');
   });
 
   it('is sticky at the bottom with 44 px buttons', () => {
@@ -74,10 +82,21 @@ describe('BulkBar markup', () => {
     const s = three();
     const { runner, release } = await running(s);
     const html = markup(s, runner);
-    expect(html).toMatch(/<p[^>]*aria-live="polite"[^>]*>\s*Closing 1 of 3\s*<\/p>/);
+    // The count stays announced in the live region through the batch; the progress shows beside it.
+    expect(live(html)).toBe('3 selected Closing 1 of 3');
+    expect(html).toMatch(/data-testid="bulk-count"[^>]*>3 selected<\/span>/);
+    expect(html).toMatch(/data-testid="bulk-progress"[^>]*>Closing 1 of 3<\/span>/);
     expect(isDisabled(tagOf(html, 'Close selected'))).toBe(true);
     expect(isDisabled(tagOf(html, 'Mark done'))).toBe(true);
     expect(isDisabled(tagOf(html, 'Clear selection'))).toBe(true);
+    release();
+  });
+
+  it('keeps the live count following the selection while a batch runs', async () => {
+    const s = three();
+    const { runner, release } = await running(s);
+    s.succeed('a');
+    expect(live(markup(s, runner))).toBe('2 selected Closing 1 of 3');
     release();
   });
 
@@ -85,7 +104,8 @@ describe('BulkBar markup', () => {
     const s = three();
     s.setStale(true);
     const html = markup(s);
-    expect(html).toMatch(/>\s*3 selected\s*<\/p>/);
+    expect(live(html)).toBe('3 selected');
+    expect(html).not.toContain('bulk-progress');
     expect(isDisabled(tagOf(html, 'Close selected'))).toBe(true);
     expect(isDisabled(tagOf(html, 'Mark done'))).toBe(true);
     expect(isDisabled(tagOf(html, 'Clear selection'))).toBe(true);
