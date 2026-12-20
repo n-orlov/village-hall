@@ -206,11 +206,12 @@ func TestHelpAgentTextCoversAsksNotesAndAttention(t *testing.T) {
 // confirms itself on one "ok" line, beside the error rule, and that a note
 // records what happened (the notice-or-note point), survive every rewording
 // made to fit the 55-line budget. Both output rules are the single-item rules
-// (§8.1), so the sentence holding them says it is about one item.
+// (§8.1), so the sentence holding them says it is about one item, and the arrow
+// with the next action is there only when the error has a next action.
 func TestHelpAgentTextKeepsTheV6OutputAndNoteRules(t *testing.T) {
 	text := strings.Join(strings.Fields(ProtocolText()), " ")
 	for _, want := range []string{
-		"On one item, a write prints one line starting \"ok\" and an error is one line on stderr ending with the next action after an arrow: do it.",
+		"On one item, a write prints one line starting \"ok\" and an error is one line on stderr: do the next action after its arrow, if it has one.",
 		"`vh note \"<summary>\" --task <ref> --body -` records what happened",
 	} {
 		if !strings.Contains(text, want) {
@@ -230,7 +231,8 @@ func helpSentences() []string {
 }
 
 // The one-line write and error rules are the single-item rules (SPEC §8.1, §8.6):
-// no sentence states either one unqualified, and the several-ref close says what
+// no sentence states either one unqualified, no sentence promises an arrow for
+// an error with no next action, and the several-ref close says what
 // it prints instead, with the summary line only when a ref failed and a repeated
 // ref counted once. Both note aliases and the posting-path refusal of a one-word
 // summary are named, all inside the 55-line, 100-column budget of v7.
@@ -255,6 +257,9 @@ func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAlias
 		if strings.Contains(s, "not closed`") && !strings.Contains(s, "if any failed") {
 			t.Errorf("the summary line is not limited to a failure: %q", s)
 		}
+		if strings.Contains(low, "arrow") && !strings.Contains(low, "if it has one") {
+			t.Errorf("the arrow is not limited to an error that has a next action: %q", s)
+		}
 	}
 	if p := UnknownReferences(ProtocolText(), Commands()); len(p) != 0 {
 		t.Errorf("the text names what does not exist: %v", p)
@@ -271,7 +276,8 @@ func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAlias
 // several refs that all close print an ok line each and nothing on stderr (no
 // summary), a repeated ref is closed once, a failure among them ends stderr with
 // the summary, and refs that fold to one, like one ref that fails, follow the
-// one-item rules: one ok line, or one stderr line with the next action.
+// one-item rules: one ok line, or one stderr line, which ends with the arrow
+// and the next action only when the answer has one.
 func TestHelpAgentCloseOutputIsWhatTheTextSays(t *testing.T) {
 	unknown := problemAnswer(404, "task aa-9 not found", "")
 	lines := func(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
@@ -308,6 +314,30 @@ func TestHelpAgentCloseOutputIsWhatTheTextSays(t *testing.T) {
 	code, out, errs = runClose(t, c, "aa-9")
 	if code != ExitNotFound || out != "" || len(lines(errs)) != 1 || !strings.Contains(errs, " → ") || strings.Contains(errs, "not closed") {
 		t.Errorf("one ref failed: %d %q %q", code, out, errs)
+	}
+
+	// An error with no next action is one stderr line and no arrow; one with a
+	// next action (the server's, or the one the CLI words itself) ends with the
+	// arrow and that action. Refs that fold to one follow the same rule.
+	for _, tc := range []struct {
+		name   string
+		answer func(http.ResponseWriter)
+		args   []string
+		code   int
+		errs   string
+	}{
+		{"422 without next", problemAnswer(422, "closure policy refused this task", ""), []string{"aa-5"}, ExitError, "closure policy refused this task\n"},
+		{"422 without next, folded", problemAnswer(422, "closure policy refused this task", ""), []string{"aa-5", "AA-5"}, ExitError, "closure policy refused this task\n"},
+		{"400 without next", problemAnswer(400, "resolution is not allowed here", ""), []string{"aa-5"}, ExitError, "resolution is not allowed here\n"},
+		{"500 without next, folded", problemAnswer(500, "boom", ""), []string{"aa-5", "aA-5"}, ExitError, "boom\n"},
+		{"422 with next", problemAnswer(422, "closure policy refused this task", "vh task show aa-5"), []string{"aa-5"}, ExitError, "closure policy refused this task → vh task show aa-5\n"},
+		{"409, the CLI's own next", problemAnswer(409, "task aa-5 is closed", ""), []string{"aa-5", "AA-5"}, ExitConflict, "task aa-5 is closed → vh task show aa-5\n"},
+	} {
+		c = &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){"aa-5": tc.answer})}
+		code, out, errs = runClose(t, c, tc.args...)
+		if code != tc.code || out != "" || errs != tc.errs {
+			t.Errorf("%s: got %d %q %q, want %d \"\" %q", tc.name, code, out, errs, tc.code, tc.errs)
+		}
 	}
 }
 

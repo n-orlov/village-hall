@@ -1,7 +1,7 @@
 Feature: The command-line output rules and exit codes
   Every client command prints compact plain text: one ok line for a write, one
-  stderr line ending with the next action for an error, at most 20 items in a
-  plain list, and full objects with --json. The exit code tells the caller what
+  stderr line for an error, ending with the next action when there is one, at
+  most 20 items in a plain list, and full objects with --json. The exit code tells the caller what
   kind of outcome it was: 0 success, 1 error, 2 usage, 4 not found, 5
   authentication failed.
 

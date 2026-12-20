@@ -2864,7 +2864,7 @@ The rules an agent follows live **in the binary**, not in a skill file each oper
 lets drift. `vh help agent` prints a cheat sheet of about 50 lines, headed
 `vh protocol vN`, that is the whole working protocol (v7 is about 55 lines). Its output rules are the
 single-item ones of §8.1 (a write on one item prints one line starting `ok`, an error on one item is one line
-on stderr ending with the next action after an arrow), qualified for `vh task close <ref> <ref>`, which prints
+on stderr, ending with the next action after an arrow only when there is one), qualified for `vh task close <ref> <ref>`, which prints
 per-ref lines and, only when a ref failed, the failure summary:
 
 - **identity**: export `VH_URL`, `VH_API_KEY`, `VH_ACTOR`, `VH_WAY_BACK` per the
@@ -3006,8 +3006,8 @@ the version stays v7 (the golden file records the wording). Its CATCHUP section 
 posting path (a one-word summary such as `ls` is refused, not posted), and `vh task close <ref> <ref> --for operator`
 for several refs (§8.3) with what it prints (repeats count once; an `ok` line per closed ref, an `error <ref>: ...` line per failed ref
 and, only if any failed, `error: k of n not closed` last), without bumping the version, and keeps v6's output rules,
-limited to one item (on one item, a write prints one line starting `ok` and an error is one line on stderr ending with
-the next action after an arrow), and that a note records what happened. `internal/cli/helpagent_test.go` holds the
+limited to one item (on one item, a write prints one line starting `ok` and an error is one line on stderr; the guide
+says "do the next action after its arrow, if it has one", since an answer with no next action ends without an arrow, §8.1), and that a note records what happened. `internal/cli/helpagent_test.go` holds the
 qualified wording, both aliases and the budget.
 
 The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an

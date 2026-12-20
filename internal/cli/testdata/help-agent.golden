@@ -50,6 +50,6 @@ CATCHUP, NOTES, CLOSING AND EXIT CODES
   a human. Exit codes: 0 ok, 1 error, 2 usage, 3 ask open, 4 not found, 5 key refused, 6 state
   conflict, 7 CONFLICT. Mark done, never close unless asked: `vh task close <ref> --for operator`.
   `vh task done --force` only when the operator says so. On one item, a write prints one line
-  starting "ok" and an error is one line on stderr ending with the next action after an arrow: do
-  it. Several refs (`vh task close <ref> <ref> --for operator`; repeats count once) print `ok` per
+  starting "ok" and an error is one line on stderr: do the next action after its arrow, if it has
+  one. Several refs (`vh task close <ref> <ref> --for operator`; repeats count once) print `ok` per
   closed ref, `error <ref>: ...` per failed one and, if any failed, `error: k of n not closed` last.
