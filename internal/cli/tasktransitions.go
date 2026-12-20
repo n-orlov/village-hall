@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -72,6 +73,9 @@ func taskTransition(cmd string, args []string, stdout, stderr io.Writer, env Env
 	if err != nil {
 		return badFlagValue(stderr, err)
 	}
+	if refs := closeRefs(cmd, p.pos); len(refs) > 1 {
+		return closeSeveral(refs, body.(map[string]any), who, stdout, stderr, env)
+	}
 	c, err := newClient(env)
 	if err != nil {
 		return report(stderr, err)
@@ -108,9 +112,9 @@ func transitionFailure(err error, cmd, ref string) error {
 }
 
 // transitionArity is whether a transition takes that many positional arguments:
-// the ref, and for done an optional outcome after it.
+// the ref (for close, one or more), and for done an optional outcome after it.
 func transitionArity(cmd string, n int) bool {
-	return n == 1 || (cmd == "done" && n == 2)
+	return n == 1 || (cmd == "close" && n > 1) || (cmd == "done" && n == 2)
 }
 
 // doneBody is the POST body of task done: the outcome when one is given and
@@ -127,4 +131,95 @@ func doneBody(p parsedArgs) map[string]any {
 		return nil
 	}
 	return body
+}
+
+// closeRefs is the refs a close names once equal ones are folded; other
+// transitions name one ref and get none here.
+func closeRefs(cmd string, pos []string) []string {
+	if cmd != "close" {
+		return nil
+	}
+	return dedupeRefs(pos)
+}
+
+// dedupeRefs folds refs equal ignoring letter case into the first of them and
+// keeps the order given. A short ref and a ULID of one task stay two refs.
+func dedupeRefs(refs []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(refs))
+	for _, r := range refs {
+		k := strings.ToLower(r)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// closeRefPattern is the grammar of a task ref on input (SPEC §8.2): the short
+// ref `<initiative-slug>-<n>`, or the 26 characters of its ULID.
+var closeRefPattern = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9-]*-[0-9]+|[0-9A-Za-z]{26})$`)
+
+// closeSeveral closes two or more refs, one request each in the order given.
+// Every ref is checked against the grammar before the first request; a
+// malformed one is a usage error naming it and closes nothing. A failed ref
+// does not stop the ones after it: stdout has an ok line per closed ref, stderr
+// an error line per failed one and, last, a summary naming them.
+func closeSeveral(refs []string, body map[string]any, who string, stdout, stderr io.Writer, env Env) int {
+	for _, r := range refs {
+		if !closeRefPattern.MatchString(r) {
+			_, _ = fmt.Fprintf(stderr, "vh: %q: not a task ref: want <initiative>-<n> or a ULID\n", r)
+			return ExitUsage
+		}
+	}
+	c, err := newClient(env)
+	if err != nil {
+		return report(stderr, err)
+	}
+	c.onBehalf = who
+	ctx, stop := clientContext()
+	defer stop()
+	var failed []string
+	var codes []int
+	for _, ref := range refs {
+		var raw json.RawMessage
+		err := c.do(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
+		if err == nil {
+			_, _ = fmt.Fprintf(stdout, "ok %s closed (%s)\n", ref, body["resolution"])
+			continue
+		}
+		err = transitionFailure(err, "close", ref)
+		_, _ = fmt.Fprintf(stderr, "error %s: %s\n", ref, err.Error())
+		failed = append(failed, ref)
+		codes = append(codes, failureExit(err))
+	}
+	if len(failed) == 0 {
+		return ExitOK
+	}
+	_, _ = fmt.Fprintf(stderr, "error: %d of %d not closed: %s\n", len(failed), len(refs), strings.Join(failed, ", "))
+	return commonExit(codes)
+}
+
+// failureExit is the exit code a failed ref would give alone.
+func failureExit(err error) int {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae.exitCode()
+	}
+	return ExitError
+}
+
+// commonExit is the exit code of a batch whose failures gave these codes: 0
+// when none failed, the code they all share, and 1 when they differ.
+func commonExit(codes []int) int {
+	if len(codes) == 0 {
+		return ExitOK
+	}
+	for _, c := range codes[1:] {
+		if c != codes[0] {
+			return ExitError
+		}
+	}
+	return codes[0]
 }

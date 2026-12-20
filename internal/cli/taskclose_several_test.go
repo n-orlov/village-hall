@@ -1,0 +1,272 @@
+package cli
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// closeAnswers is a board whose answer to a close is chosen by the task in the
+// path; it records the path, the Idempotency-Key and the Board-On-Behalf-Of
+// header of every request, in arrival order.
+type closeAnswers struct {
+	mu     sync.Mutex
+	paths  []string
+	keys   []string
+	behalf []string
+	bodies []string
+	answer func(ref string, n int, w http.ResponseWriter, r *http.Request)
+}
+
+func (c *closeAnswers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/tasks/"), "/close")
+	n := 0
+	for _, p := range c.paths {
+		if p == ref {
+			n++
+		}
+	}
+	c.paths = append(c.paths, ref)
+	c.keys = append(c.keys, r.Header.Get("Idempotency-Key"))
+	c.behalf = append(c.behalf, r.Header.Get("Board-On-Behalf-Of"))
+	body, _ := io.ReadAll(r.Body)
+	c.bodies = append(c.bodies, string(body))
+	c.mu.Unlock()
+	c.answer(ref, n, w, r)
+}
+
+func problemAnswer(status int, detail, next string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(status)
+		body := `{"detail":"` + detail + `"`
+		if next != "" {
+			body += `,"next":"` + next + `"`
+		}
+		_, _ = w.Write([]byte(body + "}"))
+	}
+}
+
+// byRef answers each ref with its entry of the table: an empty entry closes it.
+func byRef(table map[string]func(http.ResponseWriter)) func(string, int, http.ResponseWriter, *http.Request) {
+	return func(ref string, _ int, w http.ResponseWriter, _ *http.Request) {
+		if f := table[ref]; f != nil {
+			f(w)
+			return
+		}
+		_, _ = w.Write([]byte(taskJSON(1)))
+	}
+}
+
+func runClose(t *testing.T, c *closeAnswers, args ...string) (int, string, string) {
+	t.Helper()
+	noRetryPause(t)
+	srv := httptest.NewServer(c)
+	defer srv.Close()
+	f := &fakeBoard{}
+	return runEnv(f.env(srv), append([]string{"task", "close"}, args...)...)
+}
+
+func TestSeveralCloseExitFollowsTheFailuresTheyShare(t *testing.T) {
+	conflict := problemAnswer(409, "already closed", "")
+	unknown := problemAnswer(404, "no such task", "")
+	auth := problemAnswer(401, "bad key", "")
+	other := problemAnswer(500, "boom", "")
+	cases := []struct {
+		name  string
+		table map[string]func(http.ResponseWriter)
+		want  int
+	}{
+		{"all state conflicts", map[string]func(http.ResponseWriter){"aa-1": conflict, "aa-2": conflict, "aa-3": conflict}, ExitConflict},
+		{"all unknown", map[string]func(http.ResponseWriter){"aa-1": unknown, "aa-2": unknown, "aa-3": unknown}, ExitNotFound},
+		{"all auth", map[string]func(http.ResponseWriter){"aa-1": auth, "aa-2": auth, "aa-3": auth}, ExitAuth},
+		{"all other errors", map[string]func(http.ResponseWriter){"aa-1": other, "aa-2": other, "aa-3": other}, ExitError},
+		{"an unknown and a conflict", map[string]func(http.ResponseWriter){"aa-1": unknown, "aa-2": conflict}, ExitError},
+		{"a conflict among closed", map[string]func(http.ResponseWriter){"aa-2": conflict}, ExitConflict},
+		{"none failed", nil, ExitOK},
+	}
+	for _, c := range cases {
+		code, _, _ := runClose(t, &closeAnswers{answer: byRef(c.table)}, "aa-1", "aa-2", "aa-3")
+		if code != c.want {
+			t.Errorf("%s: exit %d, want %d", c.name, code, c.want)
+		}
+	}
+}
+
+func TestSeveralCloseTransportErrorsExitOne(t *testing.T) {
+	drop := func(_ string, _ int, w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}
+	code, out, errs := runClose(t, &closeAnswers{answer: drop}, "aa-1", "aa-2")
+	if code != ExitError || out != "" {
+		t.Fatalf("got %d %q %q", code, out, errs)
+	}
+	if lines := strings.Split(strings.TrimSpace(errs), "\n"); len(lines) != 3 || !strings.HasPrefix(lines[0], "error aa-1: server unreachable at ") || lines[2] != "error: 2 of 2 not closed: aa-1, aa-2" {
+		t.Errorf("stderr %q", errs)
+	}
+}
+
+func TestSeveralCloseLinesStreamsAndSummary(t *testing.T) {
+	c := &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){
+		"aa-2": problemAnswer(409, "task is already closed", ""),
+		"aa-3": problemAnswer(404, "no such task", ""),
+		"aa-4": problemAnswer(400, "bad request", "fix the request"),
+		"aa-5": problemAnswer(500, "boom", ""),
+	})}
+	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6", "--resolution", "dropped")
+	wantOut := "ok aa-1 closed (dropped)\nok aa-6 closed (dropped)\n"
+	wantErr := "error aa-2: task is already closed → vh task show aa-2\n" +
+		"error aa-3: no such task → vh task ls\n" +
+		"error aa-4: bad request → fix the request\n" +
+		"error aa-5: boom\n" +
+		"error: 4 of 6 not closed: aa-2, aa-3, aa-4, aa-5\n"
+	if code != ExitError || out != wantOut || errs != wantErr {
+		t.Errorf("got %d\nstdout %q\nstderr %q", code, out, errs)
+	}
+	if want := []string{"aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6"}; !slices.Equal(c.paths, want) {
+		t.Errorf("requests %v, want %v in the order given", c.paths, want)
+	}
+}
+
+func TestSeveralCloseDefaultsToCompletedAndAppliesFlagsToEveryRef(t *testing.T) {
+	c := &closeAnswers{answer: byRef(nil)}
+	code, out, _ := runClose(t, c, "aa-1", "aa-2")
+	if code != ExitOK || out != "ok aa-1 closed (completed)\nok aa-2 closed (completed)\n" {
+		t.Fatalf("got %d %q", code, out)
+	}
+	c = &closeAnswers{answer: byRef(nil)}
+	code, out, _ = runClose(t, c, "--for", "operator", "aa-1", "--resolution=superseded", "aa-2")
+	if code != ExitOK || out != "ok aa-1 closed (superseded)\nok aa-2 closed (superseded)\n" {
+		t.Fatalf("got %d %q", code, out)
+	}
+	for i := range c.paths {
+		if c.behalf[i] != "operator" || c.bodies[i] != `{"resolution":"superseded"}` {
+			t.Errorf("request %d: Board-On-Behalf-Of %q body %q", i, c.behalf[i], c.bodies[i])
+		}
+	}
+}
+
+func TestSeveralCloseFoldsRefsEqualIgnoringCase(t *testing.T) {
+	c := &closeAnswers{answer: byRef(nil)}
+	code, out, _ := runClose(t, c, "board-1", "BOARD-1")
+	if code != ExitOK || out != "ok task aa-1 closed\n" || !slices.Equal(c.paths, []string{"board-1"}) {
+		t.Errorf("board-1 BOARD-1: %d %q %v, want the single-ref output and one request", code, out, c.paths)
+	}
+	c = &closeAnswers{answer: byRef(nil)}
+	code, out, _ = runClose(t, c, "aa-2", "AA-1", "Aa-2", "aa-1", "aa-3")
+	if code != ExitOK || !slices.Equal(c.paths, []string{"aa-2", "AA-1", "aa-3"}) ||
+		out != "ok aa-2 closed (completed)\nok AA-1 closed (completed)\nok aa-3 closed (completed)\n" {
+		t.Errorf("got %d %q %v, want the first spelling of each ref kept in place", code, out, c.paths)
+	}
+	ulid := "01JABCDEFGHJKMNPQRSTVWXYZ0"
+	c = &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){ulid: problemAnswer(409, "closed", "")})}
+	code, _, errs := runClose(t, c, "aa-1", ulid)
+	if code != ExitConflict || !slices.Equal(c.paths, []string{"aa-1", ulid}) || !strings.HasPrefix(errs, "error "+ulid+": closed") {
+		t.Errorf("short ref and ULID: %d %v %q, want two requests", code, c.paths, errs)
+	}
+}
+
+func TestSeveralCloseChecksTheGrammarBeforeAnyRequest(t *testing.T) {
+	for _, bad := range []string{"nonsense", "aa-", "aa_1", "01JABCDEFGHJKMNPQRSTVWXYZ", "L7"} {
+		c := &closeAnswers{answer: byRef(nil)}
+		code, out, errs := runClose(t, c, "aa-1", bad, "aa-2")
+		if code != ExitUsage || out != "" || len(c.paths) != 0 || !strings.Contains(errs, `"`+bad+`"`) {
+			t.Errorf("%q: %d %q %q with %d requests, want exit 2, no stdout, the ref named, nothing sent", bad, code, out, errs, len(c.paths))
+		}
+	}
+}
+
+func TestOneRefAfterTheFoldStaysTheSingleRefCommand(t *testing.T) {
+	c := &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){"nonsense": problemAnswer(404, "no such task", "")})}
+	code, out, errs := runClose(t, c, "nonsense", "NONSENSE")
+	if code != ExitNotFound || out != "" || errs != "no such task → vh task ls\n" || len(c.paths) != 1 {
+		t.Errorf("got %d %q %q with %d requests", code, out, errs, len(c.paths))
+	}
+}
+
+func TestSeveralCloseSendsOneRequestPerRefWithItsOwnKey(t *testing.T) {
+	c := &closeAnswers{answer: byRef(nil)}
+	code, _, _ := runClose(t, c, "aa-1", "aa-2", "aa-3")
+	if code != ExitOK || len(c.keys) != 3 {
+		t.Fatalf("got %d with %d requests", code, len(c.keys))
+	}
+	seen := map[string]bool{}
+	for _, k := range c.keys {
+		if k == "" || seen[k] {
+			t.Errorf("keys %q, want three distinct non-empty keys", c.keys)
+		}
+		seen[k] = true
+	}
+}
+
+func TestSeveralCloseResendsADroppedAnswerWithTheSameKeyBeforeTheNextRef(t *testing.T) {
+	drop := func(ref string, n int, w http.ResponseWriter, _ *http.Request) {
+		if ref == "aa-1" && n == 0 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		_, _ = w.Write([]byte(taskJSON(1)))
+	}
+	c := &closeAnswers{answer: drop}
+	code, out, errs := runClose(t, c, "aa-1", "aa-2")
+	if code != ExitOK || errs != "" || out != "ok aa-1 closed (completed)\nok aa-2 closed (completed)\n" {
+		t.Fatalf("got %d %q %q", code, out, errs)
+	}
+	if want := []string{"aa-1", "aa-1", "aa-2"}; !slices.Equal(c.paths, want) {
+		t.Fatalf("requests %v, want %v", c.paths, want)
+	}
+	if c.keys[0] == "" || c.keys[0] != c.keys[1] || c.keys[2] == "" || c.keys[2] == c.keys[0] {
+		t.Errorf("keys %q, want the first ref's key twice and a different one for the second", c.keys)
+	}
+}
+
+func TestCommonExit(t *testing.T) {
+	cases := []struct {
+		codes []int
+		want  int
+	}{
+		{nil, ExitOK},
+		{[]int{6}, 6},
+		{[]int{6, 6, 6}, 6},
+		{[]int{4, 4}, 4},
+		{[]int{5, 5}, 5},
+		{[]int{1, 1}, 1},
+		{[]int{4, 6}, 1},
+		{[]int{6, 6, 4}, 1},
+		{[]int{5, 1}, 1},
+	}
+	for _, c := range cases {
+		if got := commonExit(c.codes); got != c.want {
+			t.Errorf("commonExit(%v) = %d, want %d", c.codes, got, c.want)
+		}
+	}
+}
+
+func TestDedupeRefs(t *testing.T) {
+	cases := []struct{ in, want []string }{
+		{[]string{"board-1", "BOARD-1"}, []string{"board-1"}},
+		{[]string{"BOARD-1", "board-1"}, []string{"BOARD-1"}},
+		{[]string{"a-1", "b-2", "A-1", "c-3", "B-2"}, []string{"a-1", "b-2", "c-3"}},
+		{[]string{"a-1", "01JABCDEFGHJKMNPQRSTVWXYZ0"}, []string{"a-1", "01JABCDEFGHJKMNPQRSTVWXYZ0"}},
+	}
+	for _, c := range cases {
+		if got := dedupeRefs(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("dedupeRefs(%v) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}

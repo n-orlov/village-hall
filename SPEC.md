@@ -2399,6 +2399,21 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   `ended_by` the caller. While another actor holds a live lease and `--force` is not given, done exits 6 with the server's
   detail naming the holder, the lease and its intent, and `→ wait for L<n> to end, or --force`; nothing changes. `--force` and
   the outcome belong to `done` alone.
+- `vh task close <ref> [<ref>…]` closes several tasks in one call. Refs equal ignoring letter case are one ref (the first
+  position is kept); a short ref and the ULID of the same task are two, and the second answers as already closed. One ref
+  left after that fold is the single-ref command above, a malformed one included (it is sent and answers as it does alone).
+  With two or more refs left, every ref is checked against the §8.2 grammar (`<initiative>-<n>` or a 26-character ULID)
+  before any request: a malformed one is exit 2 with `vh: "<ref>": not a task ref: want <initiative>-<n> or a ULID` on
+  stderr, nothing on stdout and nothing closed. Then each ref is closed by its own `POST /api/v1/tasks/<ref>/close`, in the
+  order given, with `--resolution` and `--for` applied to every one; a failed ref does not stop the ones after it, and each
+  request is the single-ref one (a fresh `Idempotency-Key`, one more send with the same key when no answer came). The text form
+  is one stdout line per closed ref, `ok <ref> closed (<resolution>)`, and one stderr line per failed ref, `error <ref>:
+  <detail> → <next>`, the ` → <next>` part present only when that answer carries a next (the single-ref one: `→ vh task show
+  <ref>` for a state conflict, `→ vh task ls` for an unknown ref); each stream keeps ref order, and the refs are written as
+  given. When one or more failed, the last stderr line is `error: <k> of <n> not closed: <refs>` (the failed refs, comma
+  separated). The exit code is 0 when no ref failed; otherwise the single-ref exit code of the failures when they all share
+  one (6 when every failure is a state conflict, 4 when every one is an unknown ref, 5 for auth, 1 for transport errors) and
+  1 when they differ.
 - `vh task dep add <ref> <blocked-by-ref> [--json]` and `vh task dep rm <ref> <blocked-by-ref> [--json]` call
   `POST` and `DELETE /api/v1/tasks/<ref>/deps/<blocked-by-ref>` (the refs in either letter case, the two tasks possibly in
   different initiatives) and print `ok task <ref> blocked by <blocked-by-ref>` and `ok task <ref> no longer blocked by
