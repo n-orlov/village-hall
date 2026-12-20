@@ -940,3 +940,67 @@ func TestSendStatusIsTheStatusCodeOfTheResponseTheClientReturned(t *testing.T) {
 		})
 	}
 }
+
+// h2OnlyBoard is a board that speaks only HTTP/2 without TLS: the client's
+// HTTP/1.1 request is not one it answers.
+func h2OnlyBoard(t *testing.T) (*closeAnswers, string) {
+	t.Helper()
+	c := &closeAnswers{answer: byRef(nil)}
+	srv := httptest.NewUnstartedServer(c)
+	srv.Config.Protocols = new(http.Protocols)
+	srv.Config.Protocols.SetUnencryptedHTTP2(true)
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return c, srv.URL
+}
+
+// One ref, alone or left by the fold of several, is the command it was before
+// several refs were allowed: against an endpoint that answers only HTTP/2 its
+// client gets no answer, and its text, its --json and its exit are those of any
+// request that got none (the hint kept, nothing on stdout, exit 1).
+func TestOneRefCloseAgainstAnHTTP2OnlyEndpointKeepsItsHintInBothModes(t *testing.T) {
+	noRetryPause(t)
+	c, base := h2OnlyBoard(t)
+	want := "server unreachable at " + base + " → check VH_URL and that vh serve is running\n"
+	cases := [][]string{
+		{"vf-1"},
+		{"vf-1", "--json"},
+		{"vf-1", "VF-1"},
+		{"vf-1", "VF-1", "--json"},
+		{"VF-1", "vf-1", "Vf-1", "--resolution", "dropped"},
+		{"vf-1", "Vf-1", "--json", "--resolution", "dropped"},
+	}
+	for _, args := range cases {
+		code, out, errs := runEnv(noAnswerEnv(base), append([]string{"task", "close"}, args...)...)
+		if code != ExitError || out != "" || errs != want {
+			t.Errorf("%v: got %d stdout %q stderr %q, want exit 1, no stdout, stderr %q", args, code, out, errs, want)
+		}
+	}
+	if len(c.paths) != 0 {
+		t.Errorf("the HTTP/2-only board served %v, want nothing: the client speaks HTTP/1.1", c.paths)
+	}
+}
+
+// Several refs against the same endpoint report each without an answer; a
+// fold to one ref is not that: the line of the single command stays.
+func TestSeveralCloseAgainstAnHTTP2OnlyEndpointStaysPerRefAndFoldedOneDoesNot(t *testing.T) {
+	noRetryPause(t)
+	_, base := h2OnlyBoard(t)
+	detail := "server unreachable at " + base
+	code, out, errs := runEnv(noAnswerEnv(base), "task", "close", "vf-1", "vf-2")
+	want := "error vf-1: " + detail + "\nerror vf-2: " + detail + "\nerror: 2 of 2 not closed: vf-1, vf-2\n"
+	if code != ExitError || out != "" || errs != want {
+		t.Errorf("text: got %d stdout %q stderr %q, want stderr %q", code, out, errs, want)
+	}
+	code, out, errs = runEnv(noAnswerEnv(base), "task", "close", "vf-1", "vf-2", "--json")
+	entries := closeEntries(t, out)
+	if code != ExitError || errs != "" || len(entries) != 2 {
+		t.Fatalf("json: got %d stdout %q stderr %q", code, out, errs)
+	}
+	for i, e := range entries {
+		w := map[string]any{"ref": []string{"vf-1", "vf-2"}[i], "ok": false, "status": float64(0), "error": detail}
+		if !maps.Equal(e, w) {
+			t.Errorf("json entry %d = %v, want %v", i, e, w)
+		}
+	}
+}
