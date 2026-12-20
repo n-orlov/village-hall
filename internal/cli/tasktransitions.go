@@ -171,11 +171,10 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 			return ExitUsage
 		}
 	}
-	c, err := newClient(env)
-	if err != nil {
-		return report(stderr, err)
+	c, cerr := newClient(env)
+	if cerr == nil {
+		c.onBehalf = who
 	}
-	c.onBehalf = who
 	ctx, stop := clientContext()
 	defer stop()
 	var failed []string
@@ -183,9 +182,16 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 	var entries []closeEntry
 	for _, ref := range refs {
 		var raw json.RawMessage
-		err := c.do(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
+		var err error
+		if cerr != nil {
+			err = commandWideFailure(cerr)
+		} else {
+			err = c.do(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
+		}
 		if err != nil {
-			err = severalFailure(err, transitionFailure(err, "close", ref))
+			if cerr == nil {
+				err = severalFailure(err, transitionFailure(err, "close", ref))
+			}
 			failed = append(failed, ref)
 			codes = append(codes, failureExit(err))
 		}
@@ -205,6 +211,31 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 	_, _ = fmt.Fprintf(stderr, "error: %d of %d not closed: %s\n", len(failed), len(refs), strings.Join(failed, ", "))
 	return commonExit(codes)
 }
+
+// commandWideFailure is the failure every ref of a batch has when no client
+// can be made (the key or the address is not set): it has no answer and so no
+// next, and exits as the same failure does for one ref alone (the key: 5, the
+// address: 1).
+func commandWideFailure(err error) error {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return &noAnswer{detail: ae.Detail, exit: ae.exitCode()}
+	}
+	var hint *hintError
+	if errors.As(err, &hint) {
+		return &noAnswer{detail: hint.Detail, exit: ExitError}
+	}
+	return &noAnswer{detail: err.Error(), exit: ExitError}
+}
+
+// noAnswer is a failure of one ref that no server answer came with, and the
+// exit code it gives alone.
+type noAnswer struct {
+	detail string
+	exit   int
+}
+
+func (e *noAnswer) Error() string { return e.detail }
 
 // severalFailure is the failure of one ref among several: the exit code the
 // ref would give alone (the one of worded, as for a single ref), and a next
@@ -263,6 +294,10 @@ func printCloseLine(ref string, resolution any, err error, stdout, stderr io.Wri
 
 // failureExit is the exit code a failed ref would give alone.
 func failureExit(err error) int {
+	var na *noAnswer
+	if errors.As(err, &na) {
+		return na.exit
+	}
 	var ae *apiError
 	if errors.As(err, &ae) {
 		return ae.exitCode()

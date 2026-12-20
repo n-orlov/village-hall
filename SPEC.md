@@ -2419,7 +2419,7 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   with `ok` true and `task` the task document when it closed, and `ok` false with `error` (the detail) and `next` (the same
   word as the text line, and the key absent when the answer has no next) when it did not; `status` is the HTTP status of the answer, or `0` when none came (a transport error, whose
   `error` is the message the text form prints and which has no `next` key). The exit code is the one the text form gives. A malformed ref is still exit 2
-  with nothing on stdout. One ref left after the fold prints what the single-ref command prints, with or without `--json`.
+  with nothing on stdout. A failure that stops the client being made once the refs pass that check (`VH_API_KEY` or `VH_URL` unset) is a failure of every ref, with no request sent and no next: the text form prints `error <ref>: <detail>` for each ref in order and the summary line, and `--json` prints the one array with `ok` false, `status` `0` and the detail as `error` for each ref and an empty stderr; the exit code is the one the same failure gives for one ref alone (5 for the key, 1 for the address, the key first when both are unset). One ref left after the fold prints what the single-ref command prints, with or without `--json`.
 - `vh task dep add <ref> <blocked-by-ref> [--json]` and `vh task dep rm <ref> <blocked-by-ref> [--json]` call
   `POST` and `DELETE /api/v1/tasks/<ref>/deps/<blocked-by-ref>` (the refs in either letter case, the two tasks possibly in
   different initiatives) and print `ok task <ref> blocked by <blocked-by-ref>` and `ok task <ref> no longer blocked by

@@ -206,6 +206,24 @@ Feature: Closing several tasks with one vh task close
     And stdout JSON path "0.next" is "<nil>"
     And stdout JSON path "1.next" is "<nil>"
 
+  Scenario: several refs with no API key each fail, in text and in --json, with the single-ref exit code
+    When I run the client 'vh task close aa-1 aa-2' as actor "claude@laptop" with no BOARD_API_KEY
+    Then the exit code is 5
+    And stdout is empty
+    And stderr has 3 lines
+    And stderr line 1 matches "^error aa-1: VH_API_KEY is unset \(BOARD_API_KEY is also accepted\)$"
+    And stderr line 2 matches "^error aa-2: VH_API_KEY is unset \(BOARD_API_KEY is also accepted\)$"
+    And stderr line 3 matches "^error: 2 of 2 not closed: aa-1, aa-2$"
+    When I run the client 'vh task close aa-1 AA-1 aa-3 --json' as actor "claude@laptop" with no BOARD_API_KEY
+    Then the exit code is 5
+    And stderr is empty
+    And stdout JSON path "" has 2 items
+    And stdout JSON path "0.ref" is "aa-1"
+    And stdout JSON path "0.status" is "0"
+    And stdout JSON path "0.error" is "VH_API_KEY is unset (BOARD_API_KEY is also accepted)"
+    And stdout JSON path "1.ref" is "aa-3"
+    And stdout JSON path "1.next" is "<nil>"
+
   Scenario: a single ref that gets no answer keeps its hint
     When I run the client 'vh task close aa-1' as actor "claude@laptop" against the address "http://127.0.0.1:1"
     Then the exit code is 1

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -483,5 +484,68 @@ func TestSeveralCloseNextFollowsEachRefsOwnAnswer(t *testing.T) {
 	}
 	if want := []string{"aa-1", "aa-1", "aa-2", "aa-3", "aa-3"}; !slices.Equal(c.paths, want) {
 		t.Errorf("requests %v, want %v (one resend per unanswered or 503 write)", c.paths, want)
+	}
+}
+
+// A failure that stops the client being made at all (the key or the address
+// not set) is a failure of every ref of a batch: one result per ref, in order,
+// no request, the exit code the same failure gives for one ref alone.
+func TestSeveralCloseWithNoClientFailsEveryRefInTextAndJSON(t *testing.T) {
+	key := "brd_abcdefgh" + strings.Repeat("0", 44)
+	cases := []struct {
+		name   string
+		env    map[string]string
+		detail string
+		exit   int
+	}{
+		{"no key", map[string]string{"VH_URL": "http://127.0.0.1:1", "VH_ACTOR": "claude:test"}, "VH_API_KEY is unset (BOARD_API_KEY is also accepted)", ExitAuth},
+		{"no address", map[string]string{"VH_API_KEY": key, "VH_ACTOR": "claude:test"}, "VH_URL is unset (BOARD_URL is also accepted)", ExitError},
+		{"neither", map[string]string{"VH_ACTOR": "claude:test"}, "VH_API_KEY is unset (BOARD_API_KEY is also accepted)", ExitAuth},
+	}
+	for _, c := range cases {
+		for _, refs := range [][]string{{"vf-1", "vf-2"}, {"vf-3", "VF-1", "vf-1", "vf-2"}} {
+			want := refs
+			if len(refs) == 4 {
+				want = []string{"vf-3", "VF-1", "vf-2"}
+			}
+			args := append([]string{"task", "close"}, refs...)
+			code, out, errs := runEnv(envWith(c.env), append(args, "--resolution", "dropped")...)
+			wantErr := ""
+			for _, r := range want {
+				wantErr += "error " + r + ": " + c.detail + "\n"
+			}
+			wantErr += "error: " + strconv.Itoa(len(want)) + " of " + strconv.Itoa(len(want)) + " not closed: " + strings.Join(want, ", ") + "\n"
+			if code != c.exit || out != "" || errs != wantErr {
+				t.Errorf("%s %v text: got %d stdout %q stderr %q, want %d stderr %q", c.name, refs, code, out, errs, c.exit, wantErr)
+			}
+			code, out, errs = runEnv(envWith(c.env), append(args, "--json")...)
+			if code != c.exit || errs != "" || strings.Count(out, "\n") != 1 {
+				t.Errorf("%s %v json: got %d stdout %q stderr %q, want %d", c.name, refs, code, out, errs, c.exit)
+				continue
+			}
+			got := closeEntries(t, out)
+			if len(got) != len(want) {
+				t.Errorf("%s %v json: %v", c.name, refs, got)
+				continue
+			}
+			for i, e := range got {
+				w := map[string]any{"ref": want[i], "ok": false, "status": float64(0), "error": c.detail}
+				if !maps.Equal(e, w) {
+					t.Errorf("%s %v json entry %d = %v, want %v", c.name, refs, i, e, w)
+				}
+			}
+		}
+	}
+}
+
+// One ref alone keeps the single-ref failure of a missing key or address.
+func TestOneRefCloseWithNoClientKeepsItsSingleFailure(t *testing.T) {
+	code, out, errs := runEnv(envWith(map[string]string{"VH_URL": "http://127.0.0.1:1"}), "task", "close", "vf-1", "--json")
+	if code != ExitAuth || out != "" || !strings.HasPrefix(errs, "VH_API_KEY is unset (BOARD_API_KEY is also accepted) → export VH_API_KEY") {
+		t.Errorf("no key: got %d stdout %q stderr %q", code, out, errs)
+	}
+	code, out, errs = runEnv(envWith(map[string]string{"VH_API_KEY": "brd_abcdefgh" + strings.Repeat("0", 44)}), "task", "close", "vf-1")
+	if code != ExitError || out != "" || !strings.HasPrefix(errs, "VH_URL is unset (BOARD_URL is also accepted) → export VH_URL") {
+		t.Errorf("no address: got %d stdout %q stderr %q", code, out, errs)
 	}
 }
