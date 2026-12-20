@@ -228,10 +228,10 @@ func TestSniffConnFindsTheFinalStatusWhateverTheReadSizes(t *testing.T) {
 	for _, a := range answers {
 		for _, size := range []int{1, 2, 3, 7, 64, 4096, len(a.in)} {
 			seen := &answerSeen{}
-			s := &sniffConn{Conn: writeOnly{}, seen: seen}
+			s := &sniffConn{Conn: writeOnly{}, p: statusParser{onFinal: seen.note}}
 			for rest := a.in; rest != ""; {
 				n := min(size, len(rest))
-				s.feed([]byte(rest[:n]))
+				s.p.feed([]byte(rest[:n]))
 				rest = rest[n:]
 			}
 			if got := seen.last(); got != a.status {
@@ -241,20 +241,20 @@ func TestSniffConnFindsTheFinalStatusWhateverTheReadSizes(t *testing.T) {
 	}
 
 	seen := &answerSeen{}
-	s := &sniffConn{Conn: writeOnly{}, seen: seen}
+	s := &sniffConn{Conn: writeOnly{}, p: statusParser{onFinal: seen.note}}
 	_, _ = s.Write([]byte("POST / HTTP/1.1\r\nExpect: 100-continue\r\n\r\n"))
-	s.feed([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
+	s.p.feed([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
 	_, _ = s.Write([]byte("{}"))
-	s.feed([]byte("HTTP/1.1 413 Too Large\r\nContent-Length: x\r\n\r\n"))
+	s.p.feed([]byte("HTTP/1.1 413 Too Large\r\nContent-Length: x\r\n\r\n"))
 	if got := seen.last(); got != 413 {
 		t.Errorf("after a body sent on 100 Continue: status %d, want 413", got)
 	}
-	s.feed([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+	s.p.feed([]byte("HTTP/1.1 200 OK\r\n\r\n"))
 	if got := seen.last(); got != 413 {
 		t.Errorf("body bytes of a found answer were taken for a new one: status %d", got)
 	}
 	_, _ = s.Write([]byte("POST / HTTP/1.1\r\n\r\n"))
-	s.feed([]byte("HTTP/1.1 409 Conflict\r\n\r\n"))
+	s.p.feed([]byte("HTTP/1.1 409 Conflict\r\n\r\n"))
 	if got := seen.last(); got != 409 {
 		t.Errorf("a request written after the answer: status %d, want 409", got)
 	}

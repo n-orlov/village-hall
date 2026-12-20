@@ -109,7 +109,7 @@ func (a *answerSeen) sniffing(dial dialFunc) dialFunc {
 		if err != nil {
 			return nil, err
 		}
-		return &sniffConn{Conn: conn, seen: a}, nil
+		return &sniffConn{Conn: conn, p: statusParser{onFinal: a.note}}, nil
 	}
 }
 
@@ -163,16 +163,42 @@ func (a *answerSeen) close() {
 }
 
 // sniffConn reads the status line of every answer off a connection as the
-// transport reads it. Bytes are parsed as they stream past and only the start
-// of a status line is kept, so an informational (1xx) answer's header block is
-// skipped whatever its size, and the final answer's status is found however
-// many interim answers came first. A request written once the previous answer
-// was found starts a new one; a write while an answer is still being parsed
-// (a request body sent after a 100 Continue) does not.
+// transport reads it. A request written once the previous answer was found
+// starts a new one; a write while an answer is still being parsed (a request
+// body sent after a 100 Continue) does not.
 type sniffConn struct {
 	net.Conn
-	seen *answerSeen
-	mu   sync.Mutex
+	mu sync.Mutex
+	p  statusParser
+}
+
+func (s *sniffConn) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	if s.p.state == sniffDone {
+		s.p.reset()
+	}
+	s.mu.Unlock()
+	return s.Conn.Write(p)
+}
+
+func (s *sniffConn) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p)
+	if n > 0 {
+		s.mu.Lock()
+		s.p.feed(p[:n])
+		s.mu.Unlock()
+	}
+	return n, err
+}
+
+// statusParser finds the status of the final answer in the bytes of a
+// connection as they stream past. Only the start of a status line is kept, so
+// an informational (1xx) answer's header block is skipped whatever its size,
+// and the final status is found however many interim answers came first, and
+// whatever the framing of the rest of the answer.
+type statusParser struct {
+	// onFinal is told the status of each final answer found.
+	onFinal func(status int)
 	// state is where the parser is: in a status line, in an interim answer's
 	// header block, or done (the final status found, or not an HTTP answer).
 	state sniffState
@@ -194,27 +220,13 @@ const (
 // it that is parsed, and the reason phrase after it may be any length.
 const maxLine = 64
 
-func (s *sniffConn) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	if s.state == sniffDone {
-		s.state, s.line = sniffLine, s.line[:0]
-	}
-	s.mu.Unlock()
-	return s.Conn.Write(p)
-}
-
-func (s *sniffConn) Read(p []byte) (int, error) {
-	n, err := s.Conn.Read(p)
-	if n > 0 {
-		s.mu.Lock()
-		s.feed(p[:n])
-		s.mu.Unlock()
-	}
-	return n, err
+// reset starts looking for a new answer.
+func (s *statusParser) reset() {
+	s.state, s.line = sniffLine, s.line[:0]
 }
 
 // feed parses bytes read and records the final status line once it is complete.
-func (s *sniffConn) feed(p []byte) {
+func (s *statusParser) feed(p []byte) {
 	for _, c := range p {
 		switch s.state {
 		case sniffDone:
@@ -228,7 +240,7 @@ func (s *sniffConn) feed(p []byte) {
 }
 
 // lineByte takes one byte of a status line.
-func (s *sniffConn) lineByte(c byte) {
+func (s *statusParser) lineByte(c byte) {
 	if c != '\n' {
 		if len(s.line) < maxLine {
 			s.line = append(s.line, c)
@@ -243,7 +255,7 @@ func (s *sniffConn) lineByte(c byte) {
 	case !ok:
 		s.state = sniffDone
 	case final:
-		s.seen.note(status)
+		s.onFinal(status)
 		s.state = sniffDone
 	default:
 		// An informational answer: skip its header block, then look again.
@@ -253,11 +265,11 @@ func (s *sniffConn) lineByte(c byte) {
 
 // blockByte takes one byte of an interim answer's header block, which ends at
 // the first empty line.
-func (s *sniffConn) blockByte(c byte) {
+func (s *statusParser) blockByte(c byte) {
 	switch c {
 	case '\n':
 		if s.blank {
-			s.state, s.line = sniffLine, s.line[:0]
+			s.reset()
 		}
 		s.blank = true
 	case '\r':

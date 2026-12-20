@@ -155,6 +155,11 @@ type client struct {
 	// onBehalf, when not empty, is sent as Board-On-Behalf-Of: the actor a
 	// write is made for.
 	onBehalf string
+	// observe makes finish read the status of every answer off the
+	// connections (answerSeen), for a caller that reports it (the several-ref
+	// close). It is off for everything else, which keeps the transport as the
+	// environment and baseTransport give it.
+	observe bool
 }
 
 // newClient checks the environment: VH_API_KEY and VH_URL. The key comes
@@ -295,12 +300,18 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 // limit, a Location it cannot parse, a target that does not answer) fails Do,
 // and the redirect that came is still the answer received; so does an answer
 // whose framing the transport rejects (answerSeen reads its status line off
-// the connection).
+// the connection). Only a client with observe set reads them: without it the
+// status is the one Do hands back, and 0 when Do fails.
 func (c *client) finish(req *http.Request, out any) (int, error) {
-	seen := newAnswerSeen(c.http.Transport)
-	defer seen.close()
-	hc := *c.http
-	hc.Transport = seen
+	seen := &answerSeen{}
+	hc := c.http
+	if c.observe {
+		seen = newAnswerSeen(c.http.Transport)
+		defer seen.close()
+		cp := *c.http
+		cp.Transport = seen
+		hc = &cp
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return seen.last(), &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}

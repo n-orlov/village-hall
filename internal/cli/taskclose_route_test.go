@@ -449,10 +449,25 @@ func TestTunnelAnswers(t *testing.T) {
 		in, err string
 		status  int
 	}{
-		{"HTTP/1.1 200 OK\r\n\r\n", "", 200},
+		// An opened tunnel is not an answer to the request.
+		{"HTTP/1.1 200 OK\r\n\r\n", "", 0},
+		{"HTTP/1.1 200 OK\r\n\r\nearly", "the proxy sent data before the tunnel was used", 0},
+		{"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", `bad Content-Length "x"`, 0},
 		{"HTTP/1.1 201 Created\r\n\r\n", "the tunnel was refused: 201 Created", 201},
-		{"HTTP/1.1 200 OK\r\n\r\nearly", "the proxy sent data before the tunnel was used", 200},
+		{"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", "the tunnel was refused: 407 Proxy Authentication Required", 407},
+		// A refusal is an answer, whatever the framing after its status line.
+		{"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: x\r\n\r\n", `bad Content-Length "x"`, 407},
+		{"HTTP/1.1 502 Bad Gateway\r\nbad header line\r\n\r\n", `malformed MIME header: missing colon: "bad header line"`, 502},
+		{"HTTP/1.1 407 Proxy Authentication Required\r\n", "unexpected EOF", 407},
+		{"HTTP/1.1 429 X\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", `http: message cannot contain multiple Content-Length headers; got ["1" "2"]`, 429},
+		// Informational answers are not final: they are skipped, and when no final one follows nothing came.
+		{"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n", "unexpected EOF", 0},
+		{"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n", "unexpected EOF", 0},
+		{"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "", 0},
+		{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 407 Proxy Authentication Required\r\n\r\n", "the tunnel was refused: 407 Proxy Authentication Required", 407},
+		{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 407 X\r\nContent-Length: x\r\n\r\n", `bad Content-Length "x"`, 407},
 		{"nope\r\n\r\n", `malformed HTTP response "nope"`, 0},
+		{"", "unexpected EOF", 0},
 	}
 	for _, tc := range cases {
 		seen := &answerSeen{}

@@ -174,6 +174,7 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 	c, cerr := newClient(env)
 	if cerr == nil {
 		c.onBehalf = who
+		c.observe = true
 	}
 	ctx, stop := clientContext()
 	defer stop()

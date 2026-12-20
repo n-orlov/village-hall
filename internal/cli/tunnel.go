@@ -129,14 +129,22 @@ func (d *tlsDialer) tunnel(ctx context.Context, conn net.Conn, p *url.URL, addr 
 	if err := req.Write(conn); err != nil {
 		return err
 	}
-	br := bufio.NewReader(conn)
+	tap := &statusTap{r: conn}
+	tap.p.onFinal = func(status int) { tap.status = status }
+	br := bufio.NewReader(tap)
 	// The body of an answer to CONNECT is never read: on a 200 it is the
 	// tunnel itself, and a refused tunnel's connection is closed instead.
-	resp, err := http.ReadResponse(br, req) //nolint:bodyclose // the body is the tunnel; the connection is closed or handed on instead
+	resp, err := readTunnelAnswer(br, req) //nolint:bodyclose // the body is the tunnel; the connection is closed or handed on instead
+	// A refusal is an answer that came, whatever the rest of it looked like:
+	// the status is read off the bytes, so it counts even when the framing
+	// after it is rejected. An opened tunnel (200) is not an answer to the
+	// request, and an informational answer is not final.
+	if tap.status != 0 && tap.status != http.StatusOK {
+		d.seen.note(tap.status)
+	}
 	if err != nil {
 		return err
 	}
-	d.seen.note(resp.StatusCode)
 	if cb := d.tr.OnProxyConnectResponse; cb != nil {
 		if err := cb(ctx, p, req, resp); err != nil {
 			return err
@@ -149,6 +157,32 @@ func (d *tlsDialer) tunnel(ctx context.Context, conn net.Conn, p *url.URL, addr 
 		return errors.New("the proxy sent data before the tunnel was used")
 	}
 	return nil
+}
+
+// statusTap is a reader that finds the status of the final answer in the
+// bytes read through it.
+type statusTap struct {
+	r io.Reader
+	p statusParser
+	// status is the final answer's status, 0 until one has been read.
+	status int
+}
+
+func (t *statusTap) Read(b []byte) (int, error) {
+	n, err := t.r.Read(b)
+	t.p.feed(b[:n])
+	return n, err
+}
+
+// readTunnelAnswer reads the proxy's final answer to req, past any
+// informational (1xx, but 101) ones.
+func readTunnelAnswer(br *bufio.Reader, req *http.Request) (*http.Response, error) {
+	for {
+		resp, err := http.ReadResponse(br, req)
+		if err != nil || resp.StatusCode >= http.StatusOK || resp.StatusCode == http.StatusSwitchingProtocols {
+			return resp, err
+		}
+	}
 }
 
 // connectRequest is the CONNECT request for addr, with the transport's proxy
