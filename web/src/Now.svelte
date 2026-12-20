@@ -6,6 +6,7 @@
   import NowDock from './NowDock.svelte';
   import NowItemTitle from './NowItemTitle.svelte';
   import BulkBar from './BulkBar.svelte';
+  import NowAckConfirm from './NowAckConfirm.svelte';
   import NowCloseConfirm from './NowCloseConfirm.svelte';
   import SelectBox from './SelectBox.svelte';
   import InitiativeConfirm from './InitiativeConfirm.svelte';
@@ -61,6 +62,7 @@
     withResolution,
     type CloseConfirm,
   } from './lib/nowBulk';
+  import { ackAllLabel, ackDisabled, ackHeading, ackItems, ackSelectedLabel, ackStep, openAckConfirm, type AckConfirm } from './lib/nowAck';
   import { InitiativesApi } from './lib/initiatives';
   import { TasksApi } from './lib/tasks';
   import { SourceReads, SourceRefresh, type SourceRead } from './lib/tagCarry';
@@ -446,31 +448,47 @@
     if (key === 'recent') return recentList.length;
     return bandCount(data.counts, BANDS.find((band) => band.key === key)!);
   }
-  // Bulk close of Done, not closed (PRD R4): one selection over the band's rows, one runner for the bands, and the confirm.
+  // Bulk close of Done, not closed (PRD R4) and bulk acknowledge of Expired leases (PRD R6): one selection per band (keyed by task
+  // ref and by lease ref), one runner for both bands (a running batch turns the other band's actions off), and a confirm each.
   const selection = new Selection();
+  const leaseSelection = new Selection();
   const runner = new BatchRunner();
   const DONE = BANDS.find((band) => band.key === 'done')!;
+  const EXPIRED = BANDS.find((band) => band.key === 'expired')!;
   let closing: CloseConfirm | undefined = $state.raw();
+  let acking: AckConfirm | undefined = $state.raw();
   let doneBarHeight = $state(0);
-  const doneRows = $derived(
-    view.attention === undefined ? [] : sortByOrder(bandRows(DONE, view.attention, now), order, (r) => ({ at: r.row.at, by: r.row.actors[0]?.handle })),
-  );
+  let expiredBarHeight = $state(0);
+  const orderOf = (r: { row: { at?: string; actors: { handle: string }[] } }) => ({ at: r.row.at, by: r.row.actors[0]?.handle });
+  const doneRows = $derived(view.attention === undefined ? [] : sortByOrder(bandRows(DONE, view.attention, now), order, orderOf));
+  const expiredRows = $derived(view.attention === undefined ? [] : sortByOrder(bandRows(EXPIRED, view.attention, now), order, orderOf));
   const read = $derived(readState(view.filter, answered, view.loading));
   const bulkOff = $derived(bulkDisabled(read, false));
-  const doneOpen = $derived(
-    docked ? widgetOpen(dock, 'done') : isOpen(prefs, 'done', layout, view.attention === undefined ? 0 : bandCount(view.attention.counts, DONE)),
-  );
+  const ackOff = $derived(ackDisabled(read, false));
+  function bandOpen(band: BandInfo): boolean {
+    return docked ? widgetOpen(dock, band.key) : isOpen(prefs, band.key, layout, view.attention === undefined ? 0 : bandCount(view.attention.counts, band));
+  }
+  const doneOpen = $derived(bandOpen(DONE));
+  const expiredOpen = $derived(bandOpen(EXPIRED));
   $effect(() => selection.setStale(bulkOff));
   $effect(() => selection.setVisible(doneRows.map((r) => r.row.id)));
+  $effect(() => leaseSelection.setStale(ackOff));
+  $effect(() => leaseSelection.setVisible(expiredRows.map((r) => r.row.id)));
 
   // The button that opened the confirm: the batch disables it, so focus is handed back to it when the batch ends.
   let closeOpener: HTMLElement | null = null;
+  let ackOpener: HTMLElement | null = null;
   function openClose(refs: ReadonlySet<string> | undefined) {
     if (bulkOff || runner.running) return;
     const rows = doneRows.filter((r) => refs === undefined || refs.has(r.row.id)).map((r) => r.row);
     if (rows.length === 0) return;
     closeOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closing = openCloseConfirm(rows);
+  }
+  async function afterBatch(opener: HTMLElement | null) {
+    await tick();
+    const idle = document.activeElement === null || document.activeElement === document.body;
+    refocusAfterBatch<HTMLElement>(opener, (el) => el.isConnected && !el.matches(':disabled'), idle)?.focus();
   }
   async function closeBatch() {
     const confirm = closing;
@@ -479,9 +497,23 @@
     const opener = closeOpener;
     const result = await runner.run(closeItems(confirm), closeStep(actionsApi, confirm), { selection, verb: 'Closed' });
     if (result !== undefined) toast = result.summary;
-    await tick();
-    const idle = document.activeElement === null || document.activeElement === document.body;
-    refocusAfterBatch<HTMLElement>(opener, (el) => el.isConnected && !el.matches(':disabled'), idle)?.focus();
+    await afterBatch(opener);
+  }
+  function openAck(leases: ReadonlySet<string> | undefined) {
+    if (ackOff || runner.running) return;
+    const rows = expiredRows.filter((r) => leases === undefined || leases.has(r.row.id)).map((r) => r.row);
+    if (rows.length === 0) return;
+    ackOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    acking = openAckConfirm(rows);
+  }
+  async function ackBatch() {
+    const confirm = acking;
+    acking = undefined;
+    if (confirm === undefined) return;
+    const opener = ackOpener;
+    const result = await runner.run(ackItems(confirm), ackStep(actionsApi), { selection: leaseSelection, verb: 'Acknowledged' });
+    if (result !== undefined) toast = result.summary;
+    await afterBatch(opener);
   }
 
   const action = 'min-h-11 min-w-11 rounded-md border border-border bg-surface-raised px-3 text-sm font-medium text-text';
@@ -490,12 +522,15 @@
 <svelte:window onhashchange={hashChanged} />
 
 {#snippet bandItems(band: BandInfo, data: Attention)}
-  {@const bulk = band.key === 'done'}
-  {@const rows = bulk ? doneRows : sortByOrder(bandRows(band, data, now), order, (r) => ({ at: r.row.at, by: r.row.actors[0]?.handle }))}
+  {@const isDone = band.key === 'done'}
+  {@const bulk = isDone || band.key === 'expired'}
+  {@const picked = isDone ? $selection : $leaseSelection}
+  {@const barHeight = isDone ? doneBarHeight : expiredBarHeight}
+  {@const rows = isDone ? doneRows : band.key === 'expired' ? expiredRows : sortByOrder(bandRows(band, data, now), order, orderOf)}
   {#if rows.length === 0}
     <p class="rounded-md border border-dashed border-border px-4 py-4 text-text-muted" data-testid="band-empty">{band.empty}</p>
   {:else}
-    <div class="pb-(--bar-h) md:pb-0" style:--bar-h={bulk && $selection.count > 0 && doneOpen ? `${doneBarHeight}px` : '0px'} data-testid="band-rows">
+    <div class="pb-(--bar-h) md:pb-0" style:--bar-h={bulk && picked.count > 0 && (isDone ? doneOpen : expiredOpen) ? `${barHeight}px` : '0px'} data-testid="band-rows">
     <ul class="flex flex-col gap-3">
       {#each rows as { section, row } (`${section}:${row.id}`)}
         {@const initiative = row.initiative}
@@ -504,10 +539,10 @@
             <div class="flex items-start gap-1">
               <SelectBox
                 label="Select {row.title}"
-                checked={$selection.has(row.id)}
-                disabled={$selection.isStale || bulkOff}
+                checked={picked.has(row.id)}
+                disabled={picked.isStale || (isDone ? bulkOff : ackOff)}
                 testid="select-row"
-                onpick={(shift) => selection.toggle(row.id, { shift })}
+                onpick={(shift) => (isDone ? selection : leaseSelection).toggle(row.id, { shift })}
               />
               <div class="min-w-0 flex-1"><NowItemTitle {row} /></div>
             </div>
@@ -542,8 +577,8 @@
           {#if acting.itemError?.target === row.id}
             <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="item-error">{acting.itemError.text}</p>
           {/if}
-          {#if bulk && $selection.reason(row.id) !== undefined}
-            <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(row.id)}</p>
+          {#if bulk && picked.reason(row.id) !== undefined}
+            <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{picked.reason(row.id)}</p>
           {/if}
           {#if actionsFor(section).length > 0}
             <div class="flex flex-wrap gap-2" data-testid="item-actions">
@@ -555,7 +590,7 @@
         </li>
       {/each}
     </ul>
-    {#if bulk}
+    {#if isDone}
       <BulkBar
         {selection}
         {runner}
@@ -564,6 +599,16 @@
         collapsed={!doneOpen}
         bind:height={doneBarHeight}
         actions={[{ label: closeSelectedLabel($selection.count), testid: 'bulk-close-selected', run: () => openClose(new Set(selection.keys)) }]}
+      />
+    {:else if band.key === 'expired'}
+      <BulkBar
+        selection={leaseSelection}
+        {runner}
+        verb="Acknowledging"
+        label="Acknowledge leases"
+        collapsed={!expiredOpen}
+        bind:height={expiredBarHeight}
+        actions={[{ label: ackSelectedLabel($leaseSelection.count), testid: 'bulk-ack-selected', run: () => openAck(new Set(leaseSelection.keys)) }]}
       />
     {/if}
     </div>
@@ -587,6 +632,23 @@
       disabled={bulkOff || $runner.running}
       data-testid="close-all"
       onclick={() => openClose(undefined)}>{closeAllLabel(doneRows.length)}</button
+    >
+  {:else if key === 'expired' && expiredRows.length > 0}
+    <SelectBox
+      label="Select all Expired leases"
+      checked={$leaseSelection.checked}
+      mixed={$leaseSelection.indeterminate}
+      ariaChecked={$leaseSelection.ariaChecked}
+      disabled={ackOff || $runner.running}
+      testid="select-all"
+      onpick={() => leaseSelection.headerClick()}
+    />
+    <button
+      type="button"
+      class="min-h-11 shrink-0 rounded-md border border-border px-3 text-sm font-medium text-text disabled:cursor-not-allowed disabled:opacity-60"
+      disabled={ackOff || $runner.running}
+      data-testid="ack-all"
+      onclick={() => openAck(undefined)}>{ackAllLabel(expiredRows.length)}</button
     >
   {/if}
 {/snippet}
@@ -787,6 +849,13 @@
   {@const confirm = closing}
   <Dialog label="Close tasks" onclose={() => (closing = undefined)} initialFocus="select[name=resolution]">
     <NowCloseConfirm {confirm} onchoose={(resolution) => (closing = withResolution(confirm, resolution))} onconfirm={() => void closeBatch()} oncancel={() => (closing = undefined)} />
+  </Dialog>
+{/if}
+
+{#if acking !== undefined}
+  {@const confirm = acking}
+  <Dialog label={ackHeading(confirm)} onclose={() => (acking = undefined)} initialFocus="[data-cancel]">
+    <NowAckConfirm {confirm} onconfirm={() => void ackBatch()} oncancel={() => (acking = undefined)} />
   </Dialog>
 {/if}
 
