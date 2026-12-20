@@ -703,8 +703,17 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   Suite unit asks `ci/suite.sh` to skip the step (`BOARD_CI_PLAYWRIGHT=skip`) and
   E2E asks it for only that step (`BOARD_CI_PLAYWRIGHT=only`: Playwright once on
   the web build the Web UI unit stashed, with no repeat of a failed run; no
-  Vitest, no Go pass). E2E's bound is 40 minutes on push and `EXTENDED` builds alike; Suite's
-  stays 45 minutes (120 `EXTENDED`). Nothing else about Playwright changed: `E2E_WORKERS`
+  Vitest, no Go pass). E2E's bound is 60 minutes on push and `EXTENDED` builds alike; Suite's
+  stays 45 minutes (120 `EXTENDED`). The bound keeps E2E's slowest recorded run
+  at most 70 % of it (board-64): main #57 (`EXTENDED`) and #58 (nightly), both at
+  f88f11c, were cut at the old 40 minutes with 3 and 17 of 1993 tests unrun,
+  while full runs took 32.7 to 38.2 minutes (`ci/repocheck/testdata/e2e_unit_minutes.json`,
+  the unit's run minutes from each build's `timing.md`, a cut run counted at the
+  bound that cut it). At 55 a cut run's 40 would be 73 %, so 60. `TestE2EUnitKeepsHeadroomUnderItsBound`
+  reads the bound from the `Jenkinsfile` and fails when a recorded run is over
+  70 % of it, or when the bound is larger than the smallest multiple of 5 minutes
+  that keeps them all inside it (no padding: a slower suite is re-measured and
+  recorded, not hidden under a bigger bound). Record a new slowest run there. Nothing else about Playwright changed: `E2E_WORKERS`
   workers (2, at most 3; see Playwright worker count above), no `fullyParallel`, no shards, no retry beyond the config's one, no raised per-test
   timeout, no raised thread budget, and every test runs on every push build.
   E2E stashes `res-e2e` (`junit-playwright.xml`, the `playwright/` output,
@@ -1003,7 +1012,7 @@ exclusions and the ABORTED end against doctored copies.
 
 `ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Stability and
 Mutation side by side, then Perf, with the Core units and Quality's wait for
-Suite, E2E and Image (E2E: Playwright alone, 40 minutes; Suite: 45, 120 `EXTENDED`; a unit's own timeout is a failure, not retried, a wait with no node stays infra); the Perf unit (30 minutes, after the stability and mutation units, `perf.json` archived); the job shape (the one `AMD` label for every `node()`, the three
+Suite, E2E and Image (E2E: Playwright alone, 60 minutes; Suite: 45, 120 `EXTENDED`; a unit's own timeout is a failure, not retried, a wait with no node stays infra); the Perf unit (30 minutes, after the stability and mutation units, `perf.json` archived); the job shape (the one `AMD` label for every `node()`, the three
 booleanParams, `disableConcurrentBuilds(abortPrevious: supersedable())`, the 300-minute timeout, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: one 45-minute

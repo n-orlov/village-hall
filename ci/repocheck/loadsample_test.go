@@ -209,7 +209,7 @@ func TestLoadSampleRefusesAnUnreadableProcDirectory(t *testing.T) {
 func TestJenkinsfileRunsTheE2EUnitUnderTheLoadSampler(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	for _, want := range []string{
-		"name: 'E2E', minutes: 40, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt'",
+		"name: 'E2E', minutes: 60, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt'",
 		`"ci/loadsample.sh \"\$BOARD_CI_OUT/${env.BOARD_UNIT_SAMPLES_FILE}\" -- "`,
 		"BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}",
 		"BOARD_UNIT_SAMPLES_FILE=${u.sample ? u.samples : ''}",

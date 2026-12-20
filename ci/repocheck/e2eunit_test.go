@@ -3,13 +3,19 @@
 // beside Suite and not inside it, with its own bound; a unit that runs out its
 // own bound on a node fails and is not retried while a wait with no node stays
 // an infrastructure failure with its retries; Quality reads both units' results
-// and names a unit that left none. Each property is a pure function of the
+// and names a unit that left none. E2E's bound (board-64) keeps every run in
+// testdata/e2e_unit_minutes.json at most 70 % of it and is no larger than the
+// smallest multiple of 5 minutes that does. Each property is a pure function of the
 // Jenkinsfile text, fed the committed file and doctored copies, as in
 // jenkinsfile_test.go.
 package repocheck
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,8 +61,9 @@ func functionBody(jf, sig string) string {
 	return rest[:end]
 }
 
-// e2eUnitProblems: Playwright is not inside Suite and is the whole of E2E, and
-// the bounds are Suite 45 (120 EXTENDED) and E2E 40.
+// e2eUnitProblems: Playwright is not inside Suite and is the whole of E2E,
+// Suite's bound is 45 (120 EXTENDED) and E2E's one whole number of minutes on
+// every build (its value is e2eHeadroomProblems' to judge, from measured runs).
 func e2eUnitProblems(jf string) []string {
 	var problems []string
 	core, _ := jenkinsStage(jf, "Core")
@@ -80,8 +87,8 @@ func e2eUnitProblems(jf string) []string {
 	if m := unitMinutesRE.FindStringSubmatch(suite); m == nil || m[1] != "nightly ? 120 : 45" {
 		problems = append(problems, "Suite's bound is not 45 minutes (120 EXTENDED)")
 	}
-	if m := unitMinutesRE.FindStringSubmatch(e2e); m == nil || m[1] != "40" {
-		problems = append(problems, "E2E's bound is not 40 minutes on push and EXTENDED builds")
+	if e2eBound(jf) <= 0 {
+		problems = append(problems, "E2E's bound is not one whole number of minutes on push and EXTENDED builds alike")
 	}
 	if !strings.Contains(e2e, "signal: 'E2E'") {
 		problems = append(problems, "E2E does not signal Quality")
@@ -101,14 +108,137 @@ func TestJenkinsfileRunsPlaywrightInItsOwnUnit(t *testing.T) {
 	expectProblems(t, jf, e2eUnitProblems, map[string]string{
 		"Playwright inside Suite":     replaceOnce(t, jf, "BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh", "ci/run.sh ci/suite.sh"),
 		"E2E running everything":      replaceOnce(t, jf, "BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh", "ci/run.sh ci/suite.sh"),
-		"an E2E bound of 45":          replaceOnce(t, jf, "name: 'E2E', minutes: 40,", "name: 'E2E', minutes: 45,"),
-		"an E2E bound of 120":         replaceOnce(t, jf, "name: 'E2E', minutes: 40,", "name: 'E2E', minutes: 120,"),
-		"an E2E bound of 180":         replaceOnce(t, jf, "name: 'E2E', minutes: 40,", "name: 'E2E', minutes: 180,"),
+		"an E2E bound by build kind":  replaceOnce(t, jf, "name: 'E2E', minutes: 60,", "name: 'E2E', minutes: nightly ? 120 : 60,"),
 		"a Suite bound of 60":         replaceOnce(t, jf, "minutes: nightly ? 120 : 45, cpus: 4, signal: 'Suite'", "minutes: nightly ? 120 : 60, cpus: 4, signal: 'Suite'"),
 		"a Suite bound of 120 always": replaceOnce(t, jf, "minutes: nightly ? 120 : 45, cpus: 4, signal: 'Suite'", "minutes: 120, cpus: 4, signal: 'Suite'"),
 		"E2E not signalling Quality":  replaceOnce(t, jf, "signal: 'E2E'", "signal: 'Other'"),
 		"a sharded Playwright":        replaceOnce(t, jf, "BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh", "BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh --shard=1/2"),
 	})
+}
+
+// e2eUnitTable is testdata/e2e_unit_minutes.json: the E2E unit's measured run
+// minutes per build of main, a cut run at the bound that cut it.
+type e2eUnitTable struct {
+	Headroom float64 `json:"headroom_fraction"`
+	Runs     []struct {
+		Build   int     `json:"build"`
+		Kind    string  `json:"kind"`
+		Minutes float64 `json:"minutes"`
+		Cut     bool    `json:"cut"`
+	} `json:"runs"`
+}
+
+func readE2EUnitTable(t *testing.T) e2eUnitTable {
+	t.Helper()
+	var tb e2eUnitTable
+	if err := json.Unmarshal([]byte(readRepoFile(t, "ci", "repocheck", "testdata", "e2e_unit_minutes.json")), &tb); err != nil {
+		t.Fatal(err)
+	}
+	return tb
+}
+
+// e2eBound is the E2E unit's minutes in Core, or 0 when it is not one whole
+// number (an expression that differs by build kind among them).
+func e2eBound(jf string) int {
+	core, _ := jenkinsStage(jf, "Core")
+	e2e, ok := coreUnitDecl(core, "E2E")
+	if !ok {
+		return 0
+	}
+	m := unitMinutesRE.FindStringSubmatch(e2e)
+	if m == nil {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+// e2eHeadroomProblems (board-64): every recorded E2E run at most the table's
+// headroom fraction of E2E's bound, and the bound no larger than the smallest
+// multiple of 5 minutes that keeps them all inside it. The cap keeps the
+// intent of the fixed bound it replaced (task 035 pinned 40 and refused 45,
+// 120 and 180): a slower suite is measured and recorded here, not hidden under
+// a bound padded past what the runs need.
+func e2eHeadroomProblems(jf string, tb e2eUnitTable) []string {
+	if tb.Headroom <= 0 || tb.Headroom > 1 {
+		return []string{"the E2E table has no usable headroom fraction"}
+	}
+	if len(tb.Runs) == 0 {
+		return []string{"the E2E table records no runs"}
+	}
+	bound := e2eBound(jf)
+	if bound <= 0 {
+		return []string{"the Jenkinsfile states no whole-number bound for E2E"}
+	}
+	var problems []string
+	slowest := 0.0
+	for _, r := range tb.Runs {
+		if r.Build <= 0 || r.Minutes <= 0 {
+			problems = append(problems, fmt.Sprintf("an E2E run has no build or minutes: %+v", r))
+			continue
+		}
+		slowest = math.Max(slowest, r.Minutes)
+		if limit := tb.Headroom * float64(bound); r.Minutes > limit {
+			cut := ""
+			if r.Cut {
+				cut = ", cut at its bound"
+			}
+			problems = append(problems, fmt.Sprintf("E2E on #%d (%s%s) took %.1f minutes, over %.0f %% of its %d-minute bound (%.1f)", r.Build, r.Kind, cut, r.Minutes, 100*tb.Headroom, bound, limit))
+		}
+	}
+	if most := int(math.Ceil(slowest/tb.Headroom/5-1e-9)) * 5; len(problems) == 0 && bound > most {
+		problems = append(problems, fmt.Sprintf("E2E's %d-minute bound is padded past %d, the smallest multiple of 5 minutes that keeps its slowest recorded run (%.1f) within %.0f %%", bound, most, slowest, 100*tb.Headroom))
+	}
+	return problems
+}
+
+// TestE2EUnitKeepsHeadroomUnderItsBound (board-64): #57 (EXTENDED) and #58
+// (nightly) cut E2E at its 40-minute bound with 3 and 17 of 1993 tests unrun;
+// full runs took up to 38.2 minutes. The check fails on that old bound and on
+// 55 (a cut run's 40 minutes is 73 % of it), and on a padded 65, 120 or 180,
+// and the committed bound keeps every recorded run within 70 %.
+func TestE2EUnitKeepsHeadroomUnderItsBound(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	tb := readE2EUnitTable(t)
+	for _, p := range e2eHeadroomProblems(jf, tb) {
+		t.Errorf("the committed Jenkinsfile: %s", p)
+	}
+	bound := func(n string) string {
+		return replaceOnce(t, jf, fmt.Sprintf("name: 'E2E', minutes: %d,", e2eBound(jf)), "name: 'E2E', minutes: "+n+",")
+	}
+	for n, want := range map[string]string{
+		"40":  "E2E on #57 (EXTENDED MUTATION_FULL, f88f11c, cut at its bound) took 40.0 minutes, over 70 % of its 40-minute bound",
+		"55":  "E2E on #58 (nightly, f88f11c, cut at its bound) took 40.0 minutes, over 70 % of its 55-minute bound",
+		"45":  "E2E on #55 (EXTENDED MUTATION_FULL) took 38.2 minutes, over 70 % of its 45-minute bound",
+		"65":  "E2E's 65-minute bound is padded past 60",
+		"120": "E2E's 120-minute bound is padded past 60",
+		"180": "E2E's 180-minute bound is padded past 60",
+	} {
+		if got := strings.Join(e2eHeadroomProblems(bound(n), tb), "\n"); !strings.Contains(got, want) {
+			t.Errorf("an E2E bound of %s: got %q, want it to name %q", n, got, want)
+		}
+	}
+	// A slower run recorded is caught on the committed bound.
+	slow := tb
+	slow.Runs = append(append(slow.Runs[:0:0], tb.Runs...), tb.Runs[0])
+	slow.Runs[len(slow.Runs)-1].Build, slow.Runs[len(slow.Runs)-1].Minutes = 99, 43
+	if got := strings.Join(e2eHeadroomProblems(jf, slow), "\n"); !strings.Contains(got, "E2E on #99") {
+		t.Errorf("a 43-minute run keeps its headroom: %q", got)
+	}
+	for name, doctored := range map[string]e2eUnitTable{
+		"no headroom fraction": {Runs: tb.Runs},
+		"no runs":              {Headroom: tb.Headroom},
+	} {
+		if len(e2eHeadroomProblems(jf, doctored)) == 0 {
+			t.Errorf("%s was not caught", name)
+		}
+	}
+	if got := e2eHeadroomProblems(bound("nightly ? 120 : 60"), tb); len(got) == 0 {
+		t.Error("an E2E bound that differs by build kind was not caught")
+	}
 }
 
 // timeoutPolicyProblems: a unit that ran out its own bound on a node is a

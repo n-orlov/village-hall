@@ -151,8 +151,11 @@
 //      minutes, 120 EXTENDED) and E2E is the same script with
 //      BOARD_CI_PLAYWRIGHT=only: the Playwright suite on E2E_WORKERS workers
 //      (2, R6: see Playwright workers below), run once (the script repeats
-//      no failed run, of Playwright or anything else; 40 minutes), in
-//      parallel with Suite, which no longer waits for it.
+//      no failed run, of Playwright or anything else; 60 minutes), in
+//      parallel with Suite, which no longer waits for it. E2E's bound keeps
+//      its slowest measured run at most 70 % of it (board-64: #57 and #58 cut
+//      at the old 40 with 3 and 17 of 1993 tests left; the runs it is judged
+//      on are ci/repocheck/testdata/e2e_unit_minutes.json).
 //   2. Stability and Mutation, side by side, once Core passed:
 //      - Stability (EXTENDED=true, or nightly on main): one unit (one
 //        executor) running the three stability runs side by side, each in its
@@ -875,8 +878,8 @@ pipeline {
     // push build (it ends ABORTED, endSuperseded()), and waits behind a
     // nightly or parameterized one.
     disableConcurrentBuilds(abortPrevious: supersedable())
-    // A backstop only: every unit has its own bound. Core (Suite's 120 on a nightly or E2E's 40
-    // minutes at worst, then Quality), the mutation plan, a 145-minute
+    // A backstop only: every unit has its own bound. Core (Suite's 120 on a nightly or E2E's 60
+    // minutes on a push build at worst, then Quality), the mutation plan, a 145-minute
     // mutation unit after a stability wait, the gate, and Perf; a nightly
     // takes about an hour (incremental) to 130 minutes (full).
     timeout(time: 300, unit: 'MINUTES')
@@ -946,8 +949,9 @@ pipeline {
           units << [name: 'Suite', minutes: nightly ? 120 : 45, cpus: 4, signal: 'Suite', after: 'Web UI', needs: ['web-dist'], sample: true, samples: 'load-samples-suite.txt',
                     body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }]
           // Playwright alone (BOARD_CI_PLAYWRIGHT=only): every spec, on
-          // E2E_WORKERS workers, run once with no repeat of a failed run. 40 minutes on every build.
-          units << [name: 'E2E', minutes: 40, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt',
+          // E2E_WORKERS workers, run once with no repeat of a failed run. 60 minutes on every build:
+          // the slowest recorded run at most 70 % of it (header, board-64).
+          units << [name: 'E2E', minutes: 60, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt',
                     body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh') }]
           // Both platforms cross-built and never pushed; the amd64 image is run
           // and probed. The root Dockerfile is built once per architecture, by the
