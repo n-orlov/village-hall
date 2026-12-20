@@ -219,6 +219,38 @@ func TestHelpAgentTextKeepsTheV6OutputAndNoteRules(t *testing.T) {
 	}
 }
 
+// The one-line write and error rules are the single-item rules (SPEC §8.1, §8.6):
+// closing several refs prints an ok line per closed ref, an error line per failed
+// ref and a last summary line, and both note aliases and the posting-path refusal
+// of a one-word summary are named, all inside the 55-line, 100-column budget.
+func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAliases(t *testing.T) {
+	text := strings.Join(strings.Fields(ProtocolText()), " ")
+	for _, want := range []string{
+		"`vh task close <ref> <ref> --for operator` prints `ok` per closed ref, `error <ref>: ...` per failure, then `error: k of n not closed`.",
+		"A write prints one line starting \"ok\".",
+		"`vh note ls` (or `list`) lists notes",
+		"a one-word summary like ls is refused",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the text does not say %q", want)
+		}
+	}
+	// Beyond the finding's own examples: the several-ref close line names a command and flag the build has,
+	// the qualified rule keeps the single-write rule's exact words, and the text stays in its budget.
+	if p := UnknownReferences(ProtocolText(), Commands()); len(p) != 0 {
+		t.Errorf("the text names what does not exist: %v", p)
+	}
+	if !strings.Contains(text, "An error is one line on stderr ending with the next action after an arrow: do it.") {
+		t.Error("the single-error rule lost its words")
+	}
+	if n := strings.Count(ProtocolText(), "\n"); n > 55 {
+		t.Errorf("%d lines, the budget is 55", n)
+	}
+	if !strings.HasPrefix(ProtocolText(), "vh protocol v7\n") {
+		t.Error("the text is not headed v7")
+	}
+}
+
 func TestHelpAgentTextIsWrittenAroundTheShortcutCommands(t *testing.T) {
 	text := ProtocolText()
 	for _, want := range []string{

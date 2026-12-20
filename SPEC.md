@@ -2224,11 +2224,16 @@ The CLI is written for agents first: every line costs context.
 
 - **Compact plain text by default**: one line per item, short refs (§8.2), relative times.
   `--json` gives the full objects (ULIDs included) for machines.
-- **Every write command prints exactly one confirmation line**, starting with `ok`, naming the
+- **Every write command on one item prints exactly one confirmation line**, starting with `ok`, naming the
   object by its short ref and the one fact that matters next:
   `ok lease L7 phone-onboard-3 exp 2h`, `ok task phone-onboard-4 created`,
-  `ok ask A12 raised`, `ok note N40 → host:gw1`.
-- **Every error is one line, on stderr, with the next action** after `→` when there is one:
+  `ok ask A12 raised`, `ok note N40 → host:gw1`. The one exception is `vh task close` with two or more
+  refs (§8.3), which acts on several items and so prints one line per ref (`ok <ref> closed (<resolution>)`
+  on stdout, `error <ref>: <detail>` on stderr) and, when any failed, a last `error: <k> of <n> not closed`
+  line; with `--json` it prints one array. One ref, however written, prints the single line.
+- **Every error of one item is one line, on stderr, with the next action** after `→` when there is one
+  (several-ref close prints one such line per failed ref plus the summary line, and leaves the `→` off an
+  answer that carries no next):
   `lease L7 expired 14m ago → vh lease start phone-onboard-3 "<intent>"`,
   `no VH_API_KEY → export VH_API_KEY (this environment's key)`,
   `task phone-onboard-9 not found → vh task ls phone-onboard`.
@@ -2857,7 +2862,10 @@ download release assets anonymously over HTTPS, with no token.
 
 The rules an agent follows live **in the binary**, not in a skill file each operator copies and
 lets drift. `vh help agent` prints a cheat sheet of about 50 lines, headed
-`vh protocol vN`, that is the whole working protocol (v7 is about 55 lines):
+`vh protocol vN`, that is the whole working protocol (v7 is about 55 lines). Its output rules are the
+single-item ones of §8.1 (a write prints one line starting `ok`, an error is one line on stderr ending with
+the next action after an arrow), qualified for `vh task close <ref> <ref>`, which prints per-ref lines and
+the failure summary:
 
 - **identity**: export `VH_URL`, `VH_API_KEY`, `VH_ACTOR`, `VH_WAY_BACK` per the
   operator's instructions (§9); check with `vh whoami`; subagents use the parent's handle;
@@ -2994,11 +3002,13 @@ tells an agent *when* to check in, not only how. It adds six points, each someth
 
 The text also names `vh task ls --ready` and `vh task move <ref> --top` (with `--bottom`, `--before <ref>`, `--after <ref>`)
 in its START section, on the lines that hold the search commands, so the 55-line budget of 100 columns still holds and
-the version stays v7 (the golden file records the wording). Its CATCHUP section likewise names `vh note ls` (§8.2),
-that a one-word summary such as `ls` is refused rather than posted, and `vh task close <ref> <ref> --for operator` for
-several refs (§8.3), without bumping the version, and keeps v6's output rules on their own lines: a write prints one line
-starting `ok`, an error is one line on stderr ending with the next action after an arrow, and a note records what
-happened.
+the version stays v7 (the golden file records the wording). Its CATCHUP section likewise names both note aliases, `vh note ls` and `vh note list` (§8.3), with the refusal on the
+posting path (a one-word summary such as `ls` is refused rather than posted), and `vh task close <ref> <ref> --for operator`
+for several refs (§8.3) with what it prints (an `ok` line per closed ref, an `error <ref>: ...` line per failed ref, then
+`error: k of n not closed`), without bumping the version, and keeps v6's output rules on their own sentences: a write prints
+one line starting `ok`, an error is one line on stderr ending with the next action after an arrow (both for one item; the
+several-ref close is the qualified case), and a note records what happened. `internal/cli/helpagent_test.go` holds the
+qualified wording, both aliases and the budget.
 
 The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an
 actor which read v6 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those
