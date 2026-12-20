@@ -44,9 +44,13 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Text on one line: every run of whitespace or line break (CR, LF, NEL, U+2028, U+2029, tabs) becomes one space. */
+/**
+ * Text on one line: every run of whitespace, line or paragraph separator and control character becomes one space. That covers
+ * every line boundary there is (CR, LF, VT, FF, the C0 separators U+001C to U+001E, NEL, U+2028, U+2029) as well as tabs and the
+ * other C0/C1 controls, so no reader splits the result into more than one line.
+ */
 export function oneLine(text: string): string {
-  return text.replace(/[\s\u0085]+/g, ' ').trim();
+  return text.replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
 }
 
 /** The one-line summary of a run: `Closed 11, 1 failed: board-12 already closed, and 2 more, 3 skipped`. */
@@ -59,7 +63,7 @@ export function summarize(verb: string, outcomes: readonly Outcome[]): string {
     else if (o.status === 'skipped') skipped++;
     else failures.push(o);
   }
-  let line = `${verb} ${ok}`;
+  let line = `${oneLine(verb)} ${ok}`;
   if (failures.length > 0) {
     line += `, ${failures.length} failed: ${oneLine(failures[0].ref)} ${oneLine(failures[0].message)}`;
     if (failures.length > 1) line += `, and ${failures.length - 1} more`;

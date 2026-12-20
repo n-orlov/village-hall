@@ -1,12 +1,29 @@
-import { describe, expect, it } from 'vitest';
-import { BatchRunner, oneLine, summarize, type BatchItem, type Outcome } from './batch';
-import { Selection } from './selection';
+import { describe, expect, it } from "vitest";
+import {
+  BatchRunner,
+  oneLine,
+  summarize,
+  type BatchItem,
+  type Outcome,
+} from "./batch";
+import { Selection } from "./selection";
 
-const refs = ['board-1', 'board-2', 'board-3', 'board-4'];
-const items = (list = refs): BatchItem[] => list.map((r) => ({ key: r, ref: r }));
-const ok = (ref: string): Outcome => ({ key: ref, ref, status: 'ok' });
-const failed = (ref: string, message: string): Outcome => ({ key: ref, ref, status: 'failed', message });
-const skipped = (ref: string, reason: string): Outcome => ({ key: ref, ref, status: 'skipped', reason });
+const refs = ["board-1", "board-2", "board-3", "board-4"];
+const items = (list = refs): BatchItem[] =>
+  list.map((r) => ({ key: r, ref: r }));
+const ok = (ref: string): Outcome => ({ key: ref, ref, status: "ok" });
+const failed = (ref: string, message: string): Outcome => ({
+  key: ref,
+  ref,
+  status: "failed",
+  message,
+});
+const skipped = (ref: string, reason: string): Outcome => ({
+  key: ref,
+  ref,
+  status: "skipped",
+  reason,
+});
 
 function selected(keys: string[] = refs, ticked: string[] = keys): Selection {
   const s = new Selection();
@@ -15,13 +32,13 @@ function selected(keys: string[] = refs, ticked: string[] = keys): Selection {
   return s;
 }
 
-describe('batch runner', () => {
-  it('runs the steps in the order given, one at a time', async () => {
+describe("batch runner", () => {
+  it("runs the steps in the order given, one at a time", async () => {
     const seen: string[] = [];
     let inFlight = 0;
     let most = 0;
     const result = await new BatchRunner().run(
-      items(['board-3', 'board-1', 'board-2']),
+      items(["board-3", "board-1", "board-2"]),
       async (item) => {
         inFlight++;
         most = Math.max(most, inFlight);
@@ -29,295 +46,463 @@ describe('batch runner', () => {
         seen.push(item.ref);
         inFlight--;
       },
-      { selection: selected(), verb: 'Closed' },
+      { selection: selected(), verb: "Closed" },
     );
-    expect(seen).toEqual(['board-3', 'board-1', 'board-2']);
+    expect(seen).toEqual(["board-3", "board-1", "board-2"]);
     expect(most).toBe(1);
-    expect(result?.outcomes.map((o) => o.key)).toEqual(['board-3', 'board-1', 'board-2']);
+    expect(result?.outcomes.map((o) => o.key)).toEqual([
+      "board-3",
+      "board-1",
+      "board-2",
+    ]);
   });
 
-  it('continues after a failure and never retries a step', async () => {
+  it("continues after a failure and never retries a step", async () => {
     const calls: string[] = [];
     const result = await new BatchRunner().run(
       items(),
       async (item) => {
         calls.push(item.ref);
-        if (item.ref === 'board-2') throw new Error('already closed');
+        if (item.ref === "board-2") throw new Error("already closed");
       },
-      { selection: selected(), verb: 'Closed' },
+      { selection: selected(), verb: "Closed" },
     );
     expect(calls).toEqual(refs);
-    expect(result?.outcomes).toEqual([ok('board-1'), failed('board-2', 'already closed'), ok('board-3'), ok('board-4')]);
+    expect(result?.outcomes).toEqual([
+      ok("board-1"),
+      failed("board-2", "already closed"),
+      ok("board-3"),
+      ok("board-4"),
+    ]);
   });
 
-  it('reports a thrown non-error by its text', async () => {
+  it("reports a thrown non-error by its text", async () => {
     const result = await new BatchRunner().run(
-      items(['board-1']),
-      () => Promise.reject('no route'),
-      { selection: selected(['board-1']), verb: 'Closed' },
+      items(["board-1"]),
+      () => Promise.reject("no route"),
+      { selection: selected(["board-1"]), verb: "Closed" },
     );
-    expect(result?.outcomes).toEqual([failed('board-1', 'no route')]);
+    expect(result?.outcomes).toEqual([failed("board-1", "no route")]);
   });
 
-  it('reports skipped outcomes without running the step', async () => {
+  it("reports skipped outcomes without running the step", async () => {
     const calls: string[] = [];
     const list: BatchItem[] = [
-      { key: 'board-1', ref: 'board-1' },
-      { key: 'board-2', ref: 'board-2', skip: 'has a live lease' },
-      { key: 'board-3', ref: 'board-3' },
+      { key: "board-1", ref: "board-1" },
+      { key: "board-2", ref: "board-2", skip: "has a live lease" },
+      { key: "board-3", ref: "board-3" },
     ];
     const result = await new BatchRunner().run(
       list,
       async (item) => {
         calls.push(item.ref);
-        if (item.ref === 'board-3') return { skipped: 'not done' };
+        if (item.ref === "board-3") return { skipped: "not done" };
       },
-      { selection: selected(['board-1', 'board-2', 'board-3']), verb: 'Reopened' },
+      {
+        selection: selected(["board-1", "board-2", "board-3"]),
+        verb: "Reopened",
+      },
     );
-    expect(calls).toEqual(['board-1', 'board-3']);
-    expect(result?.outcomes).toEqual([ok('board-1'), skipped('board-2', 'has a live lease'), skipped('board-3', 'not done')]);
-    expect(result?.summary).toBe('Reopened 1, 2 skipped');
+    expect(calls).toEqual(["board-1", "board-3"]);
+    expect(result?.outcomes).toEqual([
+      ok("board-1"),
+      skipped("board-2", "has a live lease"),
+      skipped("board-3", "not done"),
+    ]);
+    expect(result?.summary).toBe("Reopened 1, 2 skipped");
   });
 
-  it('refuses a second run while one is in flight', async () => {
+  it("refuses a second run while one is in flight", async () => {
     const runner = new BatchRunner();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((r) => (release = r));
     const calls: string[] = [];
-    const first = runner.run(items(['board-1']), async (item) => {
-      calls.push(item.ref);
-      await gate;
-    }, { selection: selected(['board-1']), verb: 'Closed' });
+    const first = runner.run(
+      items(["board-1"]),
+      async (item) => {
+        calls.push(item.ref);
+        await gate;
+      },
+      { selection: selected(["board-1"]), verb: "Closed" },
+    );
     expect(runner.running).toBe(true);
-    const second = await runner.run(items(['board-2']), async (item) => void calls.push(item.ref), {
-      selection: selected(['board-2']),
-      verb: 'Closed',
-    });
+    const second = await runner.run(
+      items(["board-2"]),
+      async (item) => void calls.push(item.ref),
+      {
+        selection: selected(["board-2"]),
+        verb: "Closed",
+      },
+    );
     expect(second).toBeUndefined();
     release();
-    expect((await first)?.summary).toBe('Closed 1');
-    expect(calls).toEqual(['board-1']);
+    expect((await first)?.summary).toBe("Closed 1");
+    expect(calls).toEqual(["board-1"]);
     expect(runner.running).toBe(false);
-    const third = await runner.run(items(['board-2']), async () => undefined, { selection: selected(['board-2']), verb: 'Closed' });
-    expect(third?.summary).toBe('Closed 1');
+    const third = await runner.run(items(["board-2"]), async () => undefined, {
+      selection: selected(["board-2"]),
+      verb: "Closed",
+    });
+    expect(third?.summary).toBe("Closed 1");
   });
 
-  it('shows the progress while it runs and none when idle', async () => {
+  it("shows the progress while it runs and none when idle", async () => {
     const runner = new BatchRunner();
-    expect(runner.progress('Closing')).toBe('');
+    expect(runner.progress("Closing")).toBe("");
     const seen: string[] = [];
-    runner.subscribe((r) => seen.push(r.progress('Closing')));
-    await runner.run(items(['board-1', 'board-2']), async () => undefined, { selection: selected(['board-1', 'board-2']), verb: 'Closed' });
-    expect(seen).toContain('Closing 1 of 2');
-    expect(seen).toContain('Closing 2 of 2');
-    expect(seen[seen.length - 1]).toBe('');
+    runner.subscribe((r) => seen.push(r.progress("Closing")));
+    await runner.run(items(["board-1", "board-2"]), async () => undefined, {
+      selection: selected(["board-1", "board-2"]),
+      verb: "Closed",
+    });
+    expect(seen).toContain("Closing 1 of 2");
+    expect(seen).toContain("Closing 2 of 2");
+    expect(seen[seen.length - 1]).toBe("");
     expect(runner.current).toBe(0);
     expect(runner.total).toBe(0);
   });
 
-  it('frees the runner when a run is cancelled or throws out of the confirm', async () => {
+  it("frees the runner when a run is cancelled or throws out of the confirm", async () => {
     const runner = new BatchRunner();
     await expect(
       runner.run(items(), async () => undefined, {
         selection: selected(),
-        verb: 'Closed',
-        confirm: () => Promise.reject(new Error('boom')),
+        verb: "Closed",
+        confirm: () => Promise.reject(new Error("boom")),
       }),
-    ).rejects.toThrow('boom');
+    ).rejects.toThrow("boom");
     expect(runner.running).toBe(false);
   });
 });
 
-describe('batch summary', () => {
-  it('reads Closed 11 when nothing failed', () => {
+describe("batch summary", () => {
+  it("reads Closed 11 when nothing failed", () => {
     const all = Array.from({ length: 11 }, (_, i) => ok(`board-${i + 1}`));
-    expect(summarize('Closed', all)).toBe('Closed 11');
+    expect(summarize("Closed", all)).toBe("Closed 11");
   });
 
-  it('names the one failure', () => {
-    const list = [...Array.from({ length: 11 }, (_, i) => ok(`board-${i + 1}`)), failed('board-12', 'already closed')];
-    expect(summarize('Closed', list)).toBe('Closed 11, 1 failed: board-12 already closed');
-  });
-
-  it('names the first of three failures and counts the others', () => {
-    const list = [ok('board-1'), failed('board-2', 'conflict'), failed('board-3', 'not found'), failed('board-4', 'denied')];
-    expect(summarize('Closed', list)).toBe('Closed 1, 3 failed: board-2 conflict, and 2 more');
-  });
-
-  it('says only the skipped count when nothing failed', () => {
-    expect(summarize('Marked done', [ok('board-1'), skipped('board-2', 'leased'), skipped('board-3', 'leased')])).toBe(
-      'Marked done 1, 2 skipped',
-    );
-    expect(summarize('Closed', [skipped('board-2', 'leased')])).toBe('Closed 0, 1 skipped');
-  });
-
-  it('puts failures before skipped in a mixed run', () => {
-    const list = [ok('board-1'), failed('board-2', 'conflict'), failed('board-3', 'denied'), skipped('board-4', 'leased')];
-    expect(summarize('Closed', list)).toBe('Closed 1, 2 failed: board-2 conflict, and 1 more, 1 skipped');
-  });
-});
-
-describe('batch summary on one line', () => {
-  const multi = 'server said:\n  no such task\r\n\tgone';
-  it('folds a multi-line first failure into one line and keeps the full reason on the outcome and selection', async () => {
-    const selection = selected(['board-1', 'board-2']);
-    const result = await new BatchRunner().run(
-      items(['board-1', 'board-2']),
-      async (item) => {
-        if (item.ref === 'board-1') throw new Error(multi);
-      },
-      { selection, verb: 'Closed' },
-    );
-    expect(result?.summary).toBe('Closed 1, 1 failed: board-1 server said: no such task gone');
-    expect(result?.summary).not.toMatch(/[\r\n]/);
-    expect(result?.outcomes[0]).toEqual({ key: 'board-1', ref: 'board-1', status: 'failed', message: multi });
-    expect(selection.reason('board-1')).toBe(multi);
-  });
-
-  it('keeps the count, additional-failure and skipped parts on the same single line', () => {
+  it("names the one failure", () => {
     const list = [
-      ok('board-1'),
-      failed('board-2', 'a\nb'),
-      failed('board-3', 'c\nd'),
-      skipped('board-4', 'leased\nby x'),
+      ...Array.from({ length: 11 }, (_, i) => ok(`board-${i + 1}`)),
+      failed("board-12", "already closed"),
     ];
-    expect(summarize('Closed', list)).toBe('Closed 1, 2 failed: board-2 a b, and 1 more, 1 skipped');
+    expect(summarize("Closed", list)).toBe(
+      "Closed 11, 1 failed: board-12 already closed",
+    );
   });
 
-  it('folds other line separators, a trailing break and a multi-line ref', () => {
-    expect(summarize('Closed', [failed('board-2', 'x\u2028y\u2029z\u0085w\n')])).toBe('Closed 0, 1 failed: board-2 x y z w');
-    expect(summarize('Closed', [failed('a\nb', 'bad')])).toBe('Closed 0, 1 failed: a b bad');
-    expect(oneLine('  a \n\n b  ')).toBe('a b');
+  it("names the first of three failures and counts the others", () => {
+    const list = [
+      ok("board-1"),
+      failed("board-2", "conflict"),
+      failed("board-3", "not found"),
+      failed("board-4", "denied"),
+    ];
+    expect(summarize("Closed", list)).toBe(
+      "Closed 1, 3 failed: board-2 conflict, and 2 more",
+    );
+  });
+
+  it("says only the skipped count when nothing failed", () => {
+    expect(
+      summarize("Marked done", [
+        ok("board-1"),
+        skipped("board-2", "leased"),
+        skipped("board-3", "leased"),
+      ]),
+    ).toBe("Marked done 1, 2 skipped");
+    expect(summarize("Closed", [skipped("board-2", "leased")])).toBe(
+      "Closed 0, 1 skipped",
+    );
+  });
+
+  it("puts failures before skipped in a mixed run", () => {
+    const list = [
+      ok("board-1"),
+      failed("board-2", "conflict"),
+      failed("board-3", "denied"),
+      skipped("board-4", "leased"),
+    ];
+    expect(summarize("Closed", list)).toBe(
+      "Closed 1, 2 failed: board-2 conflict, and 1 more, 1 skipped",
+    );
   });
 });
 
-describe('batch outcomes on the selection', () => {
-  it('unticks ok items', async () => {
+describe("batch summary on one line", () => {
+  const multi = "server said:\n  no such task\r\n\tgone";
+  it("folds a multi-line first failure into one line and keeps the full reason on the outcome and selection", async () => {
+    const selection = selected(["board-1", "board-2"]);
+    const result = await new BatchRunner().run(
+      items(["board-1", "board-2"]),
+      async (item) => {
+        if (item.ref === "board-1") throw new Error(multi);
+      },
+      { selection, verb: "Closed" },
+    );
+    expect(result?.summary).toBe(
+      "Closed 1, 1 failed: board-1 server said: no such task gone",
+    );
+    expect(result?.summary).not.toMatch(/[\r\n]/);
+    expect(result?.outcomes[0]).toEqual({
+      key: "board-1",
+      ref: "board-1",
+      status: "failed",
+      message: multi,
+    });
+    expect(selection.reason("board-1")).toBe(multi);
+  });
+
+  it("keeps the count, additional-failure and skipped parts on the same single line", () => {
+    const list = [
+      ok("board-1"),
+      failed("board-2", "a\nb"),
+      failed("board-3", "c\nd"),
+      skipped("board-4", "leased\nby x"),
+    ];
+    expect(summarize("Closed", list)).toBe(
+      "Closed 1, 2 failed: board-2 a b, and 1 more, 1 skipped",
+    );
+  });
+
+  it("folds other line separators, a trailing break and a multi-line ref", () => {
+    expect(
+      summarize("Closed", [failed("board-2", "x\u2028y\u2029z\u0085w\n")]),
+    ).toBe("Closed 0, 1 failed: board-2 x y z w");
+    expect(summarize("Closed", [failed("a\nb", "bad")])).toBe(
+      "Closed 0, 1 failed: a b bad",
+    );
+    expect(oneLine("  a \n\n b  ")).toBe("a b");
+  });
+
+  // Every boundary a line splitter honours (Python str.splitlines, the strictest common reader): LF, CR, VT, FF, the C0
+  // file/group/record separators, NEL, U+2028 and U+2029.
+  const breaks = [
+    "\n",
+    "\r",
+    "\v",
+    "\f",
+    "\u001c",
+    "\u001d",
+    "\u001e",
+    "\u0085",
+    "\u2028",
+    "\u2029",
+  ];
+  const lines = (text: string): string[] =>
+    breaks.reduce(
+      (parts, b) => parts.flatMap((p) => p.split(b)),
+      [text.replaceAll("\r\n", "\n")],
+    );
+
+  it("folds a record separator in the first failure and keeps it on the outcome and the selection", async () => {
+    const message = "cannot reopen\u001ealready open";
+    const selection = selected(["board-1"]);
+    const result = await new BatchRunner().run(
+      items(["board-1"]),
+      async () => {
+        throw new Error(message);
+      },
+      { selection, verb: "Reopened" },
+    );
+    expect(result?.summary).toBe(
+      "Reopened 0, 1 failed: board-1 cannot reopen already open",
+    );
+    expect(lines(result?.summary ?? "")).toHaveLength(1);
+    expect(result?.outcomes[0]).toEqual({
+      key: "board-1",
+      ref: "board-1",
+      status: "failed",
+      message,
+    });
+    expect(selection.reason("board-1")).toBe(message);
+  });
+
+  it("folds a line break in the verb", () => {
+    const summary = summarize("Marked\ndone", [
+      ok("board-1"),
+      failed("board-2", "leased"),
+    ]);
+    expect(summary).toBe("Marked done 1, 1 failed: board-2 leased");
+    expect(lines(summary)).toHaveLength(1);
+  });
+
+  it("folds every other line boundary and control character in the message, the ref and the verb", () => {
+    expect(
+      summarize("Closed", [
+        failed("board-2", "a\u000bb\u000cc\u001cd\u001de\u001ef"),
+      ]),
+    ).toBe("Closed 0, 1 failed: board-2 a b c d e f");
+    expect(
+      summarize("Closed", [
+        failed("board-2", "nul\u0000del\u007fcsi\u009bend"),
+      ]),
+    ).toBe("Closed 0, 1 failed: board-2 nul del csi end");
+    expect(
+      summarize("Tagged\u2028", [
+        failed("bo\u001aard-9", "x\r\ny"),
+        skipped("board-3", "r\u001es"),
+      ]),
+    ).toBe("Tagged 0, 1 failed: bo ard-9 x y, 1 skipped");
+    for (const c of breaks) {
+      const summary = summarize(`Closed${c}`, [
+        failed(`board${c}2`, `one${c}two`),
+        failed("board-3", "z"),
+      ]);
+      expect(summary).toBe("Closed 0, 2 failed: board 2 one two, and 1 more");
+      expect(lines(summary)).toHaveLength(1);
+    }
+  });
+
+  it("keeps ordinary text unchanged", () => {
+    expect(oneLine("already closed (board-2) — 409")).toBe(
+      "already closed (board-2) — 409",
+    );
+  });
+});
+
+describe("batch outcomes on the selection", () => {
+  it("unticks ok items", async () => {
     const selection = selected();
-    await new BatchRunner().run(items(), async () => undefined, { selection, verb: 'Closed' });
+    await new BatchRunner().run(items(), async () => undefined, {
+      selection,
+      verb: "Closed",
+    });
     expect(selection.keys).toEqual([]);
     expect(selection.count).toBe(0);
   });
 
-  it('ticks failed and skipped items with their text and unticks the ok ones', async () => {
+  it("ticks failed and skipped items with their text and unticks the ok ones", async () => {
     const selection = selected();
-    const list = items().map((i) => (i.ref === 'board-3' ? { ...i, skip: 'has a live lease' } : i));
+    const list = items().map((i) =>
+      i.ref === "board-3" ? { ...i, skip: "has a live lease" } : i,
+    );
     await new BatchRunner().run(
       list,
       async (item) => {
-        if (item.ref === 'board-2') throw new Error('already closed');
+        if (item.ref === "board-2") throw new Error("already closed");
       },
-      { selection, verb: 'Closed' },
+      { selection, verb: "Closed" },
     );
-    expect(selection.keys).toEqual(['board-2', 'board-3']);
-    expect(selection.reason('board-2')).toBe('already closed');
-    expect(selection.reason('board-3')).toBe('has a live lease');
-    expect(selection.reason('board-1')).toBeUndefined();
+    expect(selection.keys).toEqual(["board-2", "board-3"]);
+    expect(selection.reason("board-2")).toBe("already closed");
+    expect(selection.reason("board-3")).toBe("has a live lease");
+    expect(selection.reason("board-1")).toBeUndefined();
   });
 
-  it('ticks a failed item of a Close all run that was sent unticked', async () => {
-    const selection = selected(refs, ['board-1']);
+  it("ticks a failed item of a Close all run that was sent unticked", async () => {
+    const selection = selected(refs, ["board-1"]);
     await new BatchRunner().run(
       items(),
       async (item) => {
-        if (item.ref === 'board-4') throw new Error('conflict');
+        if (item.ref === "board-4") throw new Error("conflict");
       },
-      { selection, verb: 'Closed' },
+      { selection, verb: "Closed" },
     );
-    expect(selection.keys).toEqual(['board-4']);
-    expect(selection.reason('board-4')).toBe('conflict');
+    expect(selection.keys).toEqual(["board-4"]);
+    expect(selection.reason("board-4")).toBe("conflict");
   });
 
-  it('does not tick a failed item that left the visible keys, and still counts it', async () => {
+  it("does not tick a failed item that left the visible keys, and still counts it", async () => {
     const selection = selected();
     const result = await new BatchRunner().run(
       items(),
       async (item) => {
-        if (item.ref === 'board-1') {
-          selection.setVisible(['board-2', 'board-3', 'board-4']);
-          throw new Error('already closed');
+        if (item.ref === "board-1") {
+          selection.setVisible(["board-2", "board-3", "board-4"]);
+          throw new Error("already closed");
         }
       },
-      { selection, verb: 'Closed' },
+      { selection, verb: "Closed" },
     );
     expect(selection.keys).toEqual([]);
-    expect(selection.has('board-1')).toBe(false);
-    expect(selection.reason('board-1')).toBeUndefined();
-    expect(result?.summary).toBe('Closed 3, 1 failed: board-1 already closed');
+    expect(selection.has("board-1")).toBe(false);
+    expect(selection.reason("board-1")).toBeUndefined();
+    expect(result?.summary).toBe("Closed 3, 1 failed: board-1 already closed");
   });
 
-  it('never re-ticks a failed item that left before its outcome landed, even if a stale read brings it back', async () => {
+  it("never re-ticks a failed item that left before its outcome landed, even if a stale read brings it back", async () => {
     const selection = selected();
     const result = await new BatchRunner().run(
       items(),
       async (item) => {
-        if (item.ref === 'board-1') {
-          selection.setVisible(['board-2', 'board-3', 'board-4']);
+        if (item.ref === "board-1") {
+          selection.setVisible(["board-2", "board-3", "board-4"]);
           selection.setStale(true); // a read is now pending
-          throw new Error('already closed');
+          throw new Error("already closed");
         }
       },
-      { selection, verb: 'Closed' },
+      { selection, verb: "Closed" },
     );
     selection.setVisible(refs); // the stale read brings board-1 back
     selection.setStale(false);
     expect(selection.keys).toEqual([]);
-    expect(selection.reason('board-1')).toBeUndefined();
-    expect(result?.summary).toBe('Closed 3, 1 failed: board-1 already closed');
+    expect(selection.reason("board-1")).toBeUndefined();
+    expect(result?.summary).toBe("Closed 3, 1 failed: board-1 already closed");
   });
 
-  it('never re-ticks a skipped item that left before its outcome landed, even if a stale read brings it back', async () => {
+  it("never re-ticks a skipped item that left before its outcome landed, even if a stale read brings it back", async () => {
     const selection = selected();
-    selection.setVisible(['board-2', 'board-3', 'board-4']);
+    selection.setVisible(["board-2", "board-3", "board-4"]);
     selection.setStale(true);
-    const list = items().map((i) => (i.ref === 'board-1' ? { ...i, skip: 'has a live lease' } : i));
-    const result = await new BatchRunner().run(list, async () => undefined, { selection, verb: 'Marked done' });
+    const list = items().map((i) =>
+      i.ref === "board-1" ? { ...i, skip: "has a live lease" } : i,
+    );
+    const result = await new BatchRunner().run(list, async () => undefined, {
+      selection,
+      verb: "Marked done",
+    });
     selection.setVisible(refs);
     selection.setStale(false);
     expect(selection.keys).toEqual([]);
-    expect(selection.has('board-1')).toBe(false);
-    expect(result?.summary).toBe('Marked done 3, 1 skipped');
+    expect(selection.has("board-1")).toBe(false);
+    expect(result?.summary).toBe("Marked done 3, 1 skipped");
   });
 
-  it('ticks a deferred failure only when the key is still visible after the hold lifts', async () => {
+  it("ticks a deferred failure only when the key is still visible after the hold lifts", async () => {
     const selection = selected();
     selection.setStale(true);
     await new BatchRunner().run(
       items(),
       async (item) => {
-        if (item.ref === 'board-2' || item.ref === 'board-3') throw new Error('refused');
+        if (item.ref === "board-2" || item.ref === "board-3")
+          throw new Error("refused");
       },
-      { selection, verb: 'Closed' },
+      { selection, verb: "Closed" },
     );
-    selection.setVisible(['board-1', 'board-3', 'board-4']); // board-2 left with the read
+    selection.setVisible(["board-1", "board-3", "board-4"]); // board-2 left with the read
     selection.setStale(false);
-    expect(selection.keys).toEqual(['board-3']);
-    expect(selection.reason('board-3')).toBe('refused');
-    expect(selection.reason('board-2')).toBeUndefined();
+    expect(selection.keys).toEqual(["board-3"]);
+    expect(selection.reason("board-3")).toBe("refused");
+    expect(selection.reason("board-2")).toBeUndefined();
   });
 
-  it('leaves the items and the selection as they were when the confirm is cancelled', async () => {
-    const selection = selected(refs, ['board-1', 'board-3']);
+  it("leaves the items and the selection as they were when the confirm is cancelled", async () => {
+    const selection = selected(refs, ["board-1", "board-3"]);
     const calls: string[] = [];
     const runner = new BatchRunner();
-    const result = await runner.run(items(), async (item) => void calls.push(item.ref), {
-      selection,
-      verb: 'Closed',
-      confirm: () => false,
-    });
+    const result = await runner.run(
+      items(),
+      async (item) => void calls.push(item.ref),
+      {
+        selection,
+        verb: "Closed",
+        confirm: () => false,
+      },
+    );
     expect(result).toBeUndefined();
     expect(calls).toEqual([]);
-    expect(selection.keys).toEqual(['board-1', 'board-3']);
+    expect(selection.keys).toEqual(["board-1", "board-3"]);
     expect(runner.running).toBe(false);
   });
 
-  it('runs once the confirm says yes', async () => {
+  it("runs once the confirm says yes", async () => {
     const selection = selected();
     const result = await new BatchRunner().run(items(), async () => undefined, {
       selection,
-      verb: 'Closed',
+      verb: "Closed",
       confirm: async () => true,
     });
-    expect(result?.summary).toBe('Closed 4');
+    expect(result?.summary).toBe("Closed 4");
   });
 });
