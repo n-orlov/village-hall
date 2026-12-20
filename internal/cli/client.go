@@ -300,8 +300,9 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 // limit, a Location it cannot parse, a target that does not answer) fails Do,
 // and the redirect that came is still the answer received; so does an answer
 // whose framing the transport rejects (answerSeen reads its status line off
-// the connection). Only a client with observe set reads them: without it the
-// status is the one Do hands back, and 0 when Do fails.
+// the connection). An informational answer (1xx, 101 included) is never the
+// status. Only a client with observe set reads them: without it the status is
+// the one Do hands back, and 0 when Do fails.
 func (c *client) finish(req *http.Request, out any) (int, error) {
 	seen := &answerSeen{}
 	hc := c.http
@@ -317,7 +318,13 @@ func (c *client) finish(req *http.Request, out any) (int, error) {
 		return seen.last(), &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return resp.StatusCode, decodeAnswer(resp, out)
+	status := resp.StatusCode
+	if c.observe {
+		// A 101 that Do hands back is informational, not the answer: the
+		// status is the last final one that came (a redirect's), or 0.
+		status = seen.last()
+	}
+	return status, decodeAnswer(resp, out)
 }
 
 // decodeAnswer reads an answer that came: a problem for a status outside 2xx

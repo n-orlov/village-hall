@@ -144,7 +144,8 @@ func (d *tlsDialer) tunnel(ctx context.Context, conn net.Conn, p *url.URL, addr 
 	// A refusal is an answer that came, whatever the rest of it looked like:
 	// the status is read off the bytes, so it counts even when the framing
 	// after it is rejected. An opened tunnel (any 2xx, RFC 9110 9.3.6) is
-	// not an answer to the request, and an informational answer is not final.
+	// not an answer to the request, and an informational answer (1xx, 101
+	// included) is not final: a 101 refuses the tunnel and is not noted.
 	if tap.status != 0 && !tunnelOpened(tap.status) {
 		d.seen.note(tap.status)
 	}

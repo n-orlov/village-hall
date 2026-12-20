@@ -462,7 +462,11 @@ func TestTunnelAnswers(t *testing.T) {
 		{"HTTP/1.1 204 No Content\r\n\r\nearly", "the proxy sent data before the tunnel was used", 0},
 		{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n", "", 0},
 		{"HTTP/1.1 300 Multiple Choices\r\n\r\n", "the tunnel was refused: 300 Multiple Choices", 300},
-		{"HTTP/1.1 101 Switching Protocols\r\n\r\n", "the tunnel was refused: 101 Switching Protocols", 101},
+		// 101 refuses the tunnel and, being informational, is not an answer either.
+		{"HTTP/1.1 101 Switching Protocols\r\n\r\n", "the tunnel was refused: 101 Switching Protocols", 0},
+		{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\n", "the tunnel was refused: 101 Switching Protocols", 0},
+		{"HTTP/1.1 101 X\r\nbad header line\r\n\r\n", `malformed MIME header: missing colon: "bad header line"`, 0},
+		{"HTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 407 X\r\n\r\n", "the tunnel was refused: 101 Switching Protocols", 0},
 		{"HTTP/1.1 199 X\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "", 0},
 		{"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", "the tunnel was refused: 407 Proxy Authentication Required", 407},
 		// A refusal is an answer, whatever the framing after its status line.
@@ -547,5 +551,44 @@ func TestProxyAddrAndHostOf(t *testing.T) {
 	}
 	if hostOf("board:443") != "board" || hostOf("board") != "board" || hostOf("[::1]:443") != "::1" {
 		t.Error("hostOf")
+	}
+}
+
+// TestSeveralCloseJSONStatusIsNeverASwitchingProtocolsAnswer pins that a 101
+// the server sends to the close itself is informational, not the answer: the
+// ref reports the last final answer before it (a redirect's, or the first
+// attempt's when the resend after a 503 got the 101), and 0 when none came.
+func TestSeveralCloseJSONStatusIsNeverASwitchingProtocolsAnswer(t *testing.T) {
+	const switching = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n"
+	const bare101 = "HTTP/1.1 101 Switching Protocols\r\n\r\n"
+	cases := []struct {
+		name     string
+		tlsOn    bool
+		redirect int
+		steps    []string
+		status   float64
+		sent     int
+	}{
+		{"plain, 101 with an Upgrade", false, 0, []string{switching, switching}, 0, 1},
+		{"TLS, bare 101", true, 0, []string{bare101, bare101}, 0, 1},
+		{"plain, 503 then 101 on the resend", false, 0, []string{unavail, bare101}, 503, 2},
+		{"TLS, 504 then 101 on the resend", true, 0, []string{gateway, switching}, 504, 2},
+		{"307 to a 101", false, 307, []string{bare101, bare101}, 307, 1},
+		{"308 to https, 101 after 100 Continue", false, 308, []string{"HTTP/1.1 100 Continue\r\n\r\n" + switching, "HTTP/1.1 100 Continue\r\n\r\n" + switching}, 308, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			noRetryPause(t)
+			useTransport(t, nil)
+			target := newScriptServer(t, tc.tlsOn || tc.redirect == 308, map[string][]string{"aa-1": tc.steps})
+			url := target.srv.URL
+			if tc.redirect != 0 {
+				url = redirector(t, false, tc.redirect, target.srv.URL).URL
+			}
+			checkFirstEntry(t, url, tc.status)
+			if got := target.requests("aa-1"); got != 2*tc.sent {
+				t.Errorf("the target got aa-1 %d times over both runs, want %d", got, 2*tc.sent)
+			}
+		})
 	}
 }

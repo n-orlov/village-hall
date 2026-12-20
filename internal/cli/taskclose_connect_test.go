@@ -158,9 +158,14 @@ func TestSeveralCloseJSONStatusIsTheLastFinalAnswerThroughAConnectProxy(t *testi
 		{"answer through a 204 tunnel, retry unanswered", []string{proxyTunnelWith(opened204), proxySilent}, []string{unavail}, 503},
 		{"refusal, then an answer through a 206 tunnel", []string{refused502, proxyTunnelWith(opened206)}, []string{badLength}, 200},
 		{"answer through a 299 tunnel, retry opens a 204 tunnel nobody answers", []string{proxyTunnelWith(opened299), proxyEOFWith(opened204)}, []string{unavail}, 503},
-		// 300 and 101 are not 2xx: they refuse the tunnel and are the answer.
+		// 300 is not 2xx: it refuses the tunnel and is the answer.
 		{"300 refusal, retry unanswered", []string{refused300, proxySilent}, nil, 300},
-		{"101 refusal, retry opens a 204 tunnel nobody answers", []string{refused101, proxyEOFWith(opened204)}, nil, 101},
+		// 101 refuses the tunnel too, but it is informational: never the answer.
+		{"101, retry opens a 204 tunnel nobody answers", []string{refused101, proxyEOFWith(opened204)}, nil, 0},
+		{"101, either time", []string{refused101, refused101}, nil, 0},
+		{"refusal, retry answered 101", []string{refused407, refused101}, nil, 407},
+		{"informational then 101, then a refusal", []string{hints103 + refused101, refused502}, nil, 502},
+		{"answer through a tunnel, retry answered 101", []string{proxyTunnel, refused101}, []string{unavail}, 503},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

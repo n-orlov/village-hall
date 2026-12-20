@@ -10,8 +10,8 @@ import (
 	"sync"
 )
 
-// answerSeen is a transport that remembers the status of the last answer that
-// came for a request and the redirects it is sent to. Two things feed it: the
+// answerSeen is a transport that remembers the status of the last final
+// (non-1xx) answer that came for a request and the redirects it is sent to. Two things feed it: the
 // responses its base transport returns (redirects included), and, when the base
 // is a plain *http.Transport (or nil), the status line read off the connection
 // itself, which is all that is left of an answer whose framing the transport
@@ -123,7 +123,7 @@ func (a *answerSeen) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	resp, err := base.RoundTrip(req)
-	if resp != nil {
+	if resp != nil && finalStatus(resp.StatusCode) {
 		a.note(resp.StatusCode)
 	}
 	return resp, err
@@ -257,6 +257,10 @@ func (s *statusParser) lineByte(c byte) {
 	case final:
 		s.onFinal(status)
 		s.state = sniffDone
+	case status == http.StatusSwitchingProtocols:
+		// 101 is informational too, and what follows it on the connection
+		// is no longer HTTP: no answer is read after it.
+		s.state = sniffDone
 	default:
 		// An informational answer: skip its header block, then look again.
 		s.state, s.blank = sniffBlock, true
@@ -280,7 +284,7 @@ func (s *statusParser) blockByte(c byte) {
 
 // statusLine parses a complete "HTTP/x.y NNN ..." line at the start of head.
 // ok is false while the line is incomplete or is not a status line; final is
-// false for a 1xx answer other than 101, whose header block follows.
+// false for every informational (1xx) answer, 101 included.
 func statusLine(head []byte) (status int, ok, final bool) {
 	if !bytes.HasPrefix(head, []byte("HTTP/")) {
 		return 0, false, false
@@ -299,8 +303,13 @@ func statusLine(head []byte) (status int, ok, final bool) {
 	if err != nil || code < 100 || code > 999 || (len(line) > sp+4 && line[sp+4] != ' ') {
 		return 0, false, false
 	}
-	final = code >= 200 || code == http.StatusSwitchingProtocols
-	return code, true, final
+	return code, true, finalStatus(code)
+}
+
+// finalStatus is whether status is a final answer: informational (1xx)
+// answers, 101 Switching Protocols included (RFC 9110 15.2), are not.
+func finalStatus(status int) bool {
+	return status >= http.StatusOK
 }
 
 // couldBeStatusLine is whether head, still incomplete, may yet become a status line.
