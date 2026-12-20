@@ -2994,7 +2994,11 @@ tells an agent *when* to check in, not only how. It adds six points, each someth
 
 The text also names `vh task ls --ready` and `vh task move <ref> --top` (with `--bottom`, `--before <ref>`, `--after <ref>`)
 in its START section, on the lines that hold the search commands, so the 55-line budget of 100 columns still holds and
-the version stays v7 (the golden file records the wording).
+the version stays v7 (the golden file records the wording). Its CATCHUP section likewise names `vh note ls` (§8.2),
+that a one-word summary such as `ls` is refused rather than posted, and `vh task close <ref> <ref> --for operator` for
+several refs (§8.3), without bumping the version, and keeps v6's output rules on their own lines: a write prints one line
+starting `ok`, an error is one line on stderr ending with the next action after an arrow, and a note records what
+happened.
 
 The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an
 actor which read v6 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those
@@ -3004,7 +3008,7 @@ actors until they run `vh help agent` again, and not for an actor at 7.
 the tagging request in the printed text, the notices section, a scenario for the two backlog commands (`vh task move <ref> --top`, `vh task ls --ready`, each checked against the command tree), and a scenario for the six points by their command spans
 (each checked against the command tree); `internal/cli/helpagent_test.go` holds the same version, the six spans
 (`vh now`, `vh task ls --q `, `vh lease renew ` with `--ttl`, `vh block `, `paused:`, `--notice`, `vh catchup --all`),
-the 55-line budget and the golden file, and `internal/cli/start_test.go` the hint across the v6 to v7 bump (an actor at 6
+the 55-line budget, the golden file and the v6 output and note rules kept in v7, and `internal/cli/start_test.go` the hint across the v6 to v7 bump (an actor at 6
 is told to re-read, an actor at 7 is not).
 
 **Server side.** `GET /meta` answers `{version, revision, protocol, principal, actor}`: the server binary's

@@ -202,6 +202,23 @@ func TestHelpAgentTextCoversAsksNotesAndAttention(t *testing.T) {
 	}
 }
 
+// v7 keeps everything v6 covers (SPEC §8.6): the output rule that a write
+// confirms itself on one "ok" line, beside the error rule, and that a note
+// records what happened (the notice-or-note point), survive every rewording
+// made to fit the 55-line budget.
+func TestHelpAgentTextKeepsTheV6OutputAndNoteRules(t *testing.T) {
+	text := ProtocolText()
+	for _, want := range []string{
+		"A write prints one line starting \"ok\".",
+		"An error is one line on stderr ending with the next action after an arrow: do it.",
+		"`vh note \"<summary>\" --task <ref> --body -` records what happened",
+	} {
+		if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
+			t.Errorf("the text does not say %q", want)
+		}
+	}
+}
+
 func TestHelpAgentTextIsWrittenAroundTheShortcutCommands(t *testing.T) {
 	text := ProtocolText()
 	for _, want := range []string{

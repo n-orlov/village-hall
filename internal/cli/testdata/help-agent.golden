@@ -42,14 +42,14 @@ BLOCK: a question only a human can answer
   turn, read the answer next session: `vh ask show A3`, `vh ask ls`. `--poll 10m` keeps the lease
   and waits: exit 0 answered, 6 withdrawn, 3 still open (go on). `vh ask withdraw A3 "<why>"` if
   moot; a human's chat answer: `vh answer A3 "<a>" --relay`.
-
 CATCHUP, NOTES, CLOSING AND EXIT CODES
-  `vh catchup` at check-in and after long waits: answers and the notes that concern you
-  (broadcasts, your leased tasks and resources, mentions); `vh catchup --all` shows every note.
-  Act on a note that touches a host or service you use. `vh note "<summary>" --task <ref> --body -`
-  (body on stdin; no --task: broadcast; a one-word summary like ls is refused). `vh note ls` lists
-  notes, `vh note show N7` opens a body, `vh attention` lists what needs a human. Mark done,
-  never close unless asked: `vh task close <ref> --for operator`; for several refs:
+  `vh catchup` at check-in and after long waits: answers and the notes that concern you (broadcasts,
+  your leased tasks and resources, mentions); `vh catchup --all` shows every note. Act on a note
+  that touches a host or service you use. `vh note "<summary>" --task <ref> --body -` records what
+  happened (body on stdin; no --task: broadcast; a one-word summary like ls is refused).
+  `vh note ls` lists notes, `vh note show N7` opens a body, `vh attention` lists what needs a human.
+  Mark done, never close unless asked: `vh task close <ref> --for operator`; for several refs:
   `vh task close <ref> <ref> --for operator`. `vh task done --force` only when the operator says so.
-  An error is one line on stderr ending with the next action after an arrow: do it. Exit codes:
+  A write prints one line starting "ok". An error is one line on stderr ending with the next action
+  after an arrow: do it. Exit codes:
   0 ok, 1 error, 2 usage, 3 ask open, 4 not found, 5 key refused, 6 state conflict, 7 CONFLICT.
