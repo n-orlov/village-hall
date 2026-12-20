@@ -13,7 +13,7 @@ import (
 )
 
 // NoteUsage is the single stderr line for a malformed `vh note` command line.
-const NoteUsage = "usage: vh note \"<summary>\" [--body file|-] [--task ref] [--init slug] [--res r] [--mention h]... [--json] | show <N…> [--json]"
+const NoteUsage = "usage: vh note \"<summary>\" [--body file|-] [--task ref] [--init slug] [--res r] [--mention h]... [--json] | show <N…> [--json] | ls|list (same as vh notes); a one-word summary ls, list, rm, delete, edit, help or show is refused"
 
 // NotesUsage is the single stderr line for a malformed `vh notes` command line.
 const NotesUsage = "usage: vh notes [--since last|<time>|<N…>] [--task ref] [--init slug] [--broadcast] [--res r]... [--mention h] [--ack] [--limit N|--all] [--json]"
@@ -36,19 +36,42 @@ type noteView struct {
 	CreatedAt  string   `json:"created_at"`
 }
 
-// noteCmd runs `vh note ...`: a first word of `show` is the subcommand, any
-// other word starts a new note.
+// noteCmd runs `vh note ...`: a first word of `show` is the subcommand, a
+// first word of `ls` or `list` (exact lower case) runs `vh notes`, any other
+// word starts a new note.
 func noteCmd(args []string, stdout, stderr io.Writer, env Env) int {
-	if len(args) > 0 && args[0] == "show" {
-		return noteShow(args[1:], stdout, stderr, env)
+	if len(args) > 0 {
+		switch args[0] {
+		case "show":
+			return noteShow(args[1:], stdout, stderr, env)
+		case "ls", "list":
+			return notesCmd(args[1:], stdout, stderr, env)
+		}
 	}
 	return notePost(args, stdout, stderr, env)
+}
+
+// reservedSummaries are the subcommand words a one-word summary may not be:
+// such a note is almost always a mistyped subcommand, and it would be posted
+// to every agent as a broadcast.
+var reservedSummaries = []string{"ls", "list", "rm", "delete", "edit", "help", "show"}
+
+// reservedSummary reports whether summary, trimmed, is one of the
+// reservedSummaries in any letter case.
+func reservedSummary(summary string) bool {
+	word := strings.TrimSpace(summary)
+	for _, r := range reservedSummaries {
+		if strings.EqualFold(word, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // notePost runs `vh note "<summary>"` and prints `ok note N<n> posted`.
 func notePost(args []string, stdout, stderr io.Writer, env Env) int {
 	p, ok := parseArgs(args, noteFlags)
-	if !ok || len(p.pos) != 1 {
+	if !ok || len(p.pos) != 1 || reservedSummary(p.pos[0]) {
 		return usageLine(stderr, NoteUsage)
 	}
 	body, err := noteBody(p)

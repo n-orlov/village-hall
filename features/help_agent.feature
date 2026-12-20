@@ -103,3 +103,11 @@ Feature: The agent protocol, vh help agent
     And the stdout text names the command 'vh task close <ref> <ref> --for operator'
     And the stdout text names the command 'vh task close <ref> --for operator'
     And every board command and flag the stdout text names exists in the command tree
+
+  Scenario: protocol v7 names listing notes with vh note ls
+    When I run the client 'vh help agent' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout line 1 matches "^vh protocol v7$"
+    And the stdout text names the command 'vh note ls'
+    And the stdout text names the command 'vh note show N7'
+    And every board command and flag the stdout text names exists in the command tree

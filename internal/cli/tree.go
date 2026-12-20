@@ -58,6 +58,8 @@ var commandTree = map[string][]flagSpec{
 	"answer":            answerFlags,
 	"note":              noteFlags,
 	"note show":         noteShowFlags,
+	"note ls":           notesFlags,
+	"note list":         notesFlags,
 	"notes":             notesFlags,
 	"attention":         attentionFlags,
 	"help agent":        helpAgentFlags,

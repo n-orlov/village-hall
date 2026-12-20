@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"testing"
 	"time"
 )
@@ -95,6 +96,34 @@ func TestNotesCapDefaultsToFive(t *testing.T) {
 		got, ok := notesCap(p)
 		if got != c.want || ok != c.ok {
 			t.Errorf("%v: got %d,%v want %d,%v", c.args, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestReservedSummaryIsAOneWordSubcommandIgnoringCase(t *testing.T) {
+	for _, c := range []struct {
+		summary string
+		want    bool
+	}{
+		{"ls", true}, {"list", true}, {"rm", true}, {"delete", true}, {"edit", true}, {"help", true}, {"show", true},
+		{"LS", true}, {"Rm", true}, {" help ", true}, {"\tDelete\n", true},
+		{"ls output attached", false}, {"help me", false}, {"lsx", false}, {"l", false}, {"", false}, {"remove", false},
+	} {
+		if got := reservedSummary(c.summary); got != c.want {
+			t.Errorf("reservedSummary(%q) = %v, want %v", c.summary, got, c.want)
+		}
+	}
+}
+
+func TestNotePostRefusesAReservedSummaryWithTheUsageLine(t *testing.T) {
+	for _, summary := range []string{"ls", "LS", " help ", "Rm"} {
+		var stdout, stderr bytes.Buffer
+		// An env with no server: a note that reached the request would fail with another message.
+		if code := notePost([]string{summary}, &stdout, &stderr, func(string) string { return "" }); code != ExitUsage {
+			t.Errorf("summary %q: exit %d, want %d", summary, code, ExitUsage)
+		}
+		if got, want := stderr.String(), NoteUsage+"\n"; got != want || stdout.Len() != 0 {
+			t.Errorf("summary %q: stderr %q stdout %q, want %q and nothing", summary, got, stdout.String(), want)
 		}
 	}
 }

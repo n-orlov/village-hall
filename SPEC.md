@@ -2569,7 +2569,10 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   cannot be read exits 1 with `cannot read the body file <path>`, before any request); `--task`, `--init` and `--res` each take one value;
   `--mention` is repeatable. A note with neither `--task` nor `--init` is a broadcast, with or without `--res` (§4.7). An unknown task exits
   4 with `→ vh task ls`, an unknown initiative exits 4 with `→ vh init ls`, and a summary or body the server refuses exits 1 with its
-  message. A first word of `show` is the subcommand and any other starts a new note.
+  message. A first word of `show` is the subcommand, a first word of `ls` or `list` (exact lower case) runs `vh notes` with the arguments
+  after it (`vh note ls`, `vh note list --task <ref>`), and any other starts a new note. A summary that, trimmed, is one word equal ignoring
+  letter case to `ls`, `list`, `rm`, `delete`, `edit`, `help` or `show` is a mistyped subcommand: it exits 2 with the note usage line and
+  posts nothing; a longer summary that starts with one (`ls output attached`) posts as always.
 - `vh notes [--since last|<time>|<N…>] [--task ref] [--init slug] [--broadcast] [--res r]... [--mention h] [--ack] [--limit N|--all] [--json]`
   calls `GET /api/v1/notes` and prints one line per matching note, oldest first:
   `N<n>  <when>  <author>  <scope>  [<resource>]  <summary>`, where `<when>` is `3m ago`, `<scope>` is the note's task ref, else its
@@ -2635,6 +2638,7 @@ vh ask show <A…> | ls [--state open|answered|withdrawn|all] [--mine] [--task <
 vh note "<summary>" [--body file|-] [--task <ref>] [--init <slug>] [--res r] [--mention h]...
 vh notes [--since last|<time>|<N…>] [--task <ref>] [--init <slug>] [--broadcast] [--res r]... [--mention h] [--ack] [--limit N|--all]
 vh note show <N…>
+vh note ls|list [<vh notes flags>]
 vh milestone <task> "<summary>"
 vh check <task> "<summary>" [--next 24h]
 vh admin keys create <name> [--expires 90d] [--owner <handle>] | list | revoke <name>   # direct DB, no HTTP
@@ -4534,6 +4538,8 @@ Each Playwright worker starts a board server of its own before its first test (`
 `features/close_acks_leases.feature` covers a task close acknowledging the task's expired leases (§4.3, §4.4, §5.3): close from open, close from done, the forced initiative close for the tasks it drops, an already acknowledged lease keeping its `acked_at` and `acked_by` with no new event, a task with no expired lease writing no `lease_acked` event, done leaving an expired lease unacknowledged, a refused close acknowledging nothing, and the Now expired-leases band, the attention counts and the stranded reason clearing on the next read (both legs).
 
 `features/tasks_ready.feature` covers the `ready` filter of `GET /api/v1/tasks` and `GET /api/v1/tasks/count` (§6.4), one scenario per readiness case (nothing holds the task up, a live lease, an expired lease nobody acknowledged, an acknowledged one, an expired lease followed by a later live lease and by a later ended one, an open blocking ask, an open non-blocking ask, an answered ask, an open, a done and a closed blocker, a watch task, a done task), the derived `ready` on the task document and on the list item (true for a ready task, false for a live lease, a watch task and an open blocker, true again once the blocker is done), `ready=false` as the complement among the open work tasks, `ready` with the other filters, the count equal to the length of the list for the same query, and the 400 with a `next` for a value other than `true` or `false` (`maybe`, `1x`, and on both routes `1`, `0`, `t`, `f`, `TRUE`, `False` and the empty text) (both legs).
+
+`features/cli_note_ls.feature` covers `vh note ls` and `vh note list` (§8.2): `vh note ls` printing what `vh notes` prints, `vh note list --task <ref>` printing what `vh notes --task <ref>` prints, the summaries `LS`, `Rm`, `delete`, `edit`, `help` and ` help ` exiting 2 with the note count unchanged, and `ls output attached` posting, on both database legs.
 
 `features/cli_task_close_refs.feature` covers `vh task close` with several refs (§8.3) in the text form: three open refs closed with an `ok` line each and exit 0, closable, already closed and unknown refs reported on their streams in ref order with the `error: <k> of <n> not closed` summary and exit 1, two already closed refs exiting 6, two unknown refs exiting 4, a malformed ref among good ones exiting 2 with empty stdout, the ref named on stderr and nothing closed, `aa-1 AA-1` printing the single-ref line, `--resolution dropped` read back as the resolution of the three closed tasks, `--for operator` recorded on the three closes and a single-ref outline (success, already closed, unknown, `vh task close nonsense` exiting 4) with its text and exit code unchanged, on both database legs. `features/cli_task_transitions.feature` stays the one-ref close.
 

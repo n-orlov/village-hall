@@ -670,6 +670,7 @@ func registerSteps(sc *godog.ScenarioContext, h *harness) {
 	registerCLIOutputSteps(sc, h)
 	registerCLITaskSteps(sc, h)
 	registerCLITaskCloseRefsSteps(sc, h)
+	registerCLINoteLsSteps(sc, h)
 	registerCLILeaseSteps(sc, h)
 	registerCLIAskSteps(sc, h)
 	registerPhase2UpgradeSteps(sc, h)
