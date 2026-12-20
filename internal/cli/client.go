@@ -168,8 +168,12 @@ func newClient(env Env) (*client, error) {
 	if base == "" {
 		return nil, &hintError{Detail: envvar.URL.Unset(), Next: "export " + envvar.URL.Name() + " (the address of the board server)"}
 	}
-	return &client{base: base, key: key, id: resolveIdentity(env), http: &http.Client{Timeout: requestTimeout}}, nil
+	return &client{base: base, key: key, id: resolveIdentity(env), http: &http.Client{Timeout: requestTimeout, Transport: baseTransport}}, nil
 }
+
+// baseTransport is the transport requests go through, the default one when
+// nil. Tests set it.
+var baseTransport http.RoundTripper
 
 // retryPause is how long a write waits before its one retry. Tests set it to zero.
 var retryPause = 250 * time.Millisecond
@@ -293,7 +297,7 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 // whose framing the transport rejects (answerSeen reads its status line off
 // the connection).
 func (c *client) finish(req *http.Request, out any) (int, error) {
-	seen := newAnswerSeen(c.http.Transport, req.URL.Scheme)
+	seen := newAnswerSeen(c.http.Transport)
 	defer seen.close()
 	hc := *c.http
 	hc.Transport = seen

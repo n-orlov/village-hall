@@ -3,20 +3,23 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 )
 
 // answerSeen is a transport that remembers the status of the last answer that
-// came for a request. Two things feed it: the responses its base transport
-// returns (redirects included), and, when the base is a plain *http.Transport
-// (or nil), the status line read off the connection itself, which is all that
-// is left of an answer whose framing the transport rejects (a bad
-// Content-Length, a bad chunk size, a malformed header) before it hands a
-// response back.
+// came for a request and the redirects it is sent to. Two things feed it: the
+// responses its base transport returns (redirects included), and, when the base
+// is a plain *http.Transport (or nil), the status line read off the connection
+// itself, which is all that is left of an answer whose framing the transport
+// rejects (a bad Content-Length, a bad chunk size, a malformed header) before
+// it hands a response back. Every connection is read, plain or TLS, whatever
+// the scheme of the first URL: a redirect from http to https (or back) is read
+// on its own connection, and an https request through a proxy is tunnelled by
+// answerSeen itself (tunnel.go), so that its answers are read inside the TLS.
 type answerSeen struct {
 	base http.RoundTripper
 	// status is the last answer's status, read through last once requests may
@@ -25,16 +28,46 @@ type answerSeen struct {
 	mu     sync.Mutex
 	// owned is the transport answerSeen cloned for its request, closed after it.
 	owned *http.Transport
+	// proxy is the base's proxy choice, applied by answerSeen to https
+	// requests (the clone's own Proxy leaves them unproxied); nil when the
+	// transport keeps to its own proxying.
+	proxy func(*http.Request) (*url.URL, error)
 }
 
-// newAnswerSeen wraps base for one request to a URL of the given scheme. A nil
-// base is the default transport; a *http.Transport is cloned so that its
-// connections can be read for the status line (an http URL, or an https URL
-// dialled directly: through a proxy the connection carries the proxy's own
-// answers, and a TLS tunnel's bytes are not readable, so those keep to the
-// responses the transport returns). Any other RoundTripper is used as it is.
-func newAnswerSeen(base http.RoundTripper, scheme string) *answerSeen {
+// tunnelKey is the request context key under which RoundTrip passes the proxy
+// an https request goes through to the TLS dialer.
+type tunnelKey struct{}
+
+// dialFunc dials a connection, as http.Transport.DialContext does.
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// newAnswerSeen wraps base for one request and its redirects. A nil base is
+// the default transport; a *http.Transport is cloned so that its connections
+// can be read for the status line. Any other RoundTripper is used as it is.
+func newAnswerSeen(base http.RoundTripper) *answerSeen {
 	a := &answerSeen{base: base}
+	tr := cloneTransport(base)
+	if tr == nil {
+		return a
+	}
+	dial := plainDialer(tr)
+	tr.DialContext = a.sniffing(dial)
+	if custom := tr.DialTLSContext; custom != nil {
+		tr.DialTLSContext = a.sniffing(custom)
+	} else {
+		td := &tlsDialer{dial: dial, tr: tr, seen: a}
+		a.proxy, tr.Proxy = tr.Proxy, plainProxy(tr.Proxy)
+		tr.DialTLSContext = a.sniffing(td.dialTLS)
+	}
+	// A custom TLS dialer turns HTTP/2 off; the CLI speaks HTTP/1.1.
+	tr.ForceAttemptHTTP2 = false
+	a.base, a.owned = tr, tr
+	return a
+}
+
+// cloneTransport is a clone of base when it is a *http.Transport (the default
+// one for nil), else nil.
+func cloneTransport(base http.RoundTripper) *http.Transport {
 	var tr *http.Transport
 	switch b := base.(type) {
 	case nil:
@@ -43,59 +76,41 @@ func newAnswerSeen(base http.RoundTripper, scheme string) *answerSeen {
 		tr = b
 	}
 	if tr == nil {
-		return a
+		return nil
 	}
-	tr = tr.Clone()
-	dial := tr.DialContext
-	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+	return tr.Clone()
+}
+
+// plainDialer is how tr dials a plain connection. (The deprecated Dial and
+// DialTLS fields are not carried: DialContext and DialTLSContext, set on the
+// clone, take priority over them.)
+func plainDialer(tr *http.Transport) dialFunc {
+	if tr.DialContext != nil {
+		return tr.DialContext
 	}
-	switch scheme {
-	case "http":
-		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &sniffConn{Conn: conn, seen: a}, nil
+	return (&net.Dialer{}).DialContext
+}
+
+// plainProxy is proxy for http requests only: an https request is tunnelled by
+// the TLS dialer itself.
+func plainProxy(proxy func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if proxy == nil || req.URL.Scheme == "https" {
+			return nil, nil
 		}
-	case "https":
-		if tr.DialTLSContext != nil {
-			return a
-		}
-		cfg := tr.TLSClientConfig
-		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			host, _, splitErr := net.SplitHostPort(addr)
-			if splitErr != nil {
-				host = addr
-			}
-			var c *tls.Config
-			if cfg != nil {
-				c = cfg.Clone()
-			} else {
-				c = &tls.Config{}
-			}
-			if c.ServerName == "" {
-				c.ServerName = host
-			}
-			secured := tls.Client(conn, c)
-			if err := secured.HandshakeContext(ctx); err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-			return &sniffConn{Conn: secured, seen: a}, nil
-		}
-		// A custom TLS dialer turns HTTP/2 off; the CLI speaks HTTP/1.1.
-		tr.ForceAttemptHTTP2 = false
-	default:
-		return a
+		return proxy(req)
 	}
-	a.base, a.owned = tr, tr
-	return a
+}
+
+// sniffing is dial with every connection it returns read for status lines.
+func (a *answerSeen) sniffing(dial dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &sniffConn{Conn: conn, seen: a}, nil
+	}
 }
 
 func (a *answerSeen) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -103,11 +118,28 @@ func (a *answerSeen) RoundTrip(req *http.Request) (*http.Response, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	req, err := a.route(req)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := base.RoundTrip(req)
 	if resp != nil {
 		a.note(resp.StatusCode)
 	}
 	return resp, err
+}
+
+// route is req carrying, for the TLS dialer, the proxy the base would send an
+// https request through.
+func (a *answerSeen) route(req *http.Request) (*http.Request, error) {
+	if a.proxy == nil || req.URL.Scheme != "https" {
+		return req, nil
+	}
+	p, err := a.proxy(req)
+	if err != nil || p == nil {
+		return req, err
+	}
+	return req.WithContext(context.WithValue(req.Context(), tunnelKey{}, p)), nil
 }
 
 func (a *answerSeen) note(status int) {

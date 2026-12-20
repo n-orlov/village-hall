@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -303,7 +306,7 @@ func TestAnswerSeenReadsTheStatusLineThroughTLSAndForPlainBases(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 	base := srv.Client().Transport.(*http.Transport)
-	seen := newAnswerSeen(base, "https")
+	seen := newAnswerSeen(base)
 	defer seen.close()
 	req, _ := http.NewRequest("POST", srv.URL+"/x", strings.NewReader("{}"))
 	if resp, err := seen.RoundTrip(req); err == nil {
@@ -315,11 +318,35 @@ func TestAnswerSeenReadsTheStatusLineThroughTLSAndForPlainBases(t *testing.T) {
 	}
 
 	rt := roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.EOF })
-	if got := newAnswerSeen(rt, "http"); got.owned != nil || got.base == nil {
+	if got := newAnswerSeen(rt); got.owned != nil || got.base == nil {
 		t.Errorf("a custom RoundTripper must be used as it is: %+v", got)
 	}
-	if got := newAnswerSeen(base, "ftp"); got.owned != nil {
-		t.Errorf("an unknown scheme must not be sniffed: %+v", got)
+
+	// A base with its own dialers keeps them, and what they return is read too.
+	custom := base.Clone()
+	dialled := 0
+	custom.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialled++
+		return (&tls.Dialer{Config: base.TLSClientConfig}).DialContext(ctx, network, addr)
+	}
+	custom.DialContext = func(context.Context, string, string) (net.Conn, error) { return nil, io.ErrUnexpectedEOF }
+	seen = newAnswerSeen(custom)
+	defer seen.close()
+	req, _ = http.NewRequest("POST", srv.URL+"/x", strings.NewReader("{}"))
+	if resp, err := seen.RoundTrip(req); err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the transport accepted a bad Content-Length")
+	}
+	if got := seen.last(); got != 200 || dialled != 1 {
+		t.Errorf("status %d after %d custom dials, want 200 after 1", got, dialled)
+	}
+	req, _ = http.NewRequest("POST", "http"+strings.TrimPrefix(srv.URL, "https")+"/x", nil)
+	resp, err := seen.RoundTrip(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("plain dial error %v, want the base's own DialContext used", err)
 	}
 }
 
