@@ -289,36 +289,20 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 // for it, 0 when none came. That is the status the transport saw, not only the
 // one Do hands back: a redirect the client stops following (past its redirect
 // limit, a Location it cannot parse, a target that does not answer) fails Do,
-// and the redirect that came is still the answer received.
+// and the redirect that came is still the answer received; so does an answer
+// whose framing the transport rejects (answerSeen reads its status line off
+// the connection).
 func (c *client) finish(req *http.Request, out any) (int, error) {
-	seen := &answerSeen{base: c.http.Transport}
+	seen := newAnswerSeen(c.http.Transport, req.URL.Scheme)
+	defer seen.close()
 	hc := *c.http
 	hc.Transport = seen
 	resp, err := hc.Do(req)
 	if err != nil {
-		return seen.status, &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
+		return seen.last(), &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode, decodeAnswer(resp, out)
-}
-
-// answerSeen is a transport that remembers the status of the last answer its
-// base transport (the default one when nil) returned, redirects included.
-type answerSeen struct {
-	base   http.RoundTripper
-	status int
-}
-
-func (a *answerSeen) RoundTrip(req *http.Request) (*http.Response, error) {
-	base := a.base
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	resp, err := base.RoundTrip(req)
-	if resp != nil {
-		a.status = resp.StatusCode
-	}
-	return resp, err
 }
 
 // decodeAnswer reads an answer that came: a problem for a status outside 2xx
