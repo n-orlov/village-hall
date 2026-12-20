@@ -412,6 +412,50 @@ describe('the stale-read hold', () => {
     expect(s.reason('d')).toBe('second');
   });
 
+  it('never ticks a key that was absent when its failure landed, even if the read brings it back', () => {
+    const s = make(['a', 'b']);
+    s.toggle('a');
+    s.setStale(true);
+    s.fail('z', 'refused'); // z is not drawn now
+    s.setVisible(['a', 'b', 'z']); // the read brings z back
+    s.setStale(false);
+    expect(s.keys).toEqual(['a']);
+    expect(s.has('z')).toBe(false);
+    expect(s.reason('z')).toBeUndefined();
+  });
+
+  it('never ticks an absent key outside the hold either, when a later read brings it back', () => {
+    const s = make(['a', 'b']);
+    s.fail('z', 'refused');
+    s.setVisible(['a', 'b', 'z']);
+    expect(s.keys).toEqual([]);
+    expect(s.reason('z')).toBeUndefined();
+  });
+
+  it('ticks a parked failure only when the key is still visible after the hold lifts', () => {
+    const s = make(['a', 'b', 'c']);
+    s.setStale(true);
+    s.fail('a', 'gone'); // visible when it landed, left with the read
+    s.fail('b', 'refused'); // visible when it landed, stays
+    s.setVisible(['b', 'c']);
+    s.setStale(false);
+    expect(s.keys).toEqual(['b']);
+    expect(s.reason('a')).toBeUndefined();
+    expect(s.reason('b')).toBe('refused');
+  });
+
+  it('drops an absent failure but keeps the later ones in order, with the key back in the read', () => {
+    const s = make(['a', 'b']);
+    s.setStale(true);
+    s.fail('z', 'first');
+    s.fail('a', 'second');
+    s.fail('z', 'third'); // z is still absent when this one lands
+    s.setVisible(['z', 'a', 'b']);
+    s.setStale(false);
+    expect(s.keys).toEqual(['a']);
+    expect(s.has('z')).toBe(false);
+  });
+
   it('lifts the hold without rows leaving the selection as it was', () => {
     const s = make();
     s.toggle('b');

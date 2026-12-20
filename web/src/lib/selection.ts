@@ -190,12 +190,14 @@ export class Selection {
   }
 
   /**
-   * What a batch does with a failed or skipped item: ticks it with its reason, only if it is still visible. While the
-   * hold is on it is parked and applied when the read lands, against the rows the read brought.
+   * What a batch does with a failed or skipped item: ticks it with its reason, only if it is visible when the outcome
+   * lands. While the hold is on a visible key's outcome is parked and applied when the read lands, ticking it only if it
+   * is still visible then; an outcome for a key already absent is dropped, so a later read cannot bring it back ticked.
    */
   fail(key: string, reason: string): void {
     if (this.stale) {
-      this.parked.push(() => this.markFailed(key, reason));
+      // Visibility wins at the moment the outcome lands: a key not drawn now is never ticked, even if a read brings it back.
+      if (this.visible.includes(key)) this.parked.push(() => this.markFailed(key, reason));
       return;
     }
     this.markFailed(key, reason);

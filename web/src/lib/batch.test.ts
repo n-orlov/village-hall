@@ -212,6 +212,56 @@ describe('batch outcomes on the selection', () => {
     expect(result?.summary).toBe('Closed 3, 1 failed: board-1 already closed');
   });
 
+  it('never re-ticks a failed item that left before its outcome landed, even if a stale read brings it back', async () => {
+    const selection = selected();
+    const result = await new BatchRunner().run(
+      items(),
+      async (item) => {
+        if (item.ref === 'board-1') {
+          selection.setVisible(['board-2', 'board-3', 'board-4']);
+          selection.setStale(true); // a read is now pending
+          throw new Error('already closed');
+        }
+      },
+      { selection, verb: 'Closed' },
+    );
+    selection.setVisible(refs); // the stale read brings board-1 back
+    selection.setStale(false);
+    expect(selection.keys).toEqual([]);
+    expect(selection.reason('board-1')).toBeUndefined();
+    expect(result?.summary).toBe('Closed 3, 1 failed: board-1 already closed');
+  });
+
+  it('never re-ticks a skipped item that left before its outcome landed, even if a stale read brings it back', async () => {
+    const selection = selected();
+    selection.setVisible(['board-2', 'board-3', 'board-4']);
+    selection.setStale(true);
+    const list = items().map((i) => (i.ref === 'board-1' ? { ...i, skip: 'has a live lease' } : i));
+    const result = await new BatchRunner().run(list, async () => undefined, { selection, verb: 'Marked done' });
+    selection.setVisible(refs);
+    selection.setStale(false);
+    expect(selection.keys).toEqual([]);
+    expect(selection.has('board-1')).toBe(false);
+    expect(result?.summary).toBe('Marked done 3, 1 skipped');
+  });
+
+  it('ticks a deferred failure only when the key is still visible after the hold lifts', async () => {
+    const selection = selected();
+    selection.setStale(true);
+    await new BatchRunner().run(
+      items(),
+      async (item) => {
+        if (item.ref === 'board-2' || item.ref === 'board-3') throw new Error('refused');
+      },
+      { selection, verb: 'Closed' },
+    );
+    selection.setVisible(['board-1', 'board-3', 'board-4']); // board-2 left with the read
+    selection.setStale(false);
+    expect(selection.keys).toEqual(['board-3']);
+    expect(selection.reason('board-3')).toBe('refused');
+    expect(selection.reason('board-2')).toBeUndefined();
+  });
+
   it('leaves the items and the selection as they were when the confirm is cancelled', async () => {
     const selection = selected(refs, ['board-1', 'board-3']);
     const calls: string[] = [];
