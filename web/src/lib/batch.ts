@@ -44,6 +44,11 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Text on one line: every run of whitespace or line break (CR, LF, NEL, U+2028, U+2029, tabs) becomes one space. */
+export function oneLine(text: string): string {
+  return text.replace(/[\s\u0085]+/g, ' ').trim();
+}
+
 /** The one-line summary of a run: `Closed 11, 1 failed: board-12 already closed, and 2 more, 3 skipped`. */
 export function summarize(verb: string, outcomes: readonly Outcome[]): string {
   let ok = 0;
@@ -56,7 +61,7 @@ export function summarize(verb: string, outcomes: readonly Outcome[]): string {
   }
   let line = `${verb} ${ok}`;
   if (failures.length > 0) {
-    line += `, ${failures.length} failed: ${failures[0].ref} ${failures[0].message}`;
+    line += `, ${failures.length} failed: ${oneLine(failures[0].ref)} ${oneLine(failures[0].message)}`;
     if (failures.length > 1) line += `, and ${failures.length - 1} more`;
   }
   if (skipped > 0) line += `, ${skipped} skipped`;

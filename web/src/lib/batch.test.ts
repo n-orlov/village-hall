@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BatchRunner, summarize, type BatchItem, type Outcome } from './batch';
+import { BatchRunner, oneLine, summarize, type BatchItem, type Outcome } from './batch';
 import { Selection } from './selection';
 
 const refs = ['board-1', 'board-2', 'board-3', 'board-4'];
@@ -154,6 +154,40 @@ describe('batch summary', () => {
   it('puts failures before skipped in a mixed run', () => {
     const list = [ok('board-1'), failed('board-2', 'conflict'), failed('board-3', 'denied'), skipped('board-4', 'leased')];
     expect(summarize('Closed', list)).toBe('Closed 1, 2 failed: board-2 conflict, and 1 more, 1 skipped');
+  });
+});
+
+describe('batch summary on one line', () => {
+  const multi = 'server said:\n  no such task\r\n\tgone';
+  it('folds a multi-line first failure into one line and keeps the full reason on the outcome and selection', async () => {
+    const selection = selected(['board-1', 'board-2']);
+    const result = await new BatchRunner().run(
+      items(['board-1', 'board-2']),
+      async (item) => {
+        if (item.ref === 'board-1') throw new Error(multi);
+      },
+      { selection, verb: 'Closed' },
+    );
+    expect(result?.summary).toBe('Closed 1, 1 failed: board-1 server said: no such task gone');
+    expect(result?.summary).not.toMatch(/[\r\n]/);
+    expect(result?.outcomes[0]).toEqual({ key: 'board-1', ref: 'board-1', status: 'failed', message: multi });
+    expect(selection.reason('board-1')).toBe(multi);
+  });
+
+  it('keeps the count, additional-failure and skipped parts on the same single line', () => {
+    const list = [
+      ok('board-1'),
+      failed('board-2', 'a\nb'),
+      failed('board-3', 'c\nd'),
+      skipped('board-4', 'leased\nby x'),
+    ];
+    expect(summarize('Closed', list)).toBe('Closed 1, 2 failed: board-2 a b, and 1 more, 1 skipped');
+  });
+
+  it('folds other line separators, a trailing break and a multi-line ref', () => {
+    expect(summarize('Closed', [failed('board-2', 'x\u2028y\u2029z\u0085w\n')])).toBe('Closed 0, 1 failed: board-2 x y z w');
+    expect(summarize('Closed', [failed('a\nb', 'bad')])).toBe('Closed 0, 1 failed: a b bad');
+    expect(oneLine('  a \n\n b  ')).toBe('a b');
   });
 });
 
