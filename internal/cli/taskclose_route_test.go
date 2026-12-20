@@ -453,7 +453,17 @@ func TestTunnelAnswers(t *testing.T) {
 		{"HTTP/1.1 200 OK\r\n\r\n", "", 0},
 		{"HTTP/1.1 200 OK\r\n\r\nearly", "the proxy sent data before the tunnel was used", 0},
 		{"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", `bad Content-Length "x"`, 0},
-		{"HTTP/1.1 201 Created\r\n\r\n", "the tunnel was refused: 201 Created", 201},
+		// Any 2xx opens it (RFC 9110 9.3.6), whatever the framing; 300 is the first refusal.
+		{"HTTP/1.1 201 Created\r\n\r\n", "", 0},
+		{"HTTP/1.1 204 No Content\r\n\r\n", "", 0},
+		{"HTTP/1.1 299 X\r\n\r\n", "", 0},
+		{"HTTP/1.1 204 No Content\r\nContent-Length: x\r\n\r\n", `bad Content-Length "x"`, 0},
+		{"HTTP/1.1 206 X\r\nbad header line\r\n\r\n", `malformed MIME header: missing colon: "bad header line"`, 0},
+		{"HTTP/1.1 204 No Content\r\n\r\nearly", "the proxy sent data before the tunnel was used", 0},
+		{"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n", "", 0},
+		{"HTTP/1.1 300 Multiple Choices\r\n\r\n", "the tunnel was refused: 300 Multiple Choices", 300},
+		{"HTTP/1.1 101 Switching Protocols\r\n\r\n", "the tunnel was refused: 101 Switching Protocols", 101},
+		{"HTTP/1.1 199 X\r\n\r\nHTTP/1.1 200 OK\r\n\r\n", "", 0},
 		{"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", "the tunnel was refused: 407 Proxy Authentication Required", 407},
 		// A refusal is an answer, whatever the framing after its status line.
 		{"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: x\r\n\r\n", `bad Content-Length "x"`, 407},

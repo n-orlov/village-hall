@@ -120,7 +120,13 @@ func (d *tlsDialer) connect(ctx context.Context, network string, p *url.URL, add
 	return conn, nil
 }
 
-// tunnel sends CONNECT addr on conn and reads the proxy's answer: 200 opens it.
+// tunnelOpened reports whether a CONNECT answer of status opened the tunnel:
+// any 2xx does (RFC 9110 9.3.6), every other final status refuses it.
+func tunnelOpened(status int) bool {
+	return status >= http.StatusOK && status < http.StatusMultipleChoices
+}
+
+// tunnel sends CONNECT addr on conn and reads the proxy's answer: a 2xx opens it.
 func (d *tlsDialer) tunnel(ctx context.Context, conn net.Conn, p *url.URL, addr string) error {
 	req, err := d.connectRequest(ctx, p, addr)
 	if err != nil {
@@ -132,14 +138,14 @@ func (d *tlsDialer) tunnel(ctx context.Context, conn net.Conn, p *url.URL, addr 
 	tap := &statusTap{r: conn}
 	tap.p.onFinal = func(status int) { tap.status = status }
 	br := bufio.NewReader(tap)
-	// The body of an answer to CONNECT is never read: on a 200 it is the
+	// The body of an answer to CONNECT is never read: on a 2xx it is the
 	// tunnel itself, and a refused tunnel's connection is closed instead.
 	resp, err := readTunnelAnswer(br, req) //nolint:bodyclose // the body is the tunnel; the connection is closed or handed on instead
 	// A refusal is an answer that came, whatever the rest of it looked like:
 	// the status is read off the bytes, so it counts even when the framing
-	// after it is rejected. An opened tunnel (200) is not an answer to the
-	// request, and an informational answer is not final.
-	if tap.status != 0 && tap.status != http.StatusOK {
+	// after it is rejected. An opened tunnel (any 2xx, RFC 9110 9.3.6) is
+	// not an answer to the request, and an informational answer is not final.
+	if tap.status != 0 && !tunnelOpened(tap.status) {
 		d.seen.note(tap.status)
 	}
 	if err != nil {
@@ -150,7 +156,7 @@ func (d *tlsDialer) tunnel(ctx context.Context, conn net.Conn, p *url.URL, addr 
 			return err
 		}
 	}
-	if resp.StatusCode != http.StatusOK {
+	if !tunnelOpened(resp.StatusCode) {
 		return errors.New("the tunnel was refused: " + resp.Status)
 	}
 	if br.Buffered() > 0 {

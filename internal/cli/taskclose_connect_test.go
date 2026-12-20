@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -30,7 +31,19 @@ const (
 	hintsThen407  = hints103 + refused407
 	hintsThenNaN  = hints103 + refused407NaN
 	hintsThen200  = hints103 + "HTTP/1.1 200 OK\r\n\r\n"
+	refused504    = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n"
+	refused300    = "HTTP/1.1 300 Multiple Choices\r\nContent-Length: 0\r\n\r\n"
+	refused101    = "HTTP/1.1 101 Switching Protocols\r\n\r\n"
+	opened204     = "HTTP/1.1 204 No Content\r\n\r\n"
+	opened206     = "HTTP/1.1 206 Partial Content\r\n\r\n"
+	opened299     = "HTTP/1.1 299 Whatever\r\n\r\n"
+	opened204NaN  = "HTTP/1.1 204 No Content\r\nContent-Length: NaN\r\n\r\n"
 )
+
+// proxyEOFWith and proxyTunnelWith are proxyEOF and proxyTunnel answered
+// with reply in place of the 200.
+func proxyEOFWith(reply string) string    { return proxyEOF + ":" + reply }
+func proxyTunnelWith(reply string) string { return proxyTunnel + ":" + reply }
 
 // connectProxy is an HTTP CONNECT proxy whose n-th connection is answered as
 // the n-th entry of its script says; every connection after the script is
@@ -75,14 +88,18 @@ func (p *connectProxy) serve(conn net.Conn) {
 	}
 	p.conns++
 	p.mu.Unlock()
-	switch step {
+	kind, reply, custom := strings.Cut(step, ":")
+	if !custom || (kind != proxyEOF && kind != proxyTunnel) {
+		kind, reply = step, "HTTP/1.1 200 Connection established\r\n\r\n"
+	}
+	switch kind {
 	case proxySilent:
 		return
 	case proxyEOF:
-		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		_, _ = conn.Write([]byte(reply))
 		return
 	case proxyTunnel:
-		_, _ = conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n"))
+		_, _ = conn.Write([]byte(reply))
 		up, err := net.Dial("tcp", req.Host)
 		if err != nil {
 			return
@@ -98,8 +115,8 @@ func (p *connectProxy) serve(conn net.Conn) {
 // TestSeveralCloseJSONStatusIsTheLastFinalAnswerThroughAConnectProxy pins
 // SPEC 8.3: the status of a ref is the last final answer to its close over
 // both attempts, a proxy's refusal of the tunnel being one even when the
-// framing of the refusal is rejected, and an informational reply, an opened
-// tunnel nobody answered on or no reply at all being none; the retry's
+// framing of the refusal is rejected, and an informational reply, a tunnel
+// opened by any 2xx that nobody answered on or no reply at all being none; the retry's
 // answer replaces the first's, and an unanswered retry keeps it.
 func TestSeveralCloseJSONStatusIsTheLastFinalAnswerThroughAConnectProxy(t *testing.T) {
 	cases := []struct {
@@ -131,6 +148,19 @@ func TestSeveralCloseJSONStatusIsTheLastFinalAnswerThroughAConnectProxy(t *testi
 		{"refusal, then informational only", []string{refused407, hints103}, nil, 407},
 		{"nothing at all, either time", []string{proxySilent, proxySilent}, nil, 0},
 		{"nothing, then an opened tunnel nobody answers", []string{proxySilent, proxyEOF}, nil, 0},
+		// Any 2xx to CONNECT opens the tunnel (RFC 9110 9.3.6): it is never an answer to the close.
+		{"204 tunnel nobody answers, retry unanswered", []string{proxyEOFWith(opened204), proxySilent}, nil, 0},
+		{"refusal, retry opens a 204 tunnel nobody answers", []string{refused504, proxyEOFWith(opened204)}, nil, 504},
+		{"206 tunnel nobody answers, either time", []string{proxyEOFWith(opened206), proxyEOFWith(opened206)}, nil, 0},
+		{"refusal, retry opens a 299 tunnel nobody answers", []string{refused407, proxyEOFWith(opened299)}, nil, 407},
+		{"framing-rejected 204, retry unanswered", []string{opened204NaN, proxySilent}, nil, 0},
+		{"informational then a 204 tunnel nobody answers", []string{hints103 + opened204, hints103 + opened204}, nil, 0},
+		{"answer through a 204 tunnel, retry unanswered", []string{proxyTunnelWith(opened204), proxySilent}, []string{unavail}, 503},
+		{"refusal, then an answer through a 206 tunnel", []string{refused502, proxyTunnelWith(opened206)}, []string{badLength}, 200},
+		{"answer through a 299 tunnel, retry opens a 204 tunnel nobody answers", []string{proxyTunnelWith(opened299), proxyEOFWith(opened204)}, []string{unavail}, 503},
+		// 300 and 101 are not 2xx: they refuse the tunnel and are the answer.
+		{"300 refusal, retry unanswered", []string{refused300, proxySilent}, nil, 300},
+		{"101 refusal, retry opens a 204 tunnel nobody answers", []string{refused101, proxyEOFWith(opened204)}, nil, 101},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
