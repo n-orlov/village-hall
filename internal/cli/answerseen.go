@@ -131,22 +131,42 @@ func (a *answerSeen) close() {
 }
 
 // sniffConn reads the status line of every answer off a connection as the
-// transport reads it. A request written on the connection starts a new answer;
-// informational (1xx) answers are skipped for the final one.
+// transport reads it. Bytes are parsed as they stream past and only the start
+// of a status line is kept, so an informational (1xx) answer's header block is
+// skipped whatever its size, and the final answer's status is found however
+// many interim answers came first. A request written once the previous answer
+// was found starts a new one; a write while an answer is still being parsed
+// (a request body sent after a 100 Continue) does not.
 type sniffConn struct {
 	net.Conn
 	seen *answerSeen
 	mu   sync.Mutex
-	head []byte
-	done bool
+	// state is where the parser is: in a status line, in an interim answer's
+	// header block, or done (the final status found, or not an HTTP answer).
+	state sniffState
+	// line is the start of the status line being read, at most maxLine bytes.
+	line []byte
+	// blank is whether the header line being skipped is empty so far.
+	blank bool
 }
 
-// maxHead bounds the bytes kept while looking for a status line.
-const maxHead = 8 << 10
+type sniffState int
+
+const (
+	sniffLine sniffState = iota
+	sniffBlock
+	sniffDone
+)
+
+// maxLine bounds the bytes kept of a status line: "HTTP/x.y NNN " is all of
+// it that is parsed, and the reason phrase after it may be any length.
+const maxLine = 64
 
 func (s *sniffConn) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	s.head, s.done = s.head[:0], false
+	if s.state == sniffDone {
+		s.state, s.line = sniffLine, s.line[:0]
+	}
 	s.mu.Unlock()
 	return s.Conn.Write(p)
 }
@@ -161,58 +181,82 @@ func (s *sniffConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// feed adds bytes read and records the final status line once it is complete.
+// feed parses bytes read and records the final status line once it is complete.
 func (s *sniffConn) feed(p []byte) {
-	if s.done {
+	for _, c := range p {
+		switch s.state {
+		case sniffDone:
+			return
+		case sniffLine:
+			s.lineByte(c)
+		case sniffBlock:
+			s.blockByte(c)
+		}
+	}
+}
+
+// lineByte takes one byte of a status line.
+func (s *sniffConn) lineByte(c byte) {
+	if c != '\n' {
+		if len(s.line) < maxLine {
+			s.line = append(s.line, c)
+			if !couldBeStatusLine(s.line) {
+				s.state = sniffDone
+			}
+		}
 		return
 	}
-	if room := maxHead - len(s.head); len(p) > room {
-		p = p[:room]
-	}
-	s.head = append(s.head, p...)
-	for {
-		status, rest, ok, final := statusLine(s.head)
-		if !ok {
-			s.done = len(s.head) >= maxHead || !couldBeStatusLine(s.head)
-			return
-		}
-		if final {
-			s.seen.note(status)
-			s.done = true
-			return
-		}
+	status, ok, final := statusLine(append(s.line, c))
+	switch {
+	case !ok:
+		s.state = sniffDone
+	case final:
+		s.seen.note(status)
+		s.state = sniffDone
+	default:
 		// An informational answer: skip its header block, then look again.
-		after, complete := skipHeaderBlock(rest)
-		if !complete {
-			return
+		s.state, s.blank = sniffBlock, true
+	}
+}
+
+// blockByte takes one byte of an interim answer's header block, which ends at
+// the first empty line.
+func (s *sniffConn) blockByte(c byte) {
+	switch c {
+	case '\n':
+		if s.blank {
+			s.state, s.line = sniffLine, s.line[:0]
 		}
-		s.head = append(s.head[:0], after...)
+		s.blank = true
+	case '\r':
+	default:
+		s.blank = false
 	}
 }
 
 // statusLine parses a complete "HTTP/x.y NNN ..." line at the start of head.
 // ok is false while the line is incomplete or is not a status line; final is
-// false for a 1xx answer other than 101, whose block is in rest.
-func statusLine(head []byte) (status int, rest []byte, ok, final bool) {
+// false for a 1xx answer other than 101, whose header block follows.
+func statusLine(head []byte) (status int, ok, final bool) {
 	if !bytes.HasPrefix(head, []byte("HTTP/")) {
-		return 0, nil, false, false
+		return 0, false, false
 	}
 	eol := bytes.IndexByte(head, '\n')
 	if eol < 0 {
-		return 0, nil, false, false
+		return 0, false, false
 	}
 	line := bytes.TrimRight(head[:eol], "\r")
 	// "HTTP/1.1 200" at least: a version, a space, three digits.
 	sp := bytes.IndexByte(line, ' ')
 	if sp < 0 || len(line) < sp+4 {
-		return 0, nil, false, false
+		return 0, false, false
 	}
 	code, err := strconv.Atoi(string(line[sp+1 : sp+4]))
 	if err != nil || code < 100 || code > 999 || (len(line) > sp+4 && line[sp+4] != ' ') {
-		return 0, nil, false, false
+		return 0, false, false
 	}
 	final = code >= 200 || code == http.StatusSwitchingProtocols
-	return code, head[eol+1:], true, final
+	return code, true, final
 }
 
 // couldBeStatusLine is whether head, still incomplete, may yet become a status line.
@@ -220,20 +264,4 @@ func couldBeStatusLine(head []byte) bool {
 	const prefix = "HTTP/"
 	n := min(len(head), len(prefix))
 	return string(head[:n]) == prefix[:n]
-}
-
-// skipHeaderBlock is what follows the header lines at the start of b, which
-// end at the first empty line; complete is false while that line has not come.
-func skipHeaderBlock(b []byte) (after []byte, complete bool) {
-	for {
-		eol := bytes.IndexByte(b, '\n')
-		if eol < 0 {
-			return nil, false
-		}
-		empty := len(bytes.TrimRight(b[:eol], "\r")) == 0
-		b = b[eol+1:]
-		if empty {
-			return b, true
-		}
-	}
 }

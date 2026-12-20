@@ -88,7 +88,29 @@ const (
 	interim    = "HTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 507 Insufficient Storage\r\nContent-Length: -1\r\n\r\n"
 	notHTTP    = "SSH-2.0-nothing\r\n\r\n"
 	halfLine   = "HTTP/1.1 200"
+	gateway    = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 )
+
+// Interim answers whose header blocks are larger than any fixed buffer, and a
+// final status line with a reason phrase as large, each ahead of a rejected
+// final answer.
+var (
+	bigHints     = earlyHints(9<<10, "\r\n") + "HTTP/1.1 429 Too Many Requests\r\nContent-Length: nope\r\n\r\n"
+	manyInterims = "HTTP/1.1 100 Continue\r\n\r\n" + earlyHints(4<<10, "\r\n") + "HTTP/1.1 102 Processing\r\n\r\n" + earlyHints(4<<10, "\r\n") + earlyHints(4<<10, "\r\n") + "HTTP/1.1 422 Unprocessable Entity\r\nthis is not a header\r\n\r\n"
+	longReason   = "HTTP/1.1 451 " + strings.Repeat("r", 10<<10) + "\r\nContent-Length: -2\r\n\r\n"
+	bareLFHints  = earlyHints(9<<10, "\n") + "HTTP/1.1 431 Too Large\nContent-Length: 1\nContent-Length: 2\n\n"
+)
+
+// earlyHints is a 103 answer whose Link header lines add up to about size
+// bytes, its lines ending in eol.
+func earlyHints(size int, eol string) string {
+	var b strings.Builder
+	b.WriteString("HTTP/1.1 103 Early Hints" + eol)
+	for b.Len() < size {
+		b.WriteString("Link: </" + strings.Repeat("a", 1000) + ".css>; rel=preload" + eol)
+	}
+	return b.String() + eol
+}
 
 // TestSeveralCloseJSONStatusIsTheLastAnswerWhoseFramingWasRejected pins that
 // the status of an entry is the HTTP status of the last final answer that came
@@ -117,6 +139,12 @@ func TestSeveralCloseJSONStatusIsTheLastAnswerWhoseFramingWasRejected(t *testing
 		{"no answer at all", []string{"", ""}, 0, 0},
 		{"not an HTTP answer", []string{notHTTP, notHTTP}, 0, 0},
 		{"status line cut off", []string{halfLine, halfLine}, 0, 0},
+		{"9 KiB interim answer then a rejected final one, then no answer", []string{bigHints, ""}, 429, 0},
+		{"retryable answer, then a 9 KiB interim answer and a rejected final one", []string{gateway, bigHints}, 429, 0},
+		{"interim answers adding up past 16 KiB then a rejected final one", []string{manyInterims, manyInterims}, 422, 0},
+		{"10 KiB reason phrase on a rejected final answer", []string{longReason, ""}, 451, 0},
+		{"large interim answer with bare LF line ends, then a rejected final one", []string{gateway, bareLFHints}, 431, 0},
+		{"large interim answer, then the connection closes", []string{earlyHints(9<<10, "\r\n"), ""}, 0, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,6 +175,88 @@ func TestSeveralCloseJSONStatusIsTheLastAnswerWhoseFramingWasRejected(t *testing
 	}
 }
 
+// TestSeveralCloseJSONStatusAfterALargeInterimAnswerIsTheFinalOne pins that a
+// well-framed final answer after a large interim one is the entry's status and
+// a success.
+func TestSeveralCloseJSONStatusAfterALargeInterimAnswerIsTheFinalOne(t *testing.T) {
+	body := taskJSON(2)
+	accepted := earlyHints(9<<10, "\r\n") + "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+	for _, steps := range [][]string{{accepted}, {gateway, accepted}} {
+		noRetryPause(t)
+		b := newRawBoard(t, map[string][]string{"aa-1": steps})
+		code, out, errs := runEnv(b.env(), "task", "close", "aa-1", "aa-2", "--json")
+		got := closeEntries(t, out)
+		if code != ExitOK || errs != "" || len(got) != 2 || got[0]["ok"] != true || got[0]["status"] != float64(202) {
+			t.Errorf("%d steps: exit %d, stderr %q, entries %v, want aa-1 ok with status 202", len(steps), code, errs, got)
+		}
+		if b.requests("aa-1") != len(steps) {
+			t.Errorf("aa-1 was sent %d times, want %d", b.requests("aa-1"), len(steps))
+		}
+		if b.requests("aa-2") != 1 {
+			t.Errorf("aa-2 was sent %d times, want once", b.requests("aa-2"))
+		}
+	}
+}
+
+// writeOnly is a connection whose writes go nowhere, for driving a sniffConn.
+type writeOnly struct{ net.Conn }
+
+func (writeOnly) Write(p []byte) (int, error) { return len(p), nil }
+
+// TestSniffConnFindsTheFinalStatusWhateverTheReadSizes pins that the status
+// line parser finds the final status however the bytes are split across reads,
+// that a request body written while an answer is still being read (after a 100
+// Continue) does not start a new answer, and that a request written after the
+// answer was found does.
+func TestSniffConnFindsTheFinalStatusWhateverTheReadSizes(t *testing.T) {
+	answers := []struct {
+		in     string
+		status int
+	}{
+		{bigHints, 429},
+		{manyInterims, 422},
+		{longReason, 451},
+		{bareLFHints, 431},
+		{"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\n", 101},
+		{"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 2", 0},
+		{earlyHints(9<<10, "\r\n"), 0},
+		{"HTTPS/1.1 200 OK\r\n\r\n", 0},
+	}
+	for _, a := range answers {
+		for _, size := range []int{1, 2, 3, 7, 64, 4096, len(a.in)} {
+			seen := &answerSeen{}
+			s := &sniffConn{Conn: writeOnly{}, seen: seen}
+			for rest := a.in; rest != ""; {
+				n := min(size, len(rest))
+				s.feed([]byte(rest[:n]))
+				rest = rest[n:]
+			}
+			if got := seen.last(); got != a.status {
+				t.Errorf("%.40q in reads of %d: status %d, want %d", a.in, size, got, a.status)
+			}
+		}
+	}
+
+	seen := &answerSeen{}
+	s := &sniffConn{Conn: writeOnly{}, seen: seen}
+	_, _ = s.Write([]byte("POST / HTTP/1.1\r\nExpect: 100-continue\r\n\r\n"))
+	s.feed([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
+	_, _ = s.Write([]byte("{}"))
+	s.feed([]byte("HTTP/1.1 413 Too Large\r\nContent-Length: x\r\n\r\n"))
+	if got := seen.last(); got != 413 {
+		t.Errorf("after a body sent on 100 Continue: status %d, want 413", got)
+	}
+	s.feed([]byte("HTTP/1.1 200 OK\r\n\r\n"))
+	if got := seen.last(); got != 413 {
+		t.Errorf("body bytes of a found answer were taken for a new one: status %d", got)
+	}
+	_, _ = s.Write([]byte("POST / HTTP/1.1\r\n\r\n"))
+	s.feed([]byte("HTTP/1.1 409 Conflict\r\n\r\n"))
+	if got := seen.last(); got != 409 {
+		t.Errorf("a request written after the answer: status %d, want 409", got)
+	}
+}
+
 // TestStatusLine pins the status-line parser alone.
 func TestStatusLine(t *testing.T) {
 	cases := []struct {
@@ -169,31 +279,9 @@ func TestStatusLine(t *testing.T) {
 		{"hello\r\n", 0, false, false},
 	}
 	for _, tc := range cases {
-		status, _, ok, final := statusLine([]byte(tc.in))
+		status, ok, final := statusLine([]byte(tc.in))
 		if status != tc.status || ok != tc.ok || final != tc.final {
 			t.Errorf("%q: got (%d, %v, %v), want (%d, %v, %v)", tc.in, status, ok, final, tc.status, tc.ok, tc.final)
-		}
-	}
-}
-
-// TestSkipHeaderBlock pins the interim-answer skipper alone.
-func TestSkipHeaderBlock(t *testing.T) {
-	cases := []struct {
-		in       string
-		after    string
-		complete bool
-	}{
-		{"\r\nHTTP/1.1 200", "HTTP/1.1 200", true},
-		{"\nx", "x", true},
-		{"A: b\r\nC: d\r\n\r\nrest", "rest", true},
-		{"A: b\r\nC: d\r\n", "", false},
-		{"A: b", "", false},
-		{"", "", false},
-	}
-	for _, tc := range cases {
-		after, ok := skipHeaderBlock([]byte(tc.in))
-		if string(after) != tc.after || ok != tc.complete {
-			t.Errorf("%q: got (%q, %v), want (%q, %v)", tc.in, after, ok, tc.after, tc.complete)
 		}
 	}
 }
