@@ -524,13 +524,12 @@
 {#snippet bandItems(band: BandInfo, data: Attention)}
   {@const isDone = band.key === 'done'}
   {@const bulk = isDone || band.key === 'expired'}
-  {@const picked = isDone ? $selection : $leaseSelection}
   {@const barHeight = isDone ? doneBarHeight : expiredBarHeight}
   {@const rows = isDone ? doneRows : band.key === 'expired' ? expiredRows : sortByOrder(bandRows(band, data, now), order, orderOf)}
   {#if rows.length === 0}
     <p class="rounded-md border border-dashed border-border px-4 py-4 text-text-muted" data-testid="band-empty">{band.empty}</p>
   {:else}
-    <div class="pb-(--bar-h) md:pb-0" style:--bar-h={bulk && picked.count > 0 && (isDone ? doneOpen : expiredOpen) ? `${barHeight}px` : '0px'} data-testid="band-rows">
+    <div class="pb-(--bar-h) md:pb-0" style:--bar-h={bulk && (isDone ? $selection : $leaseSelection).count > 0 && (isDone ? doneOpen : expiredOpen) ? `${barHeight}px` : '0px'} data-testid="band-rows">
     <ul class="flex flex-col gap-3">
       {#each rows as { section, row } (`${section}:${row.id}`)}
         {@const initiative = row.initiative}
@@ -539,8 +538,8 @@
             <div class="flex items-start gap-1">
               <SelectBox
                 label="Select {row.title}"
-                checked={picked.has(row.id)}
-                disabled={picked.isStale || (isDone ? bulkOff : ackOff)}
+                checked={(isDone ? $selection : $leaseSelection).has(row.id)}
+                disabled={(isDone ? $selection : $leaseSelection).isStale || (isDone ? bulkOff : ackOff)}
                 testid="select-row"
                 onpick={(shift) => (isDone ? selection : leaseSelection).toggle(row.id, { shift })}
               />
@@ -577,8 +576,8 @@
           {#if acting.itemError?.target === row.id}
             <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="item-error">{acting.itemError.text}</p>
           {/if}
-          {#if bulk && picked.reason(row.id) !== undefined}
-            <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{picked.reason(row.id)}</p>
+          {#if bulk && (isDone ? $selection : $leaseSelection).reason(row.id) !== undefined}
+            <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{(isDone ? $selection : $leaseSelection).reason(row.id)}</p>
           {/if}
           {#if actionsFor(section).length > 0}
             <div class="flex flex-wrap gap-2" data-testid="item-actions">
