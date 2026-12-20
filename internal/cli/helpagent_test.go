@@ -205,49 +205,109 @@ func TestHelpAgentTextCoversAsksNotesAndAttention(t *testing.T) {
 // v7 keeps everything v6 covers (SPEC §8.6): the output rule that a write
 // confirms itself on one "ok" line, beside the error rule, and that a note
 // records what happened (the notice-or-note point), survive every rewording
-// made to fit the 55-line budget.
+// made to fit the 55-line budget. Both output rules are the single-item rules
+// (§8.1), so the sentence holding them says it is about one item.
 func TestHelpAgentTextKeepsTheV6OutputAndNoteRules(t *testing.T) {
-	text := ProtocolText()
-	for _, want := range []string{
-		"A write prints one line starting \"ok\".",
-		"An error is one line on stderr ending with the next action after an arrow: do it.",
-		"`vh note \"<summary>\" --task <ref> --body -` records what happened",
-	} {
-		if !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
-			t.Errorf("the text does not say %q", want)
-		}
-	}
-}
-
-// The one-line write and error rules are the single-item rules (SPEC §8.1, §8.6):
-// closing several refs prints an ok line per closed ref, an error line per failed
-// ref and a last summary line, and both note aliases and the posting-path refusal
-// of a one-word summary are named, all inside the 55-line, 100-column budget.
-func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAliases(t *testing.T) {
 	text := strings.Join(strings.Fields(ProtocolText()), " ")
 	for _, want := range []string{
-		"`vh task close <ref> <ref> --for operator` prints `ok` per closed ref, `error <ref>: ...` per failure, then `error: k of n not closed`.",
-		"A write prints one line starting \"ok\".",
-		"`vh note ls` (or `list`) lists notes",
-		"a one-word summary like ls is refused",
+		"On one item, a write prints one line starting \"ok\" and an error is one line on stderr ending with the next action after an arrow: do it.",
+		"`vh note \"<summary>\" --task <ref> --body -` records what happened",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the text does not say %q", want)
 		}
 	}
-	// Beyond the finding's own examples: the several-ref close line names a command and flag the build has,
-	// the qualified rule keeps the single-write rule's exact words, and the text stays in its budget.
+}
+
+// helpSentences is the protocol text split into sentences, whitespace folded.
+func helpSentences() []string {
+	text := strings.Join(strings.Fields(ProtocolText()), " ")
+	var out []string
+	for _, s := range strings.SplitAfter(text, ". ") {
+		out = append(out, strings.TrimSpace(s))
+	}
+	return out
+}
+
+// The one-line write and error rules are the single-item rules (SPEC §8.1, §8.6):
+// no sentence states either one unqualified, and the several-ref close says what
+// it prints instead, with the summary line only when a ref failed and a repeated
+// ref counted once. Both note aliases and the posting-path refusal of a one-word
+// summary are named, all inside the 55-line, 100-column budget of v7.
+func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAliases(t *testing.T) {
+	text := strings.Join(strings.Fields(ProtocolText()), " ")
+	for _, want := range []string{
+		"Several refs (`vh task close <ref> <ref> --for operator`; repeats count once) print `ok` per closed ref, " +
+			"`error <ref>: ...` per failed one and, if any failed, `error: k of n not closed` last.",
+		"`vh note ls` (or `list`) lists notes",
+		"a one-word summary like ls is refused, not posted",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the text does not say %q", want)
+		}
+	}
+	for _, s := range helpSentences() {
+		low := strings.ToLower(s)
+		if (strings.Contains(low, "prints one line") || strings.Contains(low, "is one line on stderr")) &&
+			!strings.Contains(low, "on one item") {
+			t.Errorf("a one-line rule is not limited to one item: %q", s)
+		}
+		if strings.Contains(s, "not closed`") && !strings.Contains(s, "if any failed") {
+			t.Errorf("the summary line is not limited to a failure: %q", s)
+		}
+	}
 	if p := UnknownReferences(ProtocolText(), Commands()); len(p) != 0 {
 		t.Errorf("the text names what does not exist: %v", p)
-	}
-	if !strings.Contains(text, "An error is one line on stderr ending with the next action after an arrow: do it.") {
-		t.Error("the single-error rule lost its words")
 	}
 	if n := strings.Count(ProtocolText(), "\n"); n > 55 {
 		t.Errorf("%d lines, the budget is 55", n)
 	}
 	if !strings.HasPrefix(ProtocolText(), "vh protocol v7\n") {
 		t.Error("the text is not headed v7")
+	}
+}
+
+// What the guide says the close prints is what it prints: run against a board,
+// several refs that all close print an ok line each and nothing on stderr (no
+// summary), a repeated ref is closed once, a failure among them ends stderr with
+// the summary, and refs that fold to one, like one ref that fails, follow the
+// one-item rules: one ok line, or one stderr line with the next action.
+func TestHelpAgentCloseOutputIsWhatTheTextSays(t *testing.T) {
+	unknown := problemAnswer(404, "task aa-9 not found", "")
+	lines := func(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
+	board := func() *closeAnswers {
+		return &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){"aa-9": unknown})}
+	}
+
+	c := board()
+	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3")
+	if code != ExitOK || errs != "" || len(lines(out)) != 3 || !strings.HasPrefix(out, "ok aa-1 closed") {
+		t.Errorf("all closed: %d %q %q", code, out, errs)
+	}
+
+	c = board()
+	code, out, errs = runClose(t, c, "aa-1", "AA-1", "aa-2", "Aa-2")
+	if code != ExitOK || errs != "" || out != "ok aa-1 closed (completed)\nok aa-2 closed (completed)\n" || len(c.paths) != 2 {
+		t.Errorf("repeats: %d %q %q %v", code, out, errs, c.paths)
+	}
+
+	c = board()
+	code, out, errs = runClose(t, c, "aa-1", "aa-9", "aa-2")
+	el := lines(errs)
+	if code != ExitNotFound || len(lines(out)) != 2 || len(el) != 2 || el[len(el)-1] != "error: 1 of 3 not closed: aa-9" {
+		t.Errorf("one failed: %d %q %q", code, out, errs)
+	}
+
+	c = board()
+	code, out, errs = runClose(t, c, "aa-1", "AA-1")
+	if code != ExitOK || errs != "" || len(lines(out)) != 1 || !strings.HasPrefix(out, "ok") || len(c.paths) != 1 {
+		t.Errorf("folded to one: %d %q %q", code, out, errs)
+	}
+
+	c = board()
+	code, out, errs = runClose(t, c, "aa-9")
+	if code != ExitNotFound || out != "" || len(lines(errs)) != 1 || !strings.Contains(errs, " → ") || strings.Contains(errs, "not closed") {
+		t.Errorf("one ref failed: %d %q %q", code, out, errs)
 	}
 }
 

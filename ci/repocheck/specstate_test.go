@@ -6,6 +6,7 @@ package repocheck
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -225,5 +226,67 @@ func TestAnAnswerOnlyMoveSentenceIsFlaggedOnlyWithoutTheEventEitherWay(t *testin
 		if got := len(answerOnlyMoveSentencesWithoutTheEvent(tc.flat)); got != tc.bad {
 			t.Errorf("%q: %d flagged sentences, want %d", tc.flat, got, tc.bad)
 		}
+	}
+}
+
+var treeEntry = regexp.MustCompile(`(?m)^\t"([a-z][a-z ]*)":\s`)
+var rosterSpan = regexp.MustCompile("`([^`]+)`")
+
+// shippedRoster expands the backquoted entries of SPEC §8.3's "Shipped:" sentence into commands: `a b|c`
+// is `a b` and `a c` (the words of the first alternative but its last are the prefix of the others).
+func shippedRoster(t *testing.T, spec string) []string {
+	t.Helper()
+	start := strings.Index(spec, "\nShipped: `")
+	if start < 0 {
+		t.Fatal("SPEC §8.3 has no \"Shipped:\" sentence")
+	}
+	sentence := spec[start:]
+	sentence, _, found := strings.Cut(sentence, "; of the lines below")
+	if !found {
+		t.Fatal("SPEC §8.3's \"Shipped:\" sentence does not end with what is not served yet")
+	}
+	var out []string
+	for _, m := range rosterSpan.FindAllStringSubmatch(sentence, -1) {
+		alts := strings.Split(m[1], "|")
+		words := strings.Fields(alts[0])
+		prefix := strings.Join(words[:len(words)-1], " ")
+		out = append(out, alts[0])
+		for _, a := range alts[1:] {
+			out = append(out, strings.TrimSpace(prefix+" "+a))
+		}
+	}
+	return out
+}
+
+// TestSpecShippedRosterIsTheCommandTree holds SPEC §8.3's roster of shipped commands to the client's command tree
+// (internal/cli/tree.go): every command the binary has is named there, both note aliases among them, and the
+// roster names none the binary lacks, so it never calls a shipped command a future one.
+func TestSpecShippedRosterIsTheCommandTree(t *testing.T) {
+	spec := readRepoFile(t, "SPEC.md")
+	roster := shippedRoster(t, spec)
+	var tree []string
+	for _, m := range treeEntry.FindAllStringSubmatch(readRepoFile(t, "internal/cli/tree.go"), -1) {
+		tree = append(tree, m[1])
+	}
+	if len(tree) < 40 {
+		t.Fatalf("tree.go parsed to %q", tree)
+	}
+	for _, c := range tree {
+		if !slices.Contains(roster, c) {
+			t.Errorf("SPEC §8.3's roster does not name the shipped command %q", c)
+		}
+	}
+	for _, c := range roster {
+		if !slices.Contains(tree, c) {
+			t.Errorf("SPEC §8.3's roster names %q, which the command tree does not have", c)
+		}
+	}
+	for _, want := range []string{"note ls", "note list"} {
+		if !slices.Contains(roster, want) {
+			t.Errorf("the roster does not name %q", want)
+		}
+	}
+	if strings.Contains(spec, "arrive with their phases") {
+		t.Error("SPEC §8.3 still says shipped commands arrive with later phases")
 	}
 }

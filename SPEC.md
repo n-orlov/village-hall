@@ -2288,8 +2288,8 @@ case-insensitive on input. The API accepts refs wherever it accepts IDs (§6.1).
 
 ### 8.3 Commands
 
-Shipped so far: `version`, `serve`, `admin migrate`, `admin keys`, `whoami`, `init add|ls|show|edit|close|reopen` and `task add|ls|show|edit|done|reopen|close|dep add|dep rm|events`, `lease start|renew|end|ack|ls`, `now`, `milestone`, `check`, `events`, `ask`, `ask show|ls|withdraw`, `answer`, `note`, `note show` and `notes`; the other lines
-below arrive with their phases. The client commands (`whoami`, `init …`, `task …`, `lease …`, `now`, `milestone`, `check`, `events`, `ask …`, `answer`, `note …`, `notes`) call the server at `VH_URL` with
+Shipped: `version`, `update`, `serve`, `healthcheck`, `help agent`, `admin migrate`, `admin keys create|list|revoke`, `whoami`, `init add|ls|show|edit|close|reopen`, `task add|ls|show|edit|done|reopen|close|tag|untag|dep add|dep rm|move|events`, `lease start|renew|end|ack|ls`, `now`, `attention`, `milestone`, `check`, `events`, `ask`, `ask show|ls|withdraw`, `answer`, `note`, `note show`, `note ls|list` and `notes`, and the shortcuts `start`, `new`, `finish`, `block`, `ping` and `catchup` (§8.4); of the lines below only `admin backup` is not served yet.
+The client commands (`whoami`, `init …`, `task …`, `lease …`, `now`, `attention`, `milestone`, `check`, `events`, `ask …`, `answer`, `note …`, `notes` and the shortcuts) call the server at `VH_URL` with
 `Authorization: Bearer $VH_API_KEY`, `Board-Actor: $VH_ACTOR` and, when there is one, `Board-Actor-Way-Back:
 $VH_WAY_BACK`. The key is read from the environment only: no command has a flag that takes a key (a unit test
 walks every registered flag and fails on a key-like name). With `VH_ACTOR` unset the actor is `agent:<hostname>:<ppid>`
@@ -2863,9 +2863,9 @@ download release assets anonymously over HTTPS, with no token.
 The rules an agent follows live **in the binary**, not in a skill file each operator copies and
 lets drift. `vh help agent` prints a cheat sheet of about 50 lines, headed
 `vh protocol vN`, that is the whole working protocol (v7 is about 55 lines). Its output rules are the
-single-item ones of §8.1 (a write prints one line starting `ok`, an error is one line on stderr ending with
-the next action after an arrow), qualified for `vh task close <ref> <ref>`, which prints per-ref lines and
-the failure summary:
+single-item ones of §8.1 (a write on one item prints one line starting `ok`, an error on one item is one line
+on stderr ending with the next action after an arrow), qualified for `vh task close <ref> <ref>`, which prints
+per-ref lines and, only when a ref failed, the failure summary:
 
 - **identity**: export `VH_URL`, `VH_API_KEY`, `VH_ACTOR`, `VH_WAY_BACK` per the
   operator's instructions (§9); check with `vh whoami`; subagents use the parent's handle;
@@ -3003,11 +3003,11 @@ tells an agent *when* to check in, not only how. It adds six points, each someth
 The text also names `vh task ls --ready` and `vh task move <ref> --top` (with `--bottom`, `--before <ref>`, `--after <ref>`)
 in its START section, on the lines that hold the search commands, so the 55-line budget of 100 columns still holds and
 the version stays v7 (the golden file records the wording). Its CATCHUP section likewise names both note aliases, `vh note ls` and `vh note list` (§8.3), with the refusal on the
-posting path (a one-word summary such as `ls` is refused rather than posted), and `vh task close <ref> <ref> --for operator`
-for several refs (§8.3) with what it prints (an `ok` line per closed ref, an `error <ref>: ...` line per failed ref, then
-`error: k of n not closed`), without bumping the version, and keeps v6's output rules on their own sentences: a write prints
-one line starting `ok`, an error is one line on stderr ending with the next action after an arrow (both for one item; the
-several-ref close is the qualified case), and a note records what happened. `internal/cli/helpagent_test.go` holds the
+posting path (a one-word summary such as `ls` is refused, not posted), and `vh task close <ref> <ref> --for operator`
+for several refs (§8.3) with what it prints (repeats count once; an `ok` line per closed ref, an `error <ref>: ...` line per failed ref
+and, only if any failed, `error: k of n not closed` last), without bumping the version, and keeps v6's output rules,
+limited to one item (on one item, a write prints one line starting `ok` and an error is one line on stderr ending with
+the next action after an arrow), and that a note records what happened. `internal/cli/helpagent_test.go` holds the
 qualified wording, both aliases and the budget.
 
 The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an
