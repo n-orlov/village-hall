@@ -120,3 +120,71 @@ Feature: Closing several tasks with one vh task close
       | vh task close aa-2     | 6    | empty                     | exactly one line containing "→ vh task show aa-2" |
       | vh task close aa-9     | 4    | empty                     | exactly one line containing "→ vh task ls"   |
       | vh task close nonsense | 4    | empty                     | exactly one line containing "→ vh task ls"   |
+
+  Scenario: --json with several refs prints one array in ref order and nothing on stderr
+    Given I run the client 'vh task close aa-2' as actor "claude@laptop"
+    When I run the client 'vh task close aa-1 aa-2 aa-9 --json' as actor "claude@laptop"
+    Then the exit code is 1
+    And stderr is empty
+    And stdout JSON path "" has 3 items
+    And stdout JSON path "0.ref" is "aa-1"
+    And stdout JSON path "0.ok" is "true"
+    And stdout JSON path "0.status" is "200"
+    And stdout JSON path "0.task.ref" is "aa-1"
+    And stdout JSON path "0.task.status" is "closed"
+    And stdout JSON path "0.error" is "<nil>"
+    And stdout JSON path "0.next" is "<nil>"
+    And stdout JSON path "1.ref" is "aa-2"
+    And stdout JSON path "1.ok" is "false"
+    And stdout JSON path "1.status" is "409"
+    And stdout JSON path "1.task" is "<nil>"
+    And stdout JSON path "1.next" is "vh task show aa-2"
+    And stdout JSON path "2.ref" is "aa-9"
+    And stdout JSON path "2.ok" is "false"
+    And stdout JSON path "2.status" is "404"
+    And stdout JSON path "2.next" is "vh task ls"
+    When I run the client 'vh task show aa-1' as actor "claude@laptop"
+    Then stdout line 1 matches "^aa-1  closed  Task 1$"
+
+  Scenario: --json with several refs that all close exits 0 with the array only
+    When I run the client 'vh task close aa-1 aa-2 aa-3 --json --resolution dropped' as actor "claude@laptop"
+    Then the exit code is 0
+    And stderr is empty
+    And stdout JSON path "" has 3 items
+    And stdout JSON path "2.ref" is "aa-3"
+    And stdout JSON path "2.ok" is "true"
+    And stdout JSON path "2.task.ref" is "aa-3"
+    And the latest task_closed event of "aa-3" has data.resolution "dropped"
+
+  Scenario: --json with several refs that all fail as already closed exits 6
+    Given I run the client 'vh task close aa-1 aa-2' as actor "claude@laptop"
+    When I run the client 'vh task close aa-1 aa-2 --json' as actor "claude@laptop"
+    Then the exit code is 6
+    And stderr is empty
+    And stdout JSON path "" has 2 items
+    And stdout JSON path "1.status" is "409"
+
+  Scenario: a malformed ref among good ones with --json exits 2 with empty stdout
+    When I run the client 'vh task close aa-1 nonsense aa-2 --json' as actor "claude@laptop"
+    Then the exit code is 2
+    And stdout is empty
+    And stderr has 1 lines
+    And stderr line 1 matches "^vh: .nonsense.: not a task ref"
+    When I run the client 'vh task show aa-1' as actor "claude@laptop"
+    Then stdout line 1 matches "^aa-1  open  Task 1$"
+    When I run the client 'vh task show aa-2' as actor "claude@laptop"
+    Then stdout line 1 matches "^aa-2  open  Task 2$"
+
+  Scenario Outline: a single ref keeps its --json output and exit code
+    Given I run the client 'vh task close aa-2' as actor "claude@laptop"
+    When I run the client '<command>' as actor "claude@laptop"
+    Then the exit code is <code>
+    And <stdout>
+    And <stderr>
+
+    Examples:
+      | command                         | code | stdout                                  | stderr                                            |
+      | vh task close aa-1 --json       | 0    | stdout JSON path "ref" is "aa-1"        | stderr is empty                                   |
+      | vh task close aa-2 --json       | 6    | stdout is empty                         | stderr is exactly one line containing "→ vh task show aa-2" |
+      | vh task close aa-9 --json       | 4    | stdout is empty                         | stderr is exactly one line containing "→ vh task ls" |
+      | vh task close nonsense --json   | 4    | stdout is empty                         | stderr is exactly one line containing "→ vh task ls" |

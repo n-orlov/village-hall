@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -277,5 +279,94 @@ func TestDedupeRefs(t *testing.T) {
 		if got := dedupeRefs(c.in); !slices.Equal(got, c.want) {
 			t.Errorf("dedupeRefs(%v) = %v, want %v", c.in, got, c.want)
 		}
+	}
+}
+
+// closeEntries decodes the --json array of a several-ref close.
+func closeEntries(t *testing.T, out string) []map[string]any {
+	t.Helper()
+	var got []map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("stdout %q is not one JSON array: %v", out, err)
+	}
+	return got
+}
+
+func TestSeveralCloseJSONIsOneArrayInRefOrderAndNothingOnStderr(t *testing.T) {
+	c := &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){
+		"aa-2": problemAnswer(409, "task is already closed", ""),
+		"aa-3": problemAnswer(400, "bad request", "fix the request"),
+	})}
+	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3", "--json")
+	if code != ExitError || errs != "" || strings.Count(out, "\n") != 1 {
+		t.Fatalf("got %d stdout %q stderr %q", code, out, errs)
+	}
+	got := closeEntries(t, out)
+	if len(got) != 3 {
+		t.Fatalf("entries %v", got)
+	}
+	if got[0]["ref"] != "aa-1" || got[0]["ok"] != true || got[0]["status"] != float64(200) ||
+		got[0]["task"].(map[string]any)["ref"] != "aa-1" || got[0]["error"] != nil || got[0]["next"] != nil {
+		t.Errorf("closed entry %v", got[0])
+	}
+	want1 := map[string]any{"ref": "aa-2", "ok": false, "status": float64(409), "error": "task is already closed", "next": "vh task show aa-2"}
+	want2 := map[string]any{"ref": "aa-3", "ok": false, "status": float64(400), "error": "bad request", "next": "fix the request"}
+	for i, want := range []map[string]any{want1, want2} {
+		if !maps.Equal(got[i+1], want) {
+			t.Errorf("entry %d: %v, want %v", i+1, got[i+1], want)
+		}
+	}
+}
+
+func TestSeveralCloseJSONExitIsTheTextExit(t *testing.T) {
+	conflict := problemAnswer(409, "already closed", "")
+	for _, c := range []struct {
+		table map[string]func(http.ResponseWriter)
+		want  int
+	}{
+		{nil, ExitOK},
+		{map[string]func(http.ResponseWriter){"aa-1": conflict, "aa-2": conflict}, ExitConflict},
+		{map[string]func(http.ResponseWriter){"aa-1": problemAnswer(404, "no", "")}, ExitNotFound},
+	} {
+		code, out, errs := runClose(t, &closeAnswers{answer: byRef(c.table)}, "aa-1", "aa-2", "--json")
+		if code != c.want || errs != "" || len(closeEntries(t, out)) != 2 {
+			t.Errorf("%v: exit %d, want %d, stderr %q", c.table, code, c.want, errs)
+		}
+	}
+}
+
+func TestSeveralCloseJSONTransportErrorEntryHasStatusZero(t *testing.T) {
+	answer := func(ref string, _ int, w http.ResponseWriter, _ *http.Request) {
+		if ref != "aa-1" {
+			_, _ = w.Write([]byte(taskJSON(2)))
+			return
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}
+	code, out, errs := runClose(t, &closeAnswers{answer: answer}, "aa-1", "aa-2", "--json")
+	if code != ExitError || errs != "" {
+		t.Fatalf("got %d stdout %q stderr %q", code, out, errs)
+	}
+	got := closeEntries(t, out)
+	if len(got) != 2 || got[0]["ref"] != "aa-1" || got[0]["ok"] != false || got[0]["status"] != float64(0) ||
+		got[0]["task"] != nil || got[0]["next"] != nil ||
+		!strings.HasPrefix(got[0]["error"].(string), "server unreachable at ") {
+		t.Errorf("transport entry %v", got)
+	}
+	if got[1]["ref"] != "aa-2" || got[1]["ok"] != true || got[1]["status"] != float64(200) {
+		t.Errorf("entry after the transport error %v", got[1])
+	}
+}
+
+func TestSeveralCloseJSONUsageErrorPrintsNothingOnStdout(t *testing.T) {
+	c := &closeAnswers{answer: byRef(nil)}
+	code, out, errs := runClose(t, c, "aa-1", "nonsense", "--json")
+	if code != ExitUsage || out != "" || len(c.paths) != 0 || !strings.Contains(errs, `"nonsense"`) {
+		t.Errorf("got %d %q %q with %d requests", code, out, errs, len(c.paths))
 	}
 }

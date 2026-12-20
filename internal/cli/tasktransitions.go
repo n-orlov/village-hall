@@ -75,7 +75,7 @@ func taskTransition(cmd string, args []string, stdout, stderr io.Writer, env Env
 		return badFlagValue(stderr, err)
 	}
 	if refs := closeRefs(cmd, p.pos); len(refs) > 1 {
-		return closeSeveral(refs, body.(map[string]any), who, stdout, stderr, env)
+		return closeSeveral(refs, body.(map[string]any), who, p.has("--json"), stdout, stderr, env)
 	}
 	c, err := newClient(env)
 	if err != nil {
@@ -164,7 +164,7 @@ func dedupeRefs(refs []string) []string {
 // malformed one is a usage error naming it and closes nothing. A failed ref
 // does not stop the ones after it: stdout has an ok line per closed ref, stderr
 // an error line per failed one and, last, a summary naming them.
-func closeSeveral(refs []string, body map[string]any, who string, stdout, stderr io.Writer, env Env) int {
+func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, stdout, stderr io.Writer, env Env) int {
 	for _, r := range refs {
 		if _, err := domain.ParseTaskRef(r); err != nil {
 			_, _ = fmt.Fprintf(stderr, "vh: %q: not a task ref: want <initiative>-<n> or a ULID\n", r)
@@ -180,23 +180,65 @@ func closeSeveral(refs []string, body map[string]any, who string, stdout, stderr
 	defer stop()
 	var failed []string
 	var codes []int
+	var entries []closeEntry
 	for _, ref := range refs {
 		var raw json.RawMessage
 		err := c.do(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
-		if err == nil {
-			_, _ = fmt.Fprintf(stdout, "ok %s closed (%s)\n", ref, body["resolution"])
-			continue
+		if err != nil {
+			err = transitionFailure(err, "close", ref)
+			failed = append(failed, ref)
+			codes = append(codes, failureExit(err))
 		}
-		err = transitionFailure(err, "close", ref)
-		_, _ = fmt.Fprintf(stderr, "error %s: %s\n", ref, err.Error())
-		failed = append(failed, ref)
-		codes = append(codes, failureExit(err))
+		entries = append(entries, closeResult(ref, raw, err))
+		if !asJSON {
+			printCloseLine(ref, body["resolution"], err, stdout, stderr)
+		}
+	}
+	if asJSON {
+		out, _ := json.Marshal(entries)
+		_, _ = fmt.Fprintln(stdout, string(out))
+		return commonExit(codes)
 	}
 	if len(failed) == 0 {
 		return ExitOK
 	}
 	_, _ = fmt.Fprintf(stderr, "error: %d of %d not closed: %s\n", len(failed), len(refs), strings.Join(failed, ", "))
 	return commonExit(codes)
+}
+
+// closeEntry is one element of the --json array of a several-ref close: the
+// ref, whether it closed, the HTTP status of the answer (0 when none came), the
+// task document when closed, and the error and next of a refusal.
+type closeEntry struct {
+	Ref    string          `json:"ref"`
+	OK     bool            `json:"ok"`
+	Status int             `json:"status"`
+	Task   json.RawMessage `json:"task,omitempty"`
+	Error  string          `json:"error,omitempty"`
+	Next   string          `json:"next,omitempty"`
+}
+
+// closeResult is the entry of one ref: the task document when err is nil, else
+// the detail and next of the refusal. A failure that is not an API answer (a
+// transport error) has status 0 and no next.
+func closeResult(ref string, raw json.RawMessage, err error) closeEntry {
+	if err == nil {
+		return closeEntry{Ref: ref, OK: true, Status: http.StatusOK, Task: raw}
+	}
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return closeEntry{Ref: ref, Status: ae.Status, Error: ae.Detail, Next: ae.Next}
+	}
+	return closeEntry{Ref: ref, Error: err.Error()}
+}
+
+// printCloseLine writes the text line of one ref: ok on stdout, error on stderr.
+func printCloseLine(ref string, resolution any, err error, stdout, stderr io.Writer) {
+	if err == nil {
+		_, _ = fmt.Fprintf(stdout, "ok %s closed (%s)\n", ref, resolution)
+		return
+	}
+	_, _ = fmt.Fprintf(stderr, "error %s: %s\n", ref, err.Error())
 }
 
 // failureExit is the exit code a failed ref would give alone.

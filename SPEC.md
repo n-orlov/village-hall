@@ -2384,7 +2384,7 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   (`--json`: the object). `--link` (repeatable) replaces the links and `--no-links` empties them. No field to change and
   `--link` with `--no-links` are exit 2 with the usage line. An unknown task exits 4 with `→ vh task ls`; a closed task
   or a task of a closed initiative exits 6 with `→ vh task show <ref>`.
-- `vh task done <ref> ["outcome"] [--force] [--json]`, `vh task reopen <ref> [--json]` and `vh task close <ref> [--resolution
+- `vh task done <ref> ["outcome"] [--force] [--json]`, `vh task reopen <ref> [--json]` and `vh task close <ref> [<ref>…] [--resolution
   completed|dropped|superseded|duplicate] [--for operator] [--json]` call `POST /api/v1/tasks/<ref>/done|reopen|close` and
   print `ok task <ref> done`, `ok task <ref> reopened` and `ok task <ref> closed` (`--json`: the task after the move).
   `close` sends the resolution, `completed` when `--resolution` is not given. `--for operator` sends
@@ -2414,7 +2414,12 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   given. When one or more failed, the last stderr line is `error: <k> of <n> not closed: <refs>` (the failed refs, comma
   separated). The exit code is 0 when no ref failed; otherwise the single-ref exit code of the failures when they all share
   one (6 when every failure is a state conflict, 4 when every one is an unknown ref, 5 for auth, 1 for transport errors) and
-  1 when they differ.
+  1 when they differ. With `--json` and two or more refs that pass the check, stdout is one JSON array and stderr stays empty
+  (no `error` lines and no summary line): one element per ref, in the order given, `{ref, ok, status, task?, error?, next?}`
+  with `ok` true and `task` the task document when it closed, and `ok` false with `error` (the detail) and `next` (when the
+  answer has one) when it did not; `status` is the HTTP status of the answer, or `0` when none came (a transport error, whose
+  `error` is the message the text form prints). The exit code is the one the text form gives. A malformed ref is still exit 2
+  with nothing on stdout. One ref left after the fold prints what the single-ref command prints, with or without `--json`.
 - `vh task dep add <ref> <blocked-by-ref> [--json]` and `vh task dep rm <ref> <blocked-by-ref> [--json]` call
   `POST` and `DELETE /api/v1/tasks/<ref>/deps/<blocked-by-ref>` (the refs in either letter case, the two tasks possibly in
   different initiatives) and print `ok task <ref> blocked by <blocked-by-ref>` and `ok task <ref> no longer blocked by
@@ -2620,7 +2625,7 @@ vh task add <initiative> "<title>" [--description file|-] [--kind watch --cadenc
 vh task tag <ref> <tag>... | untag <ref> <tag>...
 vh task ls [<initiative>] [--status …] [--kind k] [--active] [--blocked] [--overdue] [--attention] [--q text] [--limit N|--all] | show <ref>
                 | edit <ref> [--title T] [--description file|-] [--start T] [--end T] [--cadence D] [--link label=url]... [--no-links]
-vh task done <ref> ["outcome"] [--force] | reopen <ref> | close <ref> [--resolution dropped] [--for operator]
+vh task done <ref> ["outcome"] [--force] | reopen <ref> | close <ref> [<ref>…] [--resolution dropped] [--for operator]
 vh lease start <task> "<intent>" [--ttl 2h] [--res host:x --res repo:y]
 vh lease renew [<L…>|<task>] [--ttl 4h] [--intent …]      # no argument: all my live leases
 vh lease end   [<L…>|<task>] ["<outcome>"]

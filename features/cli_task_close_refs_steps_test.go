@@ -28,4 +28,3 @@ func (h *harness) stderrLineMatches(n int, pattern string) error {
 	}
 	return nil
 }
-
