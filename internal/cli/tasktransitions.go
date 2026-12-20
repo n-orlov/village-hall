@@ -7,9 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/n-orlov/village-hall/internal/domain"
 )
 
 // resolutions are the four ways a task closes; completed is the default.
@@ -157,18 +158,15 @@ func dedupeRefs(refs []string) []string {
 	return out
 }
 
-// closeRefPattern is the grammar of a task ref on input (SPEC §8.2): the short
-// ref `<initiative-slug>-<n>`, or the 26 characters of its ULID.
-var closeRefPattern = regexp.MustCompile(`^(?:[A-Za-z0-9][A-Za-z0-9-]*-[0-9]+|[0-9A-Za-z]{26})$`)
-
 // closeSeveral closes two or more refs, one request each in the order given.
-// Every ref is checked against the grammar before the first request; a
+// Every ref is checked against the ref grammar of SPEC §8.2 (the board's own
+// domain.ParseTaskRef) before the first request; a
 // malformed one is a usage error naming it and closes nothing. A failed ref
 // does not stop the ones after it: stdout has an ok line per closed ref, stderr
 // an error line per failed one and, last, a summary naming them.
 func closeSeveral(refs []string, body map[string]any, who string, stdout, stderr io.Writer, env Env) int {
 	for _, r := range refs {
-		if !closeRefPattern.MatchString(r) {
+		if _, err := domain.ParseTaskRef(r); err != nil {
 			_, _ = fmt.Fprintf(stderr, "vh: %q: not a task ref: want <initiative>-<n> or a ULID\n", r)
 			return ExitUsage
 		}

@@ -177,7 +177,16 @@ func TestSeveralCloseFoldsRefsEqualIgnoringCase(t *testing.T) {
 }
 
 func TestSeveralCloseChecksTheGrammarBeforeAnyRequest(t *testing.T) {
-	for _, bad := range []string{"nonsense", "aa-", "aa_1", "01JABCDEFGHJKMNPQRSTVWXYZ", "L7"} {
+	bad := []string{
+		"nonsense", "aa-", "aa_1", "01JABCDEFGHJKMNPQRSTVWXYZ", "L7",
+		"aa-0",                         // a task number starts at 1
+		"a-1",                          // a slug is at least two characters
+		"aa-1x",                        // a number is digits only
+		strings.Repeat("a", 41) + "-1", // a slug is at most forty characters
+		"UUUUUUUUUUUUUUUUUUUUUUUUUU",   // U is not a ULID character
+		"8ZZZZZZZZZZZZZZZZZZZZZZZZZ",   // a ULID's first character is at most 7
+	}
+	for _, bad := range bad {
 		c := &closeAnswers{answer: byRef(nil)}
 		code, out, errs := runClose(t, c, "aa-1", bad, "aa-2")
 		if code != ExitUsage || out != "" || len(c.paths) != 0 || !strings.Contains(errs, `"`+bad+`"`) {

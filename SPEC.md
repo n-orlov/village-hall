@@ -2402,8 +2402,9 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
 - `vh task close <ref> [<ref>…]` closes several tasks in one call. Refs equal ignoring letter case are one ref (the first
   position is kept); a short ref and the ULID of the same task are two, and the second answers as already closed. One ref
   left after that fold is the single-ref command above, a malformed one included (it is sent and answers as it does alone).
-  With two or more refs left, every ref is checked against the §8.2 grammar (`<initiative>-<n>` or a 26-character ULID)
-  before any request: a malformed one is exit 2 with `vh: "<ref>": not a task ref: want <initiative>-<n> or a ULID` on
+  With two or more refs left, every ref is checked against the §8.2 grammar the board itself parses (`<initiative-slug>-<n>`,
+  the slug 2 to 40 of `a-z`, `0-9` and `-` in either case and `<n>` a whole number from 1, or a 26-character Crockford ULID
+  whose first character is at most `7`) before any request: a malformed one is exit 2 with `vh: "<ref>": not a task ref: want <initiative>-<n> or a ULID` on
   stderr, nothing on stdout and nothing closed. Then each ref is closed by its own `POST /api/v1/tasks/<ref>/close`, in the
   order given, with `--resolution` and `--for` applied to every one; a failed ref does not stop the ones after it, and each
   request is the single-ref one (a fresh `Idempotency-Key`, one more send with the same key when no answer came). The text form
