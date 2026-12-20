@@ -127,6 +127,46 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    test('a ticked task closed through the API leaves the band and the selection', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-gone`);
+      await openDone(page, s.first);
+      for (const task of s.tasks) await rowBox(page, task).check();
+      await expect(count(page)).toHaveText('2 selected');
+      expect((await s.api.post(`/api/v1/tasks/${s.tasks[0].ref}/close`, { data: { resolution: 'completed' } })).status()).toBe(200);
+      await expect(rows(page)).toHaveCount(1, FIVE_SECONDS);
+      await expect(count(page)).toHaveText('1 selected', FIVE_SECONDS);
+      await expect(rowBox(page, s.tasks[1])).toBeChecked();
+      await expect(selectAll(page)).toBeChecked();
+      await s.api.dispose();
+    });
+
+    test('a ticked task closed through the API while its close is held leaves the band, counts as failed and is not ticked again', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-held`);
+      const held = s.tasks[0];
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let reached: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => (reached = resolve));
+      await page.route(`**/api/v1/tasks/${held.ref}/close`, async (route) => {
+        reached();
+        await gate;
+        await route.continue();
+      });
+      await openDone(page, s.first);
+      await page.getByRole('button', { name: 'Close all (2)', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Close tasks' }).getByRole('button', { name: 'Close 2', exact: true }).click();
+      await arrived;
+      expect((await s.api.post(`/api/v1/tasks/${held.ref}/close`, { data: { resolution: 'completed' } })).status()).toBe(200);
+      await expect(rowBox(page, held)).toHaveCount(0, FIVE_SECONDS);
+      release();
+      await expect(page.getByTestId('toast')).toHaveText(new RegExp(`^Closed 1, 1 failed: ${held.ref} `), FIVE_SECONDS);
+      await expect(rows(page)).toHaveCount(0, FIVE_SECONDS);
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await expect(rowBox(page, held)).toHaveCount(0);
+      expect(await taskOf(s.api, s.tasks[1].ref)).toMatchObject({ status: 'closed' });
+      await s.api.dispose();
+    });
+
     test('shift-click ticks a range and the select-all checkbox goes mixed, then all', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-range`);
       await openDone(page, s.first, s.second);
