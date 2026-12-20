@@ -44,13 +44,17 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const LINE_BOUNDARIES = '\\n\\r\\v\\f\\u001c-\\u001e\\u0085\\u2028\\u2029';
+const BOUNDARY_RUN = new RegExp(`[${LINE_BOUNDARIES}]+`, 'gu');
+const BOUNDARY_END = new RegExp(`^[${LINE_BOUNDARIES}]+|[${LINE_BOUNDARIES}]+$`, 'gu');
+
 /**
- * Text on one line: every run of whitespace, line or paragraph separator and control character becomes one space. That covers
- * every line boundary there is (CR, LF, VT, FF, the C0 separators U+001C to U+001E, NEL, U+2028, U+2029) as well as tabs and the
- * other C0/C1 controls, so no reader splits the result into more than one line.
+ * Text on one line: every run of line boundaries (CR, LF, CRLF, VT, FF, the C0 separators U+001C to U+001E, NEL, U+2028, U+2029,
+ * the ones a line splitter honours) becomes one space, and one at either end of the text is dropped. Nothing else is touched:
+ * a text that is already one line comes back as it was, tabs, runs of spaces and other whitespace included.
  */
 export function oneLine(text: string): string {
-  return text.replace(/[\s\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+  return text.replace(BOUNDARY_END, '').replace(BOUNDARY_RUN, ' ');
 }
 
 /** The one-line summary of a run: `Closed 11, 1 failed: board-12 already closed, and 2 more, 3 skipped`. */

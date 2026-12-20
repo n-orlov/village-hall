@@ -241,7 +241,7 @@ describe("batch summary on one line", () => {
       { selection, verb: "Closed" },
     );
     expect(result?.summary).toBe(
-      "Closed 1, 1 failed: board-1 server said: no such task gone",
+      "Closed 1, 1 failed: board-1 server said:   no such task \tgone",
     );
     expect(result?.summary).not.toMatch(/[\r\n]/);
     expect(result?.outcomes[0]).toEqual({
@@ -272,7 +272,8 @@ describe("batch summary on one line", () => {
     expect(summarize("Closed", [failed("a\nb", "bad")])).toBe(
       "Closed 0, 1 failed: a b bad",
     );
-    expect(oneLine("  a \n\n b  ")).toBe("a b");
+    expect(oneLine("  a \n\n b  ")).toBe("  a   b  ");
+    expect(oneLine("\n\r\na\u2028")).toBe("a");
   });
 
   // Every boundary a line splitter honours (Python str.splitlines, the strictest common reader): LF, CR, VT, FF, the C0
@@ -327,20 +328,15 @@ describe("batch summary on one line", () => {
     expect(lines(summary)).toHaveLength(1);
   });
 
-  it("folds every other line boundary and control character in the message, the ref and the verb", () => {
+  it("folds every other line boundary in the message, the ref and the verb", () => {
     expect(
       summarize("Closed", [
         failed("board-2", "a\u000bb\u000cc\u001cd\u001de\u001ef"),
       ]),
     ).toBe("Closed 0, 1 failed: board-2 a b c d e f");
     expect(
-      summarize("Closed", [
-        failed("board-2", "nul\u0000del\u007fcsi\u009bend"),
-      ]),
-    ).toBe("Closed 0, 1 failed: board-2 nul del csi end");
-    expect(
       summarize("Tagged\u2028", [
-        failed("bo\u001aard-9", "x\r\ny"),
+        failed("bo\u2029ard-9", "x\r\ny"),
         skipped("board-3", "r\u001es"),
       ]),
     ).toBe("Tagged 0, 1 failed: bo ard-9 x y, 1 skipped");
@@ -352,6 +348,42 @@ describe("batch summary on one line", () => {
       expect(summary).toBe("Closed 0, 2 failed: board 2 one two, and 1 more");
       expect(lines(summary)).toHaveLength(1);
     }
+  });
+
+  it("keeps a first failure that already fits on one line exactly as it is", () => {
+    const messages = [
+      "a  b\tc",
+      "  padded  ",
+      "tab\tseparated\t\tvalues",
+      "nbsp\u00a0and\u2003em\u3000space",
+      "nul\u0000del\u007fcsi\u009bend",
+      "conflict   (board-2)  —  409",
+    ];
+    for (const message of messages) {
+      expect(summarize("Closed", [failed("board-2", message)])).toBe(
+        `Closed 0, 1 failed: board-2 ${message}`,
+      );
+    }
+  });
+
+  it("folds only the line boundaries of a message that also has horizontal whitespace", () => {
+    expect(
+      summarize("Closed", [failed("board-2", "a  b\n\tc \r\n d\t")]),
+    ).toBe("Closed 0, 1 failed: board-2 a  b \tc   d\t");
+  });
+
+  it("passes a single-line message through the runner unchanged and keeps it on the outcome and selection", async () => {
+    const message = "refused:  lease\theld  by x";
+    const selection = selected(["board-1"]);
+    const result = await new BatchRunner().run(
+      items(["board-1"]),
+      async () => {
+        throw new Error(message);
+      },
+      { selection, verb: "Closed" },
+    );
+    expect(result?.summary).toBe(`Closed 0, 1 failed: board-1 ${message}`);
+    expect(selection.reason("board-1")).toBe(message);
   });
 
   it("keeps ordinary text unchanged", () => {
