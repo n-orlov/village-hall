@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -589,6 +591,10 @@ func TestSeveralCloseJSONStatusIsTheAnswerReceivedWhateverItsBody(t *testing.T) 
 		{"409 body cut short", truncated(409, `{"detail":"x"`), 409},
 		{"404 body cut short", truncated(404, `{"detail":"x"`), 404},
 		{"500 body is not a problem", jsonBody(500, "boom"), 500},
+		{"204 with no body", jsonBody(204, ""), 204},
+		{"418 problem", problemAnswer(418, "teapot", ""), 418},
+		{"451 problem", problemAnswer(451, "withheld", ""), 451},
+		{"599 not a status the client knows", jsonBody(599, "odd"), 599},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -789,61 +795,11 @@ func redirect(status int, location string) func(http.ResponseWriter) {
 	}
 }
 
-// TestSeveralCloseJSONRedirectTheClientStopsFollowingKeepsItsStatus pins that a
-// redirect is an answer received: when the client gives up on it (past its
-// redirect limit, a Location it cannot parse, a target that does not answer)
-// the entry reports that redirect's status, never 0, after the resend, and the
-// text run exits the same with the same line.
-func TestSeveralCloseJSONRedirectTheClientStopsFollowingKeepsItsStatus(t *testing.T) {
-	gone := closedURL(t) + "/api/v1/tasks/aa-1/close"
-	self := "/api/v1/tasks/aa-1/close"
-	cases := []struct {
-		name   string
-		answer func(http.ResponseWriter)
-		status float64
-	}{
-		{"307 past the redirect limit", redirect(307, self), 307},
-		{"308 past the redirect limit", redirect(308, self), 308},
-		{"302 past the redirect limit", redirect(302, self), 302},
-		{"301 past the redirect limit", redirect(301, self), 301},
-		{"307 with a Location that does not parse", redirect(307, "http://[::1"), 307},
-		{"308 to an address that does not answer", redirect(308, gone), 308},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			table := map[string]func(http.ResponseWriter){"aa-1": tc.answer, "aa-2": jsonBody(200, taskJSON(2))}
-			c := &closeAnswers{answer: byRef(table)}
-			code, out, errs := runClose(t, c, "aa-1", "aa-2", "--json")
-			if errs != "" {
-				t.Fatalf("stderr %q", errs)
-			}
-			got := closeEntries(t, out)
-			if len(got) != 2 || got[0]["ok"] != false || got[0]["status"] != tc.status || got[0]["task"] != nil || got[0]["next"] != nil {
-				t.Errorf("entry %v, want status %v", got[0], tc.status)
-			}
-			if e, _ := got[0]["error"].(string); !strings.HasPrefix(e, "server unreachable at http://") {
-				t.Errorf("error %q", e)
-			}
-			if got[1]["ok"] != true || got[1]["status"] != float64(200) {
-				t.Errorf("next entry %v", got[1])
-			}
-			if c.paths[0] != "aa-1" || c.paths[1] != "aa-1" || c.paths[len(c.paths)-1] != "aa-2" {
-				t.Errorf("requests %v, want aa-1 sent again before aa-2", c.paths)
-			}
-			textCode, _, textErrs := runClose(t, &closeAnswers{answer: byRef(table)}, "aa-1", "aa-2")
-			if textCode != code || code != ExitError || !strings.HasPrefix(textErrs, "error aa-1: server unreachable at http://") {
-				t.Errorf("text exit %d (json %d), stderr %q", textCode, code, textErrs)
-			}
-		})
-	}
-}
-
-// TestSeveralCloseJSONStatusIsTheLastAnswerThroughRedirects pins that the
-// status is the one of the last answer received across both sends and every
-// redirect: a redirect followed to a refusal or a success is that answer's, a
-// 503 resent into a redirect loop is the redirect's, and a redirect loop
-// resent into a dropped connection keeps the redirect's. A send's first
-// request is the one without a Referer (the client sets one on every redirect).
+// TestSeveralCloseJSONStatusIsTheLastAnswerThroughRedirects pins that a
+// redirect the client follows (its policy as it stands) reports the status of
+// the Response it ends on: a refusal's or a success's, never the redirect's.
+// A send's first request is the one without a Referer (the client sets one on
+// every redirect).
 func TestSeveralCloseJSONStatusIsTheLastAnswerThroughRedirects(t *testing.T) {
 	drop := func(w http.ResponseWriter) {
 		conn, _, err := w.(http.Hijacker).Hijack()
@@ -851,7 +807,6 @@ func TestSeveralCloseJSONStatusIsTheLastAnswerThroughRedirects(t *testing.T) {
 			_ = conn.Close()
 		}
 	}
-	loop := redirect(307, "/api/v1/tasks/aa-1/close")
 	cases := []struct {
 		name          string
 		first, resend func(http.ResponseWriter)
@@ -860,8 +815,8 @@ func TestSeveralCloseJSONStatusIsTheLastAnswerThroughRedirects(t *testing.T) {
 	}{
 		{"307 followed to a 409", redirect(307, "/api/v1/tasks/zz-9/close"), nil, false, 409},
 		{"308 followed to a 202", redirect(308, "/api/v1/tasks/zz-8/close"), nil, true, 202},
-		{"503 resent into a redirect loop", jsonBody(503, "busy"), loop, false, 307},
-		{"redirect loop resent into no answer", loop, drop, false, 307},
+		{"503 resent and followed to a 409", jsonBody(503, "busy"), redirect(307, "/api/v1/tasks/zz-9/close"), false, 409},
+		{"503 resent into no answer", jsonBody(503, "busy"), drop, false, 503},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -905,34 +860,83 @@ func TestSeveralCloseJSONStatusIsTheLastAnswerThroughRedirects(t *testing.T) {
 	}
 }
 
-// TestAnswerSeenRemembersTheLastAnswerOfItsTransport pins the recorder alone:
-// 0 before any answer and after a transport error, else the last status.
-func TestAnswerSeenRemembersTheLastAnswerOfItsTransport(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(map[string]int{"/a": 307, "/b": 418}[r.URL.Path])
-	}))
-	defer srv.Close()
-	seen := &answerSeen{}
-	if seen.status != 0 {
-		t.Fatalf("status %d before any answer", seen.status)
+// tripFunc is a RoundTripper the test writes: it hands the client exactly the
+// Response (or the error) it returns.
+type tripFunc func(*http.Request) (*http.Response, error)
+
+func (f tripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// answerOf is a Response with status and body, as a transport returns it.
+func answerOf(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+// failingBody is a body whose read fails after the status came.
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+func (failingBody) Close() error             { return nil }
+
+// TestSendStatusIsTheStatusCodeOfTheResponseTheClientReturned pins rule 1 of
+// the status field at the client: send reports resp.StatusCode of the last
+// *http.Response the HTTP client handed back (whatever the number, and
+// whether or not its body could be read), the first attempt's when the resend
+// got none, and 0 when no attempt got one. The resend carries the same key.
+func TestSendStatusIsTheStatusCodeOfTheResponseTheClientReturned(t *testing.T) {
+	noRetryPause(t)
+	refused := errors.New("dial tcp: connection refused")
+	cases := []struct {
+		name    string
+		answers []func() (*http.Response, error)
+		status  int
+		ok      bool
+	}{
+		{"200 with a task", []func() (*http.Response, error){func() (*http.Response, error) { return answerOf(200, taskJSON(1)), nil }}, 200, true},
+		{"299 with a task", []func() (*http.Response, error){func() (*http.Response, error) { return answerOf(299, taskJSON(1)), nil }}, 299, true},
+		{"422 refusal", []func() (*http.Response, error){func() (*http.Response, error) { return answerOf(422, `{"detail":"no"}`), nil }}, 422, false},
+		{"999 refusal", []func() (*http.Response, error){func() (*http.Response, error) { return answerOf(999, "?"), nil }}, 999, false},
+		{"201 whose body cannot be read", []func() (*http.Response, error){func() (*http.Response, error) {
+			return &http.Response{StatusCode: 201, Header: http.Header{}, Body: failingBody{}}, nil
+		}}, 201, false},
+		{"refused", []func() (*http.Response, error){
+			func() (*http.Response, error) { return nil, refused },
+			func() (*http.Response, error) { return nil, refused },
+		}, 0, false},
+		{"refused then 202", []func() (*http.Response, error){
+			func() (*http.Response, error) { return nil, refused },
+			func() (*http.Response, error) { return answerOf(202, taskJSON(1)), nil },
+		}, 202, true},
+		{"503 then 418", []func() (*http.Response, error){
+			func() (*http.Response, error) { return answerOf(503, "busy"), nil },
+			func() (*http.Response, error) { return answerOf(418, `{"detail":"teapot"}`), nil },
+		}, 418, false},
+		{"504 then refused", []func() (*http.Response, error){
+			func() (*http.Response, error) { return answerOf(504, "late"), nil },
+			func() (*http.Response, error) { return nil, refused },
+		}, 504, false},
 	}
-	bad, _ := http.NewRequest("GET", closedURL(t), nil)
-	resp, err := seen.RoundTrip(bad)
-	if err == nil {
-		_ = resp.Body.Close()
-	}
-	if err == nil || seen.status != 0 {
-		t.Fatalf("no answer: err %v, status %d", err, seen.status)
-	}
-	for _, path := range []string{"/a", "/b"} {
-		req, _ := http.NewRequest("GET", srv.URL+path, nil)
-		resp, err := seen.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-	}
-	if seen.status != 418 {
-		t.Errorf("status %d, want the last answer's 418", seen.status)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var keys []string
+			trip := tripFunc(func(r *http.Request) (*http.Response, error) {
+				keys = append(keys, r.Header.Get("Idempotency-Key"))
+				if len(keys) > len(tc.answers) {
+					t.Fatalf("request %d, want at most %d", len(keys), len(tc.answers))
+				}
+				return tc.answers[len(keys)-1]()
+			})
+			c := &client{base: "http://board.test", key: "k", http: &http.Client{Transport: trip}}
+			var raw json.RawMessage
+			status, err := c.send(context.Background(), "POST", "/api/v1/tasks/aa-1/close", nil, map[string]any{}, &raw)
+			if status != tc.status || (err == nil) != tc.ok {
+				t.Errorf("status %d err %v, want status %d ok %v", status, err, tc.status, tc.ok)
+			}
+			if len(keys) != len(tc.answers) {
+				t.Errorf("%d requests, want %d", len(keys), len(tc.answers))
+			}
+			if keys[0] == "" || (len(keys) == 2 && keys[1] != keys[0]) {
+				t.Errorf("keys %q, want one key, the same on the resend", keys)
+			}
+		})
 	}
 }

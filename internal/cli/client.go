@@ -155,11 +155,6 @@ type client struct {
 	// onBehalf, when not empty, is sent as Board-On-Behalf-Of: the actor a
 	// write is made for.
 	onBehalf string
-	// observe makes finish read the status of every answer off the
-	// connections (answerSeen), for a caller that reports it (the several-ref
-	// close). It is off for everything else, which keeps the transport as the
-	// environment and baseTransport give it.
-	observe bool
 }
 
 // newClient checks the environment: VH_API_KEY and VH_URL. The key comes
@@ -173,12 +168,8 @@ func newClient(env Env) (*client, error) {
 	if base == "" {
 		return nil, &hintError{Detail: envvar.URL.Unset(), Next: "export " + envvar.URL.Name() + " (the address of the board server)"}
 	}
-	return &client{base: base, key: key, id: resolveIdentity(env), http: &http.Client{Timeout: requestTimeout, Transport: baseTransport}}, nil
+	return &client{base: base, key: key, id: resolveIdentity(env), http: &http.Client{Timeout: requestTimeout}}, nil
 }
-
-// baseTransport is the transport requests go through, the default one when
-// nil. Tests set it.
-var baseTransport http.RoundTripper
 
 // retryPause is how long a write waits before its one retry. Tests set it to zero.
 var retryPause = 250 * time.Millisecond
@@ -204,9 +195,10 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	return err
 }
 
-// send is do that also returns the HTTP status of the last answer received,
-// whatever its body and whether or not it is a success: the resend's when it
-// was answered, else the first attempt's, and 0 when no answer came at all.
+// send is do that also returns the StatusCode of the last *http.Response the
+// HTTP client handed back, whatever its body and whether or not it is a
+// success: the resend's when it returned one, else the first attempt's, and 0
+// when neither attempt returned a Response.
 func (c *client) send(ctx context.Context, method, path string, query url.Values, in, out any) (int, error) {
 	var raw []byte
 	if in != nil {
@@ -294,37 +286,15 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 	}
 }
 
-// finish sends req and returns the HTTP status of the last answer that came
-// for it, 0 when none came. That is the status the transport saw, not only the
-// one Do hands back: a redirect the client stops following (past its redirect
-// limit, a Location it cannot parse, a target that does not answer) fails Do,
-// and the redirect that came is still the answer received; so does an answer
-// whose framing the transport rejects (answerSeen reads its status line off
-// the connection). An informational answer (1xx, 101 included) is never the
-// status. Only a client with observe set reads them: without it the status is
-// the one Do hands back, and 0 when Do fails.
+// finish sends req and returns the StatusCode of the *http.Response the HTTP
+// client handed back for it, 0 when it handed back none (a transport error).
 func (c *client) finish(req *http.Request, out any) (int, error) {
-	seen := &answerSeen{}
-	hc := c.http
-	if c.observe {
-		seen = newAnswerSeen(c.http.Transport)
-		defer seen.close()
-		cp := *c.http
-		cp.Transport = seen
-		hc = &cp
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
-		return seen.last(), &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
+		return 0, &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	status := resp.StatusCode
-	if c.observe {
-		// A 101 that Do hands back is informational, not the answer: the
-		// status is the last final one that came (a redirect's), or 0.
-		status = seen.last()
-	}
-	return status, decodeAnswer(resp, out)
+	return resp.StatusCode, decodeAnswer(resp, out)
 }
 
 // decodeAnswer reads an answer that came: a problem for a status outside 2xx
