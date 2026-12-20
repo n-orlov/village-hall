@@ -5,6 +5,9 @@
   import Dialog from './Dialog.svelte';
   import NowDock from './NowDock.svelte';
   import NowItemTitle from './NowItemTitle.svelte';
+  import BulkBar from './BulkBar.svelte';
+  import NowCloseConfirm from './NowCloseConfirm.svelte';
+  import SelectBox from './SelectBox.svelte';
   import InitiativeConfirm from './InitiativeConfirm.svelte';
   import TaskCloseForm from './TaskCloseForm.svelte';
   import TaskNoteForm from './TaskNoteForm.svelte';
@@ -44,6 +47,19 @@
   } from './lib/attentionView';
   import { CatalogReads } from './lib/catalogReads';
   import { copyText } from './lib/clipboard';
+  import { BatchRunner } from './lib/batch';
+  import { Selection } from './lib/selection';
+  import {
+    bulkDisabled,
+    closeAllLabel,
+    closeItems,
+    closeSelectedLabel,
+    closeStep,
+    openCloseConfirm,
+    readState,
+    withResolution,
+    type CloseConfirm,
+  } from './lib/nowBulk';
   import { InitiativesApi } from './lib/initiatives';
   import { TasksApi } from './lib/tasks';
   import { SourceReads, SourceRefresh, type SourceRead } from './lib/tagCarry';
@@ -95,6 +111,9 @@
   const initialWindow = loadWindow(viewEnv.storage);
   // "Exclude closed" on Recently touched: in the fragment and the saved query with the filter, applied in the browser.
   let excludeClosed = $state(opened.excludeClosed);
+  // The filter the rows drawn were read under: the bulk buttons are off while the filter now set is another one (see `readState`).
+  let answered: AttentionFilter | undefined = $state();
+  let drawn: Attention | undefined;
   let view: AttentionState = $state({ attention: undefined, flight: undefined, recent: undefined, marks: {}, marksAt: 0, filter: initial, window: initialWindow, loading: true, error: undefined });
   let known: { slug: string; tags: string[] }[] = $state([]);
   // The lookup's answer, or undefined until it answers (or when it failed): an empty answer still drops restored values.
@@ -104,9 +123,22 @@
   // Every event that can change a tag's sources, counted as it arrives (a reset or a reconnect counts too: events may have
   // been missed): a board answer read before one of them does not give the chips sources (see `seen`).
   let sourceEpoch = 0;
-  const store = new AttentionStore(new AttentionApi(browser), (s) => (view = s), initial, initialWindow, () => sourceEpoch);
+  const store = new AttentionStore(
+    new AttentionApi(browser),
+    (s) => {
+      // A new answer (not a loading flag, not an error) is a new set of rows, read under the filter set when it landed.
+      if (s.attention !== drawn) {
+        drawn = s.attention;
+        answered = s.filter;
+      }
+      view = s;
+    },
+    initial, initialWindow,
+    () => sourceEpoch,
+  );
   let acting: ActionsState = $state(NO_ACTIONS);
-  const actions = new AttentionActions(new ActionsApi(browser, () => csrf), (s) => (acting = s));
+  const actionsApi = new ActionsApi(browser, () => csrf);
+  const actions = new AttentionActions(actionsApi, (s) => (acting = s));
 
   // A restored filter may name an initiative or a tag the board no longer has: the first fetch waits for the list to drop them.
   // A link, an applied filter or Clear filters while the check runs is newer and wins: the late answer is dropped.
@@ -413,21 +445,66 @@
     if (key === 'recent') return recentList.length;
     return bandCount(data.counts, BANDS.find((band) => band.key === key)!);
   }
+  // Bulk close of Done, not closed (PRD R4): one selection over the band's rows, one runner for the bands, and the confirm.
+  const selection = new Selection();
+  const runner = new BatchRunner();
+  const DONE = BANDS.find((band) => band.key === 'done')!;
+  let closing: CloseConfirm | undefined = $state.raw();
+  let doneBarHeight = $state(0);
+  const doneRows = $derived(
+    view.attention === undefined ? [] : sortByOrder(bandRows(DONE, view.attention, now), order, (r) => ({ at: r.row.at, by: r.row.actors[0]?.handle })),
+  );
+  const read = $derived(readState(view.filter, answered, view.loading));
+  const bulkOff = $derived(bulkDisabled(read, false));
+  const doneOpen = $derived(
+    docked ? widgetOpen(dock, 'done') : isOpen(prefs, 'done', layout, view.attention === undefined ? 0 : bandCount(view.attention.counts, DONE)),
+  );
+  $effect(() => selection.setStale(bulkOff));
+  $effect(() => selection.setVisible(doneRows.map((r) => r.row.id)));
+
+  function openClose(refs: ReadonlySet<string> | undefined) {
+    if (bulkOff || runner.running) return;
+    const rows = doneRows.filter((r) => refs === undefined || refs.has(r.row.id)).map((r) => r.row);
+    if (rows.length > 0) closing = openCloseConfirm(rows);
+  }
+  async function closeBatch() {
+    const confirm = closing;
+    closing = undefined;
+    if (confirm === undefined) return;
+    const result = await runner.run(closeItems(confirm), closeStep(actionsApi, confirm), { selection, verb: 'Closed' });
+    if (result !== undefined) toast = result.summary;
+  }
+
   const action = 'min-h-11 min-w-11 rounded-md border border-border bg-surface-raised px-3 text-sm font-medium text-text';
 </script>
 
 <svelte:window onhashchange={hashChanged} />
 
 {#snippet bandItems(band: BandInfo, data: Attention)}
-  {@const rows = sortByOrder(bandRows(band, data, now), order, (r) => ({ at: r.row.at, by: r.row.actors[0]?.handle }))}
+  {@const bulk = band.key === 'done'}
+  {@const rows = bulk ? doneRows : sortByOrder(bandRows(band, data, now), order, (r) => ({ at: r.row.at, by: r.row.actors[0]?.handle }))}
   {#if rows.length === 0}
     <p class="rounded-md border border-dashed border-border px-4 py-4 text-text-muted" data-testid="band-empty">{band.empty}</p>
   {:else}
+    <div class="pb-(--bar-h) md:pb-0" style:--bar-h={bulk && $selection.count > 0 && doneOpen ? `${doneBarHeight}px` : '0px'} data-testid="band-rows">
     <ul class="flex flex-col gap-3">
       {#each rows as { section, row } (`${section}:${row.id}`)}
         {@const initiative = row.initiative}
         <li class="vh-card flex flex-col gap-2 rounded-md border border-border bg-surface-raised p-4 wrap-anywhere" data-testid="attention-item" data-section={section}>
-          <NowItemTitle {row} />
+          {#if bulk}
+            <div class="flex items-start gap-1">
+              <SelectBox
+                label="Select {row.title}"
+                checked={$selection.has(row.id)}
+                disabled={$selection.isStale || bulkOff}
+                testid="select-row"
+                onpick={(shift) => selection.toggle(row.id, { shift })}
+              />
+              <div class="min-w-0 flex-1"><NowItemTitle {row} /></div>
+            </div>
+          {:else}
+            <NowItemTitle {row} />
+          {/if}
           {#if marksOf(marks, taskOfHref(row.href)).length > 0}
             <TagChips marks={marksOf(marks, taskOfHref(row.href))} ref={taskOfHref(row.href) ?? ''} />
           {/if}
@@ -456,6 +533,9 @@
           {#if acting.itemError?.target === row.id}
             <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="item-error">{acting.itemError.text}</p>
           {/if}
+          {#if bulk && $selection.reason(row.id) !== undefined}
+            <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(row.id)}</p>
+          {/if}
           {#if actionsFor(section).length > 0}
             <div class="flex flex-wrap gap-2" data-testid="item-actions">
               {#each actionsFor(section) as kind (kind)}
@@ -466,6 +546,39 @@
         </li>
       {/each}
     </ul>
+    {#if bulk}
+      <BulkBar
+        {selection}
+        {runner}
+        verb="Closing"
+        label="Close tasks"
+        collapsed={!doneOpen}
+        bind:height={doneBarHeight}
+        actions={[{ label: closeSelectedLabel($selection.count), testid: 'bulk-close-selected', run: () => openClose(new Set(selection.keys)) }]}
+      />
+    {/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet headerExtra(key: WidgetKey)}
+  {#if key === 'done' && doneRows.length > 0}
+    <SelectBox
+      label="Select all Done, not closed"
+      checked={$selection.checked}
+      mixed={$selection.indeterminate}
+      ariaChecked={$selection.ariaChecked}
+      disabled={bulkOff || $runner.running}
+      testid="select-all"
+      onpick={() => selection.headerClick()}
+    />
+    <button
+      type="button"
+      class="min-h-11 shrink-0 rounded-md border border-border px-3 text-sm font-medium text-text disabled:cursor-not-allowed disabled:opacity-60"
+      disabled={bulkOff || $runner.running}
+      data-testid="close-all"
+      onclick={() => openClose(undefined)}>{closeAllLabel(doneRows.length)}</button
+    >
   {/if}
 {/snippet}
 
@@ -573,7 +686,8 @@
 {#snippet fold(key: FoldKey, title: string, count: number, testid: string, toggleId: string, countId: string, level: 'h3' | 'h4')}
   {@const open = isOpen(prefs, key, layout, count)}
   <section class="min-w-0 rounded-lg border border-border bg-surface" data-testid={testid} data-open={open}>
-    <svelte:element this={level}>
+    <div class="flex items-center gap-1 pr-2">
+    <svelte:element this={level} class="min-w-0 flex-1">
       <button
         type="button"
         id="band-toggle-{key}"
@@ -588,6 +702,8 @@
         <span class="text-sm font-normal text-text-muted" data-testid={countId}>{count}</span>
       </button>
     </svelte:element>
+    {@render headerExtra(key)}
+    </div>
     <div id="band-panel-{key}" role="region" aria-labelledby="band-toggle-{key}" hidden={!open} class="flex flex-col gap-3 px-4 pb-4" data-testid="band-panel">
       {@render widgetBody(key)}
     </div>
@@ -632,7 +748,7 @@
   {:else}
     {@const data = view.attention}
     {#if docked}
-      <NowDock layout={dock} hidden={hiddenWidgets} count={(key) => widgetCount(key, data)} open={(key) => widgetOpen(dock, key)} onchange={arrange} ontoggle={toggleWidget} body={widgetBody} />
+      <NowDock layout={dock} hidden={hiddenWidgets} count={(key) => widgetCount(key, data)} open={(key) => widgetOpen(dock, key)} onchange={arrange} ontoggle={toggleWidget} body={widgetBody} {headerExtra} />
     {:else}
       <div class="grid gap-6">
         <section aria-labelledby="needs-heading" class="min-w-0" data-testid="now-needs">
@@ -657,6 +773,13 @@
 </section>
 
 <Toast message={toast} onclear={() => (toast = '')} />
+
+{#if closing !== undefined}
+  {@const confirm = closing}
+  <Dialog label="Close tasks" onclose={() => (closing = undefined)} initialFocus="select[name=resolution]">
+    <NowCloseConfirm {confirm} onchoose={(resolution) => (closing = withResolution(confirm, resolution))} onconfirm={() => void closeBatch()} oncancel={() => (closing = undefined)} />
+  </Dialog>
+{/if}
 
 {#if acting.open !== undefined}
   {@const target = acting.open.target}

@@ -34,6 +34,7 @@
     onchange,
     ontoggle,
     body,
+    headerExtra,
   }: {
     layout: NowLayout;
     /** The widgets not drawn now; the layout keeps their place. */
@@ -44,6 +45,8 @@
     onchange: (next: NowLayout, final: boolean) => void;
     ontoggle: (key: WidgetKey, open: boolean) => void;
     body: Snippet<[WidgetKey]>;
+    /** What a widget's header offers beside its toggle (the Done, not closed band's select-all and Close all). */
+    headerExtra?: Snippet<[WidgetKey]>;
   } = $props();
 
   const SPLITTER = 12;
@@ -271,7 +274,7 @@
     data-open={isOpen}
     data-dragging={drag?.key === key}
   >
-    <div class="flex items-center">
+    <div class="flex items-center gap-1 pr-2">
       <button
         type="button"
         class="flex min-h-11 min-w-11 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-text-muted active:cursor-grabbing"
@@ -301,6 +304,7 @@
           <span class="text-sm font-normal text-text-muted" data-testid={countId(key)}>{count(key)}</span>
         </button>
       </h3>
+      {@render headerExtra?.(key)}
     </div>
     <div
       id="band-panel-{key}"

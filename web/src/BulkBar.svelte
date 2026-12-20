@@ -22,13 +22,15 @@
     actions,
     collapsed = false,
     label = 'Bulk actions',
-  }: { selection: Selection; runner: BatchRunner; verb: string; actions: BulkAction[]; collapsed?: boolean; label?: string } = $props();
+    height = $bindable(0),
+  }: { selection: Selection; runner: BatchRunner; verb: string; actions: BulkAction[]; collapsed?: boolean; label?: string; height?: number } = $props();
 
   const button = 'min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text disabled:opacity-60';
 </script>
 
 {#if barShown($selection.count, collapsed)}
   <div
+    bind:offsetHeight={height}
     role="region"
     aria-label={label}
     data-testid="bulk-bar"

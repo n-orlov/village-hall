@@ -2,6 +2,7 @@
 // drawn at that moment and frozen against any later refresh, the one resolution of the batch, the batch items and the
 // step that sends one `POST /tasks/{ref}/close` per row, and the flag that turns the bulk buttons off. No DOM, no Svelte.
 import type { BatchItem, Step } from './batch';
+import { nowHash, type AttentionFilter } from './attention';
 import type { ItemRow } from './attentionView';
 import { RESOLUTIONS } from './taskPage';
 import type { Resolution } from './tasks';
@@ -90,4 +91,14 @@ export interface ReadState {
  */
 export function bulkDisabled(read: ReadState, otherBandRunning: boolean): boolean {
   return read.pending || read.failed || otherBandRunning;
+}
+
+/**
+ * Whether the rows drawn answer the filter now set. `answered` is the filter the drawn rows were read under (undefined while
+ * nothing is drawn). A read for another filter is `pending` while it is out and `failed` once it is over without rows for
+ * it; a live refresh under the same filter changes nothing, since the rows still answer it.
+ */
+export function readState(filter: AttentionFilter, answered: AttentionFilter | undefined, loading: boolean): ReadState {
+  const stale = answered !== undefined && nowHash(filter) !== nowHash(answered);
+  return { pending: stale && loading, failed: stale && !loading };
 }

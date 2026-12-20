@@ -12,9 +12,11 @@ import {
   confirmLabel,
   DEFAULT_RESOLUTION,
   openCloseConfirm,
+  readState,
   withResolution,
   type CloseApi,
 } from './nowBulk';
+import type { AttentionFilter } from './attention';
 import type { Resolution } from './tasks';
 
 const row = (ref: string, title: string): ItemRow => ({ id: ref, title: `${ref} ${title}`, href: `#/t/${ref}`, initiative: 'aa', details: [], actors: [], at: undefined });
@@ -206,6 +208,29 @@ describe('the disabled flag', () => {
     expect(bulkDisabled({ pending: true, failed: true }, true)).toBe(true);
     expect(bulkDisabled({ pending: false, failed: true }, true)).toBe(true);
     expect(bulkDisabled({ pending: true, failed: false }, true)).toBe(true);
+  });
+});
+
+describe('the read state of the band', () => {
+  const none: AttentionFilter = { initiatives: [], tags: [] };
+  const aa: AttentionFilter = { initiatives: ['aa'], tags: [] };
+
+  it('is idle while nothing is drawn yet, whatever is loading', () => {
+    expect(readState(aa, undefined, true)).toEqual({ pending: false, failed: false });
+    expect(readState(aa, undefined, false)).toEqual({ pending: false, failed: false });
+  });
+
+  it('is idle on a live refresh: the rows drawn still answer the filter', () => {
+    expect(readState(aa, { initiatives: ['aa'], tags: [] }, true)).toEqual({ pending: false, failed: false });
+    expect(readState(aa, aa, false)).toEqual({ pending: false, failed: false });
+  });
+
+  it('is pending while a read for another filter is out', () => {
+    expect(readState(aa, none, true)).toEqual({ pending: true, failed: false });
+  });
+
+  it('is failed once a read for another filter is over and the rows drawn are the previous ones', () => {
+    expect(readState(aa, none, false)).toEqual({ pending: false, failed: true });
   });
 });
 
