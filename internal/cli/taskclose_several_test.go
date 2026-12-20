@@ -79,11 +79,16 @@ func TestSeveralCloseExitFollowsTheFailuresTheyShare(t *testing.T) {
 	unknown := problemAnswer(404, "no such task", "")
 	auth := problemAnswer(401, "bad key", "")
 	other := problemAnswer(500, "boom", "")
+	conflictNext := problemAnswer(409, "already closed", "POST /x")
+	unknownNext := problemAnswer(404, "no such task", "GET /x")
 	cases := []struct {
 		name  string
 		table map[string]func(http.ResponseWriter)
 		want  int
 	}{
+		{"conflicts that carry a next", map[string]func(http.ResponseWriter){"aa-1": conflictNext, "aa-2": conflict}, ExitConflict},
+		{"unknowns that carry a next", map[string]func(http.ResponseWriter){"aa-1": unknownNext, "aa-2": unknown}, ExitNotFound},
+		{"a conflict with and an unknown without a next", map[string]func(http.ResponseWriter){"aa-1": conflictNext, "aa-2": unknown}, ExitError},
 		{"all state conflicts", map[string]func(http.ResponseWriter){"aa-1": conflict, "aa-2": conflict, "aa-3": conflict}, ExitConflict},
 		{"all unknown", map[string]func(http.ResponseWriter){"aa-1": unknown, "aa-2": unknown, "aa-3": unknown}, ExitNotFound},
 		{"all auth", map[string]func(http.ResponseWriter){"aa-1": auth, "aa-2": auth, "aa-3": auth}, ExitAuth},
@@ -120,22 +125,29 @@ func TestSeveralCloseTransportErrorsExitOne(t *testing.T) {
 
 func TestSeveralCloseLinesStreamsAndSummary(t *testing.T) {
 	c := &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){
-		"aa-2": problemAnswer(409, "task is already closed", ""),
-		"aa-3": problemAnswer(404, "no such task", ""),
+		"aa-2": problemAnswer(409, "task is already closed", "POST /api/v1/tasks/aa-2/reopen"),
+		"aa-3": problemAnswer(404, "no such task", "GET /api/v1/tasks"),
 		"aa-4": problemAnswer(400, "bad request", "fix the request"),
 		"aa-5": problemAnswer(500, "boom", ""),
+		"aa-7": problemAnswer(409, "task is already closed", ""),
+		"aa-8": problemAnswer(404, "no such task", ""),
+		"aa-9": problemAnswer(401, "bad key", ""),
 	})}
-	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6", "--resolution", "dropped")
+	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6", "aa-7", "aa-8", "aa-9", "--resolution", "dropped")
 	wantOut := "ok aa-1 closed (dropped)\nok aa-6 closed (dropped)\n"
+	// A next is worded by the CLI only when the answer carried one.
 	wantErr := "error aa-2: task is already closed → vh task show aa-2\n" +
 		"error aa-3: no such task → vh task ls\n" +
 		"error aa-4: bad request → fix the request\n" +
 		"error aa-5: boom\n" +
-		"error: 4 of 6 not closed: aa-2, aa-3, aa-4, aa-5\n"
+		"error aa-7: task is already closed\n" +
+		"error aa-8: no such task\n" +
+		"error aa-9: bad key\n" +
+		"error: 7 of 9 not closed: aa-2, aa-3, aa-4, aa-5, aa-7, aa-8, aa-9\n"
 	if code != ExitError || out != wantOut || errs != wantErr {
 		t.Errorf("got %d\nstdout %q\nstderr %q", code, out, errs)
 	}
-	if want := []string{"aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6"}; !slices.Equal(c.paths, want) {
+	if want := []string{"aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6", "aa-7", "aa-8", "aa-9"}; !slices.Equal(c.paths, want) {
 		t.Errorf("requests %v, want %v in the order given", c.paths, want)
 	}
 }
@@ -294,15 +306,18 @@ func closeEntries(t *testing.T, out string) []map[string]any {
 
 func TestSeveralCloseJSONIsOneArrayInRefOrderAndNothingOnStderr(t *testing.T) {
 	c := &closeAnswers{answer: byRef(map[string]func(http.ResponseWriter){
-		"aa-2": problemAnswer(409, "task is already closed", ""),
+		"aa-2": problemAnswer(409, "task is already closed", "POST /api/v1/tasks/aa-2/reopen"),
 		"aa-3": problemAnswer(400, "bad request", "fix the request"),
+		"aa-4": problemAnswer(409, "task is already closed", ""),
+		"aa-5": problemAnswer(404, "no such task", ""),
+		"aa-6": problemAnswer(404, "no such task", "GET /api/v1/tasks"),
 	})}
-	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3", "--json")
+	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3", "aa-4", "aa-5", "aa-6", "--json")
 	if code != ExitError || errs != "" || strings.Count(out, "\n") != 1 {
 		t.Fatalf("got %d stdout %q stderr %q", code, out, errs)
 	}
 	got := closeEntries(t, out)
-	if len(got) != 3 {
+	if len(got) != 6 {
 		t.Fatalf("entries %v", got)
 	}
 	if got[0]["ref"] != "aa-1" || got[0]["ok"] != true || got[0]["status"] != float64(200) ||
@@ -311,7 +326,11 @@ func TestSeveralCloseJSONIsOneArrayInRefOrderAndNothingOnStderr(t *testing.T) {
 	}
 	want1 := map[string]any{"ref": "aa-2", "ok": false, "status": float64(409), "error": "task is already closed", "next": "vh task show aa-2"}
 	want2 := map[string]any{"ref": "aa-3", "ok": false, "status": float64(400), "error": "bad request", "next": "fix the request"}
-	for i, want := range []map[string]any{want1, want2} {
+	// No next in the answer: no next key in the entry.
+	want3 := map[string]any{"ref": "aa-4", "ok": false, "status": float64(409), "error": "task is already closed"}
+	want4 := map[string]any{"ref": "aa-5", "ok": false, "status": float64(404), "error": "no such task"}
+	want5 := map[string]any{"ref": "aa-6", "ok": false, "status": float64(404), "error": "no such task", "next": "vh task ls"}
+	for i, want := range []map[string]any{want1, want2, want3, want4, want5} {
 		if !maps.Equal(got[i+1], want) {
 			t.Errorf("entry %d: %v, want %v", i+1, got[i+1], want)
 		}

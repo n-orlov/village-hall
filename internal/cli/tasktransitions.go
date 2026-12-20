@@ -185,7 +185,7 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 		var raw json.RawMessage
 		err := c.do(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
 		if err != nil {
-			err = transitionFailure(err, "close", ref)
+			err = severalFailure(err, transitionFailure(err, "close", ref))
 			failed = append(failed, ref)
 			codes = append(codes, failureExit(err))
 		}
@@ -204,6 +204,20 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 	}
 	_, _ = fmt.Fprintf(stderr, "error: %d of %d not closed: %s\n", len(failed), len(refs), strings.Join(failed, ", "))
 	return commonExit(codes)
+}
+
+// severalFailure is the failure of one ref among several: the exit code the
+// ref would give alone (the one of worded, as for a single ref), and a next
+// action only when the server's answer carried one. The command the CLI words
+// for it (task show, task ls, the key check) is kept in that case; an answer
+// without a next gets none, in the text line and in the JSON entry alike,
+// instead of one the CLI made up.
+func severalFailure(answer, worded error) error {
+	var got, ae *apiError
+	if !errors.As(answer, &got) || !errors.As(worded, &ae) || got.Served != "" || ae.Next == "" {
+		return worded
+	}
+	return &apiError{Status: ae.Status, Detail: ae.Detail, Exit: ae.exitCode(), ExpiredAt: ae.ExpiredAt}
 }
 
 // closeEntry is one element of the --json array of a several-ref close: the
