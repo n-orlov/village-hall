@@ -241,6 +241,118 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    // The filter changes to the first initiative alone while its read is held or refused: the rows drawn are still the ones the
+    // previous filter read, so the three controls are off and the ticks stay as they are until a read lands (SPEC 11).
+    const controls = (page: Page) => [
+      page.getByRole('button', { name: /^Acknowledge all \(\d+\)$/ }),
+      page.getByRole('button', { name: /^Acknowledge selected \(\d+\)$/ }),
+      selectAll(page),
+    ];
+    const firstOnly = (s: Seed) => (url: URL) => url.pathname === '/api/v1/attention/now' && url.searchParams.getAll('initiative').join(',') === s.first;
+
+    test('a filter change whose read is held turns Acknowledge all, Acknowledge selected and the header checkbox off, keeps the ticks, and turns them on when the read lands', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-held-read`);
+      await openExpired(page, s.first, s.second);
+      for (const l of s.leases) await rowBox(page, l).check();
+      await expect(count(page)).toHaveText('2 selected');
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let reached: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => (reached = resolve));
+      await page.route('**/api/v1/attention/now?**', async (route) => {
+        if (!firstOnly(s)(new URL(route.request().url()))) return route.continue();
+        reached();
+        await gate;
+        await route.continue();
+      });
+      await page.goto(`/#/now?initiative=${s.first}`);
+      await arrived;
+      for (const control of controls(page)) await expect(control).toBeDisabled(FIVE_SECONDS);
+      await expect(rows(page)).toHaveCount(3);
+      for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await expect(count(page)).toHaveText('2 selected');
+      release();
+      await expect(rows(page)).toHaveCount(2, FIVE_SECONDS);
+      for (const control of controls(page)) await expect(control).toBeEnabled(FIVE_SECONDS);
+      for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await expect(count(page)).toHaveText('2 selected');
+      await s.api.dispose();
+    });
+
+    test('a filter change whose read is refused with a 500 keeps the previous rows, the three controls off and the ticks', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-failed-read`);
+      await openExpired(page, s.first, s.second);
+      for (const l of s.leases) await rowBox(page, l).check();
+      await expect(count(page)).toHaveText('2 selected');
+      await page.route('**/api/v1/attention/now?**', (route) =>
+        firstOnly(s)(new URL(route.request().url()))
+          ? route.fulfill({
+              status: 500,
+              contentType: 'application/problem+json',
+              body: JSON.stringify({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'read refused', next: 'Try again.' }),
+            })
+          : route.continue(),
+      );
+      await page.goto(`/#/now?initiative=${s.first}`);
+      // The read has ended: the error is shown, and the rows are the previous filter's (the other initiative's still drawn).
+      await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible(FIVE_SECONDS);
+      await expect(rows(page)).toHaveCount(3);
+      for (const control of controls(page)) await expect(control).toBeDisabled();
+      for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await expect(count(page)).toHaveText('2 selected');
+      await s.api.dispose();
+    });
+
+    test('collapsing the band hides the bulk bar, and opening it again shows the bar and the same ticked leases', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-collapse`);
+      await openExpired(page, s.first);
+      for (const l of s.leases) await rowBox(page, l).check();
+      await expect(count(page)).toHaveText('2 selected');
+      const toggle = band(page, 'expired').getByTestId('band-toggle');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByTestId('bulk-bar')).toBeVisible();
+      await expect(count(page)).toHaveText('2 selected');
+      for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await s.api.dispose();
+    });
+
+    test('while a Done, not closed close batch is held, Acknowledge selected and Acknowledge all are off, and on again after its toast', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-cross`);
+      const ref = (await created(s.api, '/api/v1/tasks', { initiative: s.first, title: 'Finished across' })).ref;
+      expect((await s.api.post(`/api/v1/tasks/${ref}/done`, { data: {} })).status()).toBe(200);
+      await openExpired(page, s.first);
+      const doneBox = band(page, 'done').getByRole('checkbox', { name: `Select ${ref} Finished across`, exact: true });
+      await expect(doneBox).toBeVisible(FIVE_SECONDS);
+      await doneBox.check();
+      for (const l of s.leases) await rowBox(page, l).check();
+      const ackSelected = page.getByRole('button', { name: 'Acknowledge selected (2)', exact: true });
+      const ackAll = page.getByRole('button', { name: 'Acknowledge all (2)', exact: true });
+      await expect(ackSelected).toBeEnabled();
+      await expect(ackAll).toBeEnabled();
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      await page.route(`**/api/v1/tasks/${ref}/close`, async (route) => {
+        await gate;
+        await route.continue();
+      });
+      await page.getByRole('button', { name: 'Close selected (1)' }).click();
+      await page.getByRole('dialog', { name: 'Close tasks' }).getByRole('button', { name: 'Close 1', exact: true }).click();
+      await expect(band(page, 'done').getByTestId('bulk-progress')).toHaveText('Closing 1 of 1', FIVE_SECONDS);
+      await expect(ackSelected).toBeDisabled();
+      await expect(ackAll).toBeDisabled();
+      await expect(band(page, 'expired').getByTestId('bulk-count')).toHaveText('2 selected');
+      release();
+      await expect(page.getByTestId('toast')).toHaveText('Closed 1', FIVE_SECONDS);
+      await expect(ackSelected).toBeEnabled(FIVE_SECONDS);
+      await expect(ackAll).toBeEnabled(FIVE_SECONDS);
+      for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await s.api.dispose();
+    });
+
     test('shift-click ticks a range and the select-all checkbox goes mixed, then all', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-range`);
       await openExpired(page, s.first, s.second);
