@@ -211,8 +211,14 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 // action only when the server's answer carried one. The command the CLI words
 // for it (task show, task ls, the key check) is kept in that case; an answer
 // without a next gets none, in the text line and in the JSON entry alike,
-// instead of one the CLI made up.
+// instead of one the CLI made up. A failure with no answer at all (the server
+// not reached, VH_URL not an address) is no answer carrying a next: it keeps
+// its detail and drops the CLI's hint.
 func severalFailure(answer, worded error) error {
+	var hint *hintError
+	if errors.As(worded, &hint) {
+		return errors.New(hint.Detail)
+	}
 	var got, ae *apiError
 	if !errors.As(answer, &got) || !errors.As(worded, &ae) || got.Served != "" || ae.Next == "" {
 		return worded

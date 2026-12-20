@@ -100,6 +100,15 @@ func (e *apiError) exitCode() int {
 	}
 }
 
+// hintError is a failure no answer of the server came with (no server named,
+// none reached): the detail, and the next action the CLI suggests for it.
+type hintError struct {
+	Detail string
+	Next   string
+}
+
+func (e *hintError) Error() string { return e.Detail + " → " + e.Next }
+
 // authNext is what an agent does about a key the server refused (SPEC §8.1).
 const authNext = "check VH_API_KEY (vh admin keys list shows which keys are active)"
 
@@ -157,7 +166,7 @@ func newClient(env Env) (*client, error) {
 	}
 	base := strings.TrimRight(envvar.URL.Get(env), "/")
 	if base == "" {
-		return nil, fmt.Errorf("%s → export %s (the address of the board server)", envvar.URL.Unset(), envvar.URL.Name())
+		return nil, &hintError{Detail: envvar.URL.Unset(), Next: "export " + envvar.URL.Name() + " (the address of the board server)"}
 	}
 	return &client{base: base, key: key, id: resolveIdentity(env), http: &http.Client{Timeout: requestTimeout}}, nil
 }
@@ -233,7 +242,7 @@ func (c *client) attempt(ctx context.Context, method, target, key string, raw []
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return fmt.Errorf("bad %s %q → export %s (the address of the board server)", envvar.URL.Name(), c.base, envvar.URL.Name())
+		return &hintError{Detail: fmt.Sprintf("bad %s %q", envvar.URL.Name(), c.base), Next: "export " + envvar.URL.Name() + " (the address of the board server)"}
 	}
 	c.headers(req, raw != nil)
 	if key != "" {
@@ -260,7 +269,7 @@ func (c *client) headers(req *http.Request, hasBody bool) {
 func (c *client) finish(req *http.Request, out any) error {
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return &retryError{fmt.Errorf("server unreachable at %s → check %s and that vh serve is running", c.base, envvar.URL.Name())}
+		return &retryError{&hintError{Detail: "server unreachable at " + c.base, Next: "check " + envvar.URL.Name() + " and that vh serve is running"}}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

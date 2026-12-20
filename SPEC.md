@@ -2410,7 +2410,7 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   request is the single-ref one (a fresh `Idempotency-Key`, one more send with the same key when no answer came). The text form
   is one stdout line per closed ref, `ok <ref> closed (<resolution>)`, and one stderr line per failed ref, `error <ref>:
   <detail> → <next>`, the ` → <next>` part present only when that answer carries a next (then the single-ref one: `→ vh task show
-  <ref>` for a state conflict, `→ vh task ls` for an unknown ref) and absent, the line ending at the detail, when the answer has none (the exit code is the same either way); each stream keeps ref order, and the refs are written as
+  <ref>` for a state conflict, `→ vh task ls` for an unknown ref) and absent, the line ending at the detail, when the answer has none or no answer came (the server not reached, or a `VH_URL` that is not an address: `error <ref>: server unreachable at <url>` or `error <ref>: bad VH_URL "<url>"`, without the `→ check VH_URL …` or `→ export VH_URL …` hint one ref alone still prints) (the exit code is the same either way); each stream keeps ref order, and the refs are written as
   given. When one or more failed, the last stderr line is `error: <k> of <n> not closed: <refs>` (the failed refs, comma
   separated). The exit code is 0 when no ref failed; otherwise the single-ref exit code of the failures when they all share
   one (6 when every failure is a state conflict, 4 when every one is an unknown ref, 5 for auth, 1 for transport errors) and
@@ -2418,7 +2418,7 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   (no `error` lines and no summary line): one element per ref, in the order given, `{ref, ok, status, task?, error?, next?}`
   with `ok` true and `task` the task document when it closed, and `ok` false with `error` (the detail) and `next` (the same
   word as the text line, and the key absent when the answer has no next) when it did not; `status` is the HTTP status of the answer, or `0` when none came (a transport error, whose
-  `error` is the message the text form prints). The exit code is the one the text form gives. A malformed ref is still exit 2
+  `error` is the message the text form prints and which has no `next` key). The exit code is the one the text form gives. A malformed ref is still exit 2
   with nothing on stdout. One ref left after the fold prints what the single-ref command prints, with or without `--json`.
 - `vh task dep add <ref> <blocked-by-ref> [--json]` and `vh task dep rm <ref> <blocked-by-ref> [--json]` call
   `POST` and `DELETE /api/v1/tasks/<ref>/deps/<blocked-by-ref>` (the refs in either letter case, the two tasks possibly in

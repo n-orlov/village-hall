@@ -188,3 +188,26 @@ Feature: Closing several tasks with one vh task close
       | vh task close aa-2 --json       | 6    | stdout is empty                         | stderr is exactly one line containing "→ vh task show aa-2" |
       | vh task close aa-9 --json       | 4    | stdout is empty                         | stderr is exactly one line containing "→ vh task ls" |
       | vh task close nonsense --json   | 4    | stdout is empty                         | stderr is exactly one line containing "→ vh task ls" |
+
+  Scenario: several refs that get no answer have no next, in text and in --json
+    When I run the client 'vh task close aa-1 aa-2' as actor "claude@laptop" against the address "http://127.0.0.1:1"
+    Then the exit code is 1
+    And stdout is empty
+    And stderr has 3 lines
+    And stderr line 1 matches "^error aa-1: server unreachable at http://127.0.0.1:1$"
+    And stderr line 2 matches "^error aa-2: server unreachable at http://127.0.0.1:1$"
+    And stderr line 3 matches "^error: 2 of 2 not closed: aa-1, aa-2$"
+    When I run the client 'vh task close aa-1 aa-2 --json' as actor "claude@laptop" against the address "http://127.0.0.1:1"
+    Then the exit code is 1
+    And stderr is empty
+    And stdout JSON path "" has 2 items
+    And stdout JSON path "0.status" is "0"
+    And stdout JSON path "0.error" is "server unreachable at http://127.0.0.1:1"
+    And stdout JSON path "0.next" is "<nil>"
+    And stdout JSON path "1.next" is "<nil>"
+
+  Scenario: a single ref that gets no answer keeps its hint
+    When I run the client 'vh task close aa-1' as actor "claude@laptop" against the address "http://127.0.0.1:1"
+    Then the exit code is 1
+    And stdout is empty
+    And stderr is one line ending with "→ check VH_URL and that vh serve is running"

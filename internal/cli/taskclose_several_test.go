@@ -389,3 +389,99 @@ func TestSeveralCloseJSONUsageErrorPrintsNothingOnStdout(t *testing.T) {
 		t.Errorf("got %d %q %q with %d requests", code, out, errs, len(c.paths))
 	}
 }
+
+// closedURL is the address of a port that was bound and then let go, so
+// nothing listens on it: a close sent there gets no answer at all.
+func closedURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	u := srv.URL
+	srv.Close()
+	return u
+}
+
+// noAnswerEnv is the test environment with VH_URL set to base.
+func noAnswerEnv(base string) Env {
+	return envWith(map[string]string{"VH_URL": base, "VH_API_KEY": "brd_abcdefgh" + strings.Repeat("0", 44), "VH_ACTOR": "claude:test"})
+}
+
+// A ref that got no HTTP answer carries no next among several: neither the
+// server-not-reached hint nor the bad-address one, in text and in JSON.
+func TestSeveralCloseWithNoAnswerHasNoNext(t *testing.T) {
+	noRetryPause(t)
+	down := closedURL(t)
+	cases := []struct{ name, base, detail string }{
+		{"nothing listening", down, "server unreachable at " + down},
+		{"VH_URL not an address", "http://[::1", `bad VH_URL "http://[::1"`},
+	}
+	for _, c := range cases {
+		code, out, errs := runEnv(noAnswerEnv(c.base), "task", "close", "vf-1", "vf-2")
+		want := "error vf-1: " + c.detail + "\nerror vf-2: " + c.detail + "\nerror: 2 of 2 not closed: vf-1, vf-2\n"
+		if code != ExitError || out != "" || errs != want {
+			t.Errorf("%s text: got %d stdout %q stderr %q, want stderr %q", c.name, code, out, errs, want)
+		}
+		code, out, errs = runEnv(noAnswerEnv(c.base), "task", "close", "vf-1", "vf-2", "--json")
+		if code != ExitError || errs != "" {
+			t.Errorf("%s json: got %d stderr %q", c.name, code, errs)
+			continue
+		}
+		for i, e := range closeEntries(t, out) {
+			want := map[string]any{"ref": []string{"vf-1", "vf-2"}[i], "ok": false, "status": float64(0), "error": c.detail}
+			if !maps.Equal(e, want) {
+				t.Errorf("%s json entry %d = %v, want %v", c.name, i, e, want)
+			}
+		}
+	}
+}
+
+// One ref alone keeps the hint of a failure with no answer, byte for byte.
+func TestOneRefCloseWithNoAnswerKeepsItsHint(t *testing.T) {
+	noRetryPause(t)
+	down := closedURL(t)
+	cases := map[string]string{
+		down:          "server unreachable at " + down + " → check VH_URL and that vh serve is running\n",
+		"http://[::1": `bad VH_URL "http://[::1" → export VH_URL (the address of the board server)` + "\n",
+	}
+	for base, want := range cases {
+		for _, args := range [][]string{{"task", "close", "vf-1"}, {"task", "close", "vf-1", "--json"}} {
+			code, out, errs := runEnv(noAnswerEnv(base), args...)
+			if code != ExitError || out != "" || errs != want {
+				t.Errorf("%v at %s: got %d stdout %q stderr %q, want %q", args, base, code, out, errs, want)
+			}
+		}
+	}
+}
+
+// In one batch a ref that got no answer has no next while a refusal whose
+// answer carried one keeps the CLI's command; a 503 sent twice without a next
+// in either answer has none.
+func TestSeveralCloseNextFollowsEachRefsOwnAnswer(t *testing.T) {
+	answer := func(ref string, _ int, w http.ResponseWriter, _ *http.Request) {
+		switch ref {
+		case "aa-1":
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+		case "aa-2":
+			problemAnswer(409, "task is already closed", "POST /api/v1/tasks/aa-2/reopen")(w)
+		case "aa-3":
+			problemAnswer(503, "busy", "")(w)
+		}
+	}
+	c := &closeAnswers{answer: answer}
+	code, out, errs := runClose(t, c, "aa-1", "aa-2", "aa-3")
+	lines := strings.Split(errs, "\n")
+	if code != ExitError || out != "" || len(lines) != 5 ||
+		!strings.HasPrefix(lines[0], "error aa-1: server unreachable at ") || strings.Contains(lines[0], "→") ||
+		lines[1] != "error aa-2: task is already closed → vh task show aa-2" ||
+		lines[2] != "error aa-3: busy" ||
+		lines[3] != "error: 3 of 3 not closed: aa-1, aa-2, aa-3" || lines[4] != "" {
+		t.Errorf("got %d stdout %q stderr %q", code, out, errs)
+	}
+	if want := []string{"aa-1", "aa-1", "aa-2", "aa-3", "aa-3"}; !slices.Equal(c.paths, want) {
+		t.Errorf("requests %v, want %v (one resend per unanswered or 503 write)", c.paths, want)
+	}
+}
