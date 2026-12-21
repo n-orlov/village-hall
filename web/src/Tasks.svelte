@@ -411,6 +411,8 @@
     <p role="alert" class="mb-4 rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="needs-error">{needsView.error}</p>
   {/if}
 
+  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} aria-busy={view.loading || needsView.loading} data-testid="tasks-rows">
+  <!-- Inside the rows wrapper, not above it: it arrives with the first rows, and a row above the wrapper would push the wrapper (a skeleton still on screen) down, a layout shift. -->
   {#if needsRows.length + rows.length > 0}
     <div class="mb-3 flex items-center gap-2" data-testid="select-all-row">
       <SelectBox
@@ -426,7 +428,6 @@
     </div>
   {/if}
 
-  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} aria-busy={view.loading || needsView.loading} data-testid="tasks-rows">
   {#if !skeleton}
     <NeedsAttention rows={needsRows} more={needs.more} moreHref={attentionHref(view.filter)} showInitiative editor={editorOf} {lead} {tail} />
   {/if}

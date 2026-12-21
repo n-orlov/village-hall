@@ -1,7 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import { test as base } from './fixtures';
-import { actorApi, created } from './now';
+import { actorApi, band, created, showAllBands } from './now';
 
 // R9: the notices banner above every view's content. One live notice is started through the API as another actor; the
 // banner must show on Now, on Tasks and on a task page at 390 px with the holder, the intent, the resources, the time left
@@ -185,6 +185,73 @@ test.describe('notices banner, layout', () => {
         const shift = await page.evaluate(() => window.__layoutShift);
         expect(shift, `${target.name}: the layout-shift entries add up to`).toBe(0);
         expect(after, `${target.name}: the top y of the content, first drawn against 1 s after the banner`).toBe(before);
+        await expectBannerAboveContent(page, target.name);
+      }
+    } finally {
+      if (lease !== '') await api.post(`/api/v1/leases/${lease}/end`, { data: {} });
+      await api.dispose();
+    }
+  });
+
+  test('moves nothing when rows are ticked under a banner that arrived late: layout shift 0 and the content keeps its top y, on Now\'s Done, not closed band and on Tasks, bulk bar drawn', async ({ page, playwright, baseURL }) => {
+    const slug = 'e2e-notice-ticked';
+    const other = 'e2e-notice-ticked-lease';
+    const holder = 'notice-ops-ticked';
+    const api = await actorApi(playwright, baseURL, holder);
+    let lease = '';
+    try {
+      await created(api, '/api/v1/initiatives', { slug, title: 'Notices ticked' });
+      await created(api, '/api/v1/initiatives', { slug: other, title: 'Notices ticked lease' });
+      for (const title of ['Finished early', 'Finished late']) {
+        const ref = (await created(api, '/api/v1/tasks', { initiative: slug, title })).ref;
+        expect((await api.post(`/api/v1/tasks/${ref}/done`, { data: {} })).status()).toBe(200);
+      }
+      // The notice's task lives in an initiative the two views are not scoped to, so no row of theirs changes with its lease.
+      const task = (await created(api, '/api/v1/tasks', { initiative: other, title: 'Freeze the deploys' })).ref;
+      lease = ((await created<{ lease: { ref: string } }>(api, '/api/v1/leases', { task, intent: 'freeze with rows ticked', resources: ['env:ticked'], notice: true })).lease).ref;
+
+      await page.addInitScript(() => {
+        window.__layoutShift = 0;
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) window.__layoutShift += (entry as unknown as { value: number }).value;
+        }).observe({ type: 'layout-shift', buffered: true });
+      });
+      await showAllBands(page);
+      // Only the banner reads GET /api/v1/now: that read is held until the test lets it go, so the notice arrives late. The view is not
+      // drawn until that read has ended (SPEC 11), so no row can be ticked before it; the ticks, and the bulk bar they draw, come under the banner.
+      let release: () => void = () => undefined;
+      let gate = Promise.resolve();
+      await page.route('**/api/v1/now', async (route) => {
+        await gate;
+        await route.continue();
+      });
+
+      const content = page.locator(CONTENT).first();
+      // Ticking a row can scroll it into view: the top y is measured on the page, not on the screen.
+      const top = () => content.evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+      const mine = page.getByTestId('notices').getByTestId('notice').filter({ hasText: holder });
+      const targets = [
+        { name: 'Now', hash: `#/now?initiative=${slug}`, boxes: band(page, 'done').getByRole('checkbox', { name: /^Select (?!all)/ }) },
+        { name: 'Tasks', hash: `#/tasks?initiative=${slug}`, boxes: page.getByTestId('tasks-rows').getByTestId('select-row') },
+      ];
+      for (const target of targets) {
+        gate = new Promise<void>((resolve) => (release = resolve));
+        await page.goto('about:blank');
+        await page.goto(`/${target.hash}`);
+        await expect(mine, `${target.name}: no notice yet`).toHaveCount(0);
+        await expect(target.boxes, `${target.name}: no row is drawn, so none is ticked, before the notices read ends`).toHaveCount(0);
+        release();
+        await expect(mine, `${target.name}: the banner shows the notice`).toBeVisible(FIVE_SECONDS);
+        await expect(target.boxes, `${target.name}: both rows are drawn`).toHaveCount(2, FIVE_SECONDS);
+        const before = await top();
+        await target.boxes.first().check();
+        await expect(page.getByTestId('bulk-bar'), `${target.name}: the bulk bar is drawn`).toBeVisible(FIVE_SECONDS);
+        await expect(page.getByTestId('bulk-count'), `${target.name}: the tick is counted`).toHaveText('1 selected');
+        await page.waitForTimeout(AFTER_BANNER_MS);
+        const after = await top();
+        const shift = await page.evaluate(() => window.__layoutShift);
+        expect(shift, `${target.name}: with a row ticked, the layout-shift entries add up to`).toBe(0);
+        expect(after, `${target.name}: with a row ticked, the top y of the content, drawn against 1 s after the bulk bar`).toBe(before);
         await expectBannerAboveContent(page, target.name);
       }
     } finally {
