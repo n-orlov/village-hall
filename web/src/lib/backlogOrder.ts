@@ -62,7 +62,7 @@ export function reordered<T>(items: readonly T[], from: number, to: number): T[]
 }
 
 /** The one thing `planMove` needs to know about a task. */
-interface Ordered {
+export interface Ordered {
   ref: string;
   initiative: string;
 }

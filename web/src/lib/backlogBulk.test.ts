@@ -4,6 +4,7 @@ import { Selection } from './selection';
 import {
   backlogBulkDisabled,
   blockLabel,
+  blockOrder,
   blockStep,
   groupAria,
   groupLabel,
@@ -11,6 +12,7 @@ import {
   MOVE_PROGRESS,
   MOVE_VERB,
   movableCount,
+  moveMessage,
   pickGroup,
   pickTile,
   planBlockMove,
@@ -382,5 +384,52 @@ describe('ticking in groups', () => {
     pickGroup(s, a);
     pickTile(s, a, 'a4', true);
     expect(s.keys).toEqual(['a2']);
+  });
+});
+
+describe('the order drawn when a block move starts', () => {
+  const tile = (ref: string, kind = 'work') => ({ ref, kind, initiative: ref.slice(0, ref.indexOf('-')) });
+  const tiles = [...['aa-1', 'aa-2', 'aa-3', 'aa-4', 'aa-5', 'aa-6'].map((r) => tile(r)), tile('bb-1'), tile('bb-2', 'watch'), tile('bb-3')];
+  const groups = [group('aa', ...tiles.slice(0, 6)), group('bb', ...tiles.slice(6))];
+  const order = (action: 'top' | 'bottom', ...refs: string[]) => blockOrder(tiles, planBlockMove(action, groups, ticks(...refs))).map((t) => t.ref);
+
+  it('puts three non-adjacent ticked tiles first, in their order, before any request is sent', () => {
+    expect(order('top', 'aa-2', 'aa-4', 'aa-6')).toEqual(['aa-2', 'aa-4', 'aa-6', 'aa-1', 'aa-3', 'aa-5', 'bb-1', 'bb-2', 'bb-3']);
+  });
+
+  it('puts them last, in their order, for To bottom', () => {
+    expect(order('bottom', 'aa-1', 'aa-3', 'aa-5')).toEqual(['aa-2', 'aa-4', 'aa-6', 'aa-1', 'aa-3', 'aa-5', 'bb-1', 'bb-2', 'bb-3']);
+  });
+
+  it('moves the blocks of two groups at once and leaves a ticked watch tile where it is', () => {
+    expect(order('top', 'aa-3', 'aa-5', 'bb-2', 'bb-3')).toEqual(['aa-3', 'aa-5', 'aa-1', 'aa-2', 'aa-4', 'aa-6', 'bb-3', 'bb-1', 'bb-2']);
+    expect(order('bottom', 'aa-1', 'bb-1', 'bb-2')).toEqual(['aa-2', 'aa-3', 'aa-4', 'aa-5', 'aa-6', 'aa-1', 'bb-2', 'bb-3', 'bb-1']);
+  });
+
+  it('changes nothing for a block already in place, and leaves the list it is given as it was', () => {
+    const before = tiles.map((t) => t.ref);
+    expect(order('top', 'aa-1', 'aa-2')).toEqual(before);
+    expect(order('bottom', 'aa-5', 'aa-6')).toEqual(before);
+    expect(order('top', 'aa-6')).not.toEqual(before);
+    expect(tiles.map((t) => t.ref)).toEqual(before);
+  });
+
+  it('is the order the server ends with once each request is applied in turn', async () => {
+    const plan = planBlockMove('top', groups, ticks('aa-2', 'aa-4', 'aa-6'));
+    const bodies: Array<[string, number, unknown]> = [];
+    await new BatchRunner().run(plan.items, blockStep(plan, async (ref, to, body) => void bodies.push([ref, to, body])), { selection: new Selection(), verb: MOVE_VERB });
+    expect(bodies).toEqual([
+      ['aa-6', 0, { top: true }],
+      ['aa-4', 0, { top: true }],
+      ['aa-2', 0, { top: true }],
+    ]);
+  });
+});
+
+describe('the message of one block request', () => {
+  it('is nothing when the request goes through and the error text when it is refused', async () => {
+    expect(await moveMessage(async () => ({ ref: 'aa-1' }))).toBeUndefined();
+    expect(await moveMessage(async () => Promise.reject(new Error('task is not movable')))).toBe('task is not movable');
+    expect(await moveMessage(async () => Promise.reject('offline'))).toBe('offline');
   });
 });

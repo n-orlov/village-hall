@@ -263,6 +263,8 @@ export class BacklogStore {
   private holding = false;
   /** A bulk batch is running: live refreshes are held the same way, and one read is made when it settles. */
   private batching = false;
+  /** The block move of the batch running (`showBlock`), put in place again over any single move's redraw until the batch settles. */
+  private block: ((tasks: readonly TaskListItem[]) => TaskListItem[]) | undefined;
 
   constructor(
     private readonly api: BacklogApi,
@@ -417,7 +419,8 @@ export class BacklogStore {
     } finally {
       if (this.out.length > 1) this.stale = true;
       this.out = this.out.filter((other) => other !== entry);
-      this.set({ tasks: replayMoves(this.settled!, this.out.map((other) => other.request)) });
+      const replayed = replayMoves(this.settled!, this.out.map((other) => other.request));
+      this.set({ tasks: this.block === undefined ? replayed : this.block(replayed) });
       if (this.out.length === 0) this.settled = undefined;
       this.moving -= 1;
       if (this.moving === 0 && this.stale) {
@@ -490,6 +493,18 @@ export class BacklogStore {
   }
 
   /**
+   * A bulk block move begins: `arrange` (`blockOrder` of lib/backlogBulk.ts) draws every block in its new place at once, before any
+   * of its requests goes out, and the requests are then sent without drawing anything more. A read begun before this is set aside
+   * when it lands (the read made when the batch settles draws the order the server holds). Until the batch settles a single move
+   * that answers meanwhile draws its replay with the blocks put in place again after it, so its answer does not take them back.
+   */
+  showBlock(arrange: (tasks: readonly TaskListItem[]) => TaskListItem[]): void {
+    this.moves += 1;
+    this.block = arrange;
+    this.set({ tasks: arrange(this.current.tasks) });
+  }
+
+  /**
    * A bulk batch began (`true`) or settled (`false`). While it runs live refreshes only note that one is due and the tiles show the
    * moves made; when it settles the backlog is read once, whatever came meanwhile, and that read is the order the server holds (no
    * move is taken back). A drag still in progress keeps the read for its own end.
@@ -497,6 +512,7 @@ export class BacklogStore {
   holdBatch(on: boolean): Promise<void> {
     this.batching = on;
     if (on) return Promise.resolve();
+    this.block = undefined;
     this.stale = this.holding;
     return this.holding ? Promise.resolve() : this.refresh();
   }

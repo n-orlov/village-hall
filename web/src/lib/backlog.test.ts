@@ -794,6 +794,59 @@ describe('a drag in progress', () => {
     await vi.waitFor(() => expect(reads.count).toBe(2));
   });
 
+  it('draws a whole block at once with showBlock, holds the reads while the batch runs and reads once when it settles', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    void backlog.holdBatch(true);
+    backlog.showBlock((tasks) => [tasks[2]!, tasks[0]!, tasks[1]!]);
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2']);
+    await backlog.refresh();
+    expect(reads.count).toBe(1);
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2']);
+    reads.answer = [task('aa-3'), task('aa-2'), task('aa-1')]; // the order the server holds: drawn, not the block
+    await backlog.holdBatch(false);
+    expect(reads.count).toBe(2);
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-2', 'aa-1']);
+  });
+
+  it('sets aside a read begun before a block was drawn that lands after the batch settled, and draws the batch\'s own read', async () => {
+    const answers: ((tasks: TaskListItem[]) => void)[] = [];
+    const backlog = new BacklogStore({ listQuery: () => new Promise<TaskListItem[]>((resolve) => answers.push(resolve)) }, () => undefined);
+    const first = backlog.load();
+    answers[0]!(list);
+    await first;
+    const early = backlog.refresh(); // out when the batch begins: it holds the order from before the block
+    void backlog.holdBatch(true);
+    backlog.showBlock((tasks) => [tasks[2]!, tasks[0]!, tasks[1]!]);
+    const settled = backlog.holdBatch(false);
+    answers[1]!(list);
+    await early;
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2']);
+    answers[2]!([task('aa-3'), task('aa-1'), task('aa-2')]);
+    await settled;
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2']);
+  });
+
+  it('keeps a block drawn when a single move that was out before it answers', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    let release: (() => void) | undefined;
+    const single = backlog.move('aa-1', 1, () => new Promise<void>((resolve) => (release = () => resolve())));
+    expect(refs(backlog.state.tasks)).toEqual(['aa-2', 'aa-1', 'aa-3']);
+    void backlog.holdBatch(true);
+    backlog.showBlock((tasks) => [tasks.find((t) => t.ref === 'aa-3')!, ...tasks.filter((t) => t.ref !== 'aa-3')]);
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-2', 'aa-1']);
+    release!();
+    expect(await single).toBeUndefined();
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-2', 'aa-1']); // the single move, then the block over it
+    expect(reads.count).toBe(1); // nothing read while the batch runs
+    await backlog.holdBatch(false);
+    expect(reads.count).toBe(2);
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3']); // the server's order, read once, nothing put back over it
+  });
+
   it('sets aside a refresh begun before the drag that lands mid-drag, and applies a fresh read when the drag ends', async () => {
     let answers: ((tasks: TaskListItem[]) => void)[] = [];
     let reads = 0;

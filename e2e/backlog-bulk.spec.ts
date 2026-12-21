@@ -125,6 +125,38 @@ for (const vp of layoutViewports) {
       await api.dispose();
     });
 
+    for (const [action, ticked, moved] of [
+      ['To top (3)', [1, 3, 5], [1, 3, 5, 0, 2, 4]],
+      ['To bottom (3)', [0, 2, 4], [1, 3, 5, 0, 2, 4]],
+    ] as const) {
+      test(`${action} draws the whole block in its new place before the first request is answered`, async ({ page, playwright, baseURL }) => {
+        const slug = `e2e-bb-${vp.name}-held-${action.startsWith('To top') ? 'top' : 'bottom'}`;
+        const api = await actorApi(playwright, baseURL, 'bb-held');
+        await initiative(api, slug);
+        const tiles = await seed(api, slug, 6);
+        let release: () => void = () => undefined;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        let sent = 0;
+        await page.route('**/api/v1/tasks/*/move', async (route) => {
+          sent++;
+          if (sent === 1) await held; // the first request stays out until the block was seen
+          await route.fulfill({ response: await route.fetch() });
+        });
+        await open(page, slug);
+        await expectOrder(page, slug, tiles);
+        await tick(page, ...ticked.map((i) => tiles[i]!));
+        await bar(page, action).click();
+        await expect.poll(() => sent, FIVE_SECONDS).toBe(1);
+        await expectOrder(page, slug, moved.map((i) => tiles[i]!)); // the whole block, with one request out and none answered
+        expect(sent).toBe(1);
+        release();
+        await expect(toast(page)).toHaveText('Moved 3', FIVE_SECONDS);
+        await expectOrder(page, slug, moved.map((i) => tiles[i]!));
+        expect(sent).toBe(3);
+        await api.dispose();
+      });
+    }
+
     test('a bulk close of two sends two close requests one after the other in tile order, neither twice, and the tiles leave', async ({ page, playwright, baseURL }) => {
       const slug = `e2e-bb-${vp.name}-close`;
       const api = await actorApi(playwright, baseURL, 'bb-closer');

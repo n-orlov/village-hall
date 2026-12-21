@@ -5,7 +5,7 @@
   import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, openBacklog, queryOfHash, viewFromQuery, viewToQuery, withoutTask, type BacklogViewState } from './lib/backlogView';
   import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
-  import { keyAction, keyTarget, moveControls, refocusAfterAnswer, type MoveAction } from './lib/backlogOrder';
+  import { keyAction, keyTarget, moveControls, refocusAfterAnswer, type MoveAction, type MoveBody } from './lib/backlogOrder';
   import { DragController, type Box, type DragView, type Geometry } from './lib/backlogDrag';
   import { copyText } from './lib/clipboard';
   import { absoluteTime, relativeTime } from './lib/format';
@@ -23,7 +23,9 @@
     MOVE_VERB,
     backlogBulkDisabled,
     blockLabel,
+    blockOrder,
     blockStep,
+    moveMessage,
     groupAria,
     groupLabel,
     groupState,
@@ -122,12 +124,16 @@
     const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     runningVerb = MOVE_PROGRESS;
     void store.holdBatch(true);
-    const step = blockStep(plan, (ref, to) => store.move(ref, to, (request) => tasksApi.move(request.ref, request.body)));
+    store.showBlock((tasks) => blockOrder(tasks, plan));
+    const step = blockStep(plan, (ref, _to, body) => sendMove(ref, body));
     const result = await runner.run(plan.items, step, { selection, verb: MOVE_VERB });
     await store.holdBatch(false);
     if (result !== undefined) toast = say(toast, result.summary);
     await settleFocus(from);
   }
+
+  // One request of a block move, sent as it is (the block is already drawn): a refusal or a failure is the item's message.
+  const sendMove = (ref: string, body: MoveBody) => moveMessage(() => tasksApi.move(ref, body));
 
   function openClose() {
     if (bulkOff || runner.running || ticked.length === 0) return;

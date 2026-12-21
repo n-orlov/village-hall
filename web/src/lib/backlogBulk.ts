@@ -5,7 +5,8 @@
 // to last; groups go in display order. No DOM, no Svelte.
 import type { BatchItem, Step } from './batch';
 import type { BacklogState } from './backlog';
-import type { MoveBody } from './backlogOrder';
+import { planMove, type MoveBody, type Ordered } from './backlogOrder';
+import { errorText } from './fetches';
 import { bulkDisabled } from './nowBulk';
 import type { AriaChecked, SelectAllState, Selection } from './selection';
 
@@ -92,16 +93,39 @@ export const MOVE_VERB = 'Moved';
 export const MOVE_PROGRESS = 'Moving';
 
 /**
- * The step of a plan: sends the one move of the item it is given through `move` (the store's `move(ref, to)`, which answers the
- * message of a refusal or a failure, or nothing). A refusal fails the item with that message; an item with no move sends nothing.
+ * The step of a plan: sends the one move of the item it is given through `move` (given the ref, the index it ends at and the body
+ * to send; it answers the message of a refusal or a failure, or nothing). A refusal fails the item with that message; an item with
+ * no move sends nothing.
  */
-export function blockStep(plan: BlockPlan, move: (ref: string, to: number) => Promise<string | undefined>): Step {
+export function blockStep(plan: BlockPlan, move: (ref: string, to: number, body: MoveBody) => Promise<string | undefined>): Step {
   return async (item) => {
     const one = plan.moves.get(item.ref);
     if (one === undefined) return;
-    const message = await move(one.ref, one.to);
+    const message = await move(one.ref, one.to, one.body);
     if (message !== undefined) throw new Error(message);
   };
+}
+
+/** Sends one request through `send`: nothing when it goes through, the message of a refusal or a failure when it does not. */
+export async function moveMessage(send: () => Promise<unknown>): Promise<string | undefined> {
+  try {
+    await send();
+    return undefined;
+  } catch (e) {
+    return errorText(e);
+  }
+}
+
+/**
+ * The tiles `tasks` with the whole of `plan` applied, every block in its new place: what the Backlog draws the moment the batch
+ * starts, before any request goes out. The moves are applied in the order they are sent, each to the index it names, which is
+ * where the server puts each block once every request went through. A copy: the argument is not changed.
+ */
+export function blockOrder<T extends Ordered>(tasks: readonly T[], plan: BlockPlan): T[] {
+  return plan.items.reduce<T[]>((list, item) => {
+    const one = plan.moves.get(item.ref);
+    return (one === undefined ? undefined : planMove(list, one.ref, one.to)?.next) ?? list;
+  }, tasks.slice());
 }
 
 /**
