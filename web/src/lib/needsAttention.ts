@@ -78,12 +78,19 @@ export interface NeedsState {
   answersFilter: boolean;
 }
 
+/** A query as compared between reads: `null` (no section can hold a task) is its own query. */
+function queryKey(query: URLSearchParams | null): string {
+  return query === null ? '' : `?${query.toString()}`;
+}
+
 /** Holds the section: a fetch that lands after a newer one has landed is dropped, a failed one keeps the section it had. */
 export class NeedsStore {
   private readonly fetch: (query: URLSearchParams) => Promise<NeedsAttention>;
   private readonly onChange: (state: NeedsState) => void;
   private current: NeedsState = { needs: NO_NEEDS, error: undefined, loading: false, answersFilter: false };
   private readonly fetches = new Fetches();
+  /** The query of the newest read begun: what the section is to answer. */
+  private query: string | undefined;
 
   constructor(fetch: (query: URLSearchParams) => Promise<NeedsAttention>, onChange: (state: NeedsState) => void) {
     this.fetch = fetch;
@@ -101,6 +108,8 @@ export class NeedsStore {
    */
   async load(query: URLSearchParams | null, quiet = false): Promise<void> {
     const ticket = this.fetches.begin(quiet);
+    const asked = queryKey(query);
+    this.query = asked;
     if (!quiet) this.set({ loading: true, answersFilter: false });
     let outcome: Partial<NeedsState>;
     try {
@@ -108,7 +117,9 @@ export class NeedsStore {
     } catch (e) {
       outcome = { error: errorText(e) };
     }
-    const shown = this.fetches.end(ticket) ? outcome : {};
+    // An answer is the section for the query it was sent with: one sent before the query changed (a live refresh under the old
+    // filters that lands after a filter change began) answers no filter now set, so it is dropped, worked or failed.
+    const shown = this.fetches.end(ticket) && asked === this.query ? outcome : {};
     this.set({ ...shown, loading: this.fetches.busy });
   }
 

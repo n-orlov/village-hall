@@ -209,4 +209,45 @@ describe('NeedsStore answersFilter (the section was read under the filters now s
     await s.load(new URLSearchParams('initiative=b'), true);
     expect(s.state.answersFilter).toBe(false);
   });
+
+  it('drops a live refresh sent under the previous filters that lands after a filter change began, worked or failed', async () => {
+    const gates: { query: string; settle: (n: NeedsAttention | Error) => void }[] = [];
+    const s = new NeedsStore(
+      (query) => new Promise<NeedsAttention>((resolve, reject) => gates.push({ query: query.toString(), settle: (n) => (n instanceof Error ? reject(n) : resolve(n)) })),
+      () => undefined,
+    );
+    const first = s.load(new URLSearchParams('initiative=a'));
+    gates[0]!.settle(some('a-1'));
+    await first;
+    const stale = s.load(new URLSearchParams('initiative=a'), true);
+    const changing = s.load(new URLSearchParams('initiative=b'));
+    expect(gates.map((g) => g.query)).toEqual(['initiative=a', 'initiative=a', 'initiative=b']);
+    gates[1]!.settle(some('a-stale'));
+    await stale;
+    expect(s.state).toEqual({ needs: some('a-1'), error: undefined, loading: true, answersFilter: false });
+    gates[2]!.settle(new Error('boom'));
+    await changing;
+    expect(s.state).toEqual({ needs: some('a-1'), error: 'boom', loading: false, answersFilter: false });
+    const failedStale = s.load(new URLSearchParams('initiative=b'), true);
+    const again = s.load(new URLSearchParams('initiative=c'));
+    gates[3]!.settle(new Error('late'));
+    await failedStale;
+    expect(s.state).toMatchObject({ error: 'boom', loading: true, answersFilter: false });
+    gates[4]!.settle(some('c-1'));
+    await again;
+    expect(s.state).toEqual({ needs: some('c-1'), error: undefined, loading: false, answersFilter: true });
+  });
+
+  it('drops the read of a filter since replaced that lands before the read of the newer one', async () => {
+    const gates: ((n: NeedsAttention) => void)[] = [];
+    const s = new NeedsStore(() => new Promise<NeedsAttention>((resolve) => gates.push(resolve)), () => undefined);
+    const older = s.load(new URLSearchParams('initiative=a'));
+    const newer = s.load(new URLSearchParams('initiative=b'));
+    gates[0]!(some('a-1'));
+    await older;
+    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: true, answersFilter: false });
+    gates[1]!(some('b-1'));
+    await newer;
+    expect(s.state).toEqual({ needs: some('b-1'), error: undefined, loading: false, answersFilter: true });
+  });
 });

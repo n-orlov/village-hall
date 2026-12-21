@@ -678,4 +678,52 @@ describe('TasksStore answersFilter (the rows held were read under the filter now
     await first;
     expect(s.state.tasks.map((t) => t.ref)).toEqual(['x']);
   });
+
+  it('drops a live refresh sent under the previous filter that lands after a filter change began, worked or failed', async () => {
+    const gates: { status: string; settle: (t: TaskListItem[] | Error) => void }[] = [];
+    const s = new TasksStore(
+      { list: (filter) => new Promise<TaskListItem[]>((resolve, reject) => gates.push({ status: filter.status, settle: (t) => (t instanceof Error ? reject(t) : resolve(t)) })) },
+      () => undefined,
+    );
+    const first = s.load();
+    gates[0]!.settle([task('aa-1')]);
+    await first;
+    const stale = s.refresh();
+    const changing = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'done' });
+    await tick();
+    expect(gates.map((g) => g.status)).toEqual([DEFAULT_TASKS_FILTER.status, DEFAULT_TASKS_FILTER.status, 'done']);
+    gates[1]!.settle([task('stale')]);
+    await stale;
+    expect(s.state).toMatchObject({ answersFilter: false, loading: true, error: undefined });
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['aa-1']);
+    gates[2]!.settle(new InitiativesError(500, 'down'));
+    await changing;
+    expect(s.state).toMatchObject({ answersFilter: false, loading: false, error: 'down' });
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['aa-1']);
+    const failedStale = s.refresh();
+    const again = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'closed' });
+    await tick();
+    gates[3]!.settle(new InitiativesError(500, 'late'));
+    await failedStale;
+    expect(s.state).toMatchObject({ answersFilter: false, loading: true, error: 'down' });
+    gates[4]!.settle([task('cc-1')]);
+    await again;
+    expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: undefined });
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['cc-1']);
+  });
+
+  it('drops the read of a filter since replaced that lands before the read of the newer one', async () => {
+    const gates: ((t: TaskListItem[]) => void)[] = [];
+    const s = new TasksStore({ list: () => new Promise<TaskListItem[]>((resolve) => gates.push(resolve)) }, () => undefined);
+    const older = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'done' });
+    const newer = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'closed' });
+    await tick();
+    gates[0]!([task('done-1')]);
+    await older;
+    expect(s.state).toMatchObject({ answersFilter: false, loading: true, tasks: [] });
+    gates[1]!([task('closed-1')]);
+    await newer;
+    expect(s.state).toMatchObject({ answersFilter: true, loading: false });
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['closed-1']);
+  });
 });

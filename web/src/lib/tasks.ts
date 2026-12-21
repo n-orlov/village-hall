@@ -336,14 +336,7 @@ export class TasksStore {
   async load(): Promise<void> {
     const ticket = this.fetches.begin();
     this.set({ loading: true, answersFilter: false });
-    let outcome: Partial<TasksState>;
-    try {
-      outcome = { tasks: await this.api.list(this.current.filter), error: undefined, answersFilter: true };
-    } catch (e) {
-      outcome = { error: errorText(e) };
-    }
-    const shown = this.fetches.end(ticket) ? outcome : {};
-    this.set({ ...shown, loading: this.fetches.busy });
+    await this.read(ticket);
   }
 
   /**
@@ -352,14 +345,23 @@ export class TasksStore {
    * never as a toast. Overlapping fetches obey the same newest-wins rule as `load`.
    */
   async refresh(): Promise<void> {
-    const ticket = this.fetches.begin(true);
+    await this.read(this.fetches.begin(true));
+  }
+
+  /**
+   * Reads the list under the filter now set and shows the outcome if it is the newest to land and the filter is still the one it
+   * was read under: a read sent before a filter change (a live refresh, or the read of a filter since replaced) answers no filter
+   * now set, so it is dropped, worked or failed.
+   */
+  private async read(ticket: number): Promise<void> {
+    const filter = this.current.filter;
     let outcome: Partial<TasksState>;
     try {
-      outcome = { tasks: await this.api.list(this.current.filter), error: undefined, answersFilter: true };
+      outcome = { tasks: await this.api.list(filter), error: undefined, answersFilter: true };
     } catch (e) {
       outcome = { error: errorText(e) };
     }
-    const shown = this.fetches.end(ticket) ? outcome : {};
+    const shown = this.fetches.end(ticket) && filter === this.current.filter ? outcome : {};
     this.set({ ...shown, loading: this.fetches.busy });
   }
 

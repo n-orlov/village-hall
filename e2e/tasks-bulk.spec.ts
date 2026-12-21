@@ -619,6 +619,65 @@ for (const vp of layoutViewports) {
       });
     }
 
+    // A live refresh sent under the previous filters can land after a filter change began: it answers the filters it was sent
+    // with, not the new ones, so it neither redraws a side nor counts as that side having landed the new filter. The new rows are
+    // drawn only once both sides landed them; a refused new read keeps the last rows, the ticks and the controls off.
+    for (const side of ['table', 'section'] as const) {
+      const other = side === 'table' ? 'section' : 'table';
+      for (const outcome of ['refused', 'landed'] as const) {
+        test(`a live refresh of the ${side} sent under the previous filters that lands after a filter change, whose new ${side} read is then ${outcome}, never draws the new ${other} rows beside it alone`, async ({ page, playwright, baseURL }) => {
+          const s = await seedStale(playwright, baseURL, `late-${side}-${outcome}`);
+          await openStale(page, s);
+          let releaseOld: () => void = () => undefined;
+          const oldGate = new Promise<void>((resolve) => (releaseOld = resolve));
+          let oldReached: () => void = () => undefined;
+          const oldArrived = new Promise<void>((resolve) => (oldReached = resolve));
+          let releaseNew: () => void = () => undefined;
+          const newGate = new Promise<void>((resolve) => (releaseNew = resolve));
+          let newReached: () => void = () => undefined;
+          const newArrived = new Promise<void>((resolve) => (newReached = resolve));
+          await page.route('**/api/v1/tasks?**', async (route) => {
+            const url = new URL(route.request().url());
+            if (readsBoth(s, side)(url)) {
+              oldReached();
+              await oldGate;
+              return route.continue();
+            }
+            if (readsFirst(s.first, side)(url)) {
+              newReached();
+              await newGate;
+              return outcome === 'refused' ? refuse(route) : route.continue();
+            }
+            return route.continue();
+          });
+          // A change elsewhere that moves no row in or out of either filter: the view reads both sides again, quietly.
+          expect((await s.api.put(`/api/v1/tasks/${s.other.ref}/tags/live`)).status()).toBe(200);
+          await oldArrived;
+          const otherLanded = page.waitForResponse((response) => readsFirst(s.first, other)(new URL(response.url())));
+          await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+          expect((await otherLanded).status()).toBe(200);
+          await newArrived;
+          const staleLanded = page.waitForResponse((response) => readsBoth(s, side)(new URL(response.url())));
+          releaseOld();
+          expect((await staleLanded).status()).toBe(200);
+          await expectHeld(page, s);
+          releaseNew();
+          if (outcome === 'refused') {
+            await expect(page.getByRole('alert').filter({ hasText: 'read refused' })).toBeVisible(FIVE_SECONDS);
+            await expectHeld(page, s);
+          } else {
+            await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(2, FIVE_SECONDS);
+            await expect(box(page, s.other)).toHaveCount(0);
+            for (const button of barButtons(page)) await expect(button).toBeEnabled(FIVE_SECONDS);
+            for (const header of headers(page)) await expect(header).toBeEnabled(FIVE_SECONDS);
+            for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
+            await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+          }
+          await s.api.dispose();
+        });
+      }
+    }
+
     // A live refresh under the filter shown that fails says why, but the rows still answer the filters: the controls stay on.
     for (const side of ['table', 'section'] as const) {
       test(`a live refresh whose ${side} read is refused leaves the rows, the ticks and the controls on`, async ({ page, playwright, baseURL }) => {
