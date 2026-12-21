@@ -240,6 +240,157 @@ for (const vp of layoutViewports) {
       expect(await detail(api, tasks[2].ref)).toMatchObject({ status: 'closed' });
       await api.dispose();
     });
+
+    test('a tag the grammar refuses sends nothing: the confirm shows the message, stays open and the rows stay ticked', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-tb-${vp.name}-badtag`;
+      const api = await actorApi(playwright, baseURL, 'tb-badtagger');
+      await initiative(api, slug);
+      const tasks = [await open(api, slug, 'Plain one'), await open(api, slug, 'Plain two')];
+      const sent: string[] = [];
+      await page.route('**/api/v1/tasks/*/tags/*', async (route) => {
+        sent.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+        await route.continue();
+      });
+      await openList(page, slug, 2);
+      await page.getByTestId('select-all').check();
+      await bar(page, 'Add tag (2)').click();
+      const dialog = page.getByRole('dialog', { name: 'Add a tag to 2 tasks' });
+      const message = 'A tag is lowercase letters, digits and . _ : -, starts with a letter or digit and has at most 40 characters.';
+      await dialog.getByRole('combobox', { name: 'Tag' }).fill('not a tag!');
+      await expect(dialog.getByTestId('bulk-tag-error')).toHaveText(message);
+      await expect(dialog.getByTestId('bulk-confirm-row')).toHaveCount(0);
+      await dialog.getByRole('button', { name: /^Add tag/ }).click();
+      await expect(dialog.getByTestId('bulk-tag-error')).toHaveText(message);
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(dialog).toBeHidden();
+      expect(sent, 'a refused tag must send no request').toEqual([]);
+      for (const task of tasks) {
+        await expect(box(page, task)).toBeChecked();
+        expect(await ownTags(api, task.ref)).toEqual([]);
+      }
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await api.dispose();
+    });
+
+    test('Reopen of a closed task in a closed initiative fails with the server\'s message and stays ticked, while the closed task beside it opens', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-tb-${vp.name}-shut`;
+      const other = `e2e-tb-${vp.name}-shut-open`;
+      const api = await actorApi(playwright, baseURL, 'tb-shutter');
+      await initiative(api, slug);
+      await initiative(api, other);
+      const shut = await closed(api, slug, 'Closed under a closed initiative');
+      const fine = await closed(api, other, 'Closed under an open initiative');
+      await post(api, `/api/v1/initiatives/${slug}/close`);
+      await page.goto(`/#/tasks?initiative=${slug}&initiative=${other}&status=all`);
+      await expect(page.getByTestId('select-all')).toBeVisible(FIVE_SECONDS);
+      await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(2, FIVE_SECONDS);
+      await select(page, shut, fine);
+      await bar(page, 'Reopen (2)').click();
+      const dialog = page.getByRole('dialog', { name: 'Reopen 2 tasks?' });
+      await dialog.getByRole('button', { name: 'Reopen 2', exact: true }).click();
+      await expect(toast(page)).toHaveText(`Reopened 1, 1 failed: ${shut.ref} the initiative ${slug} is closed`, FIVE_SECONDS);
+      expect((await detail(api, fine.ref)).status).toBe('open');
+      expect((await detail(api, shut.ref)).status).toBe('closed');
+      await expect(box(page, shut)).toBeChecked();
+      await expect(page.getByTestId('bulk-row-error')).toHaveText(`the initiative ${slug} is closed`);
+      await expect(page.getByTestId('bulk-count')).toHaveText('1 selected');
+      await api.dispose();
+    });
+
+    test('Mark done of a row whose lease another actor started after the confirm opened fails, stays ticked and leaves the task open', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-tb-${vp.name}-late`;
+      const api = await actorApi(playwright, baseURL, 'tb-late-doner');
+      const holder = await actorApi(playwright, baseURL, 'tb-late-holder');
+      await initiative(api, slug);
+      const free = await open(api, slug, 'Stays free');
+      const late = await open(api, slug, 'Leased late');
+      await openList(page, slug, 2);
+      await page.getByTestId('select-all').check();
+      await bar(page, 'Mark done (2)').click();
+      const dialog = page.getByRole('dialog', { name: 'Mark 2 tasks done' });
+      await expect(dialog.getByTestId('bulk-confirm-row')).toHaveCount(2);
+      await expect(dialog.getByTestId('bulk-confirm-skip')).toHaveCount(0);
+      const live = await lease(holder, late, 'started after the confirm');
+      await dialog.getByRole('button', { name: 'Mark done 2', exact: true }).click();
+      await expect(toast(page)).toContainText('Marked done 1, 1 failed', FIVE_SECONDS);
+      await expect(toast(page)).toContainText(late.ref);
+      expect((await detail(api, free.ref)).status).toBe('done');
+      const after = await detail(api, late.ref);
+      expect(after.status, 'Mark done never forces').toBe('open');
+      expect(after.live_leases.map((l) => l.ref)).toEqual([live]);
+      await expect(box(page, late)).toBeChecked();
+      await expect(page.getByTestId('bulk-row-error')).toContainText('tb-late-holder');
+      await expect(page.getByTestId('bulk-count')).toHaveText('1 selected');
+      await api.dispose();
+      await holder.dispose();
+    });
+
+    test('a shift range runs from a Needs attention card into the table and, once the table is sorted, follows the sorted order', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-tb-${vp.name}-range`;
+      const api = await actorApi(playwright, baseURL, 'tb-ranger');
+      await initiative(api, slug);
+      const made = [await done(api, slug, 'Card one'), await done(api, slug, 'Card two')];
+      const zulu = await open(api, slug, 'Zulu row');
+      const alpha = await open(api, slug, 'Alpha row');
+      const mike = await open(api, slug, 'Mike row');
+      const bravo = await open(api, slug, 'Bravo row');
+      await openList(page, slug, 6);
+      await expect(page.getByTestId('needs-row')).toHaveCount(2);
+      // The section's own order decides which card is first, not the order the tasks were made in.
+      const shown = await page.getByTestId('needs-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-ref')));
+      const cards = shown.map((ref) => made.find((task) => task.ref === ref)!);
+      const refs = () => page.locator('[data-testid="needs-row"], [data-testid="task-row"]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-ref')));
+      const ticked = async () =>
+        (await page.getByTestId('select-row').evaluateAll((boxes) => boxes.map((b) => [b.getAttribute('aria-label'), (b as HTMLInputElement).checked] as const)))
+          .filter(([, on]) => on)
+          .map(([name]) => String(name).split(' ')[1]);
+      // Unsorted: the cards, then the table in the list's order. Card one .. the second table row takes both cards and two rows.
+      await box(page, cards[0]).check();
+      await box(page, alpha).click({ modifiers: ['Shift'] });
+      await expect(page.getByTestId('bulk-count')).toHaveText('4 selected');
+      expect((await ticked()).sort()).toEqual([cards[0].ref, cards[1].ref, zulu.ref, alpha.ref].sort());
+      await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+
+      if (vp.name === 'desktop') {
+        await expect(page.getByTestId('select-all-table')).toBeVisible();
+        await expect(page.locator('thead th')).toHaveCount(8);
+        await expect(page.getByTestId('sort-select')).toBeHidden();
+        const title = page.getByTestId('sort-title');
+        const header = page.locator('thead th', { has: title });
+        await title.click();
+        await expect(header).toHaveAttribute('aria-sort', 'ascending');
+        await title.click();
+        await expect(header).toHaveAttribute('aria-sort', 'descending');
+        await title.click();
+        await expect(header).toHaveAttribute('aria-sort', 'none');
+        await title.click();
+        await expect(header).toHaveAttribute('aria-sort', 'ascending');
+      } else {
+        await expect(page.getByTestId('sort-title')).toBeHidden();
+        await page.getByTestId('sort-select').selectOption('title:asc');
+      }
+      await expect(page.getByTestId('task-row')).toHaveText([/Alpha row/, /Bravo row/, /Mike row/, /Zulu row/], FIVE_SECONDS);
+      expect((await refs()).slice(2)).toEqual([alpha, bravo, mike, zulu].map((t) => t.ref));
+
+      // Sorted: Alpha and Bravo are adjacent, Mike (between them in the list's order) is not in the range.
+      await box(page, alpha).check();
+      await box(page, bravo).click({ modifiers: ['Shift'] });
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      expect((await ticked()).sort()).toEqual([alpha.ref, bravo.ref].sort());
+      await expect(box(page, mike)).not.toBeChecked();
+      await page.getByRole('button', { name: 'Clear selection', exact: true }).click();
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+
+      // From the second card down into the sorted table.
+      await box(page, cards[1]).check();
+      await box(page, bravo).click({ modifiers: ['Shift'] });
+      await expect(page.getByTestId('bulk-count')).toHaveText('3 selected');
+      expect((await ticked()).sort()).toEqual([cards[1].ref, alpha.ref, bravo.ref].sort());
+      await expect(box(page, cards[0])).not.toBeChecked();
+      await expect(box(page, zulu)).not.toBeChecked();
+      await api.dispose();
+    });
   });
 }
-
