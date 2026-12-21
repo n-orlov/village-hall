@@ -4,7 +4,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test as base } from './fixtures';
 import { expectInitiatives } from './chips';
-import { items, showAllBands } from './now';
+import { band, items, showAllBands } from './now';
 
 // R9/R12: axe-core over every view and dialog/sheet, at the phone and the desktop viewport, in the light and the dark
 // theme. `states` holds the 22 earlier states (the Now view over an open ask and a conflict, its Answer sheet, the Notes view with a body expanded and its Post note sheet, among them); R12 adds PHASE1_STATES, the finite list of the Phase 1 views `#/tasks`,
@@ -1137,6 +1137,191 @@ for (const vp of allViewports) {
     });
   }
 }
+
+// ---- Phase 7 (R10): the bulk actions of Now, Tasks and the Backlog ----------------------------------------------------------
+
+const P7_SLUG = 'e2e-a11y-p7';
+const P7_ACTOR = 'a11y-p7-a';
+const P7_TITLES = { openA: 'A11y p7 open a', openB: 'A11y p7 open b', openC: 'A11y p7 open c', doneA: 'A11y p7 done a', doneB: 'A11y p7 done b', staleA: 'A11y p7 stale a', staleB: 'A11y p7 stale b' };
+/** Rows of the Tasks list under the P7 initiative: three open, two done, two with an expired lease. */
+const P7_ROWS = 7;
+
+let seeded7: Promise<void> | undefined;
+
+// One initiative with three open tasks (two with the own tag alpha, one held by another actor's live lease), two done tasks (the Done,
+// not closed band) and two open tasks whose lease expired (the Expired leases band). Every state only reads it: no confirm is sent.
+async function seedPhase7(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined): Promise<void> {
+  const api = await actorApi(playwright, baseURL, P7_ACTOR);
+  const holder = await actorApi(playwright, baseURL, 'a11y-p7-holder');
+  const created = await api.post('/api/v1/initiatives', { data: { slug: P7_SLUG, title: 'A11y bulk sweep', description: 'Words to select.' } });
+  expect([201, 409], `seed ${P7_SLUG}: ${created.status()}`).toContain(created.status());
+  const task = async (title: string) => (await send(api, '/api/v1/tasks', { initiative: P7_SLUG, title }, 201)).ref as string;
+  const openA = await task(P7_TITLES.openA);
+  const openB = await task(P7_TITLES.openB);
+  await task(P7_TITLES.openC);
+  for (const ref of [openA, openB]) expect((await api.put(`/api/v1/tasks/${ref}/tags/alpha`)).status()).toBe(200);
+  await send(holder, '/api/v1/leases', { task: openB, intent: 'p7 held', resources: ['repo:a11y-p7-held'] }, 201);
+  for (const title of [P7_TITLES.doneA, P7_TITLES.doneB]) await send(api, `/api/v1/tasks/${await task(title)}/done`, {}, 200);
+  let n = 0;
+  for (const title of [P7_TITLES.staleA, P7_TITLES.staleB]) {
+    const lease = await send(api, '/api/v1/leases', { task: await task(title), intent: 'p7 ran out', resources: [`repo:a11y-p7-${(n += 1)}`] }, 201);
+    await expireLease(api, lease.lease.ref as string);
+  }
+  await api.dispose();
+  await holder.dispose();
+}
+
+const p7Band = async (page: Page, key: 'done' | 'expired') => {
+  await showAllBands(page);
+  await page.goto(`/#/now?initiative=${P7_SLUG}`);
+  const rows = band(page, key).getByTestId('attention-item');
+  await expect(rows).toHaveCount(2);
+  return band(page, key);
+};
+
+/** Ticks the first row of a band, so the bar shows and the band's select-all is mixed. */
+const p7TickOne = async (page: Page, key: 'done' | 'expired') => {
+  const section = await p7Band(page, key);
+  await section.getByRole('checkbox', { name: /^Select (?!all)/ }).first().check();
+  await expect(page.getByTestId('bulk-count')).toHaveText('1 selected');
+  return section;
+};
+
+const p7TickAllNow = async (page: Page, key: 'done' | 'expired') => {
+  const section = await p7Band(page, key);
+  await section.getByRole('checkbox', { name: /^Select all / }).check();
+  await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+};
+
+const p7Tasks = async (page: Page) => {
+  await page.goto(`/#/tasks?initiative=${P7_SLUG}&status=not_closed`);
+  await expect(page.getByTestId('select-all')).toBeVisible();
+  await expect(page.locator('[data-testid=task-row], [data-testid=needs-row]')).toHaveCount(P7_ROWS);
+};
+
+const p7TickAllTasks = async (page: Page) => {
+  await p7Tasks(page);
+  await page.getByTestId('select-all').check();
+  await expect(page.getByTestId('bulk-count')).toHaveText(`${P7_ROWS} selected`);
+};
+
+const p7BarButton = (page: Page, name: RegExp) => page.getByTestId('bulk-bar').getByRole('button', { name });
+
+const p7TasksConfirm = async (page: Page, button: RegExp, dialogName: string | RegExp) => {
+  await p7TickAllTasks(page);
+  await p7BarButton(page, button).click();
+  const dialog = page.getByRole('dialog', { name: dialogName });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId('bulk-confirm-row').first()).toBeVisible();
+  return dialog;
+};
+
+const p7BacklogGroup = (page: Page) => page.locator(`[data-testid=backlog-group][data-initiative="${P7_SLUG}"]`);
+
+const p7TickTiles = async (page: Page) => {
+  await page.goto(`/#/backlog?initiative=${P7_SLUG}`);
+  await expect(p7BacklogGroup(page)).toBeVisible();
+  const group = p7BacklogGroup(page);
+  for (const title of [P7_TITLES.openA, P7_TITLES.openC]) await group.getByRole('checkbox', { name: `Select ${title}`, exact: true }).check();
+  await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+};
+
+type Phase7State = { name: string; open: (page: Page) => Promise<void> };
+
+// The finite list of the R10 states this spec adds, each at the phone, the desktop and the wide viewport: Now with ticked rows and
+// the bulk bar in the Done, not closed band and in the Expired leases band; the eight confirms (Now close, Now acknowledge, Tasks
+// close, Mark done, Reopen, Add tag, Remove tag, Backlog close); the Tasks list with ticked rows (cards at the phone, the table
+// from 768 px); the Backlog with ticked tiles.
+const PHASE7_STATES: Phase7State[] = [
+  { name: 'Now Done, not closed with a ticked row and the bulk bar', open: async (page) => void (await p7TickOne(page, 'done')) },
+  { name: 'Now Expired leases with a ticked row and the bulk bar', open: async (page) => void (await p7TickOne(page, 'expired')) },
+  {
+    name: 'Now close confirm',
+    open: async (page) => {
+      await p7TickAllNow(page, 'done');
+      await page.getByRole('button', { name: 'Close selected (2)' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Close tasks' });
+      await expect(dialog.getByTestId('bulk-close-row')).toHaveCount(2);
+    },
+  },
+  {
+    name: 'Now acknowledge confirm',
+    open: async (page) => {
+      await p7TickAllNow(page, 'expired');
+      await page.getByRole('button', { name: 'Acknowledge selected (2)' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Acknowledge 2 expired leases?' });
+      await expect(dialog.getByTestId('bulk-ack-row')).toHaveCount(2);
+    },
+  },
+  { name: 'Tasks close confirm', open: async (page) => void (await p7TasksConfirm(page, /^Close \(\d+\)$/, /^Close \d+ tasks$/)) },
+  { name: 'Tasks Mark done confirm', open: async (page) => void (await p7TasksConfirm(page, /^Mark done \(\d+\)$/, /^Mark \d+ tasks done$/)) },
+  { name: 'Tasks Reopen confirm', open: async (page) => void (await p7TasksConfirm(page, /^Reopen \(\d+\)$/, /^Reopen \d+ tasks\?$/)) },
+  {
+    name: 'Tasks Add tag confirm',
+    open: async (page) => {
+      await p7TickAllTasks(page);
+      await p7BarButton(page, /^Add tag \(\d+\)$/).click();
+      const dialog = page.getByRole('dialog', { name: /^Add a tag to \d+ tasks$/ });
+      await dialog.getByRole('combobox', { name: 'Tag' }).fill('beta');
+      await expect(dialog.getByTestId('bulk-confirm-row').first()).toBeVisible();
+    },
+  },
+  {
+    name: 'Tasks Remove tag confirm',
+    open: async (page) => {
+      await p7TickAllTasks(page);
+      await p7BarButton(page, /^Remove tag \(\d+\)$/).click();
+      const dialog = page.getByRole('dialog', { name: /^Remove a tag from \d+ tasks$/ });
+      await dialog.getByRole('combobox', { name: 'Tag' }).fill('alpha');
+      await expect(dialog.getByTestId('bulk-confirm-row').first()).toBeVisible();
+    },
+  },
+  { name: 'Tasks list with ticked rows', open: p7TickAllTasks },
+  { name: 'Backlog with ticked tiles', open: p7TickTiles },
+  {
+    name: 'Backlog close confirm',
+    open: async (page) => {
+      await p7TickTiles(page);
+      await p7BarButton(page, /^Close \(\d+\)$/).click();
+      const dialog = page.getByRole('dialog', { name: 'Close 2 tasks' });
+      await expect(dialog.getByTestId('bulk-confirm-row')).toHaveCount(2);
+    },
+  },
+];
+
+for (const vp of allViewports) {
+  for (const theme of themes) {
+    test.describe(`R10 bulk states at ${vp.name} ${vp.size.width}x${vp.size.height}, ${theme} theme`, () => {
+      test.use({ viewport: vp.size, colorScheme: theme });
+
+      for (const state of PHASE7_STATES) {
+        test(`${state.name} has no serious or critical axe violation`, async ({ page, playwright, baseURL }) => {
+          seeded7 ??= seedPhase7(playwright, baseURL);
+          await seeded7;
+          await state.open(page);
+          await scan(page, theme);
+        });
+      }
+    });
+  }
+}
+
+test('the R10 list names the Now bands, the eight confirms, the Tasks list and the Backlog states', () => {
+  expect(PHASE7_STATES.map((s) => s.name)).toEqual([
+    'Now Done, not closed with a ticked row and the bulk bar',
+    'Now Expired leases with a ticked row and the bulk bar',
+    'Now close confirm',
+    'Now acknowledge confirm',
+    'Tasks close confirm',
+    'Tasks Mark done confirm',
+    'Tasks Reopen confirm',
+    'Tasks Add tag confirm',
+    'Tasks Remove tag confirm',
+    'Tasks list with ticked rows',
+    'Backlog with ticked tiles',
+    'Backlog close confirm',
+  ]);
+});
 
 // The five sorted tables (Tasks, Initiatives, the initiative page, Archive, Actors), with their header buttons from 768 px and their
 // SortSelect card layout below it. The phone and desktop scans are PHASE3_STATES' (they run in the viewport loops above) and expectSorted
