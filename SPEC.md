@@ -3521,8 +3521,9 @@ newer one is dropped, and a refusal shows as an alert above what was drawn. vis-
 dependencies bundled into the app (the view imports `vis-timeline/peer`, `vis-data/peer` and vis-timeline's stylesheet;
 nothing is loaded from a CDN). `App.svelte` loads the Timeline through a dynamic `import()` the first time `#/timeline` is
 shown (R7), so vis-timeline, vis-data, moment and the vis stylesheet are a chunk of their own and the entry chunk stays
-under 450 kB raw; `web/src/bundle.test.ts` builds into a scratch directory with a Vite manifest and fails when the entry
-chunk is over that, when an eagerly loaded chunk holds vis-timeline or vis-data, when the Timeline is not a separate
+under 450 kB raw; it loads Now, Tasks and the Backlog the same way (Phase 7), so the bulk-action code (`BulkBar.svelte`,
+`web/src/lib/batch.ts`, the confirm dialogs) leaves the entry chunk too; `web/src/bundle.test.ts` builds into a scratch directory with a Vite manifest and fails when the entry
+chunk is over that, when an eagerly loaded chunk holds vis-timeline or vis-data or the bulk-action code, when the Timeline is not a separate
 chunk, or when a stylesheet the entry loads holds the `.vis-timeline` rules (the Stryker run leaves this one test out, `web/vitest.mutation.config.ts`: its sandbox build holds the instrumented `src/lib`, over the cap by construction; the Web UI unit still runs it), and `mountChart` hands the groups and items to vis-timeline inside a frame with
 `overflow: hidden`, so the page never scrolls sideways; the chart pans and zooms inside it (`chartOptions`: zoom from an
 hour to a quarter, no stacking and no subgroups, rows in the mapping's order). Until the first read lands it says

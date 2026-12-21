@@ -2,17 +2,14 @@
   import type { Component } from 'svelte';
   import Actors from './Actors.svelte';
   import Archive from './Archive.svelte';
-  import Backlog from './Backlog.svelte';
     import ApiKeys from './ApiKeys.svelte';
   import NoticeBanner from './NoticeBanner.svelte';
   import Notes from './Notes.svelte';
-  import Now from './Now.svelte';
   import InitiativePage from './InitiativePage.svelte';
   import Initiatives from './Initiatives.svelte';
   import SessionCard from './SessionCard.svelte';
   import Shell from './Shell.svelte';
   import TaskPage from './TaskPage.svelte';
-  import Tasks from './Tasks.svelte';
   import { needsMeTotal } from './lib/attention';
   import { live } from './lib/live';
   import { watchLiveTasks } from './lib/liveTasks';
@@ -24,12 +21,10 @@
 
   // The component of each view; the table in lib/routes.ts decides which one is on screen.
   type ViewComponent = Component<{ csrf: string; param: string }>;
-  const VIEWS: Record<Exclude<RouteId, 'timeline'>, ViewComponent> = {
-    now: Now,
-    backlog: Backlog,
+  type LazyId = 'timeline' | 'now' | 'backlog' | 'tasks';
+  const VIEWS: Record<Exclude<RouteId, LazyId>, ViewComponent> = {
     initiatives: Initiatives,
     initiative: InitiativePage,
-    tasks: Tasks,
     task: TaskPage,
     actors: Actors,
     archive: Archive,
@@ -37,10 +32,21 @@
     keys: ApiKeys,
   };
 
-  // The Timeline is the one view loaded on demand: vis-timeline, vis-data and moment (and the vis stylesheet) stay out of the entry chunk.
-  let timelineView: ViewComponent | undefined = $state();
-  function loadTimeline() {
-    void import('./Timeline.svelte').then((m) => (timelineView = m.default));
+  // Four views are loaded on demand, the first time their route is shown: the Timeline (vis-timeline, vis-data and moment,
+  // and the vis stylesheet) and Now, Tasks and the Backlog (the bulk-action code: BulkBar, the batch runner and the confirm
+  // dialogs). They stay out of the entry chunk (web/src/bundle.test.ts).
+  const LOADERS: Record<LazyId, () => Promise<{ default: unknown }>> = {
+    timeline: () => import('./Timeline.svelte'),
+    now: () => import('./Now.svelte'),
+    backlog: () => import('./Backlog.svelte'),
+    tasks: () => import('./Tasks.svelte'),
+  };
+  let lazyViews: Partial<Record<LazyId, ViewComponent>> = $state({});
+  const requested = new Set<LazyId>();
+  function loadLazy(id: LazyId) {
+    if (requested.has(id)) return;
+    requested.add(id);
+    void LOADERS[id]().then((m) => (lazyViews[id] = m.default as ViewComponent));
   }
 
   // The root and `#/attention` land on `#/now`, in place (no history entry), keeping the query of the fragment.
@@ -97,10 +103,10 @@
   }
 
   $effect(() => {
-    if (route.id === 'timeline' && timelineView === undefined) loadTimeline();
+    if (route.id in LOADERS) loadLazy(route.id as LazyId);
   });
 
-  const View = $derived(route.id === 'timeline' ? timelineView : VIEWS[route.id]);
+  const View = $derived(route.id in LOADERS ? lazyViews[route.id as LazyId] : VIEWS[route.id as Exclude<RouteId, LazyId>]);
 </script>
 
 <svelte:window onhashchange={hashChanged} />

@@ -54,6 +54,24 @@ describe('bundleViolations', () => {
     expect(out).toEqual(['eagerly loaded chunk assets/vendor-c.js contains vis-data']);
   });
 
+  it.each(['src/BulkBar.svelte', 'src/lib/batch.ts'])('fails when the entry chunk contains %s', (path) => {
+    const out = bundleViolations(good(), HTML, goodFiles({ sources: { 'assets/index-a.js': [`../${path}`] } }));
+    expect(out).toEqual([`eagerly loaded chunk assets/index-a.js contains ${path}`]);
+  });
+
+  it('fails when a statically imported chunk contains the batch runner, and not a lazy chunk', () => {
+    const m = good();
+    m['index.html'].imports = ['_shared'];
+    m['_shared'] = { file: 'assets/shared-d.js' };
+    const out = bundleViolations(m, HTML, goodFiles({ sources: { 'assets/shared-d.js': ['../src/lib/batch.ts'] } }));
+    expect(out).toEqual(['eagerly loaded chunk assets/shared-d.js contains src/lib/batch.ts']);
+    expect(bundleViolations(good(), HTML, goodFiles({ sources: { 'assets/Timeline-b.js': ['../src/lib/batch.ts'] } }))).toEqual([]);
+  });
+
+  it('does not take a module that only ends like the bulk code for it', () => {
+    expect(bundleViolations(good(), HTML, goodFiles({ sources: { 'assets/index-a.js': ['../src/lib/batch.tsx', '../src/lib/mybatch.ts'] } }))).toEqual([]);
+  });
+
   it('fails when the Timeline is not a separate chunk', () => {
     const m = good();
     delete m[TIMELINE_SOURCE];

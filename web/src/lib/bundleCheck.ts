@@ -1,10 +1,12 @@
 // Checks over a Vite build manifest (R7): the entry chunk stays small, vis-timeline and vis-data
-// stay out of everything the page loads eagerly, the Timeline is a chunk of its own, and no
+// stay out of everything the page loads eagerly, so does the bulk-action code, the Timeline is a chunk of its own, and no
 // stylesheet the page loads eagerly holds the vis-timeline rules.
 
 export const ENTRY_CHUNK_MAX_BYTES = 450_000;
 export const TIMELINE_SOURCE = 'src/Timeline.svelte';
 export const EAGER_FORBIDDEN_PACKAGES = ['vis-timeline', 'vis-data'] as const;
+/** The bulk-action code: it loads with the views that use it (Now, Tasks, the Backlog), never with the entry. */
+export const EAGER_FORBIDDEN_SOURCES = ['src/BulkBar.svelte', 'src/lib/batch.ts'] as const;
 
 export interface ManifestChunk {
   file: string;
@@ -79,6 +81,17 @@ function eagerPackageProblems(eager: ManifestChunk[], files: BuildFiles): string
   return problems;
 }
 
+function eagerSourceProblems(eager: ManifestChunk[], files: BuildFiles): string[] {
+  const problems: string[] = [];
+  for (const chunk of eager) {
+    const sources = files.sources(chunk.file);
+    for (const path of EAGER_FORBIDDEN_SOURCES) {
+      if (sources.some((s) => s.endsWith(path))) problems.push(`eagerly loaded chunk ${chunk.file} contains ${path}`);
+    }
+  }
+  return problems;
+}
+
 function timelineProblems(manifest: Manifest, eager: ManifestChunk[]): string[] {
   const timeline = manifest[TIMELINE_SOURCE];
   if (timeline === undefined || !timeline.isDynamicEntry || eager.some((c) => c.file === timeline.file)) {
@@ -102,6 +115,7 @@ export function bundleViolations(manifest: Manifest, html: string, files: BuildF
   return [
     ...entryProblems(entries, files),
     ...eagerPackageProblems(eager, files),
+    ...eagerSourceProblems(eager, files),
     ...timelineProblems(manifest, eager),
     ...stylesheetProblems(eager, html, files),
   ];
