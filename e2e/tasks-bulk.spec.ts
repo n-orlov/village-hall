@@ -1,7 +1,7 @@
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { test } from './fixtures';
 import { actorApi, created } from './now';
-import { layoutViewports } from './viewports';
+import { layoutViewports, phone } from './viewports';
 
 // The Tasks list acts on a selection (PRD R7, SPEC 11): a checkbox on the Needs attention cards and on the table's rows (cards
 // below 768 px), one select-all above the section, the bulk bar with Close (n), Mark done (n), Reopen (n), Add tag (n) and
@@ -392,5 +392,133 @@ for (const vp of layoutViewports) {
       await expect(box(page, zulu)).not.toBeChecked();
       await api.dispose();
     });
+
+    // The filter narrows to the first initiative while its read is held or refused: the rows drawn are still the ones the previous
+    // filter read, so the five bulk buttons and the select-all checkboxes are off and the ticks stay as they are (SPEC 11).
+    const BUTTONS = [/^Close \(\d+\)$/, /^Mark done \(\d+\)$/, /^Reopen \(\d+\)$/, /^Add tag \(\d+\)$/, /^Remove tag \(\d+\)$/];
+    const barButtons = (page: Page) => BUTTONS.map((name) => page.getByTestId('bulk-bar').getByRole('button', { name }));
+    const headers = (page: Page) => [page.getByTestId('select-all'), ...(vp.name === 'desktop' ? [page.getByTestId('select-all-table')] : [])];
+    const onlyFirst = (slug: string) => (url: URL) => url.pathname === '/api/v1/tasks' && url.searchParams.getAll('initiative').join(',') === slug;
+
+    // An open row with an own tag (Mark done, Remove tag) and a done row (Reopen), in one initiative, and one open row in another.
+    async function seedStale(playwright: Parameters<typeof actorApi>[0], baseURL: string | undefined, kind: string) {
+      const first = `e2e-tb-${vp.name}-${kind}-a`;
+      const second = `e2e-tb-${vp.name}-${kind}-b`;
+      const api = await actorApi(playwright, baseURL, `tb-${kind}`);
+      await initiative(api, first);
+      await initiative(api, second);
+      const open1 = await open(api, first, 'Open and tagged');
+      expect((await api.put(`/api/v1/tasks/${open1.ref}/tags/old`)).status()).toBe(200);
+      const done1 = await done(api, first, 'Done already');
+      const other = await open(api, second, 'Elsewhere');
+      return { api, first, second, ticked: [open1, done1], other };
+    }
+
+    async function openStale(page: Page, s: Awaited<ReturnType<typeof seedStale>>) {
+      await page.goto(`/#/tasks?initiative=${s.first}&initiative=${s.second}&status=all`);
+      await expect(page.getByTestId('select-all')).toBeVisible(FIVE_SECONDS);
+      await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(3, FIVE_SECONDS);
+      await select(page, ...s.ticked);
+      for (const button of barButtons(page)) await expect(button).toBeEnabled();
+      for (const header of headers(page)) await expect(header).toBeEnabled();
+    }
+
+    test('a filter change whose read is held turns the five bulk buttons and the header checkbox off, keeps the ticks, and turns them on when the read lands', async ({ page, playwright, baseURL }) => {
+      const s = await seedStale(playwright, baseURL, 'held');
+      await openStale(page, s);
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let reached: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => (reached = resolve));
+      await page.route('**/api/v1/tasks?**', async (route) => {
+        if (!onlyFirst(s.first)(new URL(route.request().url()))) return route.continue();
+        reached();
+        await gate;
+        await route.continue();
+      });
+      await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+      await arrived;
+      for (const button of barButtons(page)) await expect(button).toBeDisabled(FIVE_SECONDS);
+      // The select-all checkbox above the list stays drawn, off; the list itself is its loading skeleton until the read lands (the
+      // table's own header checkbox with it), and the ticks are kept in the selection, as the bar's count shows.
+      await expect(page.getByTestId('select-all')).toBeDisabled();
+      await expect(page.getByTestId('tasks-skeleton')).toBeVisible();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      release();
+      await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(2, FIVE_SECONDS);
+      for (const button of barButtons(page)) await expect(button).toBeEnabled(FIVE_SECONDS);
+      for (const header of headers(page)) await expect(header).toBeEnabled(FIVE_SECONDS);
+      for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await s.api.dispose();
+    });
+
+    test('a filter change whose read is refused with a 500 keeps the previous rows, the five bulk buttons and the header checkbox off, and the ticks', async ({ page, playwright, baseURL }) => {
+      const s = await seedStale(playwright, baseURL, 'failed');
+      await openStale(page, s);
+      await page.route('**/api/v1/tasks?**', (route) =>
+        onlyFirst(s.first)(new URL(route.request().url()))
+          ? route.fulfill({
+              status: 500,
+              contentType: 'application/problem+json',
+              body: JSON.stringify({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'read refused', next: 'Try again.' }),
+            })
+          : route.continue(),
+      );
+      await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+      await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible(FIVE_SECONDS);
+      await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(3);
+      for (const button of barButtons(page)) await expect(button).toBeDisabled();
+      for (const header of headers(page)) await expect(header).toBeDisabled();
+      for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await s.api.dispose();
+    });
   });
 }
+
+// Phone only: the sticky bar replaces the New task button and nothing it or the navigation draws covers the last card.
+test.describe('phone bar reachability', () => {
+  test.use({ viewport: phone.size, hasTouch: true });
+
+  test('New task is hidden while rows are ticked, and the bar buttons and the last card checkbox are the elements at their points', async ({ page, playwright, baseURL }) => {
+    const slug = 'e2e-tb-phone-reach';
+    const api = await actorApi(playwright, baseURL, 'tb-reach');
+    await initiative(api, slug);
+    const tasks: Task[] = [];
+    for (const title of ['Reach one', 'Reach two', 'Reach three', 'Reach four', 'Reach five', 'Reach six']) tasks.push(await open(api, slug, title));
+    await openList(page, slug, tasks.length);
+    await expect(page.getByTestId('new-task-fab')).toBeVisible();
+    await box(page, tasks[0]).tap();
+    await expect(page.getByTestId('bulk-bar')).toBeVisible();
+    await expect(page.getByTestId('new-task-fab')).toBeHidden();
+    const hitsOwn = (target: Locator) =>
+      target.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return hit !== null && el.contains(hit);
+      });
+    // The bar sticks at the bottom of its list, above the tab bar, so it is reached by scrolling down the list: at the end of the page
+    // the last card is above it, and each button of the bar is the element at its point.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const buttons = page.getByTestId('bulk-bar').getByRole('button');
+    for (const name of ['Close (1)', 'Mark done (1)', 'Reopen (0)', 'Add tag (1)', 'Remove tag (0)', 'Clear selection']) {
+      const button = page.getByTestId('bulk-bar').getByRole('button', { name, exact: true });
+      await expect(button).toBeVisible();
+      expect(await hitsOwn(button), `${name} is covered`).toBe(true);
+    }
+    expect(await buttons.count()).toBeGreaterThanOrEqual(6);
+    const last = page.getByTestId('task-row').last();
+    const lastBox = last.getByTestId('select-row');
+    const barBox = (await page.getByTestId('bulk-bar').boundingBox())!;
+    const at = (await lastBox.boundingBox())!;
+    expect(at.y + at.height).toBeLessThanOrEqual(barBox.y + 1);
+    expect(await hitsOwn(lastBox), 'the last card checkbox is covered').toBe(true);
+    await lastBox.tap();
+    await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+    await page.getByRole('button', { name: 'Clear selection', exact: true }).tap();
+    await expect(page.getByTestId('bulk-bar')).toBeHidden();
+    await expect(page.getByTestId('new-task-fab')).toBeVisible();
+    await api.dispose();
+  });
+});
