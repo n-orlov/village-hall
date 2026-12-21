@@ -221,6 +221,76 @@ for (const vp of layoutViewports) {
       await api.dispose();
     });
 
+    // Show not ready is the toggle that starts a read: the read of the ready tasks carries `ready=true`, the one it starts does not.
+    async function openReady(page: Page, slug: string) {
+      await page.goto(`/#/backlog?initiative=${slug}`);
+      await expect(group(page, slug)).toBeVisible(FIVE_SECONDS);
+    }
+    const isWiderRead = (url: URL) => url.pathname === '/api/v1/tasks' && url.searchParams.get('ready') !== 'true';
+    const controlsOff = async (page: Page, slug: string) => {
+      for (const label of ['To top (2)', 'To bottom (2)', 'Close (2)']) await expect(bar(page, label)).toBeDisabled(FIVE_SECONDS);
+      await expect(group(page, slug).getByTestId('select-group')).toBeDisabled();
+    };
+
+    test('a Show not ready read held by a route turns To top, To bottom, Close and the group checkbox off, keeps the ticks, and turns them on when the read lands', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bb-${vp.name}-held-read`;
+      const api = await actorApi(playwright, baseURL, 'bb-held-read');
+      await initiative(api, slug);
+      const [t1, t2, t3] = await seed(api, slug, 3);
+      await openReady(page, slug);
+      await expectOrder(page, slug, [t1, t2, t3]);
+      await tick(page, t1, t3);
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let reached: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => (reached = resolve));
+      await page.route('**/api/v1/tasks?**', async (route) => {
+        if (!isWiderRead(new URL(route.request().url()))) return route.continue();
+        reached();
+        await gate;
+        await route.continue();
+      });
+      await page.getByTestId('backlog-notready').check();
+      await arrived;
+      await controlsOff(page, slug);
+      await expect(box(page, t1)).toBeChecked();
+      await expect(box(page, t3)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      release();
+      for (const label of ['To top (2)', 'To bottom (2)', 'Close (2)']) await expect(bar(page, label)).toBeEnabled(FIVE_SECONDS);
+      await expect(group(page, slug).getByTestId('select-group')).toBeEnabled();
+      await expect(box(page, t1)).toBeChecked();
+      await expect(box(page, t3)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await api.dispose();
+    });
+
+    test('a Show not ready read answered by a 500 keeps To top, To bottom, Close and the group checkbox off and the tiles ticked', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bb-${vp.name}-failed-read`;
+      const api = await actorApi(playwright, baseURL, 'bb-failed-read');
+      await initiative(api, slug);
+      const [t1, t2, t3] = await seed(api, slug, 3);
+      await openReady(page, slug);
+      await expectOrder(page, slug, [t1, t2, t3]);
+      await tick(page, t1, t3);
+      await page.route('**/api/v1/tasks?**', (route) =>
+        isWiderRead(new URL(route.request().url()))
+          ? route.fulfill({
+              status: 500,
+              contentType: 'application/problem+json',
+              body: JSON.stringify({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'read refused', next: 'Try again.' }),
+            })
+          : route.continue(),
+      );
+      await page.getByTestId('backlog-notready').check();
+      await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible(FIVE_SECONDS);
+      await controlsOff(page, slug);
+      await expect(box(page, t1)).toBeChecked();
+      await expect(box(page, t3)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await api.dispose();
+    });
+
     test('a group\'s select-all ticks its own tiles, shows the mixed state, and a shift range never leaves the group', async ({ page, playwright, baseURL }) => {
       const first = `e2e-bb-${vp.name}-ga`;
       const second = `e2e-bb-${vp.name}-gb`;

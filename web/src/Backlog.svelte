@@ -48,7 +48,7 @@
   import { toneClasses } from './lib/presentation';
   import { hashPath } from './lib/routes';
   import { currentBrowser } from './lib/session';
-  import { TasksApi } from './lib/tasks';
+  import { showsSkeleton, TasksApi } from './lib/tasks';
   import { taskHref } from './lib/taskPage';
   import { clearViewQuery, currentViewEnv, openView, saveViewQuery } from './lib/viewState';
 
@@ -400,7 +400,7 @@
     <p role="alert" class="mb-4 rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="backlog-error">{view.error}</p>
   {/if}
 
-  {#if view.loading}
+  {#if showsSkeleton(view.loading, view.tasks.length)}
     <div aria-busy="true" class="flex flex-col gap-3" data-testid="backlog-skeleton">
       <span class="sr-only">Loading the backlog…</span>
       {#each [0, 1, 2] as n (n)}
@@ -415,7 +415,7 @@
       {backlogFiltered(shown) ? 'No task matches these filters.' : 'Nothing is ready to start. Add a task with the quick-add box.'}
     </p>
   {:else}
-    <div class="flex flex-col gap-6">
+    <div class="flex flex-col gap-6" aria-busy={view.loading}>
       {#each groups as group (group.initiative)}
         {@const refs = refsOf(group)}
         {@const all = groupState(refs, (ref) => $selection.has(ref))}
