@@ -42,3 +42,46 @@ export function clearSelection(selection: Selection, running: boolean): void {
   if (clearDisabled(running, selection.isStale)) return;
   selection.clear();
 }
+
+/**
+ * The room the page keeps above the bulk bars it draws, so the toast (fixed above the phone tab bar) is never drawn over a
+ * bar's count or buttons: the height of the tallest bar shown, 0 with none. Each bar registers its own height while it shows
+ * (`set`) and drops it when it goes (`drop`); every change hands the new room to `write`, once per change of the room.
+ */
+export class BarRoom {
+  private readonly heights = new Map<object, number>();
+  private room = 0;
+
+  constructor(private readonly write: (px: number) => void) {}
+
+  /** The height of the tallest bar shown, 0 with none. */
+  get tallest(): number {
+    return this.room;
+  }
+
+  /** A bar shows at `height` px (a negative or non-finite height counts as 0). */
+  set(bar: object, height: number): void {
+    this.heights.set(bar, Number.isFinite(height) && height > 0 ? height : 0);
+    this.update();
+  }
+
+  /** A bar is gone. */
+  drop(bar: object): void {
+    if (this.heights.delete(bar)) this.update();
+  }
+
+  private update(): void {
+    const room = Math.max(0, ...this.heights.values());
+    if (room === this.room) return;
+    this.room = room;
+    this.write(room);
+  }
+}
+
+/** The CSS custom property the toast reads the room from (see `Toast.svelte`). */
+export const BAR_ROOM_PROPERTY = '--bulk-bar-room';
+
+/** The value of that property for a room of `px`: `112px`. */
+export function barRoomValue(px: number): string {
+  return `${px}px`;
+}

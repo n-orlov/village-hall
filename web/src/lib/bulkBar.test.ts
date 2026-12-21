@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BatchRunner } from './batch';
-import { actionsDisabled, barProgress, barShown, clearDisabled, clearSelection, countLabel, progressLabel } from './bulkBar';
+import { BAR_ROOM_PROPERTY, BarRoom, actionsDisabled, barProgress, barRoomValue, barShown, clearDisabled, clearSelection, countLabel, progressLabel } from './bulkBar';
 import { Selection } from './selection';
 
 function ticked(): Selection {
@@ -90,5 +90,76 @@ describe('clear handler', () => {
     const s = ticked();
     clearSelection(s, true);
     expect(s.keys).toEqual(['a', 'b']);
+  });
+});
+
+describe('bar room above the bulk bars', () => {
+  function room() {
+    const written: number[] = [];
+    return { r: new BarRoom((px) => written.push(px)), written };
+  }
+
+  it('is 0 with no bar, and writes nothing until a bar shows', () => {
+    const { r, written } = room();
+    expect(r.tallest).toBe(0);
+    r.drop({});
+    expect(written).toEqual([]);
+  });
+
+  it('is the height of the one bar shown, and 0 again when it goes', () => {
+    const { r, written } = room();
+    const bar = {};
+    r.set(bar, 112);
+    expect(r.tallest).toBe(112);
+    r.drop(bar);
+    expect(r.tallest).toBe(0);
+    expect(written).toEqual([112, 0]);
+  });
+
+  it('is the tallest of several bars, and follows a bar that grows, shrinks or goes', () => {
+    const { r, written } = room();
+    const done = {};
+    const expired = {};
+    r.set(done, 60);
+    r.set(expired, 104);
+    expect(r.tallest).toBe(104);
+    r.set(done, 150);
+    expect(r.tallest).toBe(150);
+    r.set(done, 50);
+    expect(r.tallest).toBe(104);
+    r.drop(expired);
+    expect(r.tallest).toBe(50);
+    expect(written).toEqual([60, 104, 150, 104, 50]);
+  });
+
+  it('writes only when the room changes', () => {
+    const { r, written } = room();
+    const a = {};
+    const b = {};
+    r.set(a, 80);
+    r.set(a, 80);
+    r.set(b, 40);
+    r.drop(b);
+    r.drop(b);
+    expect(written).toEqual([80]);
+  });
+
+  it('counts a bar not yet measured, a negative or a non-finite height as 0', () => {
+    const { r, written } = room();
+    const a = {};
+    r.set(a, 0);
+    r.set({}, -5);
+    r.set({}, Number.NaN);
+    r.set({}, Number.POSITIVE_INFINITY);
+    expect(r.tallest).toBe(0);
+    expect(written).toEqual([]);
+    r.set(a, 1);
+    expect(written).toEqual([1]);
+  });
+
+  it('names the property the toast reads and words its value in px', () => {
+    expect(BAR_ROOM_PROPERTY).toBe('--bulk-bar-room');
+    expect(barRoomValue(0)).toBe('0px');
+    expect(barRoomValue(112.5)).toBe('112.5px');
   });
 });

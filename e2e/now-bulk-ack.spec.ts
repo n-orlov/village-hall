@@ -9,6 +9,8 @@ import { layoutViewports } from './viewports';
 // own pair of initiatives; the initiative filter scopes what the band shows, so the board the other specs share is left alone.
 const FIVE_SECONDS = { timeout: 5000 };
 
+type Box = { x: number; y: number; width: number; height: number };
+
 interface Lease {
   lease: string;
   task: string;
@@ -350,6 +352,49 @@ for (const vp of layoutViewports) {
       await expect(ackSelected).toBeEnabled(FIVE_SECONDS);
       await expect(ackAll).toBeEnabled(FIVE_SECONDS);
       for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await s.api.dispose();
+    });
+
+    // The cross-band batch above ends in a toast; with a refused row the Done bar stays, stuck to the bottom of the screen at the
+    // end of the page. The toast is drawn clear of every bar (on the phone it rises above the tallest one), and on the phone a bar
+    // scrolled up with its band passes under the top bar rather than over it.
+    test('the batch toast is drawn clear of the bulk bars, and a bar scrolled up passes under the phone top bar', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-clear`);
+      const refs: string[] = [];
+      for (const title of ['Finished clear', 'Finished refused']) {
+        const ref = (await created(s.api, '/api/v1/tasks', { initiative: s.first, title })).ref;
+        expect((await s.api.post(`/api/v1/tasks/${ref}/done`, { data: {} })).status()).toBe(200);
+        refs.push(ref);
+      }
+      await page.route(`**/api/v1/tasks/${refs[1]}/close`, (route) => route.fulfill(refusal('task is held elsewhere')));
+      await openExpired(page, s.first);
+      for (const [ref, title] of [[refs[0], 'Finished clear'], [refs[1], 'Finished refused']]) {
+        const box = band(page, 'done').getByRole('checkbox', { name: `Select ${ref} ${title}`, exact: true });
+        await expect(box).toBeVisible(FIVE_SECONDS);
+        await box.check();
+      }
+      await rowBox(page, s.leases[0]).check();
+      const doneBar = band(page, 'done').getByTestId('bulk-bar');
+      const expiredBar = band(page, 'expired').getByTestId('bulk-bar');
+      await doneBar.getByRole('button', { name: 'Close selected (2)' }).click();
+      await page.getByRole('dialog', { name: 'Close tasks' }).getByRole('button', { name: 'Close 2', exact: true }).click();
+      const toast = page.getByTestId('toast');
+      await expect(toast).toHaveText(`Closed 1, 1 failed: ${refs[1]} task is held elsewhere`, FIVE_SECONDS);
+      await expect(doneBar.getByTestId('bulk-count')).toHaveText('1 selected');
+      await doneBar.getByRole('button', { name: 'Close selected (1)' }).scrollIntoViewIfNeeded();
+      const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+      const toastBox = (await toast.boundingBox())!;
+      for (const bar of [doneBar, expiredBar]) expect(overlaps(toastBox, (await bar.boundingBox())!)).toBe(false);
+      if (vp.name !== 'phone') return s.api.dispose();
+      // The Expired bar is scrolled up to the top of the screen: where it meets the top bar, the top bar is what is drawn.
+      const topbar = page.getByTestId('topbar');
+      const top = (await topbar.boundingBox())!;
+      await page.evaluate((dy) => window.scrollBy(0, dy), (await expiredBar.boundingBox())!.y - top.height / 2);
+      await expect.poll(async () => overlaps((await expiredBar.boundingBox())!, top), FIVE_SECONDS).toBe(true);
+      const bar = (await expiredBar.boundingBox())!;
+      const y = Math.max(bar.y, top.y) + 2;
+      const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-testid="topbar"]') != null, [bar.x + bar.width / 2, y] as const);
+      expect(hit).toBe(true);
       await s.api.dispose();
     });
 
