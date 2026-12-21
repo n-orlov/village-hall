@@ -132,14 +132,34 @@ describe('a block already in place', () => {
     selection.toggle('aa-2');
     const result = await new BatchRunner().run(plan.items, blockStep(plan, async (ref) => void calls.push(ref)), { selection, verb: MOVE_VERB });
     expect(calls).toEqual([]);
+    expect(result?.outcomes).toEqual([
+      { key: 'aa-2', ref: 'aa-2', status: 'ok' },
+      { key: 'aa-1', ref: 'aa-1', status: 'ok' },
+    ]);
     expect(result?.summary).toBe('Moved 2');
     expect(selection.count).toBe(0);
   });
 
-  it('at the bottom sends nothing for To bottom and counts every tile ok', () => {
+  it('at the bottom sends nothing for To bottom and counts every tile ok', async () => {
     const plan = planBlockMove('bottom', [A], ticks('aa-4', 'aa-5'));
     expect(plan.moves.size).toBe(0);
-    expect(plan.items.map((i) => i.ref)).toEqual(['aa-4', 'aa-5']);
+    expect(plan.items).toEqual([
+      { key: 'aa-4', ref: 'aa-4' },
+      { key: 'aa-5', ref: 'aa-5' },
+    ]);
+    const calls: string[] = [];
+    const selection = new Selection();
+    selection.setVisible(['aa-1', 'aa-2', 'aa-3', 'aa-4', 'aa-5']);
+    selection.toggle('aa-4');
+    selection.toggle('aa-5');
+    const result = await new BatchRunner().run(plan.items, blockStep(plan, async (ref) => void calls.push(ref)), { selection, verb: MOVE_VERB });
+    expect(calls).toEqual([]);
+    expect(result?.outcomes).toEqual([
+      { key: 'aa-4', ref: 'aa-4', status: 'ok' },
+      { key: 'aa-5', ref: 'aa-5', status: 'ok' },
+    ]);
+    expect(result?.summary).toBe('Moved 2');
+    expect(selection.count).toBe(0);
   });
 
   it('a single tile that is first (To top) or last (To bottom) sends nothing', () => {
@@ -183,6 +203,12 @@ describe('a stationary group with a moving group', () => {
     expect(calls).toEqual([
       ['bb-3', 0],
       ['bb-2', 0],
+    ]);
+    expect(result?.outcomes).toEqual([
+      { key: 'aa-2', ref: 'aa-2', status: 'ok' },
+      { key: 'aa-1', ref: 'aa-1', status: 'ok' },
+      { key: 'bb-3', ref: 'bb-3', status: 'ok' },
+      { key: 'bb-2', ref: 'bb-2', status: 'ok' },
     ]);
     expect(result?.summary).toBe('Moved 4');
     expect(selection.keys).toEqual(['bb-1']);
