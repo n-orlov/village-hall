@@ -162,9 +162,12 @@ export function planTag(action: TagAction, rows: readonly BulkRow[], text: strin
   return { kind: 'ready', tag, plan: split(rows, (row) => skipReason(action, row) ?? rowSkip(row)) };
 }
 
-/** The tags Remove tag offers: the own tags of the ticked rows it applies to, each once, sorted. */
+/**
+ * The tags the Remove tag field offers: the own tags of the ticked rows (PRD R7), each once, sorted. A closed row's own tags are
+ * offered too; the plan then skips that row as closed, and only the rows the button counts are changed.
+ */
 export function removableTags(rows: readonly BulkRow[]): string[] {
-  const own = rows.filter((row) => appliesTo('removeTag', row)).flatMap((row) => ownTags(row.tag_marks));
+  const own = rows.flatMap((row) => ownTags(row.tag_marks));
   return [...new Set(own)].sort();
 }
 

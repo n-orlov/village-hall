@@ -26,14 +26,18 @@ const own = (...tags: string[]) => tags.map((tag) => ({ tag, source: 'task' as c
 const row = (ref: string, status: string, extra: Partial<Record<'leases' | 'marks', unknown[]>> = {}): BulkRow =>
   ({ ref, title: `Title of ${ref}`, status, tag_marks: extra.marks ?? [], live_leases: extra.leases ?? [] }) as BulkRow;
 
-// the six row kinds of the criteria
-const open = row('aa-1', 'open');
-const openLeased = row('aa-2', 'open', { leases: [lease('L3', 'alice')] });
-const done = row('aa-3', 'done');
-const doneUnleased = row('aa-4', 'done', { leases: [] });
-const closed = row('aa-5', 'closed');
-const closedUnleased = row('aa-6', 'closed', { leases: [] });
-const six = [open, openLeased, done, doneUnleased, closed, closedUnleased];
+// the six row kinds of the criteria: open, done and closed, each without and with a live lease, each with an own tag so that
+// Remove tag's rule is decided by status and lease alone (the server never leaves a live lease on a done or closed task, but
+// the rules must not depend on that)
+const mark = { marks: own('x') };
+const open = row('aa-1', 'open', mark);
+const openLeased = row('aa-2', 'open', { ...mark, leases: [lease('L3', 'alice')] });
+const done = row('aa-3', 'done', mark);
+const doneLeased = row('aa-4', 'done', { ...mark, leases: [lease('L5', 'bob')] });
+const closed = row('aa-5', 'closed', mark);
+const closedLeased = row('aa-6', 'closed', { ...mark, leases: [lease('L6', 'cy')] });
+const six = [open, openLeased, done, doneLeased, closed, closedLeased];
+const plain = row('aa-7', 'open');
 
 function applied(action: TasksAction, rows: readonly BulkRow[]): string[] {
   return rows.filter((r) => appliesTo(action, r)).map((r) => r.ref);
@@ -56,9 +60,23 @@ describe('applies-to per action over six row kinds', () => {
     expect(applied('addTag', six)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4']);
   });
 
-  it('Remove tag counts the rows that are not closed and carry an own tag', () => {
-    const tagged = [row('t-1', 'open', { marks: own('x') }), row('t-2', 'done', { marks: own('y') }), row('t-3', 'closed', { marks: own('x') }), open];
-    expect(applied('removeTag', tagged)).toEqual(['t-1', 't-2']);
+  it('Remove tag counts the rows that are not closed and carry an own tag, leased or not', () => {
+    expect(applied('removeTag', six)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4']);
+  });
+
+  it('Remove tag does not count a row, open or done, with no own tag', () => {
+    expect(applied('removeTag', [plain, row('aa-8', 'done'), row('aa-9', 'done', { leases: [lease('L9', 'dee')] })])).toEqual([]);
+  });
+
+  it('each action decides each of the six kinds as the matrix says', () => {
+    const matrix = Object.fromEntries(TASKS_ACTIONS.map((a) => [a, six.map((r) => appliesTo(a, r))]));
+    expect(matrix).toEqual({
+      close: [true, true, true, true, false, false],
+      done: [true, false, false, false, false, false],
+      reopen: [false, false, true, true, true, true],
+      addTag: [true, true, true, true, false, false],
+      removeTag: [true, true, true, true, false, false],
+    });
   });
 
   it('a tag only an initiative or an actor kind gives is not an own tag for Remove tag', () => {
@@ -68,7 +86,7 @@ describe('applies-to per action over six row kinds', () => {
   });
 
   it('counts per action are the number of rows each applies to, over nothing and over the six', () => {
-    expect(TASKS_ACTIONS.map((a) => actionCount(a, six))).toEqual([4, 1, 4, 4, 0]);
+    expect(TASKS_ACTIONS.map((a) => actionCount(a, six))).toEqual([4, 1, 4, 4, 4]);
     expect(TASKS_ACTIONS.map((a) => actionCount(a, []))).toEqual([0, 0, 0, 0, 0]);
   });
 
@@ -101,6 +119,16 @@ describe('the skipped reasons', () => {
     expect(skipReason('done', openLeased)).toBe('held by alice (L3)');
   });
 
+  it('a done or closed row with a live lease is skipped for its status, not its lease', () => {
+    expect(skipReason('done', doneLeased)).toBe('already done');
+    expect(skipReason('done', closedLeased)).toBe('closed');
+    expect(skipReason('close', closedLeased)).toBe('already closed');
+    expect(skipReason('addTag', closedLeased)).toBe('closed');
+    expect(skipReason('removeTag', closedLeased)).toBe('closed');
+    expect(skipReason('reopen', doneLeased)).toBeUndefined();
+    expect(skipReason('reopen', closedLeased)).toBeUndefined();
+  });
+
   it('Mark done lists every lease of a row, comma separated, whoever holds it', () => {
     const two = row('aa-9', 'open', { leases: [lease('L3', 'alice'), lease('L7', 'bob:ralph')] });
     expect(skipReason('done', two)).toBe('held by alice (L3), held by bob:ralph (L7)');
@@ -108,7 +136,9 @@ describe('the skipped reasons', () => {
 
   it('a live lease does not stop Close, Reopen or a tag change', () => {
     expect(skipReason('close', openLeased)).toBeUndefined();
+    expect(skipReason('close', doneLeased)).toBeUndefined();
     expect(skipReason('addTag', openLeased)).toBeUndefined();
+    expect(skipReason('removeTag', openLeased)).toBeUndefined();
   });
 
   it('a plan of Mark done keeps the skipped rows in order with ref, title and reason, and the rows to change in order', () => {
@@ -132,6 +162,18 @@ describe('the skipped reasons', () => {
     expect(reopen.skipped.map((s) => [s.ref, s.reason])).toEqual([
       ['aa-1', 'already open'],
       ['aa-2', 'already open'],
+    ]);
+  });
+
+  it('a plan of Mark done over the six changes the open unleased row and gives each other its reason', () => {
+    const plan = planSimple('done', six);
+    expect(plan.change.map((r) => r.ref)).toEqual(['aa-1']);
+    expect(plan.skipped.map((s) => [s.ref, s.reason])).toEqual([
+      ['aa-2', 'held by alice (L3)'],
+      ['aa-3', 'already done'],
+      ['aa-4', 'already done'],
+      ['aa-5', 'closed'],
+      ['aa-6', 'closed'],
     ]);
   });
 
@@ -237,12 +279,18 @@ describe('the Remove tag count and offered tags', () => {
     expect(actionCount('removeTag', rows)).toBe(2);
   });
 
-  it('offers each own tag of those rows once, sorted, and no inherited tag or tag of a closed row', () => {
-    expect(removableTags(rows)).toEqual(['alpha', 'beta', 'zed']);
+  it('offers each own tag of the ticked rows once, sorted, a closed row\'s own tag included, and no inherited tag', () => {
+    expect(removableTags(rows)).toEqual(['alpha', 'beta', 'gone', 'zed']);
+  });
+
+  it('offers the own tags of a selection of closed rows only, though the count is zero', () => {
+    const closedOnly = [row('c-1', 'closed', { marks: own('old') }), row('c-2', 'closed', { marks: own('old', 'aged') })];
+    expect(actionCount('removeTag', closedOnly)).toBe(0);
+    expect(removableTags(closedOnly)).toEqual(['aged', 'old']);
   });
 
   it('offers nothing when no ticked row carries an own tag', () => {
-    expect(removableTags([open, closed])).toEqual([]);
+    expect(removableTags([plain, row('c-3', 'closed', { marks: [{ tag: 'team', source: 'initiative' as const }] })])).toEqual([]);
     expect(removableTags([])).toEqual([]);
   });
 });
@@ -256,6 +304,13 @@ describe('the lease lines', () => {
     const two = row('aa-9', 'open', { leases: [lease('L3', 'alice', 'one'), lease('L4', 'bob', 'two')] });
     expect(closeLeaseLines([open, two])).toEqual([
       { ref: 'aa-9', title: 'Title of aa-9', lines: ['ends lease L3 of alice: one', 'ends lease L4 of bob: two'] },
+    ]);
+  });
+
+  it('the lease lines of a Close over the six are those of the leased rows it closes', () => {
+    expect(closeLeaseLines(planSimple('close', six).change)).toEqual([
+      { ref: 'aa-2', title: 'Title of aa-2', lines: ['ends lease L3 of alice: work'] },
+      { ref: 'aa-4', title: 'Title of aa-4', lines: ['ends lease L5 of bob: work'] },
     ]);
   });
 
