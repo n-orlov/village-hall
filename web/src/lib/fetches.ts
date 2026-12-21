@@ -64,6 +64,16 @@ export class Fetches {
   get busy(): boolean {
     return this.loading.size > 0;
   }
+
+  /**
+   * Whether a loading fetch that can still be shown is pending: the `loading` of a list whose fetches land through `settle`. A
+   * loading fetch older than the newest answer shown is obsolete (its answer and its failure would both be dropped), so once a
+   * newer fetch, quiet or not, has answered, the list is not held loading by it.
+   */
+  get awaiting(): boolean {
+    for (const ticket of this.loading) if (ticket > this.landedOk) return true;
+    return false;
+  }
 }
 
 /** The text of a thrown value: an Error's message, else the value itself. */

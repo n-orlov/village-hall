@@ -718,6 +718,120 @@ for (const vp of layoutViewports) {
       });
     }
 
+    // A read older than an answer a side already holds can change nothing, so it holds nothing back (`Fetches.awaiting`): once each
+    // side has an answer for the filters now set, the rows publish, the ticks no longer drawn are pruned and the controls come back
+    // on at once, while the obsolete reads are still out; and when those land they overwrite nothing.
+    const rowsDrawn = (page: Page) => page.locator('[data-testid="task-row"], [data-testid="needs-row"]');
+    async function tickAll(page: Page, s: Awaited<ReturnType<typeof seedStale>>) {
+      await box(page, s.other).check();
+      await expect(page.getByTestId('bulk-count')).toHaveText('3 selected');
+    }
+    async function expectAnswered(page: Page, s: Awaited<ReturnType<typeof seedStale>>) {
+      await expect(rowsDrawn(page)).toHaveCount(2, FIVE_SECONDS);
+      await expect(box(page, s.other)).toHaveCount(0);
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected', FIVE_SECONDS);
+      for (const button of barButtons(page)) await expect(button).toBeEnabled(FIVE_SECONDS);
+      for (const header of headers(page)) await expect(header).toBeEnabled(FIVE_SECONDS);
+      for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
+    }
+    /** Holds the first read of each side under `slug` until `release(side)`; later reads of a side go to `later(side)`. */
+    async function holdFirstReads(page: Page, slug: string, later: (side: 'table' | 'section', route: Route) => Promise<void>) {
+      const gates = { table: Promise.withResolvers<void>(), section: Promise.withResolvers<void>() };
+      const arrived = { table: Promise.withResolvers<void>(), section: Promise.withResolvers<void>() };
+      const seen = { table: 0, section: 0 };
+      await page.route('**/api/v1/tasks?**', async (route) => {
+        const url = new URL(route.request().url());
+        if (!onlyFirst(slug)(url)) return route.continue();
+        const side = isSection(url) ? 'section' : 'table';
+        seen[side]++;
+        if (seen[side] > 1) return later(side, route);
+        arrived[side].resolve();
+        await gates[side].promise;
+        return route.continue().catch(() => undefined);
+      });
+      return {
+        arrived: () => Promise.all([arrived.table.promise, arrived.section.promise]),
+        release: (side: 'table' | 'section') => gates[side].resolve(),
+      };
+    }
+    const quietOk = (page: Page, slug: string, side: 'table' | 'section') =>
+      page.waitForResponse((r) => onlyFirst(slug)(new URL(r.url())) && isSection(new URL(r.url())) === (side === 'section') && r.status() === 200);
+
+    for (const failed of ['table', 'section'] as const) {
+      const answered = failed === 'table' ? 'section' : 'table';
+      test(`with both filter-change reads held, a live refresh that answers the ${answered} and is refused on the ${failed}: releasing the ${failed} read alone publishes, prunes and turns the controls on`, async ({ page, playwright, baseURL }) => {
+        const s = await seedStale(playwright, baseURL, `split-${failed}`);
+        await openStale(page, s);
+        await tickAll(page, s);
+        const held = await holdFirstReads(page, s.first, (side, route) => (side === failed ? refuse(route) : route.continue()));
+        await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+        await held.arrived();
+        const quiet = quietOk(page, s.first, answered);
+        expect((await s.api.put(`/api/v1/tasks/${s.other.ref}/tags/split`)).status()).toBe(200);
+        await quiet;
+        await expect(page.getByRole('alert').filter({ hasText: 'read refused' })).toBeVisible(FIVE_SECONDS);
+        // The refused side has no answer for the new filters yet: the last complete rows, all three ticks and the off controls stay.
+        await expect(rowsDrawn(page)).toHaveCount(3);
+        for (const button of barButtons(page)) await expect(button).toBeDisabled();
+        for (const header of headers(page)) await expect(header).toBeDisabled();
+        await expect(page.getByTestId('bulk-count')).toHaveText('3 selected');
+        held.release(failed);
+        // The other side's own filter-change read is still held: it is older than the answer that side holds, so nothing waits on it.
+        await expectAnswered(page, s);
+        const late = page.waitForResponse((r) => onlyFirst(s.first)(new URL(r.url())) && isSection(new URL(r.url())) === (answered === 'section'));
+        held.release(answered);
+        await late;
+        await expect(page.getByTestId('tasks-rows')).toHaveAttribute('aria-busy', 'false');
+        await expectAnswered(page, s);
+        await s.api.dispose();
+      });
+    }
+
+    test('with both filter-change reads held, a live refresh that answers both sides publishes, prunes and turns the controls on while both are still out', async ({ page, playwright, baseURL }) => {
+      const s = await seedStale(playwright, baseURL, 'both-quiet');
+      await openStale(page, s);
+      await tickAll(page, s);
+      const held = await holdFirstReads(page, s.first, (_side, route) => route.continue());
+      await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+      await held.arrived();
+      await expect(rowsDrawn(page)).toHaveCount(3);
+      for (const button of barButtons(page)) await expect(button).toBeDisabled(FIVE_SECONDS);
+      for (const header of headers(page)) await expect(header).toBeDisabled();
+      await expect(page.getByTestId('bulk-count')).toHaveText('3 selected');
+      expect((await s.api.put(`/api/v1/tasks/${s.other.ref}/tags/both`)).status()).toBe(200);
+      await expectAnswered(page, s);
+      await expect(page.getByTestId('tasks-rows')).toHaveAttribute('aria-busy', 'false');
+      held.release('table');
+      held.release('section');
+      await expectAnswered(page, s);
+      await s.api.dispose();
+    });
+
+    test('the reads of a filter since replaced, still held, keep nothing off once the newer filter is answered, and overwrite nothing when they land', async ({ page, playwright, baseURL }) => {
+      const s = await seedStale(playwright, baseURL, 'replaced');
+      await openStale(page, s);
+      await tickAll(page, s);
+      const held = await holdFirstReads(page, s.second, (_side, route) => route.continue());
+      await page.goto(`/#/tasks?initiative=${s.second}&status=all`);
+      await held.arrived();
+      await expect(page.getByTestId('bulk-count')).toHaveText('3 selected');
+      for (const button of barButtons(page)) await expect(button).toBeDisabled(FIVE_SECONDS);
+      await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+      await expectAnswered(page, s);
+      await expect(page.getByTestId('tasks-rows')).toHaveAttribute('aria-busy', 'false');
+      const late = Promise.all(
+        (['table', 'section'] as const).map((side) =>
+          page.waitForResponse((r) => onlyFirst(s.second)(new URL(r.url())) && isSection(new URL(r.url())) === (side === 'section')),
+        ),
+      );
+      held.release('table');
+      held.release('section');
+      await late;
+      await expect(rowsDrawn(page)).toHaveCount(2);
+      await expectAnswered(page, s);
+      await s.api.dispose();
+    });
+
     // A live refresh under the filter shown that fails says why, but the rows still answer the filters: the controls stay on.
     for (const side of ['table', 'section'] as const) {
       test(`a live refresh whose ${side} read is refused leaves the rows, the ticks and the controls on`, async ({ page, playwright, baseURL }) => {

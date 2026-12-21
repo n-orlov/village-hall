@@ -182,7 +182,7 @@ export function visibleOrder(needs: Pick<NeedsAttention, 'items'>, table: readon
 /** One side of the view, the section or the table: whether the rows it holds were read under the filters now set. */
 export interface SideRead {
   answersFilter: boolean;
-  /** A read that is not a live refresh is out. */
+  /** A read that is not a live refresh is out and is newer than the answer the side holds (`Fetches.awaiting`). */
   loading: boolean;
 }
 

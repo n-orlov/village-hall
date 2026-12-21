@@ -200,7 +200,7 @@ describe('TasksStore refresh (a live event)', () => {
     expect(s.state.tasks.map((t) => t.ref)).toEqual(['new']);
   });
 
-  it('a first load still pending keeps the list loading after a refresh lands', async () => {
+  it('a first load still pending holds no loading once a newer refresh has answered: that load can change nothing', async () => {
     const { gates, list } = gated();
     const s = new TasksStore({ list }, () => undefined);
     const first = s.load();
@@ -208,11 +208,25 @@ describe('TasksStore refresh (a live event)', () => {
     const again = s.refresh();
     gates[1]!.resolve([task('x')]);
     await again;
-    expect(s.state.loading).toBe(true);
+    expect(s.state).toMatchObject({ loading: false, answersFilter: true });
     gates[0]!.resolve([task('old')]);
     await first;
     expect(s.state.loading).toBe(false);
     expect(s.state.tasks.map((t) => t.ref)).toEqual(['x']);
+  });
+
+  it('a first load still pending keeps the list loading after a newer refresh failed', async () => {
+    const { gates, list } = gated();
+    const s = new TasksStore({ list }, () => undefined);
+    const first = s.load();
+    await tick();
+    const again = s.refresh();
+    gates[1]!.reject(new InitiativesError(500, 'down'));
+    await again;
+    expect(s.state).toMatchObject({ loading: true, answersFilter: false, error: 'down' });
+    gates[0]!.resolve([task('x')]);
+    await first;
+    expect(s.state).toMatchObject({ loading: false, answersFilter: true });
   });
 
   it('refreshes that keep overlapping do not hold the skeleton once the first load has landed', async () => {
@@ -673,7 +687,7 @@ describe('TasksStore answersFilter (the rows held were read under the filter now
     const again = s.refresh();
     gates[1]!([task('x')]);
     await again;
-    expect(s.state).toMatchObject({ answersFilter: true, loading: true });
+    expect(s.state).toMatchObject({ answersFilter: true, loading: false });
     gates[0]!([task('old')]);
     await first;
     expect(s.state.tasks.map((t) => t.ref)).toEqual(['x']);
@@ -765,7 +779,7 @@ describe('TasksStore answersFilter (the rows held were read under the filter now
       await tick();
       gates[1]!.settle([task('done-2')]);
       await quiet;
-      expect(s.state).toMatchObject({ answersFilter: true, loading: true, error: undefined });
+      expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: undefined });
       gates[0]!.settle(new InitiativesError(500, 'late'));
       await changing;
       expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: undefined });

@@ -72,7 +72,10 @@ export interface NeedsState {
   needs: NeedsAttention;
   /** Why the section could not be read; the section keeps what it had. */
   error: string | undefined;
-  /** A read that is not a live refresh is out: the section may not answer the filters yet. */
+  /**
+   * A read that is not a live refresh is out and can still be shown: the section may not answer the filters yet. One older than an
+   * answer already shown (a live refresh sent after it landed first) no longer counts (`Fetches.awaiting`).
+   */
   loading: boolean;
   /** The section was read under the filters now set (see `TasksState.answersFilter`): a quiet refresh that fails leaves it as it was. */
   answersFilter: boolean;
@@ -125,7 +128,7 @@ export class NeedsStore {
     let shown: Partial<NeedsState> = {};
     if (settled.data && needs !== undefined) shown = { needs, answersFilter: true, ...(settled.clearsError ? { error: undefined } : {}) };
     else if (settled.error) shown = { error: failure };
-    this.set({ ...shown, loading: this.fetches.busy });
+    this.set({ ...shown, loading: this.fetches.awaiting });
   }
 
   private set(patch: Partial<NeedsState>): void {

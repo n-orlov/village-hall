@@ -152,18 +152,35 @@ describe('NeedsStore', () => {
     expect(s.state.needs.items.map((t) => t.ref)).toEqual(['a-2']);
   });
 
-  it('stays loading until the last loud read lands, even when a newer quiet one landed first', async () => {
+  it('is not held loading by a loud read older than a newer quiet answer, which that read then changes nothing of', async () => {
     const gates: ((n: NeedsAttention) => void)[] = [];
     const s = new NeedsStore(() => new Promise<NeedsAttention>((resolve) => gates.push(resolve)), () => undefined);
     const loud = s.load(new URLSearchParams('a=1'));
-    const quiet = s.load(new URLSearchParams('a=2'), true);
+    expect(s.state.loading).toBe(true);
+    const quiet = s.load(new URLSearchParams('a=1'), true);
     gates[1]!(some('quiet-1'));
     await quiet;
-    expect(s.state.loading).toBe(true);
+    expect(s.state).toMatchObject({ loading: false, answersFilter: true });
     gates[0]!(some('old-1'));
     await loud;
-    expect(s.state.loading).toBe(false);
+    expect(s.state).toMatchObject({ loading: false, answersFilter: true });
     expect(s.state.needs.items.map((t) => t.ref)).toEqual(['quiet-1']);
+  });
+
+  it('stays loading while its loud read is out when the newer quiet read failed', async () => {
+    const gates: { settle: (n: NeedsAttention | Error) => void }[] = [];
+    const s = new NeedsStore(
+      () => new Promise<NeedsAttention>((resolve, reject) => gates.push({ settle: (n) => (n instanceof Error ? reject(n) : resolve(n)) })),
+      () => undefined,
+    );
+    const loud = s.load(new URLSearchParams('a=1'));
+    const quiet = s.load(new URLSearchParams('a=1'), true);
+    gates[1]!.settle(new Error('boom'));
+    await quiet;
+    expect(s.state).toMatchObject({ loading: true, answersFilter: false, error: 'boom' });
+    gates[0]!.settle(some('loud-1'));
+    await loud;
+    expect(s.state).toMatchObject({ loading: false, answersFilter: true, error: 'boom' });
   });
 
   it('is not loading after a failed read, which keeps the error', async () => {

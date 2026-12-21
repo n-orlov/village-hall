@@ -128,3 +128,59 @@ describe('Fetches.settle (answers and failures kept apart)', () => {
     expect(f.busy).toBe(false);
   });
 });
+
+describe('Fetches.awaiting (a loading fetch that can still be shown is out)', () => {
+  it('is false before any fetch and true while a loading fetch is out, false once it settles, worked or failed', () => {
+    const f = new Fetches();
+    expect(f.awaiting).toBe(false);
+    const a = f.begin();
+    expect(f.awaiting).toBe(true);
+    f.settle(a, false);
+    expect(f.awaiting).toBe(false);
+    const b = f.begin();
+    f.settle(b, true);
+    expect(f.awaiting).toBe(false);
+  });
+
+  it('a quiet fetch alone never makes it true', () => {
+    const f = new Fetches();
+    f.begin(true);
+    expect(f.awaiting).toBe(false);
+  });
+
+  it('turns false when a newer fetch, quiet or not, answers while an older loading fetch is still out', () => {
+    for (const quiet of [true, false]) {
+      const f = new Fetches();
+      const old = f.begin();
+      const newer = f.begin(quiet);
+      expect(f.settle(newer, true).data).toBe(true);
+      expect(f.awaiting).toBe(false);
+      expect(f.busy).toBe(true);
+      expect(f.settle(old, true)).toEqual({ data: false, clearsError: false, error: false });
+      expect(f.awaiting).toBe(false);
+    }
+  });
+
+  it('stays true when the newer fetch failed, or answered under a replaced filter, until the older loading fetch lands', () => {
+    const f = new Fetches();
+    const old = f.begin();
+    const failed = f.begin(true);
+    f.settle(failed, false);
+    expect(f.awaiting).toBe(true);
+    const stale = f.begin(true);
+    f.settle(stale, true, false);
+    expect(f.awaiting).toBe(true);
+    f.settle(old, true);
+    expect(f.awaiting).toBe(false);
+  });
+
+  it('stays true for a loading fetch newer than the answer shown', () => {
+    const f = new Fetches();
+    const quiet = f.begin(true);
+    const load = f.begin();
+    f.settle(quiet, true);
+    expect(f.awaiting).toBe(true);
+    f.settle(load, true);
+    expect(f.awaiting).toBe(false);
+  });
+});

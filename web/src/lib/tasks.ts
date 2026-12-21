@@ -290,6 +290,10 @@ export class TasksApi {
 export interface TasksState {
   tasks: TaskListItem[];
   filter: TasksFilter;
+  /**
+   * A read that is not a live refresh is out and can still be shown. One older than an answer already shown (a live refresh sent
+   * after it that landed first) can change nothing, so it holds no `loading` (`Fetches.awaiting`).
+   */
   loading: boolean;
   /** Why the list could not be read. */
   error: string | undefined;
@@ -366,7 +370,7 @@ export class TasksStore {
     let shown: Partial<TasksState> = {};
     if (settled.data && tasks !== undefined) shown = { tasks, answersFilter: true, ...(settled.clearsError ? { error: undefined } : {}) };
     else if (settled.error) shown = { error: failure };
-    this.set({ ...shown, loading: this.fetches.busy });
+    this.set({ ...shown, loading: this.fetches.awaiting });
   }
 
   /** Switches to a filter and fetches the list under it. */
