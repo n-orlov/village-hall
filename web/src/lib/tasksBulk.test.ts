@@ -1,0 +1,353 @@
+import { describe, expect, it } from 'vitest';
+import { MAX_TAGS } from './taskTags';
+import { readNeeds, withoutNeeds, type PageReader } from './needsAttention';
+import {
+  actionCount,
+  actionLabel,
+  appliesTo,
+  closeLeaseLines,
+  leaseLine,
+  planSimple,
+  planTag,
+  removableTags,
+  skipReason,
+  TASKS_ACTIONS,
+  tasksBulkDisabled,
+  tasksReadState,
+  visibleOrder,
+  type BulkRow,
+  type SideRead,
+  type TasksAction,
+} from './tasksBulk';
+
+type Lease = BulkRow['live_leases'][number];
+const lease = (ref: string, actor: string, intent = 'work'): Lease => ({ ref, actor, intent }) as Lease;
+const own = (...tags: string[]) => tags.map((tag) => ({ tag, source: 'task' as const }));
+const row = (ref: string, status: string, extra: Partial<Record<'leases' | 'marks', unknown[]>> = {}): BulkRow =>
+  ({ ref, title: `Title of ${ref}`, status, tag_marks: extra.marks ?? [], live_leases: extra.leases ?? [] }) as BulkRow;
+
+// the six row kinds of the criteria
+const open = row('aa-1', 'open');
+const openLeased = row('aa-2', 'open', { leases: [lease('L3', 'alice')] });
+const done = row('aa-3', 'done');
+const doneUnleased = row('aa-4', 'done', { leases: [] });
+const closed = row('aa-5', 'closed');
+const closedUnleased = row('aa-6', 'closed', { leases: [] });
+const six = [open, openLeased, done, doneUnleased, closed, closedUnleased];
+
+function applied(action: TasksAction, rows: readonly BulkRow[]): string[] {
+  return rows.filter((r) => appliesTo(action, r)).map((r) => r.ref);
+}
+
+describe('applies-to per action over six row kinds', () => {
+  it('Close applies to open and done rows, with or without a live lease, and not to a closed one', () => {
+    expect(applied('close', six)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4']);
+  });
+
+  it('Mark done applies to an open row with no live lease only', () => {
+    expect(applied('done', six)).toEqual(['aa-1']);
+  });
+
+  it('Reopen applies to done and closed rows and not to an open one', () => {
+    expect(applied('reopen', six)).toEqual(['aa-3', 'aa-4', 'aa-5', 'aa-6']);
+  });
+
+  it('Add tag counts the rows that are not closed, leased or not', () => {
+    expect(applied('addTag', six)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4']);
+  });
+
+  it('Remove tag counts the rows that are not closed and carry an own tag', () => {
+    const tagged = [row('t-1', 'open', { marks: own('x') }), row('t-2', 'done', { marks: own('y') }), row('t-3', 'closed', { marks: own('x') }), open];
+    expect(applied('removeTag', tagged)).toEqual(['t-1', 't-2']);
+  });
+
+  it('a tag only an initiative or an actor kind gives is not an own tag for Remove tag', () => {
+    const inherited = row('t-1', 'open', { marks: [{ tag: 'team', source: 'initiative' }, { tag: 'ralph', source: 'actor' }] });
+    expect(appliesTo('removeTag', inherited)).toBe(false);
+    expect(skipReason('removeTag', inherited)).toBe('no own tags');
+  });
+
+  it('counts per action are the number of rows each applies to, over nothing and over the six', () => {
+    expect(TASKS_ACTIONS.map((a) => actionCount(a, six))).toEqual([4, 1, 4, 4, 0]);
+    expect(TASKS_ACTIONS.map((a) => actionCount(a, []))).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('lists the five actions in the bar order and labels each with its count', () => {
+    expect(TASKS_ACTIONS).toEqual(['close', 'done', 'reopen', 'addTag', 'removeTag']);
+    expect(TASKS_ACTIONS.map((a) => actionLabel(a, 3))).toEqual(['Close (3)', 'Mark done (3)', 'Reopen (3)', 'Add tag (3)', 'Remove tag (3)']);
+    expect(actionLabel('done', 0)).toBe('Mark done (0)');
+  });
+});
+
+describe('the skipped reasons', () => {
+  it('names the status that makes Close, Mark done and Reopen skip a row', () => {
+    expect(skipReason('close', closed)).toBe('already closed');
+    expect(skipReason('done', done)).toBe('already done');
+    expect(skipReason('done', closed)).toBe('closed');
+    expect(skipReason('reopen', open)).toBe('already open');
+    expect(skipReason('addTag', closed)).toBe('closed');
+    expect(skipReason('removeTag', closed)).toBe('closed');
+  });
+
+  it('gives no reason when the action applies', () => {
+    expect(skipReason('close', open)).toBeUndefined();
+    expect(skipReason('done', open)).toBeUndefined();
+    expect(skipReason('reopen', closed)).toBeUndefined();
+    expect(skipReason('addTag', open)).toBeUndefined();
+    expect(skipReason('removeTag', row('t', 'open', { marks: own('x') }))).toBeUndefined();
+  });
+
+  it('Mark done skips an open row for its live lease as `held by <holder> (L<n>)`', () => {
+    expect(skipReason('done', openLeased)).toBe('held by alice (L3)');
+  });
+
+  it('Mark done lists every lease of a row, comma separated, whoever holds it', () => {
+    const two = row('aa-9', 'open', { leases: [lease('L3', 'alice'), lease('L7', 'bob:ralph')] });
+    expect(skipReason('done', two)).toBe('held by alice (L3), held by bob:ralph (L7)');
+  });
+
+  it('a live lease does not stop Close, Reopen or a tag change', () => {
+    expect(skipReason('close', openLeased)).toBeUndefined();
+    expect(skipReason('addTag', openLeased)).toBeUndefined();
+  });
+
+  it('a plan of Mark done keeps the skipped rows in order with ref, title and reason, and the rows to change in order', () => {
+    const plan = planSimple('done', [openLeased, open, done, row('aa-8', 'open')]);
+    expect(plan.change.map((r) => r.ref)).toEqual(['aa-1', 'aa-8']);
+    expect(plan.skipped).toEqual([
+      { ref: 'aa-2', title: 'Title of aa-2', reason: 'held by alice (L3)' },
+      { ref: 'aa-3', title: 'Title of aa-3', reason: 'already done' },
+    ]);
+  });
+
+  it('a plan of Close and of Reopen splits the six rows by their rules', () => {
+    const close = planSimple('close', six);
+    expect(close.change.map((r) => r.ref)).toEqual(['aa-1', 'aa-2', 'aa-3', 'aa-4']);
+    expect(close.skipped.map((s) => [s.ref, s.reason])).toEqual([
+      ['aa-5', 'already closed'],
+      ['aa-6', 'already closed'],
+    ]);
+    const reopen = planSimple('reopen', six);
+    expect(reopen.change.map((r) => r.ref)).toEqual(['aa-3', 'aa-4', 'aa-5', 'aa-6']);
+    expect(reopen.skipped.map((s) => [s.ref, s.reason])).toEqual([
+      ['aa-1', 'already open'],
+      ['aa-2', 'already open'],
+    ]);
+  });
+
+  it('a plan over no rows changes and skips nothing', () => {
+    expect(planSimple('close', [])).toEqual({ change: [], skipped: [] });
+  });
+});
+
+describe('the tag plan for five rows', () => {
+  const closedRow = row('c-1', 'closed', { marks: own('red') });
+  const ownRow = row('o-1', 'open', { marks: own('red', 'blue') });
+  const inheritedRow = row('i-1', 'open', { marks: [{ tag: 'red', source: 'initiative' }] });
+  const plainRow = row('p-1', 'done', { marks: own('blue') });
+  const fullRow = row('f-1', 'open', { marks: own(...Array.from({ length: MAX_TAGS }, (_, n) => `t${n}`)) });
+  const five = [closedRow, ownRow, inheritedRow, plainRow, fullRow];
+
+  it('Add tag skips a closed row', () => {
+    const plan = planTag('addTag', five, 'red');
+    expect(plan).toMatchObject({ kind: 'ready', tag: 'red' });
+    expect(plan.kind === 'ready' && plan.plan.skipped.find((s) => s.ref === 'c-1')).toEqual({ ref: 'c-1', title: 'Title of c-1', reason: 'closed' });
+  });
+
+  it('Add tag skips a row that has the tag as an own tag', () => {
+    const plan = planTag('addTag', [ownRow], 'red');
+    expect(plan).toEqual({ kind: 'ready', tag: 'red', plan: { change: [], skipped: [{ ref: 'o-1', title: 'Title of o-1', reason: 'already has tag red' }] } });
+  });
+
+  it('Add tag adds an own tag to a row that has it only from its initiative', () => {
+    const plan = planTag('addTag', [inheritedRow], 'red');
+    expect(plan).toEqual({ kind: 'ready', tag: 'red', plan: { change: [inheritedRow], skipped: [] } });
+  });
+
+  it('Add tag adds the tag to a row without it', () => {
+    const plan = planTag('addTag', [plainRow], 'red');
+    expect(plan).toEqual({ kind: 'ready', tag: 'red', plan: { change: [plainRow], skipped: [] } });
+  });
+
+  it('Add tag skips a row at the tag limit with the reason the tag rule gives', () => {
+    const plan = planTag('addTag', [fullRow], 'red');
+    expect(plan).toEqual({
+      kind: 'ready',
+      tag: 'red',
+      plan: { change: [], skipped: [{ ref: 'f-1', title: 'Title of f-1', reason: `A task carries at most ${MAX_TAGS} tags.` }] },
+    });
+  });
+
+  it('Add tag over the five rows changes the two that can take it, in order, and skips the three others', () => {
+    const plan = planTag('addTag', five, 'red');
+    expect(plan.kind === 'ready' && plan.plan.change.map((r) => r.ref)).toEqual(['i-1', 'p-1']);
+    expect(plan.kind === 'ready' && plan.plan.skipped.map((s) => s.ref)).toEqual(['c-1', 'o-1', 'f-1']);
+  });
+
+  it('a row at the limit that already has the tag is skipped as having it', () => {
+    const full = row('f-2', 'open', { marks: own('red', ...Array.from({ length: MAX_TAGS - 1 }, (_, n) => `t${n}`)) });
+    const plan = planTag('addTag', [full], 'red');
+    expect(plan.kind === 'ready' && plan.plan.skipped[0]!.reason).toBe('already has tag red');
+  });
+
+  it('a row one under the limit still takes the tag', () => {
+    const nearly = row('f-3', 'open', { marks: own(...Array.from({ length: MAX_TAGS - 1 }, (_, n) => `t${n}`)) });
+    expect(planTag('addTag', [nearly], 'red')).toMatchObject({ kind: 'ready', plan: { change: [nearly] } });
+  });
+
+  it('normalises the typed tag: trimmed and lowercased', () => {
+    expect(planTag('addTag', [plainRow], '  Red ')).toMatchObject({ kind: 'ready', tag: 'red' });
+    expect(planTag('removeTag', [ownRow], ' RED')).toMatchObject({ kind: 'ready', tag: 'red' });
+  });
+
+  it('refuses a tag the grammar refuses, sending nothing, whatever the rows', () => {
+    const message = 'A tag is lowercase letters, digits and . _ : -, starts with a letter or digit and has at most 40 characters.';
+    expect(planTag('addTag', five, 'has space')).toEqual({ kind: 'invalid', message });
+    expect(planTag('removeTag', five, '-lead')).toEqual({ kind: 'invalid', message });
+    expect(planTag('addTag', five, 'x'.repeat(41))).toEqual({ kind: 'invalid', message });
+    expect(planTag('addTag', five, 'x'.repeat(40))).toMatchObject({ kind: 'ready' });
+  });
+
+  it('asks for a tag when none is typed, in the words of the action', () => {
+    expect(planTag('addTag', five, '   ')).toEqual({ kind: 'invalid', message: 'Type a tag to add.' });
+    expect(planTag('removeTag', five, '')).toEqual({ kind: 'invalid', message: 'Choose a tag to remove.' });
+  });
+
+  it('Remove tag changes the rows that carry the tag as an own tag and skips the others with the reason', () => {
+    const plan = planTag('removeTag', five, 'red');
+    expect(plan.kind === 'ready' && plan.plan.change.map((r) => r.ref)).toEqual(['o-1']);
+    expect(plan.kind === 'ready' && plan.plan.skipped).toEqual([
+      { ref: 'c-1', title: 'Title of c-1', reason: 'closed' },
+      { ref: 'i-1', title: 'Title of i-1', reason: 'no own tags' },
+      { ref: 'p-1', title: 'Title of p-1', reason: 'no own tag red' },
+      { ref: 'f-1', title: 'Title of f-1', reason: 'no own tag red' },
+    ]);
+  });
+});
+
+describe('the Remove tag count and offered tags', () => {
+  const rows = [
+    row('a-1', 'open', { marks: [...own('zed', 'beta'), { tag: 'team', source: 'initiative' as const }] }),
+    row('a-2', 'done', { marks: own('beta', 'alpha') }),
+    row('a-3', 'closed', { marks: own('gone') }),
+    row('a-4', 'open', { marks: [{ tag: 'inherited', source: 'initiative' as const }] }),
+  ];
+
+  it('counts the rows that are not closed and carry an own tag', () => {
+    expect(actionCount('removeTag', rows)).toBe(2);
+  });
+
+  it('offers each own tag of those rows once, sorted, and no inherited tag or tag of a closed row', () => {
+    expect(removableTags(rows)).toEqual(['alpha', 'beta', 'zed']);
+  });
+
+  it('offers nothing when no ticked row carries an own tag', () => {
+    expect(removableTags([open, closed])).toEqual([]);
+    expect(removableTags([])).toEqual([]);
+  });
+});
+
+describe('the lease lines', () => {
+  it('one line per lease reads `ends lease L<n> of <holder>: <intent>`', () => {
+    expect(leaseLine(lease('L12', 'dana', 'fix the build'))).toBe('ends lease L12 of dana: fix the build');
+  });
+
+  it('lists a row with live leases under its ref and title, one line each, whoever holds them', () => {
+    const two = row('aa-9', 'open', { leases: [lease('L3', 'alice', 'one'), lease('L4', 'bob', 'two')] });
+    expect(closeLeaseLines([open, two])).toEqual([
+      { ref: 'aa-9', title: 'Title of aa-9', lines: ['ends lease L3 of alice: one', 'ends lease L4 of bob: two'] },
+    ]);
+  });
+
+  it('shows no line for rows without a live lease, and keeps the order of the rows that have one', () => {
+    const later = row('aa-10', 'open', { leases: [lease('L8', 'cy')] });
+    expect(closeLeaseLines([done, openLeased, open, later]).map((l) => l.ref)).toEqual(['aa-2', 'aa-10']);
+    expect(closeLeaseLines([open, done])).toEqual([]);
+    expect(closeLeaseLines([])).toEqual([]);
+  });
+});
+
+describe('the visible order', () => {
+  const ref = (r: string) => ({ ref: r });
+  const needs = (...refs: string[]) => ({ items: refs.map((r) => ({ ref: r })) as never });
+
+  it('is the section as drawn, then the table as sorted', () => {
+    expect(visibleOrder(needs('n-2', 'n-1'), [ref('t-9'), ref('t-1')])).toEqual(['n-2', 'n-1', 't-9', 't-1']);
+  });
+
+  it('with a section and an empty table is the section', () => {
+    expect(visibleOrder(needs('n-1', 'n-2'), [])).toEqual(['n-1', 'n-2']);
+  });
+
+  it('with a table and no section is the table', () => {
+    expect(visibleOrder(needs(), [ref('t-2'), ref('t-1')])).toEqual(['t-2', 't-1']);
+  });
+
+  it('with nothing drawn is empty', () => {
+    expect(visibleOrder(needs(), [])).toEqual([]);
+  });
+
+  it('lists a task both reads hold once, where the section has it', () => {
+    expect(visibleOrder(needs('n-1', 'x-1'), [ref('t-1'), ref('x-1'), ref('t-2')])).toEqual(['n-1', 'x-1', 't-1', 't-2']);
+  });
+
+  it('with the section at its 200-task cap, the tasks past it follow in the table and the +K more line adds no key', async () => {
+    const all = Array.from({ length: 203 }, (_, n) => ({ id: `id${n}`, ref: `aa-${n + 1}`, attention: [{ reason: 'done' }], updated_at: '2026-01-01T00:00:00Z' }));
+    const read: PageReader = async (query) => {
+      const limit = Number(query.get('limit'));
+      const after = query.get('after');
+      const from = after === null ? 0 : Number(after);
+      const items = all.slice(from, from + limit);
+      return { items, ...(from + limit < all.length ? { next_after: String(from + limit) } : {}) } as never;
+    };
+    const section = await readNeeds(read, new URLSearchParams());
+    expect(section.items).toHaveLength(200);
+    expect(section.more).toBe(3);
+    const table = withoutNeeds(all as never as { id: string; ref: string }[], section);
+    expect(table).toHaveLength(3);
+    const order = visibleOrder(section, table);
+    expect(order).toHaveLength(203);
+    expect(order.slice(0, 200)).toEqual(section.items.map((t) => t.ref));
+    expect(order.slice(200)).toEqual(table.map((t) => t.ref));
+    expect(new Set(order).size).toBe(203);
+  });
+});
+
+describe('the bulk-disabled flag', () => {
+  const settled: SideRead = { loading: false, error: undefined };
+  const reading: SideRead = { loading: true, error: undefined };
+  const failedRead: SideRead = { loading: false, error: 'boom' };
+
+  it('is off when the section and the table answer the filters', () => {
+    expect(tasksBulkDisabled(settled, settled)).toBe(false);
+    expect(tasksReadState(settled, settled)).toEqual({ pending: false, failed: false });
+  });
+
+  it('is on while the table read is pending', () => {
+    expect(tasksBulkDisabled(reading, settled)).toBe(true);
+    expect(tasksReadState(reading, settled)).toEqual({ pending: true, failed: false });
+  });
+
+  it('is on while the section read is pending', () => {
+    expect(tasksBulkDisabled(settled, reading)).toBe(true);
+    expect(tasksReadState(settled, reading)).toEqual({ pending: true, failed: false });
+  });
+
+  it('is on after the table read failed', () => {
+    expect(tasksBulkDisabled(failedRead, settled)).toBe(true);
+    expect(tasksReadState(failedRead, settled)).toEqual({ pending: false, failed: true });
+  });
+
+  it('is on after the section read failed', () => {
+    expect(tasksBulkDisabled(settled, failedRead)).toBe(true);
+    expect(tasksReadState(settled, failedRead)).toEqual({ pending: false, failed: true });
+  });
+
+  it('a failed read with another read still out is pending, not failed, for that side', () => {
+    expect(tasksReadState({ loading: true, error: 'boom' }, settled)).toEqual({ pending: true, failed: false });
+  });
+
+  it('is on when one side is pending and the other failed', () => {
+    expect(tasksReadState(reading, failedRead)).toEqual({ pending: true, failed: true });
+  });
+});
