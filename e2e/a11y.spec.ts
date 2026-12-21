@@ -27,7 +27,7 @@ const DARK_PASS_RULES = ['color-contrast', 'link-in-text-block'];
 const settle = (page: Page) =>
   page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))).then(() => undefined));
 
-async function scan(page: Page, effectiveTheme: string) {
+async function scan(page: Page, effectiveTheme: string, impacts: readonly string[] = ['serious', 'critical']) {
   await expect(page.locator('html')).toHaveAttribute('data-theme', effectiveTheme);
   await settle(page);
   // The light pass runs the full axe rule set; the dark pass runs the colour rules only (R9 g): the other rules read the
@@ -36,7 +36,7 @@ async function scan(page: Page, effectiveTheme: string) {
     effectiveTheme === 'dark'
       ? await new AxeBuilder({ page }).withRules(DARK_PASS_RULES).analyze()
       : await new AxeBuilder({ page }).analyze();
-  const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  const blocking = violations.filter((v) => impacts.includes(v.impact ?? ''));
   const report = blocking.map((v) => ({
     rule: v.id,
     impact: v.impact,
@@ -1226,6 +1226,9 @@ const p7TickTiles = async (page: Page) => {
   await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
 };
 
+/** R10 asks for 0 violations over the bulk states: a minor or moderate one fails the scan too. */
+const EVERY_IMPACT = ['minor', 'moderate', 'serious', 'critical'] as const;
+
 type Phase7State = { name: string; open: (page: Page) => Promise<void> };
 
 // The finite list of the R10 states this spec adds, each at the phone, the desktop and the wide viewport: Now with ticked rows and
@@ -1295,11 +1298,11 @@ for (const vp of allViewports) {
       test.use({ viewport: vp.size, colorScheme: theme });
 
       for (const state of PHASE7_STATES) {
-        test(`${state.name} has no serious or critical axe violation`, async ({ page, playwright, baseURL }) => {
+        test(`${state.name} has no axe violation`, async ({ page, playwright, baseURL }) => {
           seeded7 ??= seedPhase7(playwright, baseURL);
           await seeded7;
           await state.open(page);
-          await scan(page, theme);
+          await scan(page, theme, EVERY_IMPACT);
         });
       }
     });

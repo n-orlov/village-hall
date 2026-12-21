@@ -57,7 +57,7 @@
     class="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border bg-surface-raised px-4 md:hidden"
     data-testid="topbar"
   >
-    <span class="shrink-0 whitespace-nowrap font-bold">Village Hall</span>
+    <h1 class="shrink-0 whitespace-nowrap font-bold">Village Hall</h1>
     <span class="min-w-0 flex-1 truncate text-text-muted" data-testid="topbar-title">{title}</span>
     <LiveIndicator />
     <button type="button" class={button} aria-label="Account menu" aria-haspopup="dialog" onclick={() => (menuOpen = true)}>
@@ -69,7 +69,7 @@
     class="sticky top-0 hidden h-dvh w-16 shrink-0 flex-col items-center gap-4 border-r border-border bg-surface-raised py-4 md:flex {railed ? '' : 'lg:hidden'}"
     data-testid="rail"
   >
-    <span class="font-bold" aria-hidden="true">VH</span>
+    <h1 class="font-bold"><span aria-hidden="true">VH</span><span class="sr-only">Village Hall</span></h1>
     <button type="button" class="{button} hidden lg:flex" aria-label="Expand sidebar" title="Expand sidebar" data-testid="sidebar-expand" onclick={() => setRailed(false)}>
       <Icon d={CHEVRON_RIGHT} />
     </button>
@@ -87,7 +87,7 @@
     data-testid="sidebar"
   >
     <div class="flex items-center">
-      <span class="flex-1 px-3 py-2 text-lg font-bold">Village Hall</span>
+      <h1 class="flex-1 px-3 py-2 text-lg font-bold">Village Hall</h1>
       <button type="button" class={button} aria-label="Collapse sidebar" title="Collapse sidebar to icons" data-testid="sidebar-collapse" onclick={() => setRailed(true)}>
         <Icon d={CHEVRON_LEFT} />
       </button>

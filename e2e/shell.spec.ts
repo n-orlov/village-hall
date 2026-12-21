@@ -182,6 +182,14 @@ for (const vp of viewports) {
       await expect(button).toBeFocused();
     });
 
+    test('the shell names the product in the one level-1 heading the page has, above the view title', async ({ page }) => {
+      await page.goto('/#/now');
+      await expect(page.getByRole('heading', { level: 2, name: 'Now' })).toBeVisible();
+      // Each shell draws the product name as a heading of its own; the hidden shells' headings are out of the accessibility tree.
+      await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+      await expect(page.getByRole('heading', { level: 1 })).toHaveAccessibleName('Village Hall');
+    });
+
     test('Skip to content is the first focusable element and moves focus to the main region', async ({ page }) => {
       await page.goto('/#/settings/keys');
       await expect(page.getByTestId('nav-tabbar').or(page.getByTestId('nav-rail')).or(page.getByTestId('nav-sidebar')).first()).toBeAttached();
