@@ -49,6 +49,23 @@ const rows = (page: Page) => band(page, 'expired').getByTestId('attention-item')
 const count = (page: Page) => page.getByTestId('bulk-count');
 const badge = (page: Page) => page.getByTestId('attention-badge').locator('visible=true').first();
 
+/** Keeps the real stream and records every `attention` message it delivers, as nav-badges.spec.ts does. */
+async function recordAttention(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __attention: { total: number }[]; EventSource: typeof EventSource };
+    w.__attention = [];
+    const Real = w.EventSource;
+    w.EventSource = class extends Real {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        super.addEventListener('attention', (e) => w.__attention.push(JSON.parse((e as MessageEvent<string>).data)));
+      }
+    };
+  });
+}
+
+const attentionFrames = (page: Page) => page.evaluate(() => (window as unknown as { __attention: { total: number }[] }).__attention);
+
 async function openExpired(page: Page, ...slugs: string[]) {
   await showAllBands(page);
   await page.goto(`/#/now?${slugs.map((s) => `initiative=${s}`).join('&')}`);
@@ -72,6 +89,7 @@ for (const vp of layoutViewports) {
 
     test('acknowledging two selected leases takes them off the band, its count and the Needs me badge', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-two`);
+      await recordAttention(page);
       await openExpired(page, s.first, s.second);
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
       await expect(band(page, 'expired').getByTestId('band-count')).toHaveText('3');
@@ -82,20 +100,26 @@ for (const vp of layoutViewports) {
       await page.getByRole('button', { name: 'Acknowledge selected (2)' }).click();
       const dialog = page.getByRole('dialog', { name: 'Acknowledge 2 expired leases?' });
       await expect(dialog.getByTestId('bulk-ack-row')).toHaveCount(2);
+      const framesBefore = (await attentionFrames(page)).length;
       await dialog.getByRole('button', { name: 'Acknowledge', exact: true }).click();
       await expect(page.getByTestId('toast')).toHaveText('Acknowledged 2', FIVE_SECONDS);
       await expect(rows(page)).toHaveCount(1, FIVE_SECONDS);
       await expect(band(page, 'expired').getByTestId('band-count')).toHaveText('1', FIVE_SECONDS);
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
-      // The badge is the board-wide total, which the specs running beside this one move too: it must agree with the server's
-      // own total, read in the same poll, once the two acknowledged leases are off it.
+      // The badge is the board-wide total, which the specs running beside this one move too (and a lease expired by a database
+      // edit reaches the stream's counts only with the next event or recheck), so a delta against a count read first is a race.
+      // The page itself is the witness: the `attention` message the stream sent after the acknowledgement must have arrived, and
+      // the badge shows what that newest message says.
       await expect
         .poll(async () => {
-          const total = ((await (await s.api.get('/api/v1/attention?fields=counts')).json()) as { counts: { total: number } }).counts.total;
-          const shown = (await page.getByTestId('attention-badge').count()) === 0 ? 0 : Number(await badge(page).textContent());
-          return shown === total ? 'agrees' : `badge ${shown}, server ${total}`;
+          const frames = await attentionFrames(page);
+          if (frames.length <= framesBefore) return 'no attention message after the acknowledgement yet';
+          const total = frames[frames.length - 1].total;
+          const want = total <= 0 ? '' : total > 99 ? '99+' : String(total);
+          const shown = (await page.getByTestId('attention-badge').count()) === 0 ? '' : ((await badge(page).textContent()) ?? '');
+          return shown === want ? 'shown' : `badge '${shown}', newest message wants '${want}'`;
         }, FIVE_SECONDS)
-        .toBe('agrees');
+        .toBe('shown');
       for (const l of s.leases) expect(await leaseState(s.api, l.lease)).toMatchObject({ state: 'expired', acknowledged: true });
       expect(await leaseState(s.api, s.other.lease)).toMatchObject({ acknowledged: false });
       await s.api.dispose();
