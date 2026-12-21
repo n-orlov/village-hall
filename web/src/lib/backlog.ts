@@ -224,12 +224,18 @@ export interface BacklogState {
   tasks: TaskListItem[];
   loading: boolean;
   error: string | undefined;
+  /**
+   * The tiles held were read under the toggles and chips now set. A read that is not a live refresh (the first, a filter change)
+   * clears it when it starts; only a read that is drawn with tiles sets it, so it stays clear while that read is out, set aside for
+   * a move, a batch or a drag, or failed. A live refresh that fails leaves it as it was: tiles that answer the filters keep answering.
+   */
+  answersFilter: boolean;
 }
 
 type BacklogApi = Pick<TasksApi, 'listQuery'>;
 
 export class BacklogStore {
-  private current: BacklogState = { tasks: [], loading: true, error: undefined };
+  private current: BacklogState = { tasks: [], loading: true, error: undefined, answersFilter: false };
   private readonly fetches = new Fetches();
   /** The ticket of the newest read begun. */
   private begun = 0;
@@ -320,7 +326,7 @@ export class BacklogStore {
   private async read(quiet: boolean): Promise<void> {
     const ticket = this.fetches.begin(quiet);
     this.begun = ticket;
-    if (!quiet) this.set({ loading: true });
+    if (!quiet) this.set({ loading: true, answersFilter: false });
     const view = this.shown;
     const moves = this.moves;
     const during = this.moving > 0;
@@ -343,7 +349,7 @@ export class BacklogStore {
     if (overtaken) this.stale = true;
     const drawn = newest && !overtaken;
     if (drawn && outcome.tasks !== undefined) this.renumbered = false;
-    this.set({ ...(drawn ? outcome : {}), loading: this.fetches.busy });
+    this.set({ ...(drawn ? outcome : {}), ...(drawn && outcome.tasks !== undefined ? { answersFilter: true } : {}), loading: this.fetches.busy });
   }
 
   /** Whether a read that landed now must not be drawn: a move began since it began or is out, or a drag is in progress. */

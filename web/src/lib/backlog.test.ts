@@ -875,6 +875,73 @@ describe('a drag in progress', () => {
     await vi.waitFor(() => expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-3']));
   });
 
+  it('does not answer the filters when a filter read was set aside for a batch, through the replacement read, until that read is drawn', async () => {
+    const answers: ((tasks: TaskListItem[]) => void)[] = [];
+    const backlog = new BacklogStore({ listQuery: () => new Promise<TaskListItem[]>((resolve) => answers.push(resolve)) }, () => undefined);
+    const first = backlog.load();
+    answers[0]!(list);
+    await first;
+    void backlog.holdBatch(true);
+    backlog.showBlock((tasks) => [tasks[2]!, tasks[0]!, tasks[1]!]);
+    const filtered = backlog.navigate({ ...DEFAULT_BACKLOG_VIEW, notReady: true }); // a filter change while the batch runs
+    expect(backlog.state).toMatchObject({ loading: true, answersFilter: false });
+    answers[1]!([task('aa-1')]); // its answer lands mid-batch and is set aside: the tiles still answer the old filter
+    await filtered;
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1', 'aa-2']);
+    expect(backlog.state).toMatchObject({ loading: false, answersFilter: false });
+    const settled = backlog.holdBatch(false); // the batch's read is the replacement, and it is quiet
+    expect(backlog.state.answersFilter).toBe(false);
+    answers[2]!([task('aa-1')]);
+    await settled;
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1']);
+    expect(backlog.state).toMatchObject({ loading: false, answersFilter: true });
+  });
+
+  it('does not answer the filters when a filter read was set aside for a drag, until the read made when the drag ends is drawn', async () => {
+    const answers: ((tasks: TaskListItem[]) => void)[] = [];
+    const backlog = new BacklogStore({ listQuery: () => new Promise<TaskListItem[]>((resolve) => answers.push(resolve)) }, () => undefined);
+    const first = backlog.load();
+    answers[0]!(list);
+    await first;
+    backlog.hold(true);
+    const filtered = backlog.navigate({ ...DEFAULT_BACKLOG_VIEW, notReady: true });
+    answers[1]!([task('aa-1')]);
+    await filtered;
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3']);
+    expect(backlog.state.answersFilter).toBe(false);
+    backlog.hold(false);
+    await vi.waitFor(() => expect(answers.length).toBe(3));
+    expect(backlog.state.answersFilter).toBe(false);
+    answers[2]!([task('aa-1')]);
+    await vi.waitFor(() => expect(backlog.state.answersFilter).toBe(true));
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1']);
+  });
+
+  it('keeps answering the filters, with the tiles, when a quiet refresh fails with nothing else held, and says why', async () => {
+    let fail = false;
+    const backlog = new BacklogStore({ listQuery: async () => (fail ? Promise.reject(new Error('down')) : list) }, () => undefined);
+    await backlog.load();
+    expect(backlog.state.answersFilter).toBe(true);
+    fail = true;
+    await backlog.refresh();
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3']);
+    expect(backlog.state).toMatchObject({ loading: false, error: 'down', answersFilter: true });
+  });
+
+  it('does not answer the filters when the read for a filter change fails, and does again once a read is drawn', async () => {
+    let fail = false;
+    const backlog = new BacklogStore({ listQuery: async () => (fail ? Promise.reject(new Error('down')) : list) }, () => undefined);
+    await backlog.load();
+    fail = true;
+    await backlog.navigate({ ...DEFAULT_BACKLOG_VIEW, notReady: true });
+    expect(backlog.state).toMatchObject({ loading: false, error: 'down', answersFilter: false });
+    await backlog.refresh(); // a quiet failure does not make the tiles answer
+    expect(backlog.state.answersFilter).toBe(false);
+    fail = false;
+    await backlog.refresh();
+    expect(backlog.state).toMatchObject({ loading: false, error: undefined, answersFilter: true });
+  });
+
   it('makes one read when the drag ends, however many refreshes were held', async () => {
     const reads = { count: 0, answer: list };
     const backlog = store(reads);

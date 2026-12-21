@@ -227,10 +227,24 @@ for (const vp of layoutViewports) {
       await expect(group(page, slug)).toBeVisible(FIVE_SECONDS);
     }
     const isWiderRead = (url: URL) => url.pathname === '/api/v1/tasks' && url.searchParams.get('ready') !== 'true';
-    const controlsOff = async (page: Page, slug: string) => {
-      for (const label of ['To top (2)', 'To bottom (2)', 'Close (2)']) await expect(bar(page, label)).toBeDisabled(FIVE_SECONDS);
+    // Every control of the selection is off: the bar's buttons and Clear selection, the group's select-all and each tile's checkbox.
+    const controlsOff = async (page: Page, slug: string, n: number, tiles: Tile[]) => {
+      for (const label of [`To top (${n})`, `To bottom (${n})`, `Close (${n})`, 'Clear selection']) await expect(bar(page, label)).toBeDisabled(FIVE_SECONDS);
       await expect(group(page, slug).getByTestId('select-group')).toBeDisabled();
+      for (const tile of tiles) await expect(box(page, tile)).toBeDisabled();
     };
+    const controlsOn = async (page: Page, slug: string, n: number, tiles: Tile[]) => {
+      for (const label of [`To top (${n})`, `To bottom (${n})`, `Close (${n})`, 'Clear selection']) await expect(bar(page, label)).toBeEnabled(FIVE_SECONDS);
+      await expect(group(page, slug).getByTestId('select-group')).toBeEnabled(FIVE_SECONDS);
+      for (const tile of tiles) await expect(box(page, tile)).toBeEnabled(FIVE_SECONDS);
+    };
+    const refusal = (detail: string) => ({
+      status: 409,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({ type: 'about:blank', title: 'Conflict', status: 409, detail, next: 'Read what exists, or choose another name.' }),
+    });
+    /** Two animation frames of the page: what it was handed before this call has been handled by it. */
+    const settled = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
     test('a Show not ready read held by a route turns To top, To bottom, Close and the group checkbox off, keeps the ticks, and turns them on when the read lands', async ({ page, playwright, baseURL }) => {
       const slug = `e2e-bb-${vp.name}-held-read`;
@@ -252,13 +266,12 @@ for (const vp of layoutViewports) {
       });
       await page.getByTestId('backlog-notready').check();
       await arrived;
-      await controlsOff(page, slug);
+      await controlsOff(page, slug, 2, [t1, t2, t3]);
       await expect(box(page, t1)).toBeChecked();
       await expect(box(page, t3)).toBeChecked();
       await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
       release();
-      for (const label of ['To top (2)', 'To bottom (2)', 'Close (2)']) await expect(bar(page, label)).toBeEnabled(FIVE_SECONDS);
-      await expect(group(page, slug).getByTestId('select-group')).toBeEnabled();
+      await controlsOn(page, slug, 2, [t1, t2, t3]);
       await expect(box(page, t1)).toBeChecked();
       await expect(box(page, t3)).toBeChecked();
       await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
@@ -284,10 +297,131 @@ for (const vp of layoutViewports) {
       );
       await page.getByTestId('backlog-notready').check();
       await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible(FIVE_SECONDS);
-      await controlsOff(page, slug);
+      await controlsOff(page, slug, 2, [t1, t2, t3]);
       await expect(box(page, t1)).toBeChecked();
       await expect(box(page, t3)).toBeChecked();
       await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await api.dispose();
+    });
+
+    test('the read a move batch makes when it settles, after it set a Show not ready read aside, held by a route, keeps every control off and the ticks and tiles as they were until it is drawn', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bb-${vp.name}-aside`;
+      const api = await actorApi(playwright, baseURL, 'bb-aside');
+      await initiative(api, slug);
+      const [t1, t2, t3, t4] = await seed(api, slug, 4);
+      const blocked = await created(api, '/api/v1/tasks', { initiative: slug, title: 'Blocked tile' });
+      expect((await api.post(`/api/v1/tasks/${blocked.ref}/deps/${t1.ref}`, { data: {} })).ok()).toBe(true);
+      await openReady(page, slug);
+      await expectOrder(page, slug, [t1, t2, t3, t4]);
+      await tick(page, t2, t3);
+      // To top (2) sends t3 first: that request stays out, then is refused, so t3 stays ticked when the batch settles
+      let releaseMove: () => void = () => undefined;
+      const moveGate = new Promise<void>((resolve) => (releaseMove = resolve));
+      let moves = 0;
+      await page.route('**/api/v1/tasks/*/move', async (route) => {
+        moves++;
+        if (moves > 1) return route.continue();
+        await moveGate;
+        await route.fulfill(refusal('moved elsewhere'));
+      });
+      // The first wider read answers at once, while the batch is out, and is set aside; the one made when the batch settles is held
+      let wider = 0;
+      let reached: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => (reached = resolve));
+      let releaseRead: () => void = () => undefined;
+      const readGate = new Promise<void>((resolve) => (releaseRead = resolve));
+      await page.route('**/api/v1/tasks?**', async (route) => {
+        if (!isWiderRead(new URL(route.request().url()))) return route.continue();
+        wider++;
+        if (wider === 1) return route.continue();
+        reached();
+        await readGate;
+        await route.continue();
+      });
+      await bar(page, 'To top (2)').click();
+      await expect.poll(() => moves, FIVE_SECONDS).toBe(1);
+      const answered = page.waitForResponse((response) => isWiderRead(new URL(response.url())));
+      await page.getByTestId('backlog-notready').check();
+      await answered;
+      await settled(page);
+      releaseMove();
+      await arrived;
+      // the batch's outcomes (t2 moved, t3 refused) wait for the read: both tiles stay ticked and drawn meanwhile
+      await controlsOff(page, slug, 2, [t1, t2, t3, t4]);
+      await expect(box(page, t2)).toBeChecked();
+      await expect(box(page, t3)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await expect(page.locator('[data-testid=backlog-tile]', { hasText: 'Blocked tile' })).toHaveCount(0); // the read set aside was not drawn
+      releaseRead();
+      await expect(page.locator('[data-testid=backlog-tile]', { hasText: 'Blocked tile' })).toBeVisible(FIVE_SECONDS);
+      await controlsOn(page, slug, 1, [t1, t2, t3, t4]);
+      await expect(box(page, t2)).not.toBeChecked();
+      await expect(box(page, t3)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('1 selected');
+      await api.dispose();
+    });
+
+    test('a live refresh answered by a 500 with nothing else held leaves every control on and the tiles and ticks as they were', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bb-${vp.name}-quiet-fail`;
+      const api = await actorApi(playwright, baseURL, 'bb-quiet-fail');
+      await initiative(api, slug);
+      const [t1, t2, t3] = await seed(api, slug, 3);
+      await openReady(page, slug);
+      await expectOrder(page, slug, [t1, t2, t3]);
+      await tick(page, t1, t3);
+      let failed = 0;
+      await page.route('**/api/v1/tasks?**', (route) => {
+        failed++;
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'read refused', next: 'Try again.' }),
+        });
+      });
+      await created(api, '/api/v1/tasks', { initiative: slug, title: 'Late tile' }); // the event makes the page read again
+      await expect.poll(() => failed, FIVE_SECONDS).toBeGreaterThan(0);
+      await expect(page.getByRole('alert').filter({ hasText: /\S/ }).first()).toBeVisible(FIVE_SECONDS);
+      await controlsOn(page, slug, 2, [t1, t2, t3]);
+      await expectOrder(page, slug, [t1, t2, t3]);
+      await expect(box(page, t1)).toBeChecked();
+      await expect(box(page, t2)).not.toBeChecked();
+      await expect(box(page, t3)).toBeChecked();
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await api.dispose();
+    });
+
+    test('a live refresh that no longer shows a ticked tile takes it out of the selection in the same update, so the count is the ticked tiles on screen', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bb-${vp.name}-pruned`;
+      const api = await actorApi(playwright, baseURL, 'bb-pruned');
+      await initiative(api, slug);
+      const [t1, t2, t3] = await seed(api, slug, 3);
+      await openReady(page, slug);
+      await expectOrder(page, slug, [t1, t2, t3]);
+      await tick(page, t1, t2, t3);
+      expect((await api.post(`/api/v1/tasks/${t2.ref}/close`, { data: { resolution: 'dropped' } })).ok()).toBe(true);
+      await expectOrder(page, slug, [t1, t3]);
+      await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await expect(page.locator('[data-testid=select-tile]:checked')).toHaveCount(2);
+      await controlsOn(page, slug, 2, [t1, t3]);
+      await api.dispose();
+    });
+
+    test('a Show not ready toggled off, once its read is drawn, takes the ticked not-ready tile out of the selection, so the count is the ticked tiles on screen', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-bb-${vp.name}-hidden`;
+      const api = await actorApi(playwright, baseURL, 'bb-hidden');
+      await initiative(api, slug);
+      const [t1, t2] = await seed(api, slug, 2);
+      const blocked = { ...(await created(api, '/api/v1/tasks', { initiative: slug, title: 'Blocked tile' })), title: 'Blocked tile' };
+      expect((await api.post(`/api/v1/tasks/${blocked.ref}/deps/${t2.ref}`, { data: {} })).ok()).toBe(true);
+      await open(page, slug); // Show not ready on: the blocked tile is drawn
+      await expectOrder(page, slug, [t1, t2, blocked]);
+      await tick(page, t1, blocked);
+      await page.getByTestId('backlog-notready').uncheck();
+      await expectOrder(page, slug, [t1, t2]);
+      await expect(page.getByTestId('bulk-count')).toHaveText('1 selected');
+      await expect(page.locator('[data-testid=select-tile]:checked')).toHaveCount(1);
+      await expect(box(page, t1)).toBeChecked();
+      await controlsOn(page, slug, 1, [t1, t2]);
       await api.dispose();
     });
 

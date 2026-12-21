@@ -132,8 +132,8 @@ export function blockOrder<T extends Ordered>(tasks: readonly T[], plan: BlockPl
  * Whether the bulk buttons, the group select-alls and the checkboxes are off: while the read shown is pending (the first read or
  * a read for new filters is out) or failed, the tiles drawn do not answer the filters.
  */
-export function backlogBulkDisabled(state: Pick<BacklogState, 'loading' | 'error'>): boolean {
-  return bulkDisabled({ pending: state.loading, failed: !state.loading && state.error !== undefined }, false);
+export function backlogBulkDisabled(state: Pick<BacklogState, 'loading' | 'answersFilter'>): boolean {
+  return bulkDisabled({ pending: state.loading, failed: !state.loading && !state.answersFilter }, false);
 }
 
 /** The accessible name of a tile's checkbox. */

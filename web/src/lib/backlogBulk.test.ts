@@ -283,20 +283,20 @@ describe('the words', () => {
 });
 
 describe('the bulk-disabled flag', () => {
-  it('is off when the read is settled', () => {
-    expect(backlogBulkDisabled({ loading: false, error: undefined })).toBe(false);
+  it('is off when the tiles answer the filters and no read is out', () => {
+    expect(backlogBulkDisabled({ loading: false, answersFilter: true })).toBe(false);
   });
 
   it('is on while a read is pending', () => {
-    expect(backlogBulkDisabled({ loading: true, error: undefined })).toBe(true);
+    expect(backlogBulkDisabled({ loading: true, answersFilter: false })).toBe(true);
   });
 
-  it('is on after a read failed', () => {
-    expect(backlogBulkDisabled({ loading: false, error: 'boom' })).toBe(true);
+  it('is on when the read for the filters now set has not been drawn and none is out (failed, or set aside)', () => {
+    expect(backlogBulkDisabled({ loading: false, answersFilter: false })).toBe(true);
   });
 
-  it('is on while a read is pending even when the last one failed', () => {
-    expect(backlogBulkDisabled({ loading: true, error: 'boom' })).toBe(true);
+  it('is on while a read is pending even when the tiles answered the filters before it', () => {
+    expect(backlogBulkDisabled({ loading: true, answersFilter: true })).toBe(true);
   });
 });
 

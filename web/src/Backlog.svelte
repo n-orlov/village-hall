@@ -62,7 +62,7 @@
   const found = openBacklog(viewEnv, window.location.hash);
   const opened = found.state;
   const browser = currentBrowser();
-  let view: BacklogState = $state({ tasks: [], loading: true, error: undefined });
+  let view: BacklogState = $state({ tasks: [], loading: true, error: undefined, answersFilter: false });
   let shown: BacklogViewState = $state(opened);
   // The task dialog (`task` in the fragment) opens on a new history entry, so Back closes it; its history is lib/taskDialogHost.ts's,
   // the same host the Timeline's preview uses, so the Backlog and the Timeline open the same dialog.
@@ -102,7 +102,7 @@
   let barHeight = $state(0);
   let opener: HTMLElement | null = null;
   // The tiles shown answer the filters only when no read is out or failed; until then the ticks stay as they are.
-  const bulkOff = $derived(backlogBulkDisabled({ loading: view.loading, error: view.error }));
+  const bulkOff = $derived(backlogBulkDisabled(view));
   $effect(() => selection.setStale(bulkOff));
   $effect(() => selection.setVisible(groups.flatMap((g) => g.tasks.map((t) => t.ref))));
   const ticked = $derived(groups.flatMap((g) => g.tasks.filter((t) => $selection.has(t.ref))));
