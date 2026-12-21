@@ -28,7 +28,7 @@
     type FlagName,
     type TasksFilter,
   } from './lib/taskFilters';
-  import { TasksApi, TasksStore, watchTasks, type TasksState } from './lib/tasks';
+  import { TasksApi, TasksStore, showsSkeleton, watchTasks, type TasksState } from './lib/tasks';
   import { live } from './lib/live';
   import { onDestroy, tick, untrack } from 'svelte';
   import { BatchRunner } from './lib/batch';
@@ -271,6 +271,8 @@
   // The table sorts by the chosen column; the Needs attention section above it keeps its own order.
   const rows = $derived(sortRows(taskRows(withoutNeeds(view.tasks, needs), 'all'), sort, TASK_COLUMNS));
   const empty = $derived(!view.loading && view.error === undefined && rows.length === 0 && needsRows.length === 0);
+  // A filter change keeps the rows on screen (and their ticks) until its read lands; the skeleton is for a list with none drawn.
+  const skeleton = $derived(showsSkeleton(view.loading, rows.length + needsRows.length));
 
   function created(ref: string) {
     formOpen = false;
@@ -409,12 +411,12 @@
     </div>
   {/if}
 
-  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} data-testid="tasks-rows">
-  {#if !view.loading}
+  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} aria-busy={view.loading} data-testid="tasks-rows">
+  {#if !skeleton}
     <NeedsAttention rows={needsRows} more={needs.more} moreHref={attentionHref(view.filter)} showInitiative editor={editorOf} {lead} {tail} />
   {/if}
 
-  {#if view.loading}
+  {#if skeleton}
     <div aria-busy="true" class="flex flex-col gap-3" data-testid="tasks-skeleton">
       <span class="sr-only">Loading tasks…</span>
       {#each [0, 1, 2, 3] as n (n)}

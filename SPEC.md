@@ -3318,8 +3318,8 @@ filters** button shows while any control differs from the default. The filter is
 (`filterFromHash`, `tasksHash`): choosing a control rewrites the fragment in place with `history.replaceState` (no history
 entry per choice) and fetches the list again, so a reload or a copied link shows the same controls and rows; editing
 the fragment by hand re-reads the filter. A filter that keeps none says "No tasks match these filters." (or "No tasks
-yet." with the default filter); a failed fetch shows its problem detail in an alert; while any load (the first, a filter change) is pending the
-view shows skeleton cards (a live refresh never holds them, however often refreshes overlap), and of overlapping fetches the newest outcome to land is shown (`TasksStore`,
+yet." with the default filter); a failed fetch shows its problem detail in an alert; while any load (the first, a filter change) is pending with no row drawn the
+view shows skeleton cards (a filter change with rows on screen keeps them, `aria-busy`, ticks and all, until its read lands: `showsSkeleton`; a live refresh never holds them, however often refreshes overlap), and of overlapping fetches the newest outcome to land is shown (`TasksStore`,
 `web/src/lib/tasks.ts`). **New task** is a button beside the heading from 768 px up and a primary button anchored above
 the tab bar below it.
 

@@ -295,6 +295,14 @@ export interface TasksState {
   error: string | undefined;
 }
 
+/**
+ * Whether the Tasks view draws its loading skeleton: only while a load is out and no row is drawn (the first load, or a filter
+ * change from an empty list). A filter change with rows on screen keeps them, ticks and all, until its read lands (PRD R7).
+ */
+export function showsSkeleton(loading: boolean, drawn: number): boolean {
+  return loading && drawn === 0;
+}
+
 type ListApi = Pick<TasksApi, 'list'>;
 
 export class TasksStore {

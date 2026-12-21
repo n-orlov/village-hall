@@ -439,10 +439,13 @@ for (const vp of layoutViewports) {
       await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
       await arrived;
       for (const button of barButtons(page)) await expect(button).toBeDisabled(FIVE_SECONDS);
-      // The select-all checkbox above the list stays drawn, off; the list itself is its loading skeleton until the read lands (the
-      // table's own header checkbox with it), and the ticks are kept in the selection, as the bar's count shows.
-      await expect(page.getByTestId('select-all')).toBeDisabled();
-      await expect(page.getByTestId('tasks-skeleton')).toBeVisible();
+      // The previous filter's rows stay drawn (no skeleton) while the read is out: the header checkboxes are off and both ticked
+      // rows are still ticked.
+      for (const header of headers(page)) await expect(header).toBeDisabled();
+      await expect(page.getByTestId('tasks-skeleton')).toHaveCount(0);
+      await expect(page.getByTestId('tasks-rows')).toHaveAttribute('aria-busy', 'true');
+      await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(3);
+      for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
       await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
       release();
       await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(2, FIVE_SECONDS);
@@ -450,6 +453,7 @@ for (const vp of layoutViewports) {
       for (const header of headers(page)) await expect(header).toBeEnabled(FIVE_SECONDS);
       for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
       await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+      await expect(page.getByTestId('tasks-rows')).toHaveAttribute('aria-busy', 'false');
       await s.api.dispose();
     });
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InitiativesError, type InitiativeListItem, type TaskListItem } from './initiatives';
 import { emptyNewTask } from './newTask';
 import { DEFAULT_TASKS_FILTER } from './taskFilters';
-import { affectsTasks, NewTaskStore, openInitiatives, TasksApi, TasksStore, watchTasks, type NewTaskState, type TasksState } from './tasks';
+import { affectsTasks, NewTaskStore, openInitiatives, showsSkeleton, TasksApi, TasksStore, watchTasks, type NewTaskState, type TasksState } from './tasks';
 import { DEBOUNCE_MS, Live, type LiveEnv, type StreamSource } from './live';
 import type { Browser } from './session';
 
@@ -232,6 +232,20 @@ describe('TasksStore refresh (a live event)', () => {
     gates[2]!.resolve([task('c')]);
     await r2;
     expect(s.state.tasks.map((t) => t.ref)).toEqual(['c']);
+  });
+});
+
+describe('showsSkeleton', () => {
+  it('draws the skeleton while a load is out and no row is drawn', () => {
+    expect(showsSkeleton(true, 0)).toBe(true);
+  });
+  it('keeps the rows drawn while a load is out once there is one', () => {
+    expect(showsSkeleton(true, 1)).toBe(false);
+    expect(showsSkeleton(true, 3)).toBe(false);
+  });
+  it('never draws it once the load landed', () => {
+    expect(showsSkeleton(false, 0)).toBe(false);
+    expect(showsSkeleton(false, 2)).toBe(false);
   });
 });
 
