@@ -303,6 +303,27 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    test('two batches in a row with the same summary each show a fresh toast', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-again`);
+      await openDone(page, s.first, s.second);
+      await rowBox(page, s.tasks[0]).check();
+      await page.getByRole('button', { name: 'Close selected (1)' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Close tasks' });
+      await dialog.getByRole('button', { name: 'Close 1', exact: true }).click();
+      await expect(page.getByTestId('toast')).toHaveText('Closed 1', FIVE_SECONDS);
+      await page.getByTestId('toast').evaluate((el) => el.setAttribute('data-first', 'yes'));
+      await rowBox(page, s.tasks[1]).check();
+      await page.getByRole('button', { name: 'Close selected (1)' }).click();
+      // The first summary is still on screen when the second batch ends with the very same words.
+      await expect(page.getByTestId('toast')).toHaveAttribute('data-first', 'yes');
+      await dialog.getByRole('button', { name: 'Close 1', exact: true }).click();
+      await expect(page.getByTestId('toast')).not.toHaveAttribute('data-first', 'yes', FIVE_SECONDS);
+      await expect(page.getByTestId('toast')).toHaveText('Closed 1');
+      await expect(page.getByTestId('toast')).toHaveCount(1);
+      expect(await taskOf(s.api, s.tasks[1].ref)).toMatchObject({ status: 'closed' });
+      await s.api.dispose();
+    });
+
     test('shift-click ticks a range and the select-all checkbox goes mixed, then all', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-range`);
       await openDone(page, s.first, s.second);

@@ -15,6 +15,7 @@
   import SegmentedRadio from './SegmentedRadio.svelte';
   import SortControl from './SortControl.svelte';
   import Toast from './Toast.svelte';
+  import { clear as clearToast, quiet, say, type ToastSignal } from './lib/toastSignal';
   import {
     ActionsApi,
     AttentionActions,
@@ -121,7 +122,7 @@
   let known: { slug: string; tags: string[] }[] = $state([]);
   // The lookup's answer, or undefined until it answers (or when it failed): an empty answer still drops restored values.
   let looked: { slug: string; tags: string[] }[] | undefined;
-  let toast = $state('');
+  let toast = $state<ToastSignal>(quiet);
 
   // Every event that can change a tag's sources, counted as it arrives (a reset or a reconnect counts too: events may have
   // been missed): a board answer read before one of them does not give the chips sources (see `seen`).
@@ -349,13 +350,13 @@
 
   async function copy(actor: ItemActor) {
     const ok = await copyText(navigator.clipboard, actor.wayBack ?? '');
-    toast = ok ? `Copied the way back of ${actor.handle}` : 'Copying failed. Select the way back and copy it by hand.';
+    toast = say(toast, ok ? `Copied the way back of ${actor.handle}` : 'Copying failed. Select the way back and copy it by hand.');
   }
 
   // An action's success shows a toast; the item itself leaves its section when the stream's event refreshes the view.
   async function perform(kind: ActionKind, target: string, input = '') {
     const done = await actions.run(kind, target, input);
-    if (done !== undefined) toast = done;
+    if (done !== undefined) toast = say(toast, done);
   }
 
   // The bands' open state: remembered apart for wide and narrow screens, and followed live as the window is resized.
@@ -496,7 +497,7 @@
     if (confirm === undefined) return;
     const opener = closeOpener;
     const result = await runner.run(closeItems(confirm), closeStep(actionsApi, confirm), { selection, verb: 'Closed' });
-    if (result !== undefined) toast = result.summary;
+    if (result !== undefined) toast = say(toast, result.summary);
     await afterBatch(opener);
   }
   function openAck(leases: ReadonlySet<string> | undefined) {
@@ -512,7 +513,7 @@
     if (confirm === undefined) return;
     const opener = ackOpener;
     const result = await runner.run(ackItems(confirm), ackStep(actionsApi), { selection: leaseSelection, verb: 'Acknowledged' });
-    if (result !== undefined) toast = result.summary;
+    if (result !== undefined) toast = say(toast, result.summary);
     await afterBatch(opener);
   }
 
@@ -842,7 +843,7 @@
   {/if}
 </section>
 
-<Toast message={toast} onclear={() => (toast = '')} />
+<Toast message={toast.message} seq={toast.seq} onclear={() => (toast = clearToast(toast))} />
 
 {#if closing !== undefined}
   {@const confirm = closing}

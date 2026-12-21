@@ -398,6 +398,26 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    test('two batches in a row with the same summary each show a fresh toast', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-again`);
+      await openExpired(page, s.first, s.second);
+      await rowBox(page, s.leases[0]).check();
+      await page.getByRole('button', { name: 'Acknowledge selected (1)' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Acknowledge 1 expired lease?' });
+      await dialog.getByRole('button', { name: 'Acknowledge', exact: true }).click();
+      await expect(page.getByTestId('toast')).toHaveText('Acknowledged 1', FIVE_SECONDS);
+      await page.getByTestId('toast').evaluate((el) => el.setAttribute('data-first', 'yes'));
+      await rowBox(page, s.leases[1]).check();
+      await page.getByRole('button', { name: 'Acknowledge selected (1)' }).click();
+      await expect(page.getByTestId('toast')).toHaveAttribute('data-first', 'yes');
+      await dialog.getByRole('button', { name: 'Acknowledge', exact: true }).click();
+      await expect(page.getByTestId('toast')).not.toHaveAttribute('data-first', 'yes', FIVE_SECONDS);
+      await expect(page.getByTestId('toast')).toHaveText('Acknowledged 1');
+      await expect(page.getByTestId('toast')).toHaveCount(1);
+      expect(await leaseState(s.api, s.leases[1].lease)).toMatchObject({ acknowledged: true });
+      await s.api.dispose();
+    });
+
     test('shift-click ticks a range and the select-all checkbox goes mixed, then all', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-range`);
       await openExpired(page, s.first, s.second);
