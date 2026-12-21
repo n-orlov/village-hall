@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test as base } from './fixtures';
 import { expectInitiatives } from './chips';
-import { items, showAllBands } from './now';
+import { band, items, showAllBands } from './now';
 
 // Signs in through the mock provider, so no API key rides along (see login.spec.ts).
 // R4 at the phone viewport: on each view and with each dialog/sheet of the R4 set open, every visible
@@ -593,6 +593,127 @@ const PHASE3_STATES: Phase3State[] = [
   },
 ];
 
+// ---- Phase 7 (R5, R10): the bulk-action controls of Now, Tasks and the Backlog ------------------------------------------------
+
+const P7_SLUG = 'e2e-touch-p7';
+const P7_ACTOR = 'touch-p7-a';
+let seeded7: Promise<void> | undefined;
+
+// One initiative with two open tasks (the Backlog's work tiles), two done tasks (Now's Done, not closed band) and two open tasks
+// whose lease expired (Now's Expired leases band; on the Tasks list they sit in Needs attention). A second seeding (a retry in a
+// new worker) finds the initiative and adds nothing.
+async function seedPhase7(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined): Promise<void> {
+  const api = await apiContext(playwright, baseURL, P7_ACTOR);
+  try {
+    const created = await api.post('/api/v1/initiatives', { data: { slug: P7_SLUG, title: 'Touch Phase 7', description: 'Bulk actions' } });
+    expect([201, 409], `seed ${P7_SLUG}: ${created.status()}`).toContain(created.status());
+    if (created.status() === 409) return;
+    const task = async (title: string) => (await send(api, '/api/v1/tasks', { initiative: P7_SLUG, title }, 201)).ref as string;
+    await task('Touch p7 open one');
+    await task('Touch p7 open two');
+    for (const title of ['Touch p7 done one', 'Touch p7 done two']) await send(api, `/api/v1/tasks/${await task(title)}/done`, {}, 200);
+    let n = 0;
+    for (const title of ['Touch p7 ran out one', 'Touch p7 ran out two']) {
+      const lease = await send(api, '/api/v1/leases', { task: await task(title), intent: 'p7 ran out', resources: [`repo:touch-p7-${(n += 1)}`] }, 201);
+      await expireLease(api, lease.lease.ref as string);
+    }
+  } finally {
+    await api.dispose();
+  }
+}
+
+type Phase7State = {
+  name: string;
+  // The controls the state must show, each as a named list of at least `atLeast` visible elements, every one a 44 px target.
+  open: (page: Page) => Promise<{ controls: string; target: Locator; atLeast: number }[]>;
+};
+
+const p7Count = (page: Page, n: number) => expect(page.getByTestId('bulk-count')).toHaveText(`${n} selected`);
+const p7Bar = (page: Page) => page.getByTestId('bulk-bar');
+
+const p7Band = async (page: Page, key: 'done' | 'expired') => {
+  await showAllBands(page);
+  await page.goto(`/#/now?initiative=${P7_SLUG}`);
+  await expect(band(page, key).getByTestId('attention-item')).toHaveCount(2);
+  return band(page, key);
+};
+
+// Ticks one row of a band: the bar shows, and the band's header holds the select-all checkbox and the all button.
+const p7Now = async (page: Page, key: 'done' | 'expired', all: string, selected: string, header: string) => {
+  const section = await p7Band(page, key);
+  const rows = section.getByRole('checkbox', { name: /^Select (?!all)/ });
+  await rows.first().check();
+  await p7Count(page, 1);
+  return [
+    { controls: `the row checkboxes of ${key}`, target: rows, atLeast: 2 },
+    { controls: `the header checkbox of ${key}`, target: section.getByRole('checkbox', { name: header, exact: true }), atLeast: 1 },
+    { controls: `${all} of ${key}`, target: section.getByRole('button', { name: all }), atLeast: 1 },
+    { controls: `${selected} and Clear selection of ${key}`, target: p7Bar(page).getByRole('button', { name: new RegExp(`^(${selected}|Clear selection)`) }), atLeast: 2 },
+  ];
+};
+
+const p7Tasks = async (page: Page) => {
+  await page.goto(`/#/tasks?initiative=${P7_SLUG}&status=not_closed`);
+  await expect(page.getByTestId('select-all')).toBeVisible();
+  await expect(page.locator('[data-testid=task-row], [data-testid=needs-row]')).toHaveCount(6);
+  await page.getByTestId('select-all').check();
+  await p7Count(page, 6);
+  const bar = p7Bar(page);
+  return [
+    { controls: 'the Tasks card checkboxes', target: page.getByTestId('select-row'), atLeast: 6 },
+    { controls: 'the Tasks header checkbox', target: page.getByTestId('select-all'), atLeast: 1 },
+    ...[/^Close \(\d+\)$/, /^Mark done \(\d+\)$/, /^Reopen \(\d+\)$/, /^Add tag \(\d+\)$/, /^Remove tag \(\d+\)$/, /^Clear selection$/].map((name) => ({
+      controls: `the Tasks bar button ${name}`,
+      target: bar.getByRole('button', { name }),
+      atLeast: 1,
+    })),
+  ];
+};
+
+const p7Backlog = async (page: Page) => {
+  await page.goto(`/#/backlog?initiative=${P7_SLUG}`);
+  const group = page.locator(`[data-testid=backlog-group][data-initiative="${P7_SLUG}"]`);
+  await expect(group).toBeVisible();
+  const tiles = group.getByTestId('select-tile');
+  await expect(tiles).toHaveCount(2);
+  await tiles.first().check();
+  await p7Count(page, 1);
+  const bar = p7Bar(page);
+  return [
+    { controls: 'the Backlog tile checkboxes', target: tiles, atLeast: 2 },
+    { controls: 'the Backlog group checkbox', target: group.getByTestId('select-group'), atLeast: 1 },
+    ...[/^To top \(\d+\)$/, /^To bottom \(\d+\)$/, /^Close \(\d+\)$/, /^Clear selection$/].map((name) => ({
+      controls: `the Backlog bar button ${name}`,
+      target: bar.getByRole('button', { name }),
+      atLeast: 1,
+    })),
+  ];
+};
+
+const PHASE7_STATES: Phase7State[] = [
+  { name: 'Now Done, not closed with a ticked row', open: (page) => p7Now(page, 'done', 'Close all (2)', 'Close selected \\(1\\)', 'Select all Done, not closed') },
+  { name: 'Now Expired leases with a ticked row', open: (page) => p7Now(page, 'expired', 'Acknowledge all (2)', 'Acknowledge selected \\(1\\)', 'Select all Expired leases') },
+  { name: 'Tasks list with every row ticked', open: p7Tasks },
+  { name: 'Backlog with a ticked tile', open: p7Backlog },
+];
+
+// Every control of the state is an element of the page's measured list at once (expectTouchFriendly), and each named control is
+// looked at on its own: a shrunk checkbox or bar button fails with its name.
+async function expectP7Targets(page: Page, controls: Awaited<ReturnType<Phase7State['open']>>) {
+  for (const { controls: name, target, atLeast } of controls) {
+    await expect(target.first(), `${name} is drawn`).toBeVisible();
+    const boxes = await target.evaluateAll((els) =>
+      els.filter((el) => el.checkVisibility({ visibilityProperty: true })).map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { width: rect.width, height: rect.height };
+      }),
+    );
+    expect(boxes.length, `${name} shows ${atLeast} or more`).toBeGreaterThanOrEqual(atLeast);
+    const small = boxes.filter((b) => b.width < MIN_HIT - SNAP || b.height < MIN_HIT - SNAP).map((b) => `${b.width}x${b.height}`);
+    expect(small, `${name} with a hit area under 44x44`).toEqual([]);
+  }
+}
+
 const LIVE_STATES = ['live', 'offline', 'reconnecting'] as const;
 
 test.describe('phone 390x844', () => {
@@ -774,6 +895,16 @@ test.describe('phone 390x844', () => {
     });
   }
 
+  for (const state of PHASE7_STATES) {
+    test(`${state.name} has 44 px hit areas for its checkboxes and bar buttons`, async ({ page, playwright, baseURL }) => {
+      seeded7 ??= seedPhase7(playwright, baseURL);
+      await seeded7;
+      const controls = await state.open(page);
+      await expectP7Targets(page, controls);
+      await expectTouchFriendly(page, 6);
+    });
+  }
+
   for (const word of LIVE_STATES) {
     test(`the live indicator reading ${word} sits on a page of 44 px hit areas`, async ({ page, context }) => {
       if (word === 'reconnecting') {
@@ -800,6 +931,15 @@ test.describe('phone 390x844', () => {
       await context.setOffline(false);
     });
   }
+
+  test('the Phase 7 list names the Now bands, the Tasks list and the Backlog with ticked rows', () => {
+    expect(PHASE7_STATES.map((s) => s.name)).toEqual([
+      'Now Done, not closed with a ticked row',
+      'Now Expired leases with a ticked row',
+      'Tasks list with every row ticked',
+      'Backlog with a ticked tile',
+    ]);
+  });
 
   test('the Phase 3 list names the 3 views, the Needs attention sections, the Stranded panel, the chips, the 3 dialogs and the Sort select', () => {
     expect(PHASE3_STATES.map((s) => s.name)).toEqual([
