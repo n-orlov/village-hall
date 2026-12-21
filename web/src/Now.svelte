@@ -55,6 +55,7 @@
   import {
     bulkDisabled,
     closeAllLabel,
+    headerShown,
     closeItems,
     closeSelectedLabel,
     closeStep,
@@ -480,7 +481,7 @@
   let closeOpener: HTMLElement | null = null;
   let ackOpener: HTMLElement | null = null;
   function openClose(refs: ReadonlySet<string> | undefined) {
-    if (bulkOff || runner.running) return;
+    if (!doneOpen || bulkOff || runner.running) return;
     const rows = doneRows.filter((r) => refs === undefined || refs.has(r.row.id)).map((r) => r.row);
     if (rows.length === 0) return;
     closeOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -501,7 +502,7 @@
     await afterBatch(opener);
   }
   function openAck(leases: ReadonlySet<string> | undefined) {
-    if (ackOff || runner.running) return;
+    if (!expiredOpen || ackOff || runner.running) return;
     const rows = expiredRows.filter((r) => leases === undefined || leases.has(r.row.id)).map((r) => r.row);
     if (rows.length === 0) return;
     ackOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -616,7 +617,7 @@
 {/snippet}
 
 {#snippet headerExtra(key: WidgetKey)}
-  {#if key === 'done' && doneRows.length > 0}
+  {#if key === 'done' && headerShown(doneOpen, doneRows.length)}
     <SelectBox
       label="Select all Done, not closed"
       checked={$selection.checked}
@@ -633,7 +634,7 @@
       data-testid="close-all"
       onclick={() => openClose(undefined)}>{closeAllLabel(doneRows.length)}</button
     >
-  {:else if key === 'expired' && expiredRows.length > 0}
+  {:else if key === 'expired' && headerShown(expiredOpen, expiredRows.length)}
     <SelectBox
       label="Select all Expired leases"
       checked={$leaseSelection.checked}

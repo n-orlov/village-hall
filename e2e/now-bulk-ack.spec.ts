@@ -44,6 +44,7 @@ async function seed(playwright: PlaywrightTestArgs['playwright'], baseURL: strin
 }
 
 const rowBox = (page: Page, l: Lease) => band(page, 'expired').getByRole('checkbox', { name: `Select ${l.lease} on ${l.task} ${l.title}`, exact: true });
+const ackAll = (page: Page) => band(page, 'expired').getByRole('button', { name: /^Acknowledge all \(\d+\)$/ });
 const selectAll = (page: Page) => band(page, 'expired').getByRole('checkbox', { name: 'Select all Expired leases', exact: true });
 const rows = (page: Page) => band(page, 'expired').getByTestId('attention-item');
 const count = (page: Page) => page.getByTestId('bulk-count');
@@ -347,10 +348,33 @@ for (const vp of layoutViewports) {
       await toggle.click();
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      // Collapsed, the band draws no row, so its header offers no "all": no select-all and no Acknowledge all.
+      await expect(selectAll(page)).toBeHidden();
+      await expect(ackAll(page)).toBeHidden();
       await toggle.click();
       await expect(toggle).toHaveAttribute('aria-expanded', 'true');
       await expect(page.getByTestId('bulk-bar')).toBeVisible();
       await expect(count(page)).toHaveText('2 selected');
+      for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
+      await expect(selectAll(page)).toBeEnabled();
+      await expect(ackAll(page)).toBeEnabled();
+      await s.api.dispose();
+    });
+
+    test('a collapsed band cannot be ticked or acknowledged through its header, and opening it makes Acknowledge all act on exactly the leases shown', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-hidden`);
+      await openExpired(page, s.first);
+      const toggle = band(page, 'expired').getByTestId('band-toggle');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(selectAll(page)).toBeHidden();
+      await expect(ackAll(page)).toBeHidden();
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(ackAll(page)).toHaveText(/^Acknowledge all \(\d+\)$/);
+      await selectAll(page).check();
+      await expect(count(page)).toHaveText(`${s.leases.length} selected`);
       for (const l of s.leases) await expect(rowBox(page, l)).toBeChecked();
       await s.api.dispose();
     });

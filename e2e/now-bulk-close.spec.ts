@@ -36,6 +36,7 @@ async function seed(playwright: PlaywrightTestArgs['playwright'], baseURL: strin
 
 const rowBox = (page: Page, task: { ref: string; title: string }) => band(page, 'done').getByRole('checkbox', { name: `Select ${task.ref} ${task.title}`, exact: true });
 const selectAll = (page: Page) => band(page, 'done').getByRole('checkbox', { name: 'Select all Done, not closed', exact: true });
+const closeAll = (page: Page) => band(page, 'done').getByRole('button', { name: /^Close all \(\d+\)$/ });
 const rows = (page: Page) => band(page, 'done').getByTestId('attention-item');
 const count = (page: Page) => page.getByTestId('bulk-count');
 
@@ -295,11 +296,39 @@ for (const vp of layoutViewports) {
       await toggle.click();
       await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      // Collapsed, the band draws no row, so its header offers no "all": no select-all and no Close all.
+      await expect(selectAll(page)).toBeHidden();
+      await expect(closeAll(page)).toBeHidden();
       await toggle.click();
       await expect(toggle).toHaveAttribute('aria-expanded', 'true');
       await expect(page.getByTestId('bulk-bar')).toBeVisible();
       await expect(count(page)).toHaveText('2 selected');
       for (const task of s.tasks) await expect(rowBox(page, task)).toBeChecked();
+      await expect(selectAll(page)).toBeEnabled();
+      await expect(closeAll(page)).toBeEnabled();
+      await s.api.dispose();
+    });
+
+    test('a collapsed band cannot be ticked or closed through its header, and opening it makes Close all act on exactly the rows shown', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-hidden`);
+      await openDone(page, s.first);
+      const toggle = band(page, 'done').getByTestId('band-toggle');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(rows(page).first()).toBeHidden();
+      await expect(selectAll(page)).toBeHidden();
+      await expect(closeAll(page)).toBeHidden();
+      await expect(page.getByTestId('bulk-bar')).toBeHidden();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(rows(page)).toHaveCount(2);
+      await expect(closeAll(page)).toHaveText('Close all (2)');
+      await closeAll(page).click();
+      const dialog = page.getByRole('dialog', { name: 'Close tasks' });
+      for (const task of s.tasks) await expect(dialog.getByText(task.ref)).toBeVisible();
+      await expect(dialog.getByRole('button', { name: 'Close 2', exact: true })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      for (const task of s.tasks) expect(await taskOf(s.api, task.ref)).toMatchObject({ status: 'done' });
       await s.api.dispose();
     });
 

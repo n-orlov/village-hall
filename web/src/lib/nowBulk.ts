@@ -102,3 +102,11 @@ export function readState(filter: AttentionFilter, answered: AttentionFilter | u
   const stale = answered !== undefined && nowHash(filter) !== nowHash(answered);
   return { pending: stale && loading, failed: stale && !loading };
 }
+
+/**
+ * Whether a band's header actions (select-all, `Close all (N)` / `Acknowledge all (N)`) are drawn: only while the band is
+ * open, since "all" means the rows shown and a collapsed band shows none.
+ */
+export function headerShown(open: boolean, rows: number): boolean {
+  return open && rows > 0;
+}

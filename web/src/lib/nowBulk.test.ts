@@ -5,6 +5,7 @@ import type { ItemRow } from './attentionView';
 import {
   bulkDisabled,
   closeAllLabel,
+  headerShown,
   closeItems,
   closeSelectedLabel,
   closeStep,
@@ -237,3 +238,20 @@ describe('the read state of the band', () => {
 function idleRead() {
   return { pending: false, failed: false };
 }
+
+describe('whether the band header actions are drawn', () => {
+  it('draws them only for an open band that shows rows', () => {
+    expect(headerShown(true, 1)).toBe(true);
+    expect(headerShown(true, 40)).toBe(true);
+  });
+
+  it('draws none for a collapsed band, however many rows it holds', () => {
+    expect(headerShown(false, 1)).toBe(false);
+    expect(headerShown(false, 40)).toBe(false);
+  });
+
+  it('draws none for an open band without rows', () => {
+    expect(headerShown(true, 0)).toBe(false);
+    expect(headerShown(false, 0)).toBe(false);
+  });
+});
