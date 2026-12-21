@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -165,34 +166,19 @@ func dedupeRefs(refs []string) []string {
 // does not stop the ones after it: stdout has an ok line per closed ref, stderr
 // an error line per failed one and, last, a summary naming them.
 func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, stdout, stderr io.Writer, env Env) int {
-	for _, r := range refs {
-		if _, err := domain.ParseTaskRef(r); err != nil {
-			_, _ = fmt.Fprintf(stderr, "vh: %q: not a task ref: want <initiative>-<n> or a ULID\n", r)
-			return ExitUsage
-		}
+	if bad, ok := firstMalformedRef(refs); ok {
+		_, _ = fmt.Fprintf(stderr, "vh: %q: not a task ref: want <initiative>-<n> or a ULID\n", bad)
+		return ExitUsage
 	}
-	c, cerr := newClient(env)
-	if cerr == nil {
-		c.onBehalf = who
-	}
+	c, cerr := newActingClient(env, who)
 	ctx, stop := clientContext()
 	defer stop()
 	var failed []string
 	var codes []int
 	var entries []closeEntry
 	for _, ref := range refs {
-		var raw json.RawMessage
-		var err error
-		status := 0
-		if cerr != nil {
-			err = commandWideFailure(cerr)
-		} else {
-			status, err = c.send(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
-		}
+		status, raw, err := closeOne(ctx, c, cerr, ref, body)
 		if err != nil {
-			if cerr == nil {
-				err = severalFailure(err, transitionFailure(err, "close", ref))
-			}
 			failed = append(failed, ref)
 			codes = append(codes, failureExit(err))
 		}
@@ -211,6 +197,41 @@ func closeSeveral(refs []string, body map[string]any, who string, asJSON bool, s
 	}
 	_, _ = fmt.Fprintf(stderr, "error: %d of %d not closed: %s\n", len(failed), len(refs), strings.Join(failed, ", "))
 	return commonExit(codes)
+}
+
+// newActingClient is newClient with the actor a --for names set on it.
+func newActingClient(env Env, who string) (*client, error) {
+	c, err := newClient(env)
+	if err == nil {
+		c.onBehalf = who
+	}
+	return c, err
+}
+
+// firstMalformedRef is the first ref that is not a task ref, and whether there
+// is one.
+func firstMalformedRef(refs []string) (string, bool) {
+	for _, r := range refs {
+		if _, err := domain.ParseTaskRef(r); err != nil {
+			return r, true
+		}
+	}
+	return "", false
+}
+
+// closeOne closes one ref of a batch: the HTTP status of the answer (0 when
+// none), the raw body and the failure worded for a ref among several. cerr is
+// the failure of making the client, which every ref of the batch then shares.
+func closeOne(ctx context.Context, c *client, cerr error, ref string, body map[string]any) (int, json.RawMessage, error) {
+	if cerr != nil {
+		return 0, nil, commandWideFailure(cerr)
+	}
+	var raw json.RawMessage
+	status, err := c.send(ctx, "POST", "/api/v1/tasks/"+url.PathEscape(ref)+"/close", nil, body, &raw)
+	if err != nil {
+		err = severalFailure(err, transitionFailure(err, "close", ref))
+	}
+	return status, raw, err
 }
 
 // commandWideFailure is the failure every ref of a batch has when no client
