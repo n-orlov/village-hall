@@ -76,7 +76,6 @@ for (const vp of layoutViewports) {
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
       await expect(band(page, 'expired').getByTestId('band-count')).toHaveText('3');
       await expect(badge(page)).toBeVisible(FIVE_SECONDS);
-      const before = Number(await badge(page).textContent());
       for (const l of s.leases) await rowBox(page, l).check();
       await expect(count(page)).toHaveText('2 selected');
       await expect(selectAll(page)).toHaveAttribute('aria-checked', 'mixed');
@@ -88,8 +87,15 @@ for (const vp of layoutViewports) {
       await expect(rows(page)).toHaveCount(1, FIVE_SECONDS);
       await expect(band(page, 'expired').getByTestId('band-count')).toHaveText('1', FIVE_SECONDS);
       await expect(page.getByTestId('bulk-bar')).toBeHidden();
-      if (before - 2 > 0) await expect(badge(page)).toHaveText(String(before - 2), FIVE_SECONDS);
-      else await expect(page.getByTestId('attention-badge')).toHaveCount(0, FIVE_SECONDS);
+      // The badge is the board-wide total, which the specs running beside this one move too: it must agree with the server's
+      // own total, read in the same poll, once the two acknowledged leases are off it.
+      await expect
+        .poll(async () => {
+          const total = ((await (await s.api.get('/api/v1/attention?fields=counts')).json()) as { counts: { total: number } }).counts.total;
+          const shown = (await page.getByTestId('attention-badge').count()) === 0 ? 0 : Number(await badge(page).textContent());
+          return shown === total ? 'agrees' : `badge ${shown}, server ${total}`;
+        }, FIVE_SECONDS)
+        .toBe('agrees');
       for (const l of s.leases) expect(await leaseState(s.api, l.lease)).toMatchObject({ state: 'expired', acknowledged: true });
       expect(await leaseState(s.api, s.other.lease)).toMatchObject({ acknowledged: false });
       await s.api.dispose();
