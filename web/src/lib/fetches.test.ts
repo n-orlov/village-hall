@@ -98,3 +98,33 @@ describe('Fetches quiet (live refresh) fetches', () => {
     expect(f.busy).toBe(false);
   });
 });
+
+describe('Fetches.settle (answers and failures kept apart)', () => {
+  it('shows a success unless a newer success landed, and a failure only when no newer outcome of either kind landed', () => {
+    const f = new Fetches();
+    const [a, b, c, d] = [f.begin(), f.begin(true), f.begin(true), f.begin(true)];
+    expect(f.settle(c, false)).toEqual({ data: false, clearsError: false, error: true });
+    expect(f.settle(b, false)).toEqual({ data: false, clearsError: false, error: false });
+    expect(f.settle(a, true)).toEqual({ data: true, clearsError: false, error: false });
+    expect(f.settle(d, true)).toEqual({ data: true, clearsError: true, error: false });
+    expect(f.busy).toBe(false);
+  });
+
+  it('drops a success older than a newer success and a failure older than a newer success', () => {
+    const f = new Fetches();
+    const [a, b, c] = [f.begin(), f.begin(), f.begin()];
+    expect(f.settle(c, true)).toEqual({ data: true, clearsError: true, error: false });
+    expect(f.settle(b, false)).toEqual({ data: false, clearsError: false, error: false });
+    expect(f.settle(a, true)).toEqual({ data: false, clearsError: false, error: false });
+    expect(f.busy).toBe(false);
+  });
+
+  it('a fetch that is not current stops being pending and moves no mark', () => {
+    const f = new Fetches();
+    const [a, b] = [f.begin(), f.begin()];
+    expect(f.settle(b, true, false)).toEqual({ data: false, clearsError: false, error: false });
+    expect(f.busy).toBe(true);
+    expect(f.settle(a, true)).toEqual({ data: true, clearsError: true, error: false });
+    expect(f.busy).toBe(false);
+  });
+});

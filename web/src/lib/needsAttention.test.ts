@@ -250,4 +250,73 @@ describe('NeedsStore answersFilter (the section was read under the filters now s
     await newer;
     expect(s.state).toEqual({ needs: some('b-1'), error: undefined, loading: false, answersFilter: true });
   });
+
+  describe('a failed read never supersedes a successful answer for the current filters', () => {
+    const gate = () => {
+      const gates: { settle: (n: NeedsAttention | Error) => void }[] = [];
+      const s = new NeedsStore(
+        () => new Promise<NeedsAttention>((resolve, reject) => gates.push({ settle: (n) => (n instanceof Error ? reject(n) : resolve(n)) })),
+        () => undefined,
+      );
+      return { gates, s };
+    };
+    const refs = (s: NeedsStore) => s.state.needs.items.map((t) => t.ref);
+    const q = new URLSearchParams('initiative=b');
+
+    it('a quiet refresh that fails first does not discard the filter change read that lands after it', async () => {
+      const { gates, s } = gate();
+      const first = s.load(new URLSearchParams('initiative=a'));
+      gates[0]!.settle(some('a-1'));
+      await first;
+      const changing = s.load(q);
+      const quiet = s.load(q, true);
+      gates[2]!.settle(new Error('boom'));
+      await quiet;
+      expect(s.state).toEqual({ needs: some('a-1'), error: 'boom', loading: true, answersFilter: false });
+      gates[1]!.settle(some('b-1'));
+      await changing;
+      expect(s.state).toEqual({ needs: some('b-1'), error: 'boom', loading: false, answersFilter: true });
+    });
+
+    it('an older success never overwrites a newer one, with a failure between them', async () => {
+      const { gates, s } = gate();
+      const a = s.load(q);
+      const b = s.load(q, true);
+      const c = s.load(q, true);
+      gates[2]!.settle(some('newest'));
+      await c;
+      gates[1]!.settle(new Error('mid'));
+      await b;
+      gates[0]!.settle(some('oldest'));
+      await a;
+      expect(s.state).toEqual({ needs: some('newest'), error: undefined, loading: false, answersFilter: true });
+    });
+
+    it('a success newer than the failure clears its error; one older than it leaves the error', async () => {
+      const { gates, s } = gate();
+      const a = s.load(q);
+      const b = s.load(q, true);
+      const c = s.load(q, true);
+      gates[1]!.settle(new Error('mid'));
+      await b;
+      gates[0]!.settle(some('old'));
+      await a;
+      expect(s.state).toMatchObject({ answersFilter: true, error: 'mid' });
+      gates[2]!.settle(some('new'));
+      await c;
+      expect(s.state).toMatchObject({ answersFilter: true, error: undefined });
+      expect(refs(s)).toEqual(['new']);
+    });
+
+    it('a quiet failure on a current snapshot reports its error and leaves it answering', async () => {
+      const { gates, s } = gate();
+      const first = s.load(q);
+      gates[0]!.settle(some('b-1'));
+      await first;
+      const quiet = s.load(q, true);
+      gates[1]!.settle(new Error('down'));
+      await quiet;
+      expect(s.state).toEqual({ needs: some('b-1'), error: 'down', loading: false, answersFilter: true });
+    });
+  });
 });

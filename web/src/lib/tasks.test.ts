@@ -726,4 +726,95 @@ describe('TasksStore answersFilter (the rows held were read under the filter now
     expect(s.state).toMatchObject({ answersFilter: true, loading: false });
     expect(s.state.tasks.map((t) => t.ref)).toEqual(['closed-1']);
   });
+
+  describe('a failed read never supersedes a successful answer for the current filter', () => {
+    const gate = () => {
+      const gates: { settle: (t: TaskListItem[] | Error) => void }[] = [];
+      const s = new TasksStore(
+        { list: () => new Promise<TaskListItem[]>((resolve, reject) => gates.push({ settle: (t) => (t instanceof Error ? reject(t) : resolve(t)) })) },
+        () => undefined,
+      );
+      return { gates, s };
+    };
+    const refs = (s: TasksStore) => s.state.tasks.map((t) => t.ref);
+
+    it('a quiet refresh that fails first does not discard the filter change read that lands after it: rows publish, controls answer, the error stays', async () => {
+      const { gates, s } = gate();
+      const first = s.load();
+      gates[0]!.settle([task('aa-1')]);
+      await first;
+      const changing = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'done' });
+      await tick();
+      const quiet = s.refresh();
+      await tick();
+      gates[2]!.settle(new InitiativesError(500, 'down'));
+      await quiet;
+      expect(s.state).toMatchObject({ answersFilter: false, loading: true, error: 'down' });
+      expect(refs(s)).toEqual(['aa-1']);
+      gates[1]!.settle([task('done-1')]);
+      await changing;
+      expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: 'down' });
+      expect(refs(s)).toEqual(['done-1']);
+    });
+
+    it('a failed filter change read does not hide the quiet refresh that landed under the same filter, and keeps the failure out of the way', async () => {
+      const { gates, s } = gate();
+      const changing = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'done' });
+      await tick();
+      const quiet = s.refresh();
+      await tick();
+      gates[1]!.settle([task('done-2')]);
+      await quiet;
+      expect(s.state).toMatchObject({ answersFilter: true, loading: true, error: undefined });
+      gates[0]!.settle(new InitiativesError(500, 'late'));
+      await changing;
+      expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: undefined });
+      expect(refs(s)).toEqual(['done-2']);
+    });
+
+    it('an older success never overwrites a newer one, with a failure between them or not', async () => {
+      const { gates, s } = gate();
+      const a = s.load();
+      const b = s.refresh();
+      const c = s.refresh();
+      await tick();
+      gates[2]!.settle([task('newest')]);
+      await c;
+      gates[1]!.settle(new InitiativesError(500, 'mid'));
+      await b;
+      gates[0]!.settle([task('oldest')]);
+      await a;
+      expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: undefined });
+      expect(refs(s)).toEqual(['newest']);
+    });
+
+    it('a success newer than the failure clears its error; one older than it leaves the error', async () => {
+      const { gates, s } = gate();
+      const a = s.load();
+      const b = s.refresh();
+      const c = s.refresh();
+      await tick();
+      gates[1]!.settle(new InitiativesError(500, 'mid'));
+      await b;
+      gates[0]!.settle([task('old')]);
+      await a;
+      expect(s.state).toMatchObject({ answersFilter: true, error: 'mid' });
+      gates[2]!.settle([task('new')]);
+      await c;
+      expect(s.state).toMatchObject({ answersFilter: true, error: undefined, loading: false });
+      expect(refs(s)).toEqual(['new']);
+    });
+
+    it('a quiet failure on a current snapshot reports its error and leaves the snapshot answering the filter', async () => {
+      const { gates, s } = gate();
+      const first = s.load();
+      gates[0]!.settle([task('aa-1')]);
+      await first;
+      const quiet = s.refresh();
+      gates[1]!.settle(new InitiativesError(500, 'down'));
+      await quiet;
+      expect(s.state).toMatchObject({ answersFilter: true, loading: false, error: 'down' });
+      expect(refs(s)).toEqual(['aa-1']);
+    });
+  });
 });

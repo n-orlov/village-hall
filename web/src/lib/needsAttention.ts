@@ -111,15 +111,20 @@ export class NeedsStore {
     const asked = queryKey(query);
     this.query = asked;
     if (!quiet) this.set({ loading: true, answersFilter: false });
-    let outcome: Partial<NeedsState>;
+    let needs: NeedsAttention | undefined;
+    let failure: string | undefined;
     try {
-      outcome = { needs: query === null ? NO_NEEDS : await this.fetch(query), error: undefined, answersFilter: true };
+      needs = query === null ? NO_NEEDS : await this.fetch(query);
     } catch (e) {
-      outcome = { error: errorText(e) };
+      failure = errorText(e);
     }
     // An answer is the section for the query it was sent with: one sent before the query changed (a live refresh under the old
-    // filters that lands after a filter change began) answers no filter now set, so it is dropped, worked or failed.
-    const shown = this.fetches.end(ticket) && asked === this.query ? outcome : {};
+    // filters that lands after a filter change began) answers no filter now set, so it is dropped, worked or failed. Of the
+    // others a failure never displaces the answer of an older read still out (`Fetches.settle`).
+    const settled = this.fetches.settle(ticket, needs !== undefined, asked === this.query);
+    let shown: Partial<NeedsState> = {};
+    if (settled.data && needs !== undefined) shown = { needs, answersFilter: true, ...(settled.clearsError ? { error: undefined } : {}) };
+    else if (settled.error) shown = { error: failure };
     this.set({ ...shown, loading: this.fetches.busy });
   }
 

@@ -678,6 +678,46 @@ for (const vp of layoutViewports) {
       }
     }
 
+    // A failed live refresh under the new filters, landing while the filter change's own read of that side is still out, is not
+    // that side's answer and does not supersede it: when the held read then lands successfully, both sides publish together, the
+    // controls come back on without another refresh, and the error of the failed refresh stays on screen.
+    for (const side of ['table', 'section'] as const) {
+      test(`a live refresh whose ${side} read is refused while the filter change's ${side} read is held does not discard that read once it lands`, async ({ page, playwright, baseURL }) => {
+        const s = await seedStale(playwright, baseURL, `overlap-${side}`);
+        await openStale(page, s);
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let reached: () => void = () => undefined;
+        const arrived = new Promise<void>((resolve) => (reached = resolve));
+        let seen = 0;
+        await page.route('**/api/v1/tasks?**', async (route) => {
+          if (!readsFirst(s.first, side)(new URL(route.request().url()))) return route.continue();
+          seen++;
+          if (seen === 1) {
+            reached();
+            await gate;
+            return route.continue();
+          }
+          return refuse(route);
+        });
+        await page.goto(`/#/tasks?initiative=${s.first}&status=all`);
+        await arrived;
+        // A change elsewhere that moves no row in or out of the filter: the view reads both sides again, quietly, under the new filters.
+        expect((await s.api.put(`/api/v1/tasks/${s.other.ref}/tags/overlap`)).status()).toBe(200);
+        await expect(page.getByRole('alert').filter({ hasText: 'read refused' })).toBeVisible(FIVE_SECONDS);
+        await expectHeld(page, s);
+        release();
+        await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(2, FIVE_SECONDS);
+        await expect(box(page, s.other)).toHaveCount(0);
+        for (const button of barButtons(page)) await expect(button).toBeEnabled(FIVE_SECONDS);
+        for (const header of headers(page)) await expect(header).toBeEnabled(FIVE_SECONDS);
+        for (const task of s.ticked) await expect(box(page, task)).toBeChecked();
+        await expect(page.getByTestId('bulk-count')).toHaveText('2 selected');
+        await expect(page.getByRole('alert').filter({ hasText: 'read refused' })).toBeVisible();
+        await s.api.dispose();
+      });
+    }
+
     // A live refresh under the filter shown that fails says why, but the rows still answer the filters: the controls stay on.
     for (const side of ['table', 'section'] as const) {
       test(`a live refresh whose ${side} read is refused leaves the rows, the ticks and the controls on`, async ({ page, playwright, baseURL }) => {

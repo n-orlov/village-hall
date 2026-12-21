@@ -355,13 +355,17 @@ export class TasksStore {
    */
   private async read(ticket: number): Promise<void> {
     const filter = this.current.filter;
-    let outcome: Partial<TasksState>;
+    let tasks: TaskListItem[] | undefined;
+    let failure: string | undefined;
     try {
-      outcome = { tasks: await this.api.list(filter), error: undefined, answersFilter: true };
+      tasks = await this.api.list(filter);
     } catch (e) {
-      outcome = { error: errorText(e) };
+      failure = errorText(e);
     }
-    const shown = this.fetches.end(ticket) && filter === this.current.filter ? outcome : {};
+    const settled = this.fetches.settle(ticket, tasks !== undefined, filter === this.current.filter);
+    let shown: Partial<TasksState> = {};
+    if (settled.data && tasks !== undefined) shown = { tasks, answersFilter: true, ...(settled.clearsError ? { error: undefined } : {}) };
+    else if (settled.error) shown = { error: failure };
     this.set({ ...shown, loading: this.fetches.busy });
   }
 
