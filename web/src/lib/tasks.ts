@@ -293,6 +293,12 @@ export interface TasksState {
   loading: boolean;
   /** Why the list could not be read. */
   error: string | undefined;
+  /**
+   * The rows held were read under the filter now set. A read that is not a live refresh (the first, a filter change, a reload)
+   * clears it when it starts; only a read that lands with rows sets it. A live refresh that fails leaves it as it was, so a
+   * list that answers the filter keeps answering it.
+   */
+  answersFilter: boolean;
 }
 
 /**
@@ -314,7 +320,7 @@ export class TasksStore {
   constructor(api: ListApi, onChange: (state: TasksState) => void, filter: TasksFilter = DEFAULT_TASKS_FILTER) {
     this.api = api;
     this.onChange = onChange;
-    this.current = { tasks: [], filter, loading: true, error: undefined };
+    this.current = { tasks: [], filter, loading: true, error: undefined, answersFilter: false };
   }
 
   get state(): TasksState {
@@ -329,10 +335,10 @@ export class TasksStore {
   /** Fetches the list under the current filter; of overlapping fetches the newest outcome to land is shown. */
   async load(): Promise<void> {
     const ticket = this.fetches.begin();
-    this.set({ loading: true });
+    this.set({ loading: true, answersFilter: false });
     let outcome: Partial<TasksState>;
     try {
-      outcome = { tasks: await this.api.list(this.current.filter), error: undefined };
+      outcome = { tasks: await this.api.list(this.current.filter), error: undefined, answersFilter: true };
     } catch (e) {
       outcome = { error: errorText(e) };
     }
@@ -349,7 +355,7 @@ export class TasksStore {
     const ticket = this.fetches.begin(true);
     let outcome: Partial<TasksState>;
     try {
-      outcome = { tasks: await this.api.list(this.current.filter), error: undefined };
+      outcome = { tasks: await this.api.list(this.current.filter), error: undefined, answersFilter: true };
     } catch (e) {
       outcome = { error: errorText(e) };
     }
@@ -359,7 +365,7 @@ export class TasksStore {
 
   /** Switches to a filter and fetches the list under it. */
   async setFilter(filter: TasksFilter): Promise<void> {
-    this.set({ filter });
+    this.set({ filter, answersFilter: false });
     await this.load();
   }
 }

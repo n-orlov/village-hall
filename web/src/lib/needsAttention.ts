@@ -74,13 +74,15 @@ export interface NeedsState {
   error: string | undefined;
   /** A read that is not a live refresh is out: the section may not answer the filters yet. */
   loading: boolean;
+  /** The section was read under the filters now set (see `TasksState.answersFilter`): a quiet refresh that fails leaves it as it was. */
+  answersFilter: boolean;
 }
 
 /** Holds the section: a fetch that lands after a newer one has landed is dropped, a failed one keeps the section it had. */
 export class NeedsStore {
   private readonly fetch: (query: URLSearchParams) => Promise<NeedsAttention>;
   private readonly onChange: (state: NeedsState) => void;
-  private current: NeedsState = { needs: NO_NEEDS, error: undefined, loading: false };
+  private current: NeedsState = { needs: NO_NEEDS, error: undefined, loading: false, answersFilter: false };
   private readonly fetches = new Fetches();
 
   constructor(fetch: (query: URLSearchParams) => Promise<NeedsAttention>, onChange: (state: NeedsState) => void) {
@@ -99,10 +101,10 @@ export class NeedsStore {
    */
   async load(query: URLSearchParams | null, quiet = false): Promise<void> {
     const ticket = this.fetches.begin(quiet);
-    if (!quiet) this.set({ loading: true });
+    if (!quiet) this.set({ loading: true, answersFilter: false });
     let outcome: Partial<NeedsState>;
     try {
-      outcome = { needs: query === null ? NO_NEEDS : await this.fetch(query), error: undefined };
+      outcome = { needs: query === null ? NO_NEEDS : await this.fetch(query), error: undefined, answersFilter: true };
     } catch (e) {
       outcome = { error: errorText(e) };
     }

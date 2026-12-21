@@ -113,7 +113,7 @@
     tags = next.tags;
     if (next.filter !== view.filter) store.setFilter(next.filter);
   }
-  let needsView: NeedsState = $state({ needs: NO_NEEDS, error: undefined, loading: false });
+  let needsView: NeedsState = $state({ needs: NO_NEEDS, error: undefined, loading: false, answersFilter: false });
   const needsStore = new NeedsStore((query) => api.needs(query), (s) => (needsView = s));
   // The section reads this initiative's tasks that need attention under the page's task filter, again whenever the filter changes.
   const reloadNeeds = () => needsStore.load(pageNeedsQuery(param, view.filter, tags));

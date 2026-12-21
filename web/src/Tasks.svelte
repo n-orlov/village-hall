@@ -35,12 +35,15 @@
   import { refocusAfterBatch } from './lib/focustrap';
   import { Selection } from './lib/selection';
   import { clear as clearToast, quiet, say, type ToastSignal } from './lib/toastSignal';
+  import type { TaskListItem } from './lib/initiatives';
   import {
     TASKS_ACTIONS,
     actionCount,
     actionLabel,
     selectLabel,
+    nextShown,
     tasksBulkDisabled,
+    type ShownRows,
     visibleOrder,
     type TasksAction,
   } from './lib/tasksBulk';
@@ -91,7 +94,7 @@
   const checksRestored = (filter: TasksFilter) => filter.initiatives.length > 0 || filter.tags.length > 0;
   const restoredFilter = bare && checksRestored(initial);
   let sort: SortState = $state(opened.sort);
-  let view: TasksState = $state({ tasks: [], filter: initial, loading: true, error: undefined });
+  let view: TasksState = $state({ tasks: [], filter: initial, loading: true, error: undefined, answersFilter: false });
   let initiatives: string[] = $state([]);
   // The tag chips on offer: every tag seen on the tasks read so far (a filtered list only holds what it matches) plus the chosen ones.
   let tagChoices: TagChoice[] = $state([]);
@@ -103,7 +106,7 @@
 
   const api = new TasksApi(browser, () => csrf);
   const store = new TasksStore(api, (s) => (view = s), initial);
-  let needsView: NeedsState = $state({ needs: NO_NEEDS, error: undefined, loading: false });
+  let needsView: NeedsState = $state({ needs: NO_NEEDS, error: undefined, loading: false, answersFilter: false });
   const needsStore = new NeedsStore((query) => api.needs(query), (s) => (needsView = s));
   // The section reads under the same filters as the table, plus attention=true; the table below it holds the other tasks.
   const reloadNeeds = () => needsStore.load(needsFilterQuery(view.filter));
@@ -266,13 +269,21 @@
   const editorOf = (row: TaskRow) => (row.status === 'closed' ? undefined : tagEditor(api, row.ref, row.marks, inUse, reread));
   const setChips = (chips: ChipState) => apply({ ...view.filter, ...chips });
   const setFlag = (name: FlagName, value: string) => apply({ ...view.filter, [name]: value });
-  const needs = $derived(needsView.needs);
+  // The rows drawn are the last complete read: a filter change is published once, when both sides have landed it (SPEC 11), so a side
+  // that is out or failed never redraws half of the view. A live refresh under the filter shown publishes as each side lands. The
+  // memo is not state: the derivation is a pure function of the two sides and of what it published before.
+  let published: ShownRows<TaskListItem> | undefined;
+  const shown = $derived.by(() => {
+    published = nextShown(published, view, needsView);
+    return published ?? { tasks: view.tasks, needs: needsView.needs };
+  });
+  const needs = $derived(shown.needs);
   const needsRows = $derived(taskRows(needs.items, 'all'));
   // The table sorts by the chosen column; the Needs attention section above it keeps its own order.
-  const rows = $derived(sortRows(taskRows(withoutNeeds(view.tasks, needs), 'all'), sort, TASK_COLUMNS));
-  const empty = $derived(!view.loading && view.error === undefined && rows.length === 0 && needsRows.length === 0);
+  const rows = $derived(sortRows(taskRows(withoutNeeds(shown.tasks, needs), 'all'), sort, TASK_COLUMNS));
+  const empty = $derived(!view.loading && !needsView.loading && view.error === undefined && rows.length === 0 && needsRows.length === 0);
   // A filter change keeps the rows on screen (and their ticks) until its read lands; the skeleton is for a list with none drawn.
-  const skeleton = $derived(showsSkeleton(view.loading, rows.length + needsRows.length));
+  const skeleton = $derived(showsSkeleton(view.loading || needsView.loading, rows.length + needsRows.length));
 
   function created(ref: string) {
     formOpen = false;
@@ -290,10 +301,10 @@
   let barHeight = $state(0);
   let opener: HTMLElement | null = null;
   // The rows shown answer the filters only when neither side's read is out or failed; until then the ticks stay as they are.
-  const bulkOff = $derived(tasksBulkDisabled({ loading: view.loading, error: view.error }, { loading: needsView.loading, error: needsView.error }));
+  const bulkOff = $derived(tasksBulkDisabled(view, needsView));
   $effect(() => selection.setStale(bulkOff));
   $effect(() => selection.setVisible(visibleOrder(needs, rows)));
-  const byRef = $derived(new Map([...needs.items, ...view.tasks].map((task) => [task.ref, task])));
+  const byRef = $derived(new Map([...needs.items, ...shown.tasks].map((task) => [task.ref, task])));
   const ticked = $derived($selection.keys.flatMap((ref) => byRef.get(ref) ?? []));
   const BAR_TESTID: Record<TasksAction, string> = { close: 'bulk-close', done: 'bulk-done', reopen: 'bulk-reopen', addTag: 'bulk-add-tag', removeTag: 'bulk-remove-tag' };
   const barActions = $derived(
@@ -411,7 +422,7 @@
     </div>
   {/if}
 
-  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} aria-busy={view.loading} data-testid="tasks-rows">
+  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} aria-busy={view.loading || needsView.loading} data-testid="tasks-rows">
   {#if !skeleton}
     <NeedsAttention rows={needsRows} more={needs.more} moreHref={attentionHref(view.filter)} showInitiative editor={editorOf} {lead} {tail} />
   {/if}

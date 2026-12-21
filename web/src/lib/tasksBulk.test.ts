@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_TAGS } from './taskTags';
-import { readNeeds, withoutNeeds, type PageReader } from './needsAttention';
+import { readNeeds, withoutNeeds, type NeedsAttention, type PageReader } from './needsAttention';
 import {
   actionCount,
   actionLabel,
@@ -14,7 +14,7 @@ import {
   skipReason,
   TASKS_ACTIONS,
   tasksBulkDisabled,
-  tasksReadState,
+  nextShown,
   visibleOrder,
   type BulkRow,
   type SideRead,
@@ -370,41 +370,77 @@ describe('the visible order', () => {
 });
 
 describe('the bulk-disabled flag', () => {
-  const settled: SideRead = { loading: false, error: undefined };
-  const reading: SideRead = { loading: true, error: undefined };
-  const failedRead: SideRead = { loading: false, error: 'boom' };
+  // A side that answers the filters, one whose read is out (a filter change), and one whose filter read failed.
+  const settled: SideRead = { answersFilter: true, loading: false };
+  const reading: SideRead = { answersFilter: false, loading: true };
+  const failedRead: SideRead = { answersFilter: false, loading: false };
 
   it('is off when the section and the table answer the filters', () => {
     expect(tasksBulkDisabled(settled, settled)).toBe(false);
-    expect(tasksReadState(settled, settled)).toEqual({ pending: false, failed: false });
   });
 
   it('is on while the table read is pending', () => {
     expect(tasksBulkDisabled(reading, settled)).toBe(true);
-    expect(tasksReadState(reading, settled)).toEqual({ pending: true, failed: false });
   });
 
   it('is on while the section read is pending', () => {
     expect(tasksBulkDisabled(settled, reading)).toBe(true);
-    expect(tasksReadState(settled, reading)).toEqual({ pending: true, failed: false });
   });
 
-  it('is on after the table read failed', () => {
+  it('is on after the table read failed, and after the section read failed', () => {
     expect(tasksBulkDisabled(failedRead, settled)).toBe(true);
-    expect(tasksReadState(failedRead, settled)).toEqual({ pending: false, failed: true });
-  });
-
-  it('is on after the section read failed', () => {
     expect(tasksBulkDisabled(settled, failedRead)).toBe(true);
-    expect(tasksReadState(settled, failedRead)).toEqual({ pending: false, failed: true });
   });
 
-  it('a failed read with another read still out is pending, not failed, for that side', () => {
-    expect(tasksReadState({ loading: true, error: 'boom' }, settled)).toEqual({ pending: true, failed: false });
+  it('is on when one side is pending and the other failed, and when both are', () => {
+    expect(tasksBulkDisabled(reading, failedRead)).toBe(true);
+    expect(tasksBulkDisabled(failedRead, reading)).toBe(true);
+    expect(tasksBulkDisabled(reading, reading)).toBe(true);
   });
 
-  it('is on when one side is pending and the other failed', () => {
-    expect(tasksReadState(reading, failedRead)).toEqual({ pending: true, failed: true });
+  it('is on while a loading read is out even if the side already answers the filters', () => {
+    expect(tasksBulkDisabled({ answersFilter: true, loading: true }, settled)).toBe(true);
+    expect(tasksBulkDisabled(settled, { answersFilter: true, loading: true })).toBe(true);
+  });
+});
+
+describe('nextShown', () => {
+  const t = (ref: string) => ({ ref });
+  const needsOf = (...refs: string[]): NeedsAttention => ({ items: refs.map((ref) => ({ ref }) as never), more: 0 });
+  const old = { tasks: [t('a-1'), t('a-2')], needs: needsOf('n-1') };
+  const answers = { answersFilter: true, loading: false };
+  const unanswered = { answersFilter: false, loading: false };
+
+  it('publishes the new rows only when both sides answer the filters', () => {
+    const tasks = [t('b-1')];
+    const needs = needsOf('b-2');
+    expect(nextShown(old, { ...answers, tasks }, { ...answers, needs })).toEqual({ tasks, needs });
+  });
+
+  it('keeps the last complete rows while the table side is out or failed, even when its rows are empty', () => {
+    expect(nextShown(old, { ...unanswered, tasks: [] }, { ...answers, needs: needsOf('b-2') })).toBe(old);
+  });
+
+  it('keeps the last complete rows while the section side is out or failed, even when its rows are empty', () => {
+    expect(nextShown(old, { ...answers, tasks: [t('b-1')] }, { ...unanswered, needs: needsOf() })).toBe(old);
+  });
+
+  it('keeps the last complete rows while neither side answers', () => {
+    expect(nextShown(old, { ...unanswered, tasks: [] }, { ...unanswered, needs: needsOf() })).toBe(old);
+  });
+
+  it('has nothing before the first complete read, and publishes it when both sides land', () => {
+    expect(nextShown(undefined, { ...unanswered, tasks: [t('b-1')] }, { ...answers, needs: needsOf() })).toBeUndefined();
+    expect(nextShown(undefined, { ...answers, tasks: [t('b-1')] }, { ...answers, needs: needsOf() })).toEqual({ tasks: [t('b-1')], needs: needsOf() });
+  });
+
+  it('returns the same object when nothing changed', () => {
+    expect(nextShown(old, { ...answers, tasks: old.tasks }, { ...answers, needs: old.needs })).toBe(old);
+  });
+
+  it('publishes a live refresh of one side under the filter shown as it lands', () => {
+    const next = nextShown(old, { ...answers, tasks: [t('a-1')] }, { ...answers, needs: old.needs });
+    expect(next).toEqual({ tasks: [t('a-1')], needs: old.needs });
   });
 });
 

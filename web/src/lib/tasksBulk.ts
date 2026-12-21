@@ -4,7 +4,7 @@
 // while the rows shown do not answer the filters. No DOM, no Svelte.
 import type { TaskListItem } from './initiatives';
 import type { NeedsAttention } from './needsAttention';
-import { bulkDisabled, type ReadState } from './nowBulk';
+import { bulkDisabled } from './nowBulk';
 import { normalizeTag, ownTags, planAdd } from './taskTags';
 
 /** What the bulk actions read of a task: the row as the list drew it. */
@@ -179,23 +179,37 @@ export function visibleOrder(needs: Pick<NeedsAttention, 'items'>, table: readon
   return [...new Set([...needs.items.map((task) => task.ref), ...table.map((row) => row.ref)])];
 }
 
-/** One side of the view, the section or the table, as its read stands. */
+/** One side of the view, the section or the table: whether the rows it holds were read under the filters now set. */
 export interface SideRead {
-  /** A read for the current filters is out. */
+  answersFilter: boolean;
+  /** A read that is not a live refresh is out. */
   loading: boolean;
-  /** Why the last read failed; the previous rows stay drawn. */
-  error: string | undefined;
 }
 
-/** The read of the view: pending while either side's read is out, failed when either side's failed (and none is out). */
-export function tasksReadState(table: SideRead, section: SideRead): ReadState {
-  const failed = (side: SideRead) => !side.loading && side.error !== undefined;
-  return { pending: table.loading || section.loading, failed: failed(table) || failed(section) };
-}
-
-/** Whether the bulk buttons and the select-all checkboxes are off: the rows shown do not answer the filters. */
+/**
+ * Whether the bulk buttons and the select-all checkboxes are off: the rows shown do not answer the filters. That is so from the
+ * moment a filter change starts until BOTH sides have landed their rows for it, whichever side is still out or has failed (the
+ * rows drawn are those of the last complete read), and while any read that is not a live refresh is out. A live refresh under the filter shown, pending or failed, never turns them off.
+ */
 export function tasksBulkDisabled(table: SideRead, section: SideRead): boolean {
-  return bulkDisabled(tasksReadState(table, section), false);
+  return bulkDisabled({ pending: table.loading || section.loading || !(table.answersFilter && section.answersFilter), failed: false }, false);
+}
+
+/** The rows the view draws: the section and the table read together under one filter. */
+export interface ShownRows<T> {
+  tasks: readonly T[];
+  needs: NeedsAttention;
+}
+
+/**
+ * The rows to draw after a side changed: the new ones only when both sides answer the filters now set (a filter change is published
+ * once, when its last side has landed, and a live refresh under the filter shown is published as each side lands); until then
+ * `previous`, the last complete rows, stays (`undefined` before the first complete read, when the sides draw as they stand).
+ */
+export function nextShown<T>(previous: ShownRows<T> | undefined, table: SideRead & { tasks: readonly T[] }, section: SideRead & { needs: NeedsAttention }): ShownRows<T> | undefined {
+  if (!table.answersFilter || !section.answersFilter) return previous;
+  if (previous !== undefined && previous.tasks === table.tasks && previous.needs === section.needs) return previous;
+  return { tasks: table.tasks, needs: section.needs };
 }
 
 /** The accessible name of a row's checkbox: `Select board-3 Fix the build`. */

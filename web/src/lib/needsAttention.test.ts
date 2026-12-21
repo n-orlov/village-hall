@@ -95,7 +95,7 @@ describe('NeedsStore', () => {
     const seen: NeedsState[] = [];
     const fetch = vi.fn(async () => some('a-1'));
     const s = new NeedsStore(fetch, (st) => seen.push(st));
-    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: false });
+    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: false, answersFilter: false });
     await s.load(new URLSearchParams('initiative=aa'));
     expect(s.state.needs.items.map((t) => t.ref)).toEqual(['a-1']);
     expect(fetch).toHaveBeenCalledWith(new URLSearchParams('initiative=aa'));
@@ -107,7 +107,7 @@ describe('NeedsStore', () => {
     const s = new NeedsStore(fetch, () => undefined);
     await s.load(new URLSearchParams());
     await s.load(null);
-    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: false });
+    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: false, answersFilter: true });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -171,5 +171,42 @@ describe('NeedsStore', () => {
     await s.load(new URLSearchParams());
     expect(s.state.loading).toBe(false);
     expect(s.state.error).toBe('boom');
+  });
+});
+
+describe('NeedsStore answersFilter (the section was read under the filters now set)', () => {
+  const some = (ref: string): NeedsAttention => ({ items: [item(ref, 'done')], more: 0 });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('is set by a read that lands, and cleared while the next loading read is out or after it fails', async () => {
+    let answer: () => Promise<NeedsAttention> = async () => some('a-1');
+    const s = new NeedsStore(() => answer(), () => undefined);
+    await s.load(new URLSearchParams());
+    expect(s.state.answersFilter).toBe(true);
+    let release: (n: NeedsAttention) => void = () => undefined;
+    answer = () => new Promise((resolve) => (release = resolve));
+    const next = s.load(new URLSearchParams('initiative=b'));
+    await tick();
+    expect(s.state).toMatchObject({ answersFilter: false, loading: true });
+    expect(s.state.needs.items.map((t) => t.ref)).toEqual(['a-1']);
+    release(some('b-1'));
+    await next;
+    expect(s.state).toMatchObject({ answersFilter: true, loading: false });
+    answer = () => Promise.reject(new Error('boom'));
+    await s.load(new URLSearchParams('initiative=c'));
+    expect(s.state).toMatchObject({ answersFilter: false, loading: false, error: 'boom' });
+    expect(s.state.needs.items.map((t) => t.ref)).toEqual(['b-1']);
+  });
+
+  it('a quiet refresh that fails leaves a section that answers the filters answering them, and one that does not unanswered', async () => {
+    let answer: () => Promise<NeedsAttention> = async () => some('a-1');
+    const s = new NeedsStore(() => answer(), () => undefined);
+    await s.load(new URLSearchParams());
+    answer = () => Promise.reject(new Error('boom'));
+    await s.load(new URLSearchParams(), true);
+    expect(s.state).toMatchObject({ answersFilter: true, error: 'boom', loading: false });
+    await s.load(new URLSearchParams('initiative=b'));
+    await s.load(new URLSearchParams('initiative=b'), true);
+    expect(s.state.answersFilter).toBe(false);
   });
 });

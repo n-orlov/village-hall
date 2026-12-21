@@ -106,7 +106,7 @@ describe('TasksStore', () => {
   }
 
   it('starts loading under the default filter, or the one it is given', () => {
-    expect(store(async () => []).s.state).toEqual({ tasks: [], filter: DEFAULT_TASKS_FILTER, loading: true, error: undefined });
+    expect(store(async () => []).s.state).toEqual({ tasks: [], filter: DEFAULT_TASKS_FILTER, loading: true, error: undefined, answersFilter: false });
     const filter = { ...DEFAULT_TASKS_FILTER, kind: 'watch' as const };
     expect(new TasksStore({ list: async () => [] }, () => undefined, filter).state.filter).toBe(filter);
   });
@@ -617,5 +617,65 @@ describe('TasksApi tag calls', () => {
     );
     expect(await a.tagsInUse()).toEqual(['a', 'b']);
     expect(fetchFn.mock.calls[0]![0]).toBe('/api/v1/tasks?status=all&limit=1000');
+  });
+});
+
+describe('TasksStore answersFilter (the rows held were read under the filter now set)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const rejecting = () => Promise.reject(new InitiativesError(500, 'down'));
+
+  it('is set by a load that lands and cleared when a filter change starts, whether it lands, is out or fails', async () => {
+    let answer: () => Promise<TaskListItem[]> = async () => [task('aa-1')];
+    const s = new TasksStore({ list: () => answer() }, () => undefined);
+    expect(s.state.answersFilter).toBe(false);
+    await s.load();
+    expect(s.state.answersFilter).toBe(true);
+    let release: (t: TaskListItem[]) => void = () => undefined;
+    answer = () => new Promise((resolve) => (release = resolve));
+    const changing = s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'done' });
+    await tick();
+    expect(s.state).toMatchObject({ answersFilter: false, loading: true });
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['aa-1']);
+    release([]);
+    await changing;
+    expect(s.state).toMatchObject({ answersFilter: true, loading: false, tasks: [] });
+    answer = rejecting;
+    await s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'closed' });
+    expect(s.state).toMatchObject({ answersFilter: false, loading: false, error: 'down' });
+    expect(s.state.tasks).toEqual([]);
+  });
+
+  it('a live refresh that fails leaves a list that answers the filter answering it', async () => {
+    let answer: () => Promise<TaskListItem[]> = async () => [task('aa-1')];
+    const s = new TasksStore({ list: () => answer() }, () => undefined);
+    await s.load();
+    answer = rejecting;
+    await s.refresh();
+    expect(s.state).toMatchObject({ answersFilter: true, error: 'down', loading: false });
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['aa-1']);
+  });
+
+  it('a live refresh that fails does not make a list read under another filter answer the filter', async () => {
+    let answer: () => Promise<TaskListItem[]> = async () => [task('aa-1')];
+    const s = new TasksStore({ list: () => answer() }, () => undefined);
+    await s.load();
+    answer = rejecting;
+    await s.setFilter({ ...DEFAULT_TASKS_FILTER, status: 'done' });
+    await s.refresh();
+    expect(s.state.answersFilter).toBe(false);
+  });
+
+  it('a live refresh that lands under the filter now set answers it even when the filter change read is still out', async () => {
+    const gates: ((t: TaskListItem[]) => void)[] = [];
+    const s = new TasksStore({ list: () => new Promise<TaskListItem[]>((resolve) => gates.push(resolve)) }, () => undefined);
+    const first = s.load();
+    await tick();
+    const again = s.refresh();
+    gates[1]!([task('x')]);
+    await again;
+    expect(s.state).toMatchObject({ answersFilter: true, loading: true });
+    gates[0]!([task('old')]);
+    await first;
+    expect(s.state.tasks.map((t) => t.ref)).toEqual(['x']);
   });
 });
