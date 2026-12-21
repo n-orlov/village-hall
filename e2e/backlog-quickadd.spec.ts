@@ -81,6 +81,8 @@ test.describe(`Backlog quick-add at desktop ${desktop.size.width}x${desktop.size
     });
     await page.goto('/#/backlog');
     await expect(initiative(page)).toBeVisible(FIVE_SECONDS);
+    // The box is drawn before the read lands: count the tiles only once the skeleton is gone.
+    await expect(page.getByTestId('backlog-skeleton')).toHaveCount(0, FIVE_SECONDS);
     const before = await page.getByTestId('backlog-tile').count();
     await box(page).press('Enter');
     await expect(page.getByTestId('backlog-quickadd-title-error')).toBeVisible(FIVE_SECONDS);
