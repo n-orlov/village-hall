@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
 import { test as base } from './fixtures';
 import { expectInitiatives } from './chips';
-import { items, showAllBands } from './now';
+import { band, items, showAllBands } from './now';
 
 // R3: at 390, 768 and 1440 px (and 1024 px for the Now view) the page never scrolls sideways, whatever text the API accepts. Signs in through the mock provider.
 // Every case seeds the longest unbroken text the server takes (no space to wrap at): a 200-character
@@ -1290,3 +1290,176 @@ for (const vp of WIDE_VIEWPORTS) {
     }
   });
 }
+
+// ---- Phase 7 (R10): the bulk actions of Now, Tasks and the Backlog ----------------------------------------------------------
+
+const P7_SLUG = `ovu${'w'.repeat(37)}`; // a 40-character slug
+const P7_ACTOR = `ovuactor${'W'.repeat(32)}`;
+const P7_HOLDER = `ovuholder${'i'.repeat(31)}`;
+const P7_TAG_HELD = tags[0]; // a 40-character tag that two tasks hold (Remove tag)
+const P7_TAG_NEW = tags[1]; // a 40-character tag that none holds (Add tag)
+// 200-character titles that differ at the first character, so every row and tile has a name of its own and none has a place to wrap.
+const p7Title = (lead: string, ch: string) => `${lead}${ch.repeat(199)}`;
+const P7_TITLES = [p7Title('a', 'W'), p7Title('b', 'M'), p7Title('c', 'i'), p7Title('d', 'W'), p7Title('e', 'M'), p7Title('f', 'W'), p7Title('g', 'M')];
+/** Rows of the Tasks list under the P7 initiative: three open, two done, two with an expired lease. */
+const P7_ROWS = 7;
+
+let seeded7: Promise<void> | undefined;
+
+// One initiative with three open tasks (two with the long tag, one held by another actor's live lease), two done tasks (the Done,
+// not closed band) and two open tasks whose lease expired (the Expired leases band), all with the longest title. Every state only
+// ticks and opens confirms: no confirm is sent. A second seeding (a retry in a new worker) finds the initiative and adds nothing.
+async function seedPhase7(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined): Promise<void> {
+  const api = await apiContext(playwright, baseURL, P7_ACTOR);
+  const holder = await apiContext(playwright, baseURL, P7_HOLDER);
+  try {
+    const created = await api.post('/api/v1/initiatives', { data: { slug: P7_SLUG, title: 'Overflow bulk sweep', description: 'Words to select.' } });
+    expect([201, 409], `seed ${P7_SLUG}: ${created.status()}`).toContain(created.status());
+    if (created.status() === 409) return;
+    const task = async (title: string) => (await send(api, '/api/v1/tasks', { initiative: P7_SLUG, title }, 201)).ref as string;
+    const openA = await task(P7_TITLES[0]);
+    const openB = await task(P7_TITLES[1]);
+    await task(P7_TITLES[2]);
+    for (const ref of [openA, openB]) expect((await api.put(`/api/v1/tasks/${ref}/tags/${P7_TAG_HELD}`)).status()).toBe(200);
+    await send(holder, '/api/v1/leases', { task: openB, intent: 'p7 held', resources: ['repo:overflow-p7-held'] }, 201);
+    for (const title of [P7_TITLES[3], P7_TITLES[4]]) await send(api, `/api/v1/tasks/${await task(title)}/done`, {}, 200);
+    let n = 0;
+    for (const title of [P7_TITLES[5], P7_TITLES[6]]) {
+      const lease = await send(api, '/api/v1/leases', { task: await task(title), intent: 'p7 ran out', resources: [`repo:overflow-p7-${(n += 1)}`] }, 201);
+      await expireLease(api, lease.lease.ref as string);
+    }
+  } finally {
+    await api.dispose();
+    await holder.dispose();
+  }
+}
+
+const p7Count = (page: Page, n: number) => expect(page.getByTestId('bulk-count')).toHaveText(`${n} selected`);
+
+const p7Band = async (page: Page, key: 'done' | 'expired') => {
+  await showAllBands(page);
+  await page.goto(`/#/now?initiative=${P7_SLUG}`);
+  await expect(band(page, key).getByTestId('attention-item')).toHaveCount(2);
+  return band(page, key);
+};
+
+/** Ticks the first row of a band, so the bar shows and the band's select-all is mixed. */
+const p7TickOne = async (page: Page, key: 'done' | 'expired') => {
+  const section = await p7Band(page, key);
+  await section.getByRole('checkbox', { name: /^Select (?!all)/ }).first().check();
+  await p7Count(page, 1);
+};
+
+const p7TickAllNow = async (page: Page, key: 'done' | 'expired') => {
+  const section = await p7Band(page, key);
+  await section.getByRole('checkbox', { name: /^Select all / }).check();
+  await p7Count(page, 2);
+};
+
+const p7TickAllTasks = async (page: Page) => {
+  await page.goto(`/#/tasks?initiative=${P7_SLUG}&status=not_closed`);
+  await expect(page.getByTestId('select-all')).toBeVisible();
+  await expect(page.locator('[data-testid=task-row], [data-testid=needs-row]')).toHaveCount(P7_ROWS);
+  await page.getByTestId('select-all').check();
+  await p7Count(page, P7_ROWS);
+};
+
+const p7BarButton = (page: Page, name: RegExp) => page.getByTestId('bulk-bar').getByRole('button', { name });
+
+const p7TasksConfirm = async (page: Page, button: RegExp, dialogName: RegExp, tag?: string) => {
+  await p7TickAllTasks(page);
+  await p7BarButton(page, button).click();
+  const dialog = page.getByRole('dialog', { name: dialogName });
+  await expect(dialog).toBeVisible();
+  if (tag !== undefined) await dialog.getByRole('combobox', { name: 'Tag' }).fill(tag);
+  await expect(dialog.getByTestId('bulk-confirm-row').first()).toBeVisible();
+};
+
+const p7TickTiles = async (page: Page) => {
+  await page.goto(`/#/backlog?initiative=${P7_SLUG}`);
+  const group = page.locator(`[data-testid=backlog-group][data-initiative="${P7_SLUG}"]`);
+  await expect(group).toBeVisible();
+  for (const title of [P7_TITLES[0], P7_TITLES[2]]) await group.getByRole('checkbox', { name: `Select ${title}`, exact: true }).check();
+  await p7Count(page, 2);
+};
+
+type Phase7State = { name: string; open: (page: Page) => Promise<void> };
+
+// The finite list of the R10 states this spec adds, each at the phone, the desktop and the wide viewport: Now with ticked rows and
+// the bulk bar in the Done, not closed band and in the Expired leases band; the eight confirms (Now close, Now acknowledge, Tasks
+// close, Mark done, Reopen, Add tag, Remove tag, Backlog close); the Tasks list with ticked rows (cards at the phone, the table
+// from 768 px); the Backlog with ticked tiles.
+const PHASE7_STATES: Phase7State[] = [
+  { name: 'Now Done, not closed with a ticked row and the bulk bar', open: (page) => p7TickOne(page, 'done') },
+  { name: 'Now Expired leases with a ticked row and the bulk bar', open: (page) => p7TickOne(page, 'expired') },
+  {
+    name: 'Now close confirm',
+    open: async (page) => {
+      await p7TickAllNow(page, 'done');
+      await page.getByRole('button', { name: 'Close selected (2)' }).click();
+      await expect(page.getByRole('dialog', { name: 'Close tasks' }).getByTestId('bulk-close-row')).toHaveCount(2);
+    },
+  },
+  {
+    name: 'Now acknowledge confirm',
+    open: async (page) => {
+      await p7TickAllNow(page, 'expired');
+      await page.getByRole('button', { name: 'Acknowledge selected (2)' }).click();
+      await expect(page.getByRole('dialog', { name: 'Acknowledge 2 expired leases?' }).getByTestId('bulk-ack-row')).toHaveCount(2);
+    },
+  },
+  { name: 'Tasks close confirm', open: (page) => p7TasksConfirm(page, /^Close \(\d+\)$/, /^Close \d+ tasks$/) },
+  { name: 'Tasks Mark done confirm', open: (page) => p7TasksConfirm(page, /^Mark done \(\d+\)$/, /^Mark \d+ tasks done$/) },
+  { name: 'Tasks Reopen confirm', open: (page) => p7TasksConfirm(page, /^Reopen \(\d+\)$/, /^Reopen \d+ tasks\?$/) },
+  { name: 'Tasks Add tag confirm', open: (page) => p7TasksConfirm(page, /^Add tag \(\d+\)$/, /^Add a tag to \d+ tasks$/, P7_TAG_NEW) },
+  { name: 'Tasks Remove tag confirm', open: (page) => p7TasksConfirm(page, /^Remove tag \(\d+\)$/, /^Remove a tag from \d+ tasks$/, P7_TAG_HELD) },
+  { name: 'Tasks list with ticked rows', open: p7TickAllTasks },
+  { name: 'Backlog with ticked tiles', open: p7TickTiles },
+  {
+    name: 'Backlog close confirm',
+    open: async (page) => {
+      await p7TickTiles(page);
+      await p7BarButton(page, /^Close \(\d+\)$/).click();
+      await expect(page.getByRole('dialog', { name: 'Close 2 tasks' }).getByTestId('bulk-confirm-row')).toHaveCount(2);
+    },
+  },
+];
+
+const PHASE7_VIEWPORTS = [
+  { name: 'phone', size: { width: 390, height: 844 } },
+  { name: 'desktop', size: { width: 1440, height: 900 } },
+  { name: 'wide', size: { width: 2560, height: 1080 } },
+] as const;
+
+for (const vp of PHASE7_VIEWPORTS) {
+  test.describe(`R10 bulk states at ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
+    test.use({ viewport: vp.size });
+
+    for (const state of PHASE7_STATES) {
+      test(`${state.name} holds the longest accepted values without scrolling sideways`, async ({ page, playwright, baseURL }) => {
+        seeded7 ??= seedPhase7(playwright, baseURL);
+        await seeded7;
+        await state.open(page);
+        await expectNoSidewaysScroll(page);
+        await expectNothingPastRight(page, '[data-testid=bulk-bar], [role=dialog], main, main *', vp.size.width);
+      });
+    }
+  });
+}
+
+test('the R10 overflow list names the Now bands, the eight confirms, the Tasks list and the Backlog states', () => {
+  expect(PHASE7_STATES.map((s) => s.name)).toEqual([
+    'Now Done, not closed with a ticked row and the bulk bar',
+    'Now Expired leases with a ticked row and the bulk bar',
+    'Now close confirm',
+    'Now acknowledge confirm',
+    'Tasks close confirm',
+    'Tasks Mark done confirm',
+    'Tasks Reopen confirm',
+    'Tasks Add tag confirm',
+    'Tasks Remove tag confirm',
+    'Tasks list with ticked rows',
+    'Backlog with ticked tiles',
+    'Backlog close confirm',
+  ]);
+});
