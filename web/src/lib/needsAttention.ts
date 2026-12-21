@@ -4,7 +4,7 @@
 // and `withoutNeeds` takes the section's tasks out of the table below it so no task is listed twice.
 import type { components } from './api/schema';
 import { orderNeedsAttention } from './attention';
-import { errorText, Fetches } from './fetches';
+import { errorText, Fetches, type Settled } from './fetches';
 import type { TaskListItem } from './initiatives';
 
 export type TaskList = components['schemas']['TaskList'];
@@ -125,14 +125,17 @@ export class NeedsStore {
     // filters that lands after a filter change began) answers no filter now set, so it is dropped, worked or failed. Of the
     // others a failure never displaces the answer of an older read still out (`Fetches.settle`).
     const settled = this.fetches.settle(ticket, needs !== undefined, asked === this.query);
-    let shown: Partial<NeedsState> = {};
-    if (settled.data && needs !== undefined) shown = { needs, answersFilter: true, ...(settled.clearsError ? { error: undefined } : {}) };
-    else if (settled.error) shown = { error: failure };
-    this.set({ ...shown, loading: this.fetches.awaiting });
+    this.set({ ...shownBy(settled, needs, failure), loading: this.fetches.awaiting });
   }
 
   private set(patch: Partial<NeedsState>): void {
     this.current = { ...this.current, ...patch };
     this.onChange(this.current);
   }
+}
+
+/** What a landed read changes on screen: its answer (clearing the error when it is the newest), else its failure, else nothing. */
+function shownBy(settled: Settled, needs: NeedsAttention | undefined, failure: string | undefined): Partial<NeedsState> {
+  if (settled.data && needs !== undefined) return { needs, answersFilter: true, ...(settled.clearsError ? { error: undefined } : {}) };
+  return settled.error ? { error: failure } : {};
 }

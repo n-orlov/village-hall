@@ -417,16 +417,21 @@ export class BacklogStore {
       this.stale = true;
       return errorText(e);
     } finally {
-      if (this.out.length > 1) this.stale = true;
-      this.out = this.out.filter((other) => other !== entry);
-      const replayed = replayMoves(this.settled!, this.out.map((other) => other.request));
-      this.set({ tasks: this.block === undefined ? replayed : this.block(replayed) });
-      if (this.out.length === 0) this.settled = undefined;
-      this.moving -= 1;
-      if (this.moving === 0 && this.stale) {
-        this.stale = false;
-        void this.refresh();
-      }
+      this.leave(entry);
+    }
+  }
+
+  /** A move's request ended (answered or failed): the list is drawn from the settled order with the moves still out, and the last one out reads again when anything made the drawn order doubtful. */
+  private leave(entry: { request: MoveRequest; drawn: string[] }): void {
+    if (this.out.length > 1) this.stale = true;
+    this.out = this.out.filter((other) => other !== entry);
+    const replayed = replayMoves(this.settled!, this.out.map((other) => other.request));
+    this.set({ tasks: this.block === undefined ? replayed : this.block(replayed) });
+    if (this.out.length === 0) this.settled = undefined;
+    this.moving -= 1;
+    if (this.moving === 0 && this.stale) {
+      this.stale = false;
+      void this.refresh();
     }
   }
 
