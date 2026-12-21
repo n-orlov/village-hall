@@ -15,6 +15,8 @@ import {
   TASKS_ACTIONS,
   tasksBulkDisabled,
   nextShown,
+  drawnRows,
+  shownEmpty,
   visibleOrder,
   type BulkRow,
   type SideRead,
@@ -441,6 +443,54 @@ describe('nextShown', () => {
   it('publishes a live refresh of one side under the filter shown as it lands', () => {
     const next = nextShown(old, { ...answers, tasks: [t('a-1')] }, { ...answers, needs: old.needs });
     expect(next).toEqual({ tasks: [t('a-1')], needs: old.needs });
+  });
+});
+
+describe('drawnRows', () => {
+  it('draws nothing before the first complete read, whichever side has landed', () => {
+    expect(drawnRows(undefined)).toEqual({ tasks: [], needs: { items: [], more: 0 }, complete: false });
+  });
+
+  it('draws the published rows as a complete read', () => {
+    const published = { tasks: [{ ref: 'a-1' }], needs: { items: [], more: 2 } };
+    expect(drawnRows(published)).toEqual({ ...published, complete: true });
+    expect(drawnRows(published).tasks).toBe(published.tasks);
+    expect(drawnRows(published).needs).toBe(published.needs);
+  });
+
+  it('draws nothing when one side landed rows before the first complete read', () => {
+    const answers = { answersFilter: true, loading: false };
+    const section = { answersFilter: false, loading: true, needs: { items: [], more: 0 } };
+    expect(drawnRows(nextShown(undefined, { ...answers, tasks: [{ ref: 'a-1' }] }, section)).tasks).toEqual([]);
+    const needs = { items: [{ ref: 'n-1' }] as never, more: 0 };
+    expect(drawnRows(nextShown(undefined, { answersFilter: false, loading: false, tasks: [] }, { ...answers, needs })).needs.items).toEqual([]);
+  });
+});
+
+describe('shownEmpty', () => {
+  const settled = { answersFilter: true, loading: false };
+  const table = { ...settled, error: undefined };
+  const complete = { complete: true };
+
+  it('says so of a complete read with no row', () => {
+    expect(shownEmpty(complete, table, settled, 0)).toBe(true);
+  });
+
+  it('says nothing before the first complete read', () => {
+    expect(shownEmpty({ complete: false }, table, settled, 0)).toBe(false);
+  });
+
+  it('says nothing while rows are drawn', () => {
+    expect(shownEmpty(complete, table, settled, 1)).toBe(false);
+  });
+
+  it('says nothing while either side has a read out', () => {
+    expect(shownEmpty(complete, { ...table, loading: true }, settled, 0)).toBe(false);
+    expect(shownEmpty(complete, table, { ...settled, loading: true }, 0)).toBe(false);
+  });
+
+  it('says nothing when the table read failed', () => {
+    expect(shownEmpty(complete, { ...table, error: 'read refused' }, settled, 0)).toBe(false);
   });
 });
 

@@ -3,7 +3,7 @@
 // order the selection uses (the Needs attention section, then the sorted table) and the flag that turns the bulk controls off
 // while the rows shown do not answer the filters. No DOM, no Svelte.
 import type { TaskListItem } from './initiatives';
-import type { NeedsAttention } from './needsAttention';
+import { NO_NEEDS, type NeedsAttention } from './needsAttention';
 import { bulkDisabled } from './nowBulk';
 import { normalizeTag, ownTags, planAdd } from './taskTags';
 
@@ -204,12 +204,33 @@ export interface ShownRows<T> {
 /**
  * The rows to draw after a side changed: the new ones only when both sides answer the filters now set (a filter change is published
  * once, when its last side has landed, and a live refresh under the filter shown is published as each side lands); until then
- * `previous`, the last complete rows, stays (`undefined` before the first complete read, when the sides draw as they stand).
+ * `previous`, the last complete rows, stays (`undefined` before the first complete read: see `drawnRows`).
  */
 export function nextShown<T>(previous: ShownRows<T> | undefined, table: SideRead & { tasks: readonly T[] }, section: SideRead & { needs: NeedsAttention }): ShownRows<T> | undefined {
   if (!table.answersFilter || !section.answersFilter) return previous;
   if (previous !== undefined && previous.tasks === table.tasks && previous.needs === section.needs) return previous;
   return { tasks: table.tasks, needs: section.needs };
+}
+
+/**
+ * The rows the view draws for what `nextShown` published: before the first complete read, none, whichever side has landed, so the
+ * first rows on screen are those of a read that both sides answered, never one side's alone.
+ */
+export function drawnRows<T>(published: ShownRows<T> | undefined): DrawnRows<T> {
+  return published === undefined ? { tasks: [], needs: NO_NEEDS, complete: false } : { ...published, complete: true };
+}
+
+/** The rows drawn, and whether they are those of a complete read (`false` before the first one). */
+export interface DrawnRows<T> extends ShownRows<T> {
+  complete: boolean;
+}
+
+/**
+ * Whether the view says it has no tasks: a complete read drew no row, no read that is not a live refresh is out and the table's
+ * last read did not fail. Before the first complete read nothing is said, even when one side landed empty.
+ */
+export function shownEmpty(drawn: { complete: boolean }, table: SideRead & { error: string | undefined }, section: SideRead, count: number): boolean {
+  return drawn.complete && !table.loading && !section.loading && table.error === undefined && count === 0;
 }
 
 /** The accessible name of a row's checkbox: `Select board-3 Fix the build`. */

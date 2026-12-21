@@ -553,6 +553,72 @@ for (const vp of layoutViewports) {
       });
     }
 
+    // The first read of the view is published the same way: until both sides have landed it, no side's rows are drawn on their own,
+    // so neither a row, a checkbox nor "No tasks" shows while the other side is out or after it failed.
+    const readsBoth = (s: Awaited<ReturnType<typeof seedStale>>, side: 'table' | 'section') => (url: URL) =>
+      url.pathname === '/api/v1/tasks' && url.searchParams.getAll('initiative').join(',') === `${s.first},${s.second}` && isSection(url) === (side === 'section');
+    async function expectNothingDrawn(page: Page) {
+      await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(0);
+      await expect(page.getByTestId('tasks-rows').getByRole('checkbox')).toHaveCount(0);
+      await expect(page.getByTestId('select-all')).toHaveCount(0);
+      await expect(page.getByTestId('no-tasks')).toHaveCount(0);
+    }
+
+    for (const side of ['table', 'section'] as const) {
+      const other = side === 'table' ? 'section' : 'table';
+
+      test(`before the first complete read, a held ${side} read while the ${other} read lands draws no row and no checkbox until it lands`, async ({ page, playwright, baseURL }) => {
+        const s = await seedStale(playwright, baseURL, `first-hold-${side}`);
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        let reached: () => void = () => undefined;
+        const arrived = new Promise<void>((resolve) => (reached = resolve));
+        const landed = page.waitForResponse((response) => readsBoth(s, other)(new URL(response.url())));
+        await page.route('**/api/v1/tasks?**', async (route) => {
+          if (readsBoth(s, side)(new URL(route.request().url()))) {
+            reached();
+            await gate;
+          }
+          return route.continue();
+        });
+        await page.goto(`/#/tasks?initiative=${s.first}&initiative=${s.second}&status=all`);
+        await arrived;
+        expect((await landed).status()).toBe(200);
+        await expect(page.getByTestId('tasks-skeleton')).toBeVisible();
+        await expectNothingDrawn(page);
+        release();
+        await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(3, FIVE_SECONDS);
+        await expect(page.getByTestId('tasks-skeleton')).toHaveCount(0);
+        for (const header of headers(page)) await expect(header).toBeEnabled();
+        await select(page, ...s.ticked);
+        for (const button of barButtons(page)) await expect(button).toBeEnabled();
+        await s.api.dispose();
+      });
+
+      test(`before the first complete read, a ${side} read refused with a 500 while the ${other} read lands draws no row, no checkbox and no "No tasks", and a live refresh that lands draws them`, async ({ page, playwright, baseURL }) => {
+        const s = await seedStale(playwright, baseURL, `first-fail-${side}`);
+        const landed = page.waitForResponse((response) => readsBoth(s, other)(new URL(response.url())));
+        let refused = 0;
+        await page.route('**/api/v1/tasks?**', async (route) => {
+          if (refused === 0 && readsBoth(s, side)(new URL(route.request().url()))) {
+            refused++;
+            return refuse(route);
+          }
+          return route.continue();
+        });
+        await page.goto(`/#/tasks?initiative=${s.first}&initiative=${s.second}&status=all`);
+        await expect(page.getByRole('alert').filter({ hasText: 'read refused' })).toBeVisible(FIVE_SECONDS);
+        expect((await landed).status()).toBe(200);
+        await expect(page.getByTestId('tasks-skeleton')).toHaveCount(0);
+        await expectNothingDrawn(page);
+        // A change elsewhere reads both sides again under the same filters; once both have answered, the rows are drawn.
+        await open(s.api, s.second, `Added after the refusal ${side}`);
+        await expect(page.locator('[data-testid="task-row"], [data-testid="needs-row"]')).toHaveCount(4, FIVE_SECONDS);
+        for (const header of headers(page)) await expect(header).toBeEnabled();
+        await s.api.dispose();
+      });
+    }
+
     // A live refresh under the filter shown that fails says why, but the rows still answer the filters: the controls stay on.
     for (const side of ['table', 'section'] as const) {
       test(`a live refresh whose ${side} read is refused leaves the rows, the ticks and the controls on`, async ({ page, playwright, baseURL }) => {

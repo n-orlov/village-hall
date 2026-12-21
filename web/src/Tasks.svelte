@@ -42,6 +42,8 @@
     actionLabel,
     selectLabel,
     nextShown,
+    drawnRows,
+    shownEmpty,
     tasksBulkDisabled,
     type ShownRows,
     visibleOrder,
@@ -270,18 +272,20 @@
   const setChips = (chips: ChipState) => apply({ ...view.filter, ...chips });
   const setFlag = (name: FlagName, value: string) => apply({ ...view.filter, [name]: value });
   // The rows drawn are the last complete read: a filter change is published once, when both sides have landed it (SPEC 11), so a side
-  // that is out or failed never redraws half of the view. A live refresh under the filter shown publishes as each side lands. The
+  // that is out or failed never redraws half of the view, and before the first complete read nothing is drawn (`drawnRows`). A live
+  // refresh under the filter shown publishes as each side lands. The
   // memo is not state: the derivation is a pure function of the two sides and of what it published before.
   let published: ShownRows<TaskListItem> | undefined;
   const shown = $derived.by(() => {
     published = nextShown(published, view, needsView);
-    return published ?? { tasks: view.tasks, needs: needsView.needs };
+    return drawnRows(published);
   });
   const needs = $derived(shown.needs);
   const needsRows = $derived(taskRows(needs.items, 'all'));
   // The table sorts by the chosen column; the Needs attention section above it keeps its own order.
   const rows = $derived(sortRows(taskRows(withoutNeeds(shown.tasks, needs), 'all'), sort, TASK_COLUMNS));
-  const empty = $derived(!view.loading && !needsView.loading && view.error === undefined && rows.length === 0 && needsRows.length === 0);
+  // "No tasks" is said of a complete read only: before one, a side that landed while the other failed draws nothing and says nothing.
+  const empty = $derived(shownEmpty(shown, view, needsView, rows.length + needsRows.length));
   // A filter change keeps the rows on screen (and their ticks) until its read lands; the skeleton is for a list with none drawn.
   const skeleton = $derived(showsSkeleton(view.loading || needsView.loading, rows.length + needsRows.length));
 
