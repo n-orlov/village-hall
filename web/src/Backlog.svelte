@@ -10,9 +10,35 @@
   import { copyText } from './lib/clipboard';
   import { absoluteTime, relativeTime } from './lib/format';
   import { TaskDialogHost, taskFromQuery } from './lib/taskDialogHost';
+  import BulkBar from './BulkBar.svelte';
+  import Dialog from './Dialog.svelte';
+  import SelectBox from './SelectBox.svelte';
   import TagChips from './TagChips.svelte';
   import TaskPreview from './TaskPreview.svelte';
+  import TasksBulkConfirm from './TasksBulkConfirm.svelte';
   import Toast from './Toast.svelte';
+  import { BatchRunner } from './lib/batch';
+  import {
+    MOVE_PROGRESS,
+    MOVE_VERB,
+    backlogBulkDisabled,
+    blockLabel,
+    blockStep,
+    groupAria,
+    groupLabel,
+    groupState,
+    movableCount,
+    pickGroup,
+    pickTile,
+    planBlockMove,
+    tileLabel,
+    type BlockAction,
+  } from './lib/backlogBulk';
+  import { refocusAfterBatch } from './lib/focustrap';
+  import { Selection } from './lib/selection';
+  import { actionLabel } from './lib/tasksBulk';
+  import { confirmItems, confirmHeading, confirmStep, openTasksConfirm, progressVerb, summaryVerb, withTasksResolution, type TasksConfirm } from './lib/tasksBulkRun';
+  import { clear as clearToast, quiet, say, type ToastSignal } from './lib/toastSignal';
   import type { ChipState, TagChoice } from './lib/chipFilter';
   import { replaceHash } from './lib/historyEntry';
   import { InitiativesApi } from './lib/initiatives';
@@ -40,7 +66,7 @@
   // the same host the Timeline's preview uses, so the Backlog and the Timeline open the same dialog.
   let preview: string | undefined = $state(found.task);
   const dialog = new TaskDialogHost({ hashFor: (task) => backlogViewHash(shown, task), changed: (task) => (preview = task) }, found.task);
-  let toast = $state('');
+  let toast = $state<ToastSignal>(quiet);
   const store = new BacklogStore(new TasksApi(browser, () => csrf ?? ''), (s) => (view = s), opened);
   const tasksApi = new TasksApi(browser, () => csrf ?? '');
   const initiativesApi = new InitiativesApi(browser, () => csrf ?? '');
@@ -65,6 +91,67 @@
     const chosen = shown.chips.tags;
     tagChoices = untrack(() => backlogTagChoices(tagChoices, tasks, [], chosen));
   });
+
+  // Bulk actions (PRD R8): the one selection over the tiles by ref (groups in display order), the one runner, a confirm for Close.
+  const selection = new Selection();
+  const runner = new BatchRunner();
+  let confirming: TasksConfirm | undefined = $state.raw();
+  let runningVerb = $state(MOVE_PROGRESS);
+  let barHeight = $state(0);
+  let opener: HTMLElement | null = null;
+  // The tiles shown answer the filters only when no read is out or failed; until then the ticks stay as they are.
+  const bulkOff = $derived(backlogBulkDisabled({ loading: view.loading, error: view.error }));
+  $effect(() => selection.setStale(bulkOff));
+  $effect(() => selection.setVisible(groups.flatMap((g) => g.tasks.map((t) => t.ref))));
+  const ticked = $derived(groups.flatMap((g) => g.tasks.filter((t) => $selection.has(t.ref))));
+  const refsOf = (group: { tasks: { ref: string }[] }) => group.tasks.map((t) => t.ref);
+
+  const movable = $derived(movableCount(groups, new Set($selection.keys)));
+  const barActions = $derived([
+    ...(['top', 'bottom'] as BlockAction[]).map((action) => {
+      const count = movable;
+      return { label: blockLabel(action, count), off: count === 0, testid: `bulk-${action}`, run: () => void runMove(action) };
+    }),
+    { label: actionLabel('close', ticked.length), off: ticked.length === 0, testid: 'bulk-close', run: () => openClose() },
+  ]);
+
+  // To top and To bottom: the new order shows at once, live refreshes wait, and the order is read once when the batch settles.
+  async function runMove(action: BlockAction) {
+    if (bulkOff || runner.running) return;
+    const plan = planBlockMove(action, groups, new Set($selection.keys));
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    runningVerb = MOVE_PROGRESS;
+    void store.holdBatch(true);
+    const step = blockStep(plan, (ref, to) => store.move(ref, to, (request) => tasksApi.move(request.ref, request.body)));
+    const result = await runner.run(plan.items, step, { selection, verb: MOVE_VERB });
+    await store.holdBatch(false);
+    if (result !== undefined) toast = say(toast, result.summary);
+    await settleFocus(from);
+  }
+
+  function openClose() {
+    if (bulkOff || runner.running || ticked.length === 0) return;
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    confirming = openTasksConfirm('close', ticked);
+  }
+
+  async function runClose() {
+    const confirm = confirming;
+    confirming = undefined;
+    if (confirm === undefined) return;
+    runningVerb = progressVerb('close');
+    const result = await runner.run(confirmItems(confirm), confirmStep(tasksApi, confirm), { selection, verb: summaryVerb('close') });
+    if (result !== undefined) toast = say(toast, result.summary);
+    void store.refresh();
+    await settleFocus(opener);
+  }
+
+  // The bar's button that started the batch was off while it ran: focus goes back to it if nothing else took it.
+  async function settleFocus(from: HTMLElement | null) {
+    await tick();
+    const idle = document.activeElement === null || document.activeElement === document.body;
+    refocusAfterBatch<HTMLElement>(from, (el) => el.isConnected && !el.matches(':disabled'), idle)?.focus();
+  }
 
   // A change rewrites the fragment in place (no history entry per choice), saves the query and reads again.
   function apply(next: BacklogViewState) {
@@ -111,7 +198,7 @@
   // Copy vh start: the command for the task, on the clipboard, and the outcome in a toast.
   async function copyStart(task: { ref: string; title: string }) {
     const command = startCommand(task.ref, task.title);
-    toast = startCopyToast(command, await copyText(navigator.clipboard, command));
+    toast = say(toast, startCopyToast(command, await copyText(navigator.clipboard, command)));
   }
 
   // The four buttons of a tile in the order drawn; the names are what a screen reader hears.
@@ -126,7 +213,7 @@
   async function moveTo(ref: string, to: number | undefined) {
     if (to === undefined) return;
     const failure = await store.move(ref, to, (request) => tasksApi.move(request.ref, request.body));
-    if (failure !== undefined) toast = failure;
+    if (failure !== undefined) toast = say(toast, failure);
   }
 
   // The handle of the tile `ref`: moving a tile in the list takes the focus off it.
@@ -324,18 +411,29 @@
   {:else}
     <div class="flex flex-col gap-6">
       {#each groups as group (group.initiative)}
+        {@const refs = refsOf(group)}
+        {@const all = groupState(refs, (ref) => $selection.has(ref))}
         <section aria-labelledby="backlog-group-{group.initiative}" data-testid="backlog-group" data-initiative={group.initiative}>
-          <h3 id="backlog-group-{group.initiative}" class="mb-2 flex flex-wrap items-center gap-x-2 text-lg font-semibold">
-            <a class="inline-flex min-h-11 min-w-11 max-w-full items-center text-accent wrap-anywhere hover:underline" href="#/i/{group.initiative}" data-testid="backlog-group-link">{group.initiative}</a>
-            <span class="text-sm font-medium text-text-muted" data-testid="backlog-group-count">{group.tasks.length}</span>
-          </h3>
+          <div class="mb-2 flex items-center gap-1">
+            <SelectBox label={groupLabel(group.initiative)} checked={all === 'all'} mixed={all === 'some'} ariaChecked={groupAria(all)} disabled={bulkOff || $runner.running} testid="select-group" onpick={() => pickGroup(selection, refs)} />
+            <h3 id="backlog-group-{group.initiative}" class="flex min-w-0 flex-wrap items-center gap-x-2 text-lg font-semibold">
+              <a class="inline-flex min-h-11 min-w-11 max-w-full items-center text-accent wrap-anywhere hover:underline" href="#/i/{group.initiative}" data-testid="backlog-group-link">{group.initiative}</a>
+              <span class="text-sm font-medium text-text-muted" data-testid="backlog-group-count">{group.tasks.length}</span>
+            </h3>
+          </div>
           <ul class="relative grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
             {#each group.tasks as task, index (task.id)}
               {@const chip = chipOf(task)}
               {@const hint = tileHint(task.description)}
               {@const controls = moveControls(index, group.tasks.length)}
               <li class="min-w-0 rounded-md border bg-surface-raised p-4 {drag?.ref === task.ref ? 'border-dashed border-accent shadow-lg' : 'border-border'}" data-testid="backlog-tile" data-ref={task.ref} data-dragging={drag?.ref === task.ref ? 'true' : undefined}>
-                <button type="button" class="min-h-11 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
+                <div class="flex items-start gap-1">
+                  <SelectBox label={tileLabel(task.title)} checked={$selection.has(task.ref)} disabled={bulkOff} testid="select-tile" onpick={(shift) => pickTile(selection, refs, task.ref, shift)} />
+                  <button type="button" class="min-h-11 min-w-0 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
+                </div>
+                {#if $selection.reason(task.ref) !== undefined}
+                  <p role="alert" class="mt-1 rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(task.ref)}</p>
+                {/if}
                 {#if chip !== undefined}
                   <span class="mt-1 inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(chipTone(chip))}" data-testid="backlog-tile-chip" data-chip={chip}>{chip}</span>
                 {/if}
@@ -391,9 +489,24 @@
       {/each}
     </div>
   {/if}
+  <BulkBar {selection} {runner} verb={runningVerb} label="Bulk actions on tiles" bind:height={barHeight} actions={barActions} />
 </section>
+
+{#if confirming !== undefined}
+  {@const confirm = confirming}
+  <Dialog label={confirmHeading(confirm)} onclose={() => (confirming = undefined)} initialFocus="select[name=resolution]">
+    <TasksBulkConfirm
+      {confirm}
+      inUse={[]}
+      onresolution={(resolution) => (confirming = withTasksResolution(confirm, resolution))}
+      ontag={() => undefined}
+      onconfirm={() => void runClose()}
+      oncancel={() => (confirming = undefined)}
+    />
+  </Dialog>
+{/if}
 
 {#if preview !== undefined}
   <TaskPreview csrf={csrf ?? ''} ref={preview} onclose={() => dialog.close()} guard={dialog.guard} />
 {/if}
-<Toast message={toast} onclear={() => (toast = '')} />
+<Toast message={toast.message} seq={toast.seq} onclear={() => (toast = clearToast(toast))} />

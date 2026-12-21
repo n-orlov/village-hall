@@ -48,6 +48,11 @@ export class Selection {
     return this.ticked.has(key);
   }
 
+  /** The key a shift range starts from: the last key ticked or unticked on its own, undefined when none or it left the list. */
+  get anchorKey(): string | undefined {
+    return this.anchor;
+  }
+
   /** The ticked keys, in visible order. */
   get keys(): string[] {
     return this.visible.filter((k) => this.ticked.has(k));

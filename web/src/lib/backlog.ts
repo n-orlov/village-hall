@@ -261,6 +261,8 @@ export class BacklogStore {
   private stale = false;
   /** A drag is in progress: live refreshes are held, and one is made when it ends. */
   private holding = false;
+  /** A bulk batch is running: live refreshes are held the same way, and one read is made when it settles. */
+  private batching = false;
 
   constructor(
     private readonly api: BacklogApi,
@@ -344,7 +346,7 @@ export class BacklogStore {
 
   /** Whether a read that landed now must not be drawn: a move began since it began or is out, or a drag is in progress. */
   private setAside(moves: number): boolean {
-    return moves !== this.moves || this.moving > 0 || this.holding;
+    return moves !== this.moves || this.moving > 0 || this.holding || this.batching;
   }
 
   /**
@@ -469,7 +471,7 @@ export class BacklogStore {
    * drag ends however many events came.
    */
   refresh(): Promise<void> {
-    if (this.holding) {
+    if (this.holding || this.batching) {
       this.stale = true;
       return Promise.resolve();
     }
@@ -482,9 +484,21 @@ export class BacklogStore {
    */
   hold(on: boolean): void {
     this.holding = on;
-    if (on || !this.stale || this.moving > 0) return;
+    if (on || !this.stale || this.moving > 0 || this.batching) return;
     this.stale = false;
     void this.refresh();
+  }
+
+  /**
+   * A bulk batch began (`true`) or settled (`false`). While it runs live refreshes only note that one is due and the tiles show the
+   * moves made; when it settles the backlog is read once, whatever came meanwhile, and that read is the order the server holds (no
+   * move is taken back). A drag still in progress keeps the read for its own end.
+   */
+  holdBatch(on: boolean): Promise<void> {
+    this.batching = on;
+    if (on) return Promise.resolve();
+    this.stale = this.holding;
+    return this.holding ? Promise.resolve() : this.refresh();
   }
 }
 

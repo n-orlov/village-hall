@@ -5,10 +5,16 @@ import {
   backlogBulkDisabled,
   blockLabel,
   blockStep,
+  groupAria,
+  groupLabel,
+  groupState,
   MOVE_PROGRESS,
   MOVE_VERB,
   movableCount,
+  pickGroup,
+  pickTile,
   planBlockMove,
+  tileLabel,
   WATCH_SKIP,
   type BlockGroup,
   type BlockPlan,
@@ -289,5 +295,92 @@ describe('the bulk-disabled flag', () => {
 
   it('is on while a read is pending even when the last one failed', () => {
     expect(backlogBulkDisabled({ loading: true, error: 'boom' })).toBe(true);
+  });
+});
+
+describe('the checkbox names', () => {
+  it('name the tile by its title and the group by its initiative', () => {
+    expect(tileLabel('Fix the door')).toBe('Select Fix the door');
+    expect(groupLabel('home')).toBe('Select all tasks of home');
+  });
+});
+
+describe('a group select-all state', () => {
+  const has = (...ticked: string[]) => (ref: string) => ticked.includes(ref);
+  it('is none with no tile ticked, some with part, all with every one; an empty group is none', () => {
+    expect(groupState(['a', 'b'], has())).toBe('none');
+    expect(groupState(['a', 'b'], has('b'))).toBe('some');
+    expect(groupState(['a', 'b'], has('a', 'b', 'z'))).toBe('all');
+    expect(groupState([], has('a'))).toBe('none');
+  });
+
+  it('is announced as false, mixed or true', () => {
+    expect(groupAria('none')).toBe('false');
+    expect(groupAria('some')).toBe('mixed');
+    expect(groupAria('all')).toBe('true');
+  });
+});
+
+describe('ticking in groups', () => {
+  const a = ['a1', 'a2', 'a3', 'a4'];
+  const b = ['b1', 'b2', 'b3'];
+  const make = () => {
+    const s = new Selection();
+    s.setVisible([...a, ...b]);
+    return s;
+  };
+
+  it('a shift click ticks the range from the anchor inside the same group', () => {
+    const s = make();
+    pickTile(s, a, 'a1', false);
+    pickTile(s, a, 'a3', true);
+    expect(s.keys).toEqual(['a1', 'a2', 'a3']);
+  });
+
+  it('a shift click in another group than the anchor is a plain click and never ranges across groups', () => {
+    const s = make();
+    pickTile(s, a, 'a2', false);
+    pickTile(s, b, 'b3', true);
+    expect(s.keys).toEqual(['a2', 'b3']);
+    pickTile(s, b, 'b1', true); // the anchor is now b3, in the group
+    expect(s.keys).toEqual(['a2', 'b1', 'b2', 'b3']);
+  });
+
+  it('a shift click with no anchor is a plain click', () => {
+    const s = make();
+    pickTile(s, a, 'a3', true);
+    expect(s.keys).toEqual(['a3']);
+  });
+
+  it('a plain click toggles one tile', () => {
+    const s = make();
+    pickTile(s, a, 'a2', false);
+    pickTile(s, a, 'a2', false);
+    expect(s.count).toBe(0);
+  });
+
+  it('the group select-all ticks the whole group and leaves the other groups, then unticks only its own', () => {
+    const s = make();
+    pickTile(s, b, 'b2', false);
+    pickGroup(s, a);
+    expect(s.keys).toEqual(['a1', 'a2', 'a3', 'a4', 'b2']);
+    pickGroup(s, a);
+    expect(s.keys).toEqual(['b2']);
+  });
+
+  it('the group select-all from some ticks the rest of the group', () => {
+    const s = make();
+    pickTile(s, a, 'a2', false);
+    pickGroup(s, a);
+    expect(s.keys).toEqual(a);
+  });
+
+  it('changes nothing while the read shown is stale', () => {
+    const s = make();
+    pickTile(s, a, 'a2', false);
+    s.setStale(true);
+    pickGroup(s, a);
+    pickTile(s, a, 'a4', true);
+    expect(s.keys).toEqual(['a2']);
   });
 });

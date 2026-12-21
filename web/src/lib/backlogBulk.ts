@@ -7,6 +7,7 @@ import type { BatchItem, Step } from './batch';
 import type { BacklogState } from './backlog';
 import type { MoveBody } from './backlogOrder';
 import { bulkDisabled } from './nowBulk';
+import type { AriaChecked, SelectAllState, Selection } from './selection';
 
 /** The two block moves the bar offers. */
 export type BlockAction = 'top' | 'bottom';
@@ -109,4 +110,42 @@ export function blockStep(plan: BlockPlan, move: (ref: string, to: number) => Pr
  */
 export function backlogBulkDisabled(state: Pick<BacklogState, 'loading' | 'error'>): boolean {
   return bulkDisabled({ pending: state.loading, failed: !state.loading && state.error !== undefined }, false);
+}
+
+/** The accessible name of a tile's checkbox. */
+export function tileLabel(title: string): string {
+  return `Select ${title}`;
+}
+
+/** The accessible name of an initiative group's select-all. */
+export function groupLabel(initiative: string): string {
+  return `Select all tasks of ${initiative}`;
+}
+
+/** `none`, `some` or `all` over one group's refs: how many of them are ticked. An empty group is `none`. */
+export function groupState(refs: readonly string[], ticked: (ref: string) => boolean): SelectAllState {
+  const n = refs.filter(ticked).length;
+  if (n === 0) return 'none';
+  return n === refs.length ? 'all' : 'some';
+}
+
+/** The `aria-checked` value of a group's select-all for its state. */
+export function groupAria(state: SelectAllState): AriaChecked {
+  if (state === 'all') return 'true';
+  return state === 'some' ? 'mixed' : 'false';
+}
+
+/**
+ * A click on a tile's checkbox. A shift click ticks the range from the anchor only when the anchor is a tile of the same group
+ * (`refs`, the group's tiles in order); otherwise it is a plain click, so a range never reaches into another group.
+ */
+export function pickTile(selection: Selection, refs: readonly string[], ref: string, shift: boolean): void {
+  const anchor = selection.anchorKey;
+  selection.toggle(ref, { shift: shift && anchor !== undefined && refs.includes(anchor) });
+}
+
+/** A click on a group's select-all: ticks every tile of the group unless all are ticked, in which case it unticks them. Other groups are left. */
+export function pickGroup(selection: Selection, refs: readonly string[]): void {
+  const all = groupState(refs, (ref) => selection.has(ref)) === 'all';
+  for (const ref of refs) if (selection.has(ref) === all) selection.toggle(ref);
 }

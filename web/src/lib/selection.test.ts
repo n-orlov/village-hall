@@ -180,6 +180,29 @@ describe('select all and clear', () => {
   });
 });
 
+describe('the anchor key', () => {
+  it('is undefined with nothing toggled, the last key toggled on its own after, and unchanged by a range', () => {
+    const s = make();
+    expect(s.anchorKey).toBeUndefined();
+    s.toggle('b');
+    expect(s.anchorKey).toBe('b');
+    s.toggle('d', { shift: true });
+    expect(s.anchorKey).toBe('b');
+    s.toggle('c');
+    expect(s.anchorKey).toBe('c');
+  });
+
+  it('goes with its key when the key leaves, and with a clear', () => {
+    const s = make();
+    s.toggle('b');
+    s.setVisible(['a', 'c']);
+    expect(s.anchorKey).toBeUndefined();
+    s.toggle('a');
+    s.clear();
+    expect(s.anchorKey).toBeUndefined();
+  });
+});
+
 describe('pruning on refresh', () => {
   it('drops a ticked key that left and keeps the rest', () => {
     const s = make();

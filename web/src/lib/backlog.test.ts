@@ -751,6 +751,49 @@ describe('a drag in progress', () => {
     expect(reads.count).toBe(2);
   });
 
+  it('holds a refresh that arrives while a batch runs and reads once, whatever came, when it settles', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    void backlog.holdBatch(true);
+    reads.answer = [task('aa-3'), task('aa-1')];
+    await backlog.refresh();
+    await backlog.refresh();
+    expect(reads.count).toBe(1); // nothing was read
+    expect(refs(backlog.state.tasks)).toEqual(['aa-1', 'aa-2', 'aa-3']);
+    await backlog.holdBatch(false);
+    expect(reads.count).toBe(2); // one read for both refreshes
+    expect(refs(backlog.state.tasks)).toEqual(['aa-3', 'aa-1']);
+  });
+
+  it('reads once when a batch settles with nothing held, and not at all while it runs', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    await backlog.holdBatch(true);
+    expect(reads.count).toBe(1);
+    reads.answer = [task('aa-2')];
+    await backlog.holdBatch(false);
+    expect(reads.count).toBe(2);
+    expect(refs(backlog.state.tasks)).toEqual(['aa-2']);
+  });
+
+  it('keeps a drag end from reading while a batch runs, and leaves the read to a batch that settles under a drag', async () => {
+    const reads = { count: 0, answer: list };
+    const backlog = store(reads);
+    await backlog.load();
+    void backlog.holdBatch(true);
+    backlog.hold(true);
+    await backlog.refresh();
+    backlog.hold(false); // the batch is still running
+    expect(reads.count).toBe(1);
+    backlog.hold(true);
+    await backlog.holdBatch(false); // the drag is still going
+    expect(reads.count).toBe(1);
+    backlog.hold(false);
+    await vi.waitFor(() => expect(reads.count).toBe(2));
+  });
+
   it('sets aside a refresh begun before the drag that lands mid-drag, and applies a fresh read when the drag ends', async () => {
     let answers: ((tasks: TaskListItem[]) => void)[] = [];
     let reads = 0;
