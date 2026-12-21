@@ -52,7 +52,7 @@ const badge = (page: Page) => page.getByTestId('attention-badge').locator('visib
 /** Keeps the real stream and records every `attention` message it delivers, as nav-badges.spec.ts does. */
 async function recordAttention(page: Page) {
   await page.addInitScript(() => {
-    const w = window as unknown as { __attention: { total: number }[]; EventSource: typeof EventSource };
+    const w = window as unknown as { __attention: { total: number; conflicts: number }[]; EventSource: typeof EventSource };
     w.__attention = [];
     const Real = w.EventSource;
     w.EventSource = class extends Real {
@@ -64,7 +64,8 @@ async function recordAttention(page: Page) {
   });
 }
 
-const attentionFrames = (page: Page) => page.evaluate(() => (window as unknown as { __attention: { total: number }[] }).__attention);
+const attentionFrames = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __attention: { total: number; conflicts: number }[] }).__attention);
 
 async function openExpired(page: Page, ...slugs: string[]) {
   await showAllBands(page);
@@ -114,7 +115,9 @@ for (const vp of layoutViewports) {
         .poll(async () => {
           const frames = await attentionFrames(page);
           if (frames.length <= framesBefore) return 'no attention message after the acknowledgement yet';
-          const total = frames[frames.length - 1].total;
+          // The badge shows the Needs me total: the server's total less the conflicts, which are for information only.
+          const newest = frames[frames.length - 1];
+          const total = newest.total - newest.conflicts;
           const want = total <= 0 ? '' : total > 99 ? '99+' : String(total);
           const shown = (await page.getByTestId('attention-badge').count()) === 0 ? '' : ((await badge(page).textContent()) ?? '');
           return shown === want ? 'shown' : `badge '${shown}', newest message wants '${want}'`;
