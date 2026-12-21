@@ -95,11 +95,11 @@ describe('NeedsStore', () => {
     const seen: NeedsState[] = [];
     const fetch = vi.fn(async () => some('a-1'));
     const s = new NeedsStore(fetch, (st) => seen.push(st));
-    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined });
+    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: false });
     await s.load(new URLSearchParams('initiative=aa'));
     expect(s.state.needs.items.map((t) => t.ref)).toEqual(['a-1']);
     expect(fetch).toHaveBeenCalledWith(new URLSearchParams('initiative=aa'));
-    expect(seen).toHaveLength(1);
+    expect(seen.map((st) => st.loading)).toEqual([true, false]);
   });
 
   it('shows an empty section without a fetch for a filter that cannot hold one', async () => {
@@ -107,7 +107,7 @@ describe('NeedsStore', () => {
     const s = new NeedsStore(fetch, () => undefined);
     await s.load(new URLSearchParams());
     await s.load(null);
-    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined });
+    expect(s.state).toEqual({ needs: NO_NEEDS, error: undefined, loading: false });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -134,5 +134,42 @@ describe('NeedsStore', () => {
     gates[0]!(some('old-1'));
     await first;
     expect(s.state.needs.items.map((t) => t.ref)).toEqual(['new-1']);
+  });
+
+  it('is loading while a read that is not quiet is out, and a quiet refresh never holds it', async () => {
+    const gates: ((n: NeedsAttention) => void)[] = [];
+    const s = new NeedsStore(() => new Promise<NeedsAttention>((resolve) => gates.push(resolve)), () => undefined);
+    const quiet = s.load(new URLSearchParams('a=1'), true);
+    expect(s.state.loading).toBe(false);
+    gates[0]!(some('a-1'));
+    await quiet;
+    expect(s.state.loading).toBe(false);
+    const loud = s.load(new URLSearchParams('a=2'));
+    expect(s.state.loading).toBe(true);
+    gates[1]!(some('a-2'));
+    await loud;
+    expect(s.state.loading).toBe(false);
+    expect(s.state.needs.items.map((t) => t.ref)).toEqual(['a-2']);
+  });
+
+  it('stays loading until the last loud read lands, even when a newer quiet one landed first', async () => {
+    const gates: ((n: NeedsAttention) => void)[] = [];
+    const s = new NeedsStore(() => new Promise<NeedsAttention>((resolve) => gates.push(resolve)), () => undefined);
+    const loud = s.load(new URLSearchParams('a=1'));
+    const quiet = s.load(new URLSearchParams('a=2'), true);
+    gates[1]!(some('quiet-1'));
+    await quiet;
+    expect(s.state.loading).toBe(true);
+    gates[0]!(some('old-1'));
+    await loud;
+    expect(s.state.loading).toBe(false);
+    expect(s.state.needs.items.map((t) => t.ref)).toEqual(['quiet-1']);
+  });
+
+  it('is not loading after a failed read, which keeps the error', async () => {
+    const s = new NeedsStore(() => Promise.reject(new Error('boom')), () => undefined);
+    await s.load(new URLSearchParams());
+    expect(s.state.loading).toBe(false);
+    expect(s.state.error).toBe('boom');
   });
 });

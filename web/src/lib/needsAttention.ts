@@ -72,13 +72,15 @@ export interface NeedsState {
   needs: NeedsAttention;
   /** Why the section could not be read; the section keeps what it had. */
   error: string | undefined;
+  /** A read that is not a live refresh is out: the section may not answer the filters yet. */
+  loading: boolean;
 }
 
 /** Holds the section: a fetch that lands after a newer one has landed is dropped, a failed one keeps the section it had. */
 export class NeedsStore {
   private readonly fetch: (query: URLSearchParams) => Promise<NeedsAttention>;
   private readonly onChange: (state: NeedsState) => void;
-  private current: NeedsState = { needs: NO_NEEDS, error: undefined };
+  private current: NeedsState = { needs: NO_NEEDS, error: undefined, loading: false };
   private readonly fetches = new Fetches();
 
   constructor(fetch: (query: URLSearchParams) => Promise<NeedsAttention>, onChange: (state: NeedsState) => void) {
@@ -90,18 +92,26 @@ export class NeedsStore {
     return this.current;
   }
 
-  /** Reads the section under a view's query; `null` is a view whose filter cannot hold a task that needs attention, so the section is empty. */
-  async load(query: URLSearchParams | null): Promise<void> {
-    const ticket = this.fetches.begin();
-    let outcome: NeedsState;
+  /**
+   * Reads the section under a view's query; `null` is a view whose filter cannot hold a task that needs attention, so the section
+   * is empty. The section is `loading` while a read that is not `quiet` is out; a live refresh is quiet, since the rows shown
+   * still answer the filters (it takes part in newest-wins, as in `lib/fetches.ts`).
+   */
+  async load(query: URLSearchParams | null, quiet = false): Promise<void> {
+    const ticket = this.fetches.begin(quiet);
+    if (!quiet) this.set({ loading: true });
+    let outcome: Partial<NeedsState>;
     try {
       outcome = { needs: query === null ? NO_NEEDS : await this.fetch(query), error: undefined };
     } catch (e) {
-      outcome = { needs: this.current.needs, error: errorText(e) };
+      outcome = { error: errorText(e) };
     }
-    if (this.fetches.end(ticket)) {
-      this.current = outcome;
-      this.onChange(outcome);
-    }
+    const shown = this.fetches.end(ticket) ? outcome : {};
+    this.set({ ...shown, loading: this.fetches.busy });
+  }
+
+  private set(patch: Partial<NeedsState>): void {
+    this.current = { ...this.current, ...patch };
+    this.onChange(this.current);
   }
 }

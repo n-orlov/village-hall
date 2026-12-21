@@ -1,10 +1,14 @@
 <script lang="ts">
   import { replaceHash } from './lib/historyEntry';
   import { taskHref } from './lib/taskPage';
+  import BulkBar from './BulkBar.svelte';
+  import Dialog from './Dialog.svelte';
   import FilterSelect from './FilterSelect.svelte';
   import NeedsAttention from './NeedsAttention.svelte';
   import NewTaskDialog from './NewTaskDialog.svelte';
   import NowPanel from './NowPanel.svelte';
+  import SelectBox from './SelectBox.svelte';
+  import TasksBulkConfirm from './TasksBulkConfirm.svelte';
   import Toast from './Toast.svelte';
   import { InitiativesApi } from './lib/initiatives';
   import { CatalogReads } from './lib/catalogReads';
@@ -26,7 +30,31 @@
   } from './lib/taskFilters';
   import { TasksApi, TasksStore, watchTasks, type TasksState } from './lib/tasks';
   import { live } from './lib/live';
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { BatchRunner } from './lib/batch';
+  import { refocusAfterBatch } from './lib/focustrap';
+  import { Selection } from './lib/selection';
+  import { clear as clearToast, quiet, say, type ToastSignal } from './lib/toastSignal';
+  import {
+    TASKS_ACTIONS,
+    actionCount,
+    actionLabel,
+    selectLabel,
+    tasksBulkDisabled,
+    visibleOrder,
+    type TasksAction,
+  } from './lib/tasksBulk';
+  import {
+    confirmItems,
+    confirmHeading,
+    confirmStep,
+    openTasksConfirm,
+    progressVerb,
+    summaryVerb,
+    withTagText,
+    withTasksResolution,
+    type TasksConfirm,
+  } from './lib/tasksBulkRun';
   import ChipFilter from './ChipFilter.svelte';
   import TagChips from './TagChips.svelte';
   import { tagEditor } from './lib/taskTags';
@@ -71,14 +99,16 @@
   // failed lookup (undefined) keeps it.
   let looked: { slug: string; tags: string[] }[] | undefined;
   let formOpen = $state(false);
-  let toast = $state('');
+  let toast = $state<ToastSignal>(quiet);
 
   const api = new TasksApi(browser, () => csrf);
   const store = new TasksStore(api, (s) => (view = s), initial);
-  let needsView: NeedsState = $state({ needs: NO_NEEDS, error: undefined });
+  let needsView: NeedsState = $state({ needs: NO_NEEDS, error: undefined, loading: false });
   const needsStore = new NeedsStore((query) => api.needs(query), (s) => (needsView = s));
   // The section reads under the same filters as the table, plus attention=true; the table below it holds the other tasks.
   const reloadNeeds = () => needsStore.load(needsFilterQuery(view.filter));
+  // A refresh under the filter shown (a live event, an edit, a batch ending): the rows still answer the filters, so it never holds the bulk controls.
+  const refreshNeeds = () => needsStore.load(needsFilterQuery(view.filter), true);
 
   // Rewrites the fragment in place (no history entry per choice) and saves the query under the view's key.
   function persist(state: TasksViewState) {
@@ -158,7 +188,7 @@
     // Read nothing reactive here: a sort or a filter change must not run the first load again.
     void untrack(start);
     // A change elsewhere refreshes the rows in place under the filter shown: no skeleton, so scroll and an open dialog stay.
-    return watchTasks(live(), () => (turns.hasRead() ? Promise.all([store.refresh(), reloadNeeds()]) : undefined));
+    return watchTasks(live(), () => (turns.hasRead() ? Promise.all([store.refresh(), refreshNeeds()]) : undefined));
   });
 
   $effect(() => {
@@ -231,7 +261,7 @@
 
   // The tags on offer when typing a new one: every tag the list shows or has shown, and the operator's edits read the list again.
   const inUse = $derived(tagChoices.map((c) => c.tag));
-  const reread = () => Promise.all([store.refresh(), reloadNeeds()]);
+  const reread = () => Promise.all([store.refresh(), refreshNeeds()]);
   // A closed task takes no tag change (the server refuses it), so its chips have no controls.
   const editorOf = (row: TaskRow) => (row.status === 'closed' ? undefined : tagEditor(api, row.ref, row.marks, inUse, reread));
   const setChips = (chips: ChipState) => apply({ ...view.filter, ...chips });
@@ -244,11 +274,53 @@
 
   function created(ref: string) {
     formOpen = false;
-    toast = `Task ${ref} created`;
+    toast = say(toast, `Task ${ref} created`);
     if (!turns.hasRead()) return; // the first read, still waiting on its check, shows the new task
     void store.load();
     void reloadNeeds();
   }
+
+  // Bulk actions (PRD R7): the one selection over the Needs attention section, then the table as it is sorted; the one runner; a confirm.
+  const selection = new Selection();
+  const runner = new BatchRunner();
+  let confirming: TasksConfirm | undefined = $state.raw();
+  let running: TasksAction = $state('close');
+  let barHeight = $state(0);
+  let opener: HTMLElement | null = null;
+  // The rows shown answer the filters only when neither side's read is out or failed; until then the ticks stay as they are.
+  const bulkOff = $derived(tasksBulkDisabled({ loading: view.loading, error: view.error }, { loading: needsView.loading, error: needsView.error }));
+  $effect(() => selection.setStale(bulkOff));
+  $effect(() => selection.setVisible(visibleOrder(needs, rows)));
+  const byRef = $derived(new Map([...needs.items, ...view.tasks].map((task) => [task.ref, task])));
+  const ticked = $derived($selection.keys.flatMap((ref) => byRef.get(ref) ?? []));
+  const BAR_TESTID: Record<TasksAction, string> = { close: 'bulk-close', done: 'bulk-done', reopen: 'bulk-reopen', addTag: 'bulk-add-tag', removeTag: 'bulk-remove-tag' };
+  const barActions = $derived(
+    TASKS_ACTIONS.map((action) => {
+      const count = actionCount(action, ticked);
+      return { label: actionLabel(action, count), off: count === 0, testid: BAR_TESTID[action], run: () => openConfirm(action) };
+    }),
+  );
+
+  function openConfirm(action: TasksAction) {
+    if (bulkOff || runner.running || actionCount(action, ticked) === 0) return;
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    confirming = openTasksConfirm(action, ticked);
+  }
+  async function runBatch() {
+    const confirm = confirming;
+    confirming = undefined;
+    if (confirm === undefined) return;
+    const from = opener;
+    running = confirm.action;
+    const result = await runner.run(confirmItems(confirm), confirmStep(api, confirm), { selection, verb: summaryVerb(confirm.action) });
+    if (result !== undefined) toast = say(toast, result.summary);
+    void reread();
+    // The bar's button that opened the confirm was off while the batch ran: focus goes back to it if nothing else took it.
+    await tick();
+    const idle = document.activeElement === null || document.activeElement === document.body;
+    refocusAfterBatch<HTMLElement>(from, (el) => el.isConnected && !el.matches(':disabled'), idle)?.focus();
+  }
+  const firstField = (action: TasksAction) => (action === 'close' ? 'select[name=resolution]' : action === 'addTag' || action === 'removeTag' ? 'input[name=tag]' : '[data-cancel]');
 
   const primary = 'min-h-11 rounded-md border border-accent bg-surface-raised px-4 text-sm font-medium text-accent';
   const badge = 'inline-block rounded-md border px-2 py-0.5 text-xs font-medium';
@@ -257,6 +329,16 @@
 </script>
 
 <svelte:window onhashchange={hashChanged} />
+
+<!-- What the bulk actions add to a Needs attention card: its checkbox, first, and the reason a batch left, last. -->
+{#snippet lead(row: TaskRow)}
+  <SelectBox label={selectLabel(row)} checked={$selection.has(row.ref)} disabled={bulkOff} testid="select-row" onpick={(shift) => selection.toggle(row.ref, { shift })} />
+{/snippet}
+{#snippet tail(row: TaskRow)}
+  {#if $selection.reason(row.ref) !== undefined}
+    <p role="alert" class="order-last w-full rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(row.ref)}</p>
+  {/if}
+{/snippet}
 
 <!-- From 1536 px: the heading and the rest in the main column, the Now panel in a 400 px side column that sticks at the top and scrolls on its own; the pair is at most 2560 px wide, centred. Below it the panel sits above the filters. -->
 <section
@@ -312,8 +394,24 @@
     <p role="alert" class="mb-4 rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="needs-error">{needsView.error}</p>
   {/if}
 
+  {#if needsRows.length + rows.length > 0}
+    <div class="mb-3 flex items-center gap-2" data-testid="select-all-row">
+      <SelectBox
+        label="Select all tasks"
+        checked={$selection.checked}
+        mixed={$selection.indeterminate}
+        ariaChecked={$selection.ariaChecked}
+        disabled={bulkOff || $runner.running}
+        testid="select-all"
+        onpick={() => selection.headerClick()}
+      />
+      <span class="text-sm text-text-muted" aria-hidden="true">Select all</span>
+    </div>
+  {/if}
+
+  <div class="pb-(--bar-h) md:pb-0" style:--bar-h={$selection.count > 0 ? `${barHeight}px` : '0px'} data-testid="tasks-rows">
   {#if !view.loading}
-    <NeedsAttention rows={needsRows} more={needs.more} moreHref={attentionHref(view.filter)} showInitiative editor={editorOf} />
+    <NeedsAttention rows={needsRows} more={needs.more} moreHref={attentionHref(view.filter)} showInitiative editor={editorOf} {lead} {tail} />
   {/if}
 
   {#if view.loading}
@@ -335,6 +433,18 @@
     <table class="block w-full text-left wrap-anywhere md:table md:table-fixed md:border-collapse">
       <thead class="hidden md:table-header-group">
         <tr class="md:border-b md:border-border">
+          <th scope="col" class="w-14 px-3 py-1 text-left">
+            <span class="sr-only">Select</span>
+            <SelectBox
+              label="Select all tasks in the table"
+              checked={$selection.checked}
+              mixed={$selection.indeterminate}
+              ariaChecked={$selection.ariaChecked}
+              disabled={bulkOff || $runner.running}
+              testid="select-all-table"
+              onpick={() => selection.headerClick()}
+            />
+          </th>
           <SortHeader column="ref" label="Ref" {sort} onsort={setSort} class="{head} md:w-[11%] xl:w-32" />
           <SortHeader column="title" label="Title" {sort} onsort={setSort} class={head} />
           <SortHeader column="initiative" label="Initiative" {sort} onsort={setSort} class="{head} md:w-[16%] xl:w-32" />
@@ -351,11 +461,17 @@
             data-ref={row.ref}
             class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-border bg-surface-raised p-4 md:table-row md:rounded-none md:border-0 md:border-b md:bg-transparent md:p-0"
           >
+            <td class={cell}>
+              <SelectBox label={selectLabel(row)} checked={$selection.has(row.ref)} disabled={bulkOff} testid="select-row" onpick={(shift) => selection.toggle(row.ref, { shift })} />
+            </td>
             <td class="font-mono text-sm {cell}" data-testid="task-ref"><a class="inline-flex min-h-11 min-w-11 items-center text-accent hover:underline" href={taskHref(row.ref)}>{row.ref}</a></td>
             <td class="order-last w-full min-w-0 font-medium md:order-none {cell}">
               <span data-testid="task-title">{row.title}</span>
               {#if row.marks.length > 0 || editorOf(row) !== undefined}
                 <div class="mt-1"><TagChips marks={row.marks} ref={row.ref} editor={editorOf(row)} /></div>
+              {/if}
+              {#if $selection.reason(row.ref) !== undefined}
+                <p role="alert" class="mt-1 rounded-md border border-danger px-3 py-2 text-sm font-normal text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(row.ref)}</p>
               {/if}
             </td>
             <td class="text-sm {cell}"><a class="inline-flex min-h-11 min-w-11 max-w-full items-center text-accent wrap-anywhere hover:underline" href="#/i/{row.initiative}" data-testid="task-initiative">{row.initiative}</a></td>
@@ -377,16 +493,35 @@
       </tbody>
     </table>
   {/if}
+  <BulkBar {selection} {runner} verb={progressVerb(running)} label="Bulk actions on tasks" bind:height={barHeight} actions={barActions} />
+  </div>
   </div>
 
-  <button
-    type="button"
-    class="{primary} fixed inset-x-4 bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.75rem)] z-20 shadow-lg md:hidden"
-    onclick={() => (formOpen = true)}>New task</button
-  >
+  {#if $selection.count === 0}
+    <button
+      type="button"
+      class="{primary} fixed inset-x-4 bottom-[calc(3.5rem+env(safe-area-inset-bottom)+0.75rem)] z-20 shadow-lg md:hidden"
+      data-testid="new-task-fab"
+      onclick={() => (formOpen = true)}>New task</button
+    >
+  {/if}
 </section>
 
-<Toast message={toast} onclear={() => (toast = '')} />
+<Toast message={toast.message} seq={toast.seq} onclear={() => (toast = clearToast(toast))} />
+
+{#if confirming !== undefined}
+  {@const confirm = confirming}
+  <Dialog label={confirmHeading(confirm)} onclose={() => (confirming = undefined)} initialFocus={firstField(confirm.action)}>
+    <TasksBulkConfirm
+      {confirm}
+      {inUse}
+      onresolution={(resolution) => (confirming = withTasksResolution(confirm, resolution))}
+      ontag={(text) => (confirming = withTagText(confirm, text))}
+      onconfirm={() => void runBatch()}
+      oncancel={() => (confirming = undefined)}
+    />
+  </Dialog>
+{/if}
 
 {#if formOpen}
   <NewTaskDialog {csrf} initiative="" onclose={() => (formOpen = false)} oncreated={created} />

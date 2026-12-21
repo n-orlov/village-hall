@@ -197,3 +197,8 @@ export function tasksReadState(table: SideRead, section: SideRead): ReadState {
 export function tasksBulkDisabled(table: SideRead, section: SideRead): boolean {
   return bulkDisabled(tasksReadState(table, section), false);
 }
+
+/** The accessible name of a row's checkbox: `Select board-3 Fix the build`. */
+export function selectLabel(row: { ref: string; title: string }): string {
+  return `Select ${row.ref} ${row.title}`;
+}

@@ -10,6 +10,7 @@ import {
   planSimple,
   planTag,
   removableTags,
+  selectLabel,
   skipReason,
   TASKS_ACTIONS,
   tasksBulkDisabled,
@@ -404,5 +405,11 @@ describe('the bulk-disabled flag', () => {
 
   it('is on when one side is pending and the other failed', () => {
     expect(tasksReadState(reading, failedRead)).toEqual({ pending: true, failed: true });
+  });
+});
+
+describe('selectLabel', () => {
+  it('names the checkbox by the ref and the title', () => {
+    expect(selectLabel({ ref: 'board-3', title: 'Fix the build' })).toBe('Select board-3 Fix the build');
   });
 });
