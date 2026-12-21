@@ -385,6 +385,13 @@ esac
 # worst case, without touching a single scenario's own deadline.
 features_test_timeout=${BOARD_CI_FEATURES_TEST_TIMEOUT:-25m}
 unit_test_timeout=${BOARD_CI_UNIT_TEST_TIMEOUT:-15m}
+# A -race unit pass is several times slower than the plain one, and more so on a
+# loaded CI node (internal/store alone takes minutes on an idle machine), so its alarm
+# is 40 minutes. It guards against a hang and is no test's own assertion; the Suite's
+# limit (120 minutes under -race) and ci/pkgtime's budgets are what hold its time.
+case " $go_extra_flags " in
+    *' -race '*) unit_test_timeout=${BOARD_CI_UNIT_TEST_TIMEOUT:-40m} ;;
+esac
 # unit_package_parallelism is the `-p` of pass 1 (the header says why); 2 or 3.
 unit_package_parallelism=2
 

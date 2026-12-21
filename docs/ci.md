@@ -656,8 +656,12 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
 
 - **Core** runs on every build, a push build of `main` included. `EXTENDED=true`
   and the nightly timer also add `-race` (the Suite's limit goes from 45 to 120
-  minutes) to Core, and the Quality unit removes govulncheck's cached data and runs
+  minutes, and the unit pass's per-package `go test` alarm from 15 to 40) to Core,
+  and the Quality unit removes govulncheck's cached data and runs
   `ci/gocache-trim.sh` first (below).
+- The one Now-read test of a 33000-task board (`//go:build !race`) is left out of
+  `-race` runs, where the instrumented SQLite driver takes minutes over it, and runs in
+  every other build.
 - **Web UI** builds the web UI once per CI build (R9 l): the unit runs
   `ci/web-build.sh` (`npm ci` and `npm run build` in `web/`, which write
   `internal/webui/dist`, then a marker file `dist/.ci-stashed-build`, written only

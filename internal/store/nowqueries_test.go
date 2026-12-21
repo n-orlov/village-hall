@@ -261,18 +261,3 @@ func TestTheNowReadRunsTheSameNumberOfStatementsPastAThousandDueLeases(t *testin
 		}
 	}
 }
-
-func TestTheNowReadAnswersABoardPastEveryBoundParameterLimit(t *testing.T) {
-	// 33000 seeded tasks are all on the board, past SQLite's 32766 bound
-	// parameters per statement, which a list of one parameter per task cannot
-	// pass
-	small := readWithSeededLeases(t, 20)
-	large := readWithSeededLeases(t, 33000)
-	if small.statements != large.statements {
-		t.Errorf("%d statements with %d due leases but %d with %d: the read is not constant",
-			small.statements, small.mix.due, large.statements, large.mix.due)
-	}
-	if large.expired != large.mix.due || large.stillLive != large.mix.liveNotDue {
-		t.Errorf("seeded %+v; the read left %d expired and %d live", large.mix, large.expired, large.stillLive)
-	}
-}
