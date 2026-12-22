@@ -62,7 +62,7 @@ var wrapperNodes = []struct {
 	calls      []string
 }{
 	{"runUnit", "def runUnit(Map u) {", []string{"node(label) {"}},
-	{"judgeElsewhere", "def judgeElsewhere(Map u, Map a, String pool, List failed) {", []string{"node(pool) {"}},
+	{"judgeElsewhere", "def judgeElsewhere(Map u, Map a, String pool, List failed) {", []string{"node(elsewhere) {"}},
 	{"post", "\n  post {\n", []string{"node(amd64Label()) {", "node(amd64Label()) {"}},
 }
 
@@ -136,8 +136,20 @@ func wrapperProblems(jf string) []string {
 	// The fallback of a try nothing could judge keeps the classifier's count,
 	// and never retries a command that ran and failed.
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
-		"boolean commandFailed = a.stage == 'run' && a.status != 'lost' && a.status != 'bound' && a.status != '-1'",
-		"a.verdict = commandFailed ? 'stop: not judged' : a.n < 3 ? 'retry: ")
+		"boolean commandFailed = a.stage == 'run' && !['lost', 'bound', '-1', '124', '125'].contains(a.status.toString())",
+		"a.verdict = commandFailed ? 'stop: not judged' : a.n < 3 ? 'retry: ",
+		"String elsewhere = nextLabel(pool, failed)",
+		"a.next = nextLabel(pool, failed)")
+	// A label comes from ci/node-label.sh or from nextLabel, its rule without a
+	// node: nothing sends the next try to the pool with the failed nodes in it.
+	want("nextLabel", functionBody(jf, "String nextLabel(String pool, List failed) {"),
+		"List others = labelNodes(pool).findAll { !failed.contains(it) }\n    if (!others) {\n      return pool\n",
+		"return '(' + pool + ')' + failed.collect { ' && !\"' + it + '\"' }.join('')")
+	for _, m := range regexp.MustCompile(`\ba\.next = [^\n]*`).FindAllString(jf, -1) {
+		if m != "a.next = nextLabel(pool, failed)" && !strings.Contains(m, "/node-label.sh'") {
+			problems = append(problems, "a next label that excludes no failed node: "+m)
+		}
+	}
 	for _, gone := range []string{"rerun-decision", "infra++", "maxAttempts"} {
 		if strings.Contains(jf, gone) {
 			problems = append(problems, "a retry rule beside the classifier's is back: "+gone)
@@ -156,17 +168,23 @@ func TestJenkinsfileUnitsTakeNodesThroughOneWrapper(t *testing.T) {
 		"the wrapper takes another label":     replaceOnce(t, jf, "      node(label) {", "      node(pool) {"),
 	})
 	expectProblems(t, jf, wrapperProblems, map[string]string{
-		"no setting":                   replaceOnce(t, jf, "return env.BOARD_CI_POOL_LABEL ?: POOL_LABEL_DEFAULT", "return POOL_LABEL_DEFAULT"),
-		"no amd64 setting":             replaceOnce(t, jf, "return env.BOARD_CI_AMD64_LABEL ?: ", "return "),
-		"a failed node not excluded":   replaceOnce(t, jf, "      failed << a.node\n", ""),
-		"the next label ignored":       replaceOnce(t, jf, "    label = a.next\n", ""),
-		"no classifier":                replaceOnce(t, jf, "readTrusted('ci/attempt-class.sh')", "'echo retry: x'"),
-		"no label script":              replaceOnce(t, jf, "readTrusted('ci/node-label.sh')", "'echo x'"),
-		"online nodes not asked":       replaceOnce(t, jf, "labelNodes(pool).join", "[].join"),
-		"a stop that is retried":       replaceOnce(t, jf, "if (!a.verdict.startsWith('retry:')) {", "if (false) {"),
-		"a fallback without an end":    replaceOnce(t, jf, "a.n < 3 ? 'retry: ", "true ? 'retry: "),
-		"a failed command retried":     replaceOnce(t, jf, "commandFailed ? 'stop: not judged' : ", ""),
-		"a lost node that is not seen": replaceOnce(t, jf, "      judgeElsewhere(u, a, pool, failed)\n", ""),
+		"no setting":                             replaceOnce(t, jf, "return env.BOARD_CI_POOL_LABEL ?: POOL_LABEL_DEFAULT", "return POOL_LABEL_DEFAULT"),
+		"no amd64 setting":                       replaceOnce(t, jf, "return env.BOARD_CI_AMD64_LABEL ?: ", "return "),
+		"a failed node not excluded":             replaceOnce(t, jf, "      failed << a.node\n", ""),
+		"the next label ignored":                 replaceOnce(t, jf, "    label = a.next\n", ""),
+		"no classifier":                          replaceOnce(t, jf, "readTrusted('ci/attempt-class.sh')", "'echo retry: x'"),
+		"no label script":                        replaceOnce(t, jf, "readTrusted('ci/node-label.sh')", "'echo x'"),
+		"online nodes not asked":                 replaceOnce(t, jf, "labelNodes(pool).join", "[].join"),
+		"a stop that is retried":                 replaceOnce(t, jf, "if (!a.verdict.startsWith('retry:')) {", "if (false) {"),
+		"a fallback without an end":              replaceOnce(t, jf, "a.n < 3 ? 'retry: ", "true ? 'retry: "),
+		"a reached bound not retried":            replaceOnce(t, jf, "'-1', '124', '125']", "'-1']"),
+		"a failed command retried":               replaceOnce(t, jf, "commandFailed ? 'stop: not judged' : ", ""),
+		"an unjudged try sent to the whole pool": replaceOnce(t, jf, "    a.next = nextLabel(pool, failed)\n", "    a.next = pool\n"),
+		"a second next label":                    replaceOnce(t, jf, "    label = a.next\n", "    a.next = pool\n    label = a.next\n"),
+		"a judge on the failed node":             replaceOnce(t, jf, "String elsewhere = nextLabel(pool, failed)", "String elsewhere = pool"),
+		"nextLabel excludes nothing":             replaceOnce(t, jf, "return '(' + pool + ')' + failed.collect", "return pool + [].collect"),
+		"nextLabel with no fallback":             replaceOnce(t, jf, "    if (!others) {\n      return pool\n    }\n", ""),
+		"a lost node that is not seen":           replaceOnce(t, jf, "      judgeElsewhere(u, a, pool, failed)\n", ""),
 	})
 }
 
@@ -279,7 +297,7 @@ func outerLimitProblems(jf string) []string {
 		"      waiting[u.name] = 'a node'\n      node(label) {\n        waiting.remove(u.name)\n",
 		"noteOuterLimit()")
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
-		"    waiting[u.name] = 'a node'\n    node(pool) {\n      waiting.remove(u.name)\n")
+		"    waiting[u.name] = 'a node'\n    node(elsewhere) {\n      waiting.remove(u.name)\n")
 	want("unitMarkingStage", functionBody(jf, "def unitMarkingStage(Map u) {"),
 		`waiting[u.name] = "the ${u.waitFor} unit"`, `waiting[u.name] = "the ${u.after} unit"`)
 	want("Core", jf, "waiting['Quality'] = 'the Suite, E2E and Image units'")

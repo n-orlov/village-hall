@@ -31,8 +31,9 @@
 // Each new try excludes every node the unit has failed on (ci/node-label.sh:
 // (<pool>) && !"<node>"), unless no other node of its pool is online
 // (labelNodes, from the homelab library). The two scripts are read from the
-// build's commit (readTrusted) and run on the try's own node, or on any node
-// of the pool when that one was lost. A command's output reaches the
+// build's commit (readTrusted) and run on the try's own node, or on another
+// node of the pool when that one was lost. When neither can run them, nextLabel
+// excludes the same nodes by the same rule. A command's output reaches the
 // classifier through ci/unit-step.sh. A non-empty flaky list
 // (ci-results/flaky-*.txt) or leg-divergence list
 // (ci-results/leg-divergence.txt) fails the build in the report
@@ -658,7 +659,8 @@ def cleanUpTry(Map u, Map a, int bound) {
 // excludes the nodes the unit failed on. labelNodes (the homelab library) names
 // the pool's online nodes. The scripts are read from the build's commit
 // (readTrusted), so a try whose checkout failed is judged like any other. here:
-// the caller holds the try's own node, so its logs are read.
+// the caller holds the try's own node, so its logs are read, and the verdict
+// they gave stands when only the label is still missing.
 def judge(Map a, String pool, List failed, boolean here) {
   timeout(time: 5, unit: 'MINUTES') {
     String dir = "${env.WORKSPACE}@tmp/judge"
@@ -668,19 +670,46 @@ def judge(Map a, String pool, List failed, boolean here) {
     String logs = here ? "'${env.WORKSPACE}@tmp/unit'/*.log" : ''
     String excluded = failed.collect { "'" + it + "'" }.join(' ')
     withEnv(["BOARD_POOL=${pool}"]) {
-      a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
+      if (!a.verdict) {
+        a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
+      }
       a.next = sh(returnStdout: true, script: "sh '${dir}/node-label.sh' \"\$BOARD_POOL\" \"\$(cat '${dir}/online')\" ${excluded}").trim()
     }
   }
 }
 
-// A try whose own node could not judge it (the agent was lost) is judged on any
-// node of its pool. When that fails too, a try whose command ran and failed
-// still ends the unit; any other counts as infrastructure.
+// ci/node-label.sh's rule for when no node ran it: the pool without the nodes
+// the unit failed on, or the whole pool when no other node of it is online.
+// It needs no node. When the online nodes cannot be read, the failed ones stay
+// excluded: the unit then waits for another node, which uses no try.
+String nextLabel(String pool, List failed) {
+  if (!failed) {
+    return pool
+  }
+  try {
+    List others = labelNodes(pool).findAll { !failed.contains(it) }
+    if (!others) {
+      return pool
+    }
+  } catch (Throwable e) {
+    if (endStatus(e, [start: 1L, stage: 'run']) == null) {
+      throw e
+    }
+    echo "the online nodes of '${pool}' cannot be read: ${e}"
+  }
+  return '(' + pool + ')' + failed.collect { ' && !"' + it + '"' }.join('')
+}
+
+// A try whose own node could not judge it (the agent was lost) is judged on
+// another node of its pool. When that fails too, a try whose command ran and
+// failed still ends the unit; any other (124 is the bound reached and 125
+// docker run's own failure, as in the classifier) counts as infrastructure, and
+// its next try excludes the failed nodes all the same (nextLabel).
 def judgeElsewhere(Map u, Map a, String pool, List failed) {
   try {
+    String elsewhere = nextLabel(pool, failed)
     waiting[u.name] = 'a node'
-    node(pool) {
+    node(elsewhere) {
       waiting.remove(u.name)
       try {
         judge(a, pool, failed, false)
@@ -695,10 +724,13 @@ def judgeElsewhere(Map u, Map a, String pool, List failed) {
     }
     echo "unit ${u.name}: try ${a.n} not judged: ${e}"
   }
-  if (!a.verdict || !a.next) {
-    boolean commandFailed = a.stage == 'run' && a.status != 'lost' && a.status != 'bound' && a.status != '-1'
+  if (!a.verdict) {
+    // toString: contains() never finds a GString among Strings.
+    boolean commandFailed = a.stage == 'run' && !['lost', 'bound', '-1', '124', '125'].contains(a.status.toString())
     a.verdict = commandFailed ? 'stop: not judged' : a.n < 3 ? 'retry: not judged' : 'stop: infrastructure: not judged on 3 nodes'
-    a.next = pool
+  }
+  if (!a.next) {
+    a.next = nextLabel(pool, failed)
   }
 }
 

@@ -693,9 +693,11 @@ unstash, and a reached bound get another try on a node the unit has not failed
 on, three tries in all; a failed command and an abort by a person or a newer
 build get none. The pool's online nodes come from the `homelab` library's
 `labelNodes`. The scripts are read from the build's commit (`readTrusted`) and
-run on the try's own node, or on any node of the pool when that node was lost.
-When neither can run them, a command that ran and failed ends the unit and
-anything else is retried.
+run on the try's own node, or on another node of the pool when that node was
+lost. When neither can run them, a command that ran and failed ends the unit,
+anything else is retried, and `nextLabel` in the `Jenkinsfile` excludes the failed
+nodes by the same rule as `ci/node-label.sh`; it needs no node. When the pool's
+online nodes cannot be read either, the failed nodes stay excluded.
 Each command of a unit runs under `ci/unit-step.sh <log> <command file>`, which
 shows its output, keeps it for the classifier and ends with its status. A unit
 ends red with the cause: `test failure`, `timed out on 3 nodes` or
