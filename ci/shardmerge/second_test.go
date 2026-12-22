@@ -108,7 +108,7 @@ func TestSecondOpinionDecision(t *testing.T) {
 			if lines != nil || !strings.HasPrefix(said, "no second opinion") {
 				t.Errorf("%s: want red at once, got %q and the selection %q", name, said, lines)
 			}
-		} else if len(lines) != 1 || strings.Count(lines[0], "^Test") != c.second {
+		} else if len(lines) != 1 || strings.Count(strings.Split(lines[0], "\t")[1], "^Test") != c.second {
 			t.Errorf("%s: want %d tests selected, got %q", name, c.second, lines)
 		}
 	}
@@ -172,7 +172,8 @@ func TestSecondOpinionSelectors(t *testing.T) {
 				goFail(pkg, "TestParent/bad_one_(x|y)"), goFail(pkg, "TestParent"), goFail(pkg, "TestTop"),
 				goCase(pkg, "TestParent/good", ""))),
 		})
-		want := []string{pkg + "\t" + `^TestParent$/^bad_one_\(x\|y\)$|^TestTop$`}
+		want := []string{pkg + "\t" + `^TestParent$/^bad_one_\(x\|y\)$|^TestTop$` +
+			"\t" + `^TestParent$/^bad_one_\(x\|y\)$/.*|^TestTop$/.*`}
 		if !slices.Equal(lines, want) {
 			t.Errorf("selected %q, want %q", lines, want)
 		}
@@ -254,14 +255,18 @@ func specCase(file, title, children string) string {
 
 // The selected `go test` runs of a shard run its failed tests and, of the rest,
 // only the parent a failed subtest is reached through: not a test of the same
-// name in another package, a sibling subtest or a test whose name starts alike.
+// name in another package, a sibling subtest, a test whose name starts alike or
+// a subtest that passed under a failed test.
 func TestGoSelectionRunsOnlyTheFailedTests(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "go.mod", "module scratch\n\ngo 1.24\n")
 	const body = `
 import "testing"
 
-func TestTop(t *testing.T)    { t.Run("any", func(*testing.T) {}) }
+func TestTop(t *testing.T) {
+	t.Run("any", func(t *testing.T) { t.Run("deeper", func(*testing.T) {}) })
+	t.Run("/path/of", func(*testing.T) {})
+}
 func TestTopper(*testing.T)   {}
 func TestShared(*testing.T)   {}
 func TestParent(t *testing.T) {
@@ -269,19 +274,31 @@ func TestParent(t *testing.T) {
 	t.Run("bad one (x|y)/z", func(*testing.T) {})
 	t.Run("bad one (x|y)/z", func(*testing.T) {})
 	t.Run("bad one (x|y)/zz", func(*testing.T) {})
+	t.Run("mid", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
 }
 `
 	write(t, dir, "a/a_test.go", "package a\n"+body)
 	write(t, dir, "b/b_test.go", "package b\n"+body)
-	failed := []failure{
-		{group: "scratch/a", name: "TestParent/bad_one_(x|y)/z#01"},
-		{group: "scratch/a", name: "TestTop"},
-		{group: "scratch/b", name: "TestShared"},
-	}
+	const a, b = "scratch/a", "scratch/b"
+	_, lines, _ := secondOf(t, ".", writePlan(t, "go-01"), "go-01", map[string]string{
+		"status-go-01.txt": "failed\n",
+		"junit-go-01.xml": junit(
+			suite(a, goCase(a, "TestParent/good", ""), goCase(a, "TestParent/bad_one_(x|y)/z", ""),
+				goFail(a, "TestParent/bad_one_(x|y)/z#01"), goCase(a, "TestParent/bad_one_(x|y)/zz", ""),
+				goCase(a, "TestParent/mid/passes", ""), goFail(a, "TestParent/mid"), goFail(a, "TestParent"),
+				goCase(a, "TestTop/any/deeper", ""), goCase(a, "TestTop/any", ""), goCase(a, "TestTop//path/of", ""),
+				goFail(a, "TestTop"), goCase(a, "TestTopper", ""), goCase(a, "TestShared", "")),
+			suite(b, goFail(b, "TestShared"), goCase(b, "TestTop", ""))),
+	})
 	var ran []string
-	for _, line := range goSelection(failed).lines {
-		pkg, pattern, _ := strings.Cut(line, "\t")
-		cmd := exec.Command("go", "test", "-json", "-count=1", "-run", pattern, pkg) // of this test
+	for _, line := range lines {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("the line %q is not a package, what to run and what to skip", line)
+		}
+		pkg, pattern, skip := fields[0], fields[1], fields[2]
+		// As ci/shard.sh --only runs it (ci/repocheck TestShardRunOnlyGo).
+		cmd := exec.Command("go", "test", "-json", "-count=1", "-run", pattern, "-skip", "^TestFeatures$|"+skip, pkg) // of this test
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
 		out, err := cmd.Output()
@@ -299,11 +316,12 @@ func TestParent(t *testing.T) {
 		}
 	}
 	slices.Sort(ran)
-	// The parent, and the level of the name its "/" makes.
+	// The failed tests, and TestParent, the way to two of them.
 	want := []string{
 		"scratch/a TestParent",
 		"scratch/a TestParent/bad_one_(x|y)/z#01",
-		"scratch/a TestTop", "scratch/a TestTop/any",
+		"scratch/a TestParent/mid",
+		"scratch/a TestTop",
 		"scratch/b TestShared",
 	}
 	if !slices.Equal(ran, want) {

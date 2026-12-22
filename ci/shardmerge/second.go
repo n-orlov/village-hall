@@ -285,24 +285,28 @@ func goFailures(dir, id string) ([]failure, error) {
 	return leaves(cases), err
 }
 
-// goSelection is a line to each package: its import path, a tab and the -run
-// pattern of its failed tests, each level of a name anchored.
+// goSelection is a line to each package: its import path, the -run pattern of
+// its failed tests, each level of a name anchored, and the -skip pattern of what
+// -run would take along, with tabs between. A test that failed and has no failed
+// subtest did not fail through one, so all of its subtests are left out.
 func goSelection(failures []failure) selection {
 	var packages []string
-	patterns := map[string][]string{}
+	runs, skips := map[string][]string{}, map[string][]string{}
 	for _, f := range failures {
 		levels := strings.Split(f.name, "/")
 		for i, level := range levels {
 			levels[i] = "^" + regexp.QuoteMeta(level) + "$"
 		}
-		if patterns[f.group] == nil {
+		if runs[f.group] == nil {
 			packages = append(packages, f.group)
 		}
-		patterns[f.group] = append(patterns[f.group], strings.Join(levels, "/"))
+		run := strings.Join(levels, "/")
+		runs[f.group] = append(runs[f.group], run)
+		skips[f.group] = append(skips[f.group], run+"/.*")
 	}
 	var s selection
 	for _, p := range packages {
-		s.lines = append(s.lines, p+"\t"+strings.Join(patterns[p], "|"))
+		s.lines = append(s.lines, p+"\t"+strings.Join(runs[p], "|")+"\t"+strings.Join(skips[p], "|"))
 	}
 	return s
 }

@@ -302,9 +302,14 @@ kind:
 
 | kind | a line of the file | what runs |
 |---|---|---|
-| `go` | import path, tab, `-run` pattern | one `go test` to a package; a failed subtest is reached through its parent |
+| `go` | import path, `-run` pattern, `-skip` pattern, tabs between | one `go test` to a package; a failed subtest is reached through its parent, and the subtests that passed under a failed test are skipped |
 | `features-*` | `features/x.feature:<line>` | the scenario, or the one example row of an outline, at that line |
 | `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
+
+A Go test that failed while its subtests passed runs again without them, so a
+check it makes on what they did sees nothing done. Go reads a `/` in a subtest's
+own name as a level: with `a` and `a/b` both subtests of one test, a second run
+of `a/b` goes through `a`.
 
 Godog picks a scenario by its line but an outline only whole, so for a row's
 line `TestFeatures` hands it the outline with the other rows blanked

@@ -11,9 +11,10 @@
 #
 # The file of --only is what `ci/shardmerge -second <id> -select <file>` wrote,
 # by a path relative to the checkout: a line to each Go package (import path,
-# tab, -run pattern), to each scenario (feature file:line) or to each spec file,
-# whose tests are in <file>.part.json. It combines with --dry-run. Give the run
-# a BOARD_CI_OUT of its own, so that the first run's results stay.
+# -run pattern, -skip pattern, with tabs between), to each scenario (feature
+# file:line) or to each spec file, whose tests are in <file>.part.json. It
+# combines with --dry-run. Give the run a BOARD_CI_OUT of its own, so that the
+# first run's results stay.
 #
 # A failure that is no test's is written to gate-<id>.txt: such a shard gets no
 # second opinion.
@@ -206,10 +207,12 @@ part_command() {
 
 # The `go test` runs of a Go selection, one to a package, as gotestsum's raw
 # command: $1 is the selection, $2 the coverage directory, the rest the flags.
+# An empty -skip alternative would skip every test, so a line without one adds
+# none.
 # shellcheck disable=SC2016 # expanded by the shell it is handed to
 go_selected='file=$1; covdir=$2; shift 2; tab=$(printf "\t"); result=0
-while IFS="$tab" read -r pkg pattern; do
-    go test -json "$@" -run "$pattern" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
+while IFS="$tab" read -r pkg pattern skip; do
+    go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
 done < "$file"
 exit "$result"'
 
@@ -224,7 +227,7 @@ test_command() {
             if [ -n "$only" ]; then
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --raw-command \
                     -- sh -c "$go_selected" go-selected "$only" "$outdir/covdata-$id" \
-                    -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
+                    -p=2 -count=1 "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
                     $go_extra_flags
             else
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --packages "$members" \
