@@ -141,26 +141,36 @@ project's spec added.
 
 A spec file whose recorded time is above 240 seconds is cut into parts, each an
 `e2e` shard with that file as its one member, by test title (the describes and
-the test's name, joined by ` › `). The tests are packed like members, their
+the test's name, joined by ` › `, as Playwright's JUnit file names it). The tests are packed like members, their
 times scaled so that they add up to the file's time, hooks included. A test
 the build gives no time above zero weighs the mean of the file's timed tests (a
 skipped one weighs nothing), so a file is split by its titles even when none of
 them is timed: each then weighs the same. A file with one title stays whole. The part
 with the least time takes the rest: it has `rest` and lists no test, and runs
-every test of the file that no other part lists. So a test added or renamed
-after the plan was cut runs in that part, once, until the plan is regenerated.
+every test of the file that no other part lists. Titles are compared whole, so a
+test `Checkout` and the tests of a describe `Checkout` may be in different parts,
+and a test added or renamed after the plan was cut runs in the rest part alone,
+once, until the plan is regenerated. A part whose every test is gone fails, and
+asks for a new plan.
 `worker-isolation.spec.ts` is never split: its two tests meet in one run.
 `ci/repocheck` holds each split file to one rest part and to no title in two
 parts.
 
 `ci/shard.sh <id>` runs a part as it runs any shard (below). It lets the planner
-write the part's Playwright test list:
+write the part's titles:
 
     go run ./ci/shardplan -select <shard id> -list <file>
 
-This prints the flag to pass the list with: `--test-list` with the part's titles,
-or `--test-list-invert` with the other parts' titles for the rest part. For a
-shard that is not a part, `-select` writes and prints nothing.
+The file is JSON: `tests`, the part's titles, and `rest`, which is `true` for the
+rest part, whose `tests` are the other parts' titles, to leave out. For a shard
+that is not a part, `-select` writes nothing. `ci/shard.sh` names the file to
+Playwright in `E2E_PART`, and `e2e/part-reporter.ts`, one of the config's
+reporters, leaves the other tests out before the run starts (so a `--reporter`
+flag, which replaces the config's list, would run the whole file). Playwright's
+own `--test-list` is not used: it matches the start of a title path, so the line
+of a test `Checkout` also takes every test of a describe `Checkout`.
+`TestSplitSpecRunsEachTestInOnePart` in `ci/repocheck` cuts a spec into parts and
+runs them with Playwright.
 
 ## Running one shard: `ci/shard.sh`
 
@@ -204,7 +214,7 @@ all shards can be put in one directory:
   is when the counters are written;
 - `allure-results-<id>/`: Allure results (a `go` shard's are converted from its
   JUnit file);
-- `playwright-<id>/`: an `e2e` shard's traces, screenshots and part list;
+- `playwright-<id>/`: an `e2e` shard's traces, screenshots and part titles (`part.json`);
   `e2e-install-<id>.log`: its `npm ci`;
 - `<id>.log`: what the console showed;
 - `web-build-<id>.log`: the web build, when the shard ran it.

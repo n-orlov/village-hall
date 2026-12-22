@@ -57,8 +57,8 @@ shard=$(awk -v id="$id" '
     $1 == "\"kind\":" { split($0, q, "\""); print "kind", q[4]; next }
     $1 == "\"class\":" { split($0, q, "\""); print "class", q[4]; next }
     $1 == "\"workers\":" { sub(/,$/, "", $2); print "workers", $2; next }
-    $1 == "\"tests\":" && $2 == "[" { print "part --test-list"; next }
-    $1 == "\"rest\":" && $2 ~ /^true/ { print "part --test-list-invert"; next }
+    $1 == "\"tests\":" && $2 == "[" { print "part yes"; next }
+    $1 == "\"rest\":" && $2 ~ /^true/ { print "part yes"; next }
     $1 == "\"members\":" { members = 1; next }
     members && $1 ~ /^\]/ { members = 0; next }
     members { split($0, q, "\""); print "member", q[2] }
@@ -68,8 +68,8 @@ class=$(printf '%s\n' "$shard" | sed -n 's/^class //p')
 members=$(printf '%s\n' "$shard" | sed -n 's/^member //p' | tr '\n' ' ')
 members=${members% }
 workers=$(printf '%s\n' "$shard" | sed -n 's/^workers //p')
-# The flag that hands Playwright a part's test list, empty for whole files.
-part_flag=$(printf '%s\n' "$shard" | sed -n 's/^part //p')
+# Set for a part of a split spec file, empty for whole files.
+part=$(printf '%s\n' "$shard" | sed -n 's/^part //p')
 # The Vitest lane is one command of its own, not a shard of the plan.
 if [ "$id" = vitest ]; then
     kind=vitest class=light members=web
@@ -161,9 +161,9 @@ from_sub() {
     esac
 }
 
-# part_command <function>: hands the command that writes a part's test list to it.
+# part_command <function>: hands the command that writes a part's titles to it.
 part_command() {
-    "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.list"
+    "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.json"
 }
 
 # test_command <function>: hands the shard's test command, under $outdir, to it.
@@ -196,12 +196,12 @@ test_command() {
                 # path: bare, wide.spec.ts would run task-wide.spec.ts too.
                 set -- "$@" "/$(printf '%s' "${member#e2e/}" | sed 's/\./\\./g')\$"
             done
-            [ -z "$part_flag" ] || set -- "$@" "$part_flag=$sub_outdir/playwright-$id/part.list"
             # The config's one retry (retries: 1) is left as it is. e2e/serve.sh
-            # builds the board binary with -cover for the GOCOVERDIR it is given.
+            # builds the board binary with -cover for the GOCOVERDIR it is given, and
+            # e2e/part-reporter.ts keeps the tests of the part E2E_PART holds.
             set -- env -C e2e "E2E_WORKERS=$workers" "E2E_OUT=$sub_outdir/playwright-$id" \
                 "E2E_PARTIAL_JUNIT=$sub_outdir/junit-$id-partial.xml" "GOCOVERDIR=$sub_outdir/covdata-$id" \
-                "E2E_COVERMODE=$covermode" npx playwright test --no-deps "$@"
+                "E2E_COVERMODE=$covermode" ${part:+"E2E_PART=$sub_outdir/playwright-$id/part.json"} npx playwright test --no-deps "$@"
             ;;
         vitest)
             from_sub
@@ -231,7 +231,7 @@ if [ "$mode" != inside ]; then
     if [ "$mode" = dry ]; then
         echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside $id"
         outdir=$out
-        [ -z "$part_flag" ] || part_command show
+        [ -z "$part" ] || part_command show
         test_command show
         exit 0
     fi
@@ -308,10 +308,9 @@ run_e2e() {
         return
     fi
     mkdir -p "$outdir/playwright-$id" "$outdir/covdata-$id"
-    if [ -n "$part_flag" ]; then
-        # The planner writes the list; its flag is the one read from the plan.
-        if ! written=$(part_command run_it) || [ "$written" != "$part_flag" ]; then
-            echo "ci/shard.sh: ci/shardplan wrote no test list for $part_flag"
+    if [ -n "$part" ]; then
+        if ! part_command run_it || [ ! -s "$outdir/playwright-$id/part.json" ]; then
+            echo "ci/shard.sh: ci/shardplan wrote no titles for the part $id"
             result=1
             return
         fi

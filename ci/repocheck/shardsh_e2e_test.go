@@ -1,10 +1,12 @@
 // shardsh_e2e_test.go runs e2e shards for real, Playwright and the board binary
-// and nothing stubbed, and reads the coverage data each one writes; and runs
+// and nothing stubbed, and reads the coverage data each one writes; runs the
+// parts of a split spec to see each test in one of them; and runs
 // e2e/serve.sh against stubs for the order in which it stops.
 package repocheck
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -215,4 +217,200 @@ func copyCheckout(t *testing.T, root string) string {
 		writeShardFile(t, filepath.Join(dir, name), string(body), info.Mode().Perm())
 	}
 	return dir
+}
+
+// splitSpec is a spec file whose tests have the given title paths: each path
+// but its last title is a describe.
+func splitSpec(t *testing.T, paths [][]string) string {
+	t.Helper()
+	quote := func(s string) string {
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	spec := "import { test } from '@playwright/test';\n"
+	for _, p := range paths {
+		last := len(p) - 1
+		body := "test(" + quote(p[last]) + ", () => {});"
+		for _, describe := range slices.Backward(p[:last]) {
+			body = "test.describe(" + quote(describe) + ", () => { " + body + " });"
+		}
+		spec += body + "\n"
+	}
+	return spec
+}
+
+// The parts of a spec that the planner splits by title run each of its tests in
+// exactly one part, and a test added later in the rest part alone, whatever the
+// titles look like. This runs Playwright itself: its report of the whole file,
+// the tests' times taken out, is the planner's input, and each part is run by
+// the commands ci/shard.sh prints for it.
+func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := copyCheckout(t, root)
+	sh := func(script string) (string, error) {
+		cmd := exec.Command("sh", "-ec", script)
+		cmd.Dir = dir
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+			return strings.HasPrefix(v, "BOARD_") || strings.HasPrefix(v, "VH_") || strings.HasPrefix(v, "E2E_")
+		})
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	must := func(script string) string {
+		t.Helper()
+		out, err := sh(script)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", script, err, out)
+		}
+		return out
+	}
+	must("cd e2e && npm ci --no-audit --no-fund")
+
+	const member = "e2e/checkout.spec.ts"
+	recorded := [][]string{
+		// A test named like a describe, whose tests other parts may list.
+		{"Checkout"}, {"Checkout", "confirms receipt"}, {"Checkout", "declines a card"}, {"Checkout", "takes cash"},
+		{"Cart", "Cart"}, {"Cart", "Cart", "totals"}, {"Cart", "Cart", "totals", "again"},
+		{"pays by card"}, {"empties the cart"},
+		// Titles a line of a test list would not hold as they are.
+		{"sizes › small"}, {"sizes", "large"}, {"a>b"}, {" spaced  out "}, {"# not a comment"},
+		{"[lists] not a project"}, {`"quoted" & <tagged> 'title'`}, {"over\ntwo lines"},
+	}
+	added := [][]string{
+		{"Checkout", "refunds orders"}, {"pays by card", "in a describe named like a test"},
+		{"Cart", "Cart", "totals", "again", "deeper"}, {"empties the cart "}, {"empties"}, {"a new one"},
+		{"sizes › small", "nested"},
+	}
+	title := func(path []string) string { return strings.Join(path, " › ") }
+	specFile := filepath.Join(dir, filepath.FromSlash(member))
+	ran := func(junit string) []string {
+		t.Helper()
+		var report struct {
+			Cases []struct {
+				Name string `xml:"name,attr"`
+			} `xml:"testsuite>testcase"`
+		}
+		data, err := os.ReadFile(filepath.Join(dir, junit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := xml.Unmarshal(data, &report); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, c := range report.Cases {
+			names = append(names, c.Name)
+		}
+		return names
+	}
+
+	// The named build: a run of the whole file, with no time for any test and
+	// 960 s for the file.
+	writeShardFile(t, specFile, splitSpec(t, recorded), 0o644)
+	must(`cd e2e && E2E_OUT=../build npx playwright test --no-deps '/checkout\.spec\.ts$'`)
+	if got := ran("build/junit.xml"); len(got) != len(recorded) {
+		t.Fatalf("the whole file ran %q", got)
+	}
+	report, err := os.ReadFile(filepath.Join(dir, "build", "junit.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	untimed := regexp.MustCompile(`(<testcase [^>]*?) time="[^"]*"`).ReplaceAllString(string(report), "$1")
+	untimed = regexp.MustCompile(`(<testsuite [^>]*?) time="[^"]*"`).ReplaceAllString(untimed, `$1 time="960"`)
+	writeShardFile(t, filepath.Join(dir, "build", "junit-playwright.xml"), untimed, 0o644)
+	for _, name := range []string{"junit-go.xml", "junit-features-gotestsum.xml", "junit-features-postgres-gotestsum.xml"} {
+		writeShardFile(t, filepath.Join(dir, "build", name), `<testsuites><testsuite name="x"/></testsuites>`, 0o644)
+	}
+	must("go run ./ci/shardplan -junit build -build 'main #1'")
+
+	var plan shardPlan
+	data, err := os.ReadFile(filepath.Join(dir, "ci", "shards.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &plan); err != nil {
+		t.Fatal(err)
+	}
+	var parts []planShard
+	restID, seconds := "", 0.0
+	for _, s := range plan.Shards {
+		if slices.Contains(s.Members, member) {
+			parts = append(parts, s)
+			seconds += s.Seconds
+			if s.Rest {
+				restID = s.ID
+			}
+		}
+	}
+	if len(parts) < 4 || restID == "" || seconds < 959 || seconds > 961 {
+		t.Fatalf("%s is cut into %+v", member, parts)
+	}
+
+	// runPart runs the test commands of the shard's dry run.
+	runPart := func(id string) (string, error) {
+		t.Helper()
+		dry := must("sh ci/shard.sh --dry-run " + id)
+		_, commands, _ := strings.Cut(dry, "\n")
+		return sh("mkdir -p ci-results/playwright-" + id + "\n" + commands)
+	}
+	// runners is the parts that ran each title of the spec as it now is.
+	runners := func() map[string][]string {
+		t.Helper()
+		by := map[string][]string{}
+		for _, s := range parts {
+			if out, err := runPart(s.ID); err != nil {
+				t.Fatalf("part %s: %v\n%s", s.ID, err, out)
+			}
+			for _, name := range ran("ci-results/playwright-" + s.ID + "/junit.xml") {
+				by[name] = append(by[name], s.ID)
+			}
+		}
+		return by
+	}
+	before := runners()
+	for _, p := range recorded {
+		if got := before[title(p)]; len(got) != 1 {
+			t.Errorf("%q runs in %v, want one part", title(p), got)
+		}
+	}
+	// The case is there: other listed parts hold tests of the describe.
+	if test, inside := before["Checkout"], before["Checkout › takes cash"]; slices.Equal(test, inside) || slices.Contains(slices.Concat(test, inside), restID) {
+		t.Errorf("the test Checkout runs in %v and one of the describe Checkout in %v, want two parts that list titles", test, inside)
+	}
+	if len(before) != len(recorded) {
+		t.Errorf("the parts ran %d tests, want %d: %v", len(before), len(recorded), before)
+	}
+
+	writeShardFile(t, specFile, splitSpec(t, slices.Concat(added, recorded)), 0o644)
+	after := runners()
+	for _, p := range recorded {
+		if got := after[title(p)]; !slices.Equal(got, before[title(p)]) {
+			t.Errorf("%q runs in %v once tests are added, want %v as before", title(p), got, before[title(p)])
+		}
+	}
+	for _, p := range added {
+		if got := after[title(p)]; !slices.Equal(got, []string{restID}) {
+			t.Errorf("the added %q runs in %v, want the rest part %s alone", title(p), got, restID)
+		}
+	}
+
+	// With every title gone, a part that lists titles has nothing to run: that
+	// is red and says what to do, and no test is lost.
+	writeShardFile(t, specFile, splitSpec(t, added), 0o644)
+	for _, s := range parts {
+		out, err := runPart(s.ID)
+		if s.Rest {
+			if got := ran("ci-results/playwright-" + s.ID + "/junit.xml"); err != nil || len(got) != len(added) {
+				t.Errorf("the rest part ran %q (%v), want the %d added tests", got, err, len(added))
+			}
+		} else if err == nil || !strings.Contains(out, "regenerate ci/shards.json") {
+			t.Errorf("the empty part %s: %v, want a failure that asks for a new plan:\n%s", s.ID, err, out)
+		}
+	}
 }

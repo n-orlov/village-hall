@@ -11,9 +11,8 @@
 //
 //	go run ./ci/shardplan -select <shard id> -list <file> [-out ci/shards.json]
 //
-// writes the Playwright test list of a part of a split spec to <file> and
-// prints the flag to pass it with; a shard that runs its files whole gets
-// neither.
+// writes the titles of a part of a split spec to <file>, for
+// e2e/part-reporter.ts; a shard that runs its files whole gets no file.
 package main
 
 import (
@@ -52,8 +51,8 @@ func parseOptions(args []string) (options, error) {
 	flags.StringVar(&o.junit, "junit", "", "directory holding the build's JUnit files")
 	flags.StringVar(&o.build, "build", "", "the build the JUnit files are from, recorded in the plan")
 	flags.StringVar(&o.out, "out", "ci/shards.json", "the plan file, relative to -repo")
-	flags.StringVar(&o.selectID, "select", "", "write the test list of this shard of the plan instead of planning")
-	flags.StringVar(&o.list, "list", "", "the file -select writes the test list to")
+	flags.StringVar(&o.selectID, "select", "", "write the test titles of this shard of the plan instead of planning")
+	flags.StringVar(&o.list, "list", "", "the file -select writes the test titles to")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
@@ -103,20 +102,9 @@ func run(args []string, stdout io.Writer) error {
 		out = filepath.Join(o.repo, out)
 	}
 	if o.selectID != "" {
-		return printSelection(o, out, stdout)
+		return writeSelection(out, o.selectID, o.list)
 	}
 	return writePlan(o, out, stdout)
-}
-
-// printSelection writes a shard's test list and prints the flag that takes it,
-// and does neither for a shard that runs its files whole.
-func printSelection(o options, plan string, stdout io.Writer) error {
-	flag, err := writeSelection(plan, o.selectID, o.list)
-	if err != nil || flag == "" {
-		return err
-	}
-	_, err = fmt.Fprintln(stdout, flag)
-	return err
 }
 
 // writePlan cuts the plan from the build's timings into the file out.

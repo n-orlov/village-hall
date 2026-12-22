@@ -1,6 +1,6 @@
 // reporters_test.go pins what the CI toolchain image and the Playwright config carry for R9 m: the config keeps only the
 // reporters something in CI reads (list for the log, allure-playwright for Allure, junit for junit-playwright.xml, the
-// partial JUnit reporter for a cut run, the run-directory cleanup), so no html and no json reporter is written at the
+// partial JUnit reporter for a cut run, the run-directory cleanup) and the one that keeps a part of a split spec, so no html and no json reporter is written at the
 // end of every run for nothing, and the image installs Chromium only, since every Playwright project and every browser
 // test uses it.
 package suitecheck
@@ -37,12 +37,12 @@ func reportersProblem(cfg string) string {
 			return "the " + banned + " reporter is back: nothing in CI reads its output"
 		}
 	}
-	for _, want := range []string{"list", "allure-playwright", "junit", "./partial-junit-reporter.ts", "./run-dir-reporter.ts"} {
+	for _, want := range []string{"list", "allure-playwright", "junit", "./partial-junit-reporter.ts", "./run-dir-reporter.ts", "./part-reporter.ts"} {
 		if !got[want] {
 			return "the reporter " + want + " is missing"
 		}
 	}
-	if len(got) != 5 {
+	if len(got) != 6 {
 		return "the reporter list names a reporter CI does not read"
 	}
 	return ""
@@ -96,6 +96,7 @@ func TestPlaywrightConfigKeepsOnlyTheReportersCIReads(t *testing.T) {
 		"junit gone":    strings.Replace(cfg, "['junit', ", "['xunit', ", 1),
 		"allure gone":   strings.Replace(cfg, "['allure-playwright'", "['allure'", 1),
 		"list gone":     strings.Replace(cfg, "['list'],", "", 1),
+		"part gone":     strings.Replace(cfg, "['./part-reporter.ts'],", "", 1),
 		"list reporter": strings.Replace(cfg, "['list'],", "['list'], ['dot'],", 1),
 	} {
 		if doctored == cfg {
@@ -108,7 +109,7 @@ func TestPlaywrightConfigKeepsOnlyTheReportersCIReads(t *testing.T) {
 }
 
 func TestReportersProblemReadsCodeNotComments(t *testing.T) {
-	cfg := "  // no ['html'] and no ['json'] reporter\n  reporter: [\n    ['list'],\n    ['allure-playwright', {}],\n    ['junit', {}],\n    ['./partial-junit-reporter.ts', {}],\n    ['./run-dir-reporter.ts'],\n  ],\n"
+	cfg := "  // no ['html'] and no ['json'] reporter\n  reporter: [\n    ['list'],\n    ['allure-playwright', {}],\n    ['junit', {}],\n    ['./partial-junit-reporter.ts', {}],\n    ['./run-dir-reporter.ts'],\n    ['./part-reporter.ts'],\n  ],\n"
 	if problem := reportersProblem(cfg); problem != "" {
 		t.Errorf("a comment naming html and json was flagged: %s", problem)
 	}

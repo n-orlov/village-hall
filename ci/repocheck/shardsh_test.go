@@ -129,25 +129,24 @@ func TestShardDryRun(t *testing.T) {
 // worker-isolation shard. No command sets a retry count.
 func TestShardDryRunE2E(t *testing.T) {
 	dir := shardFixture(t)
-	playwright := func(id, workers, mode, files, part string) string {
+	playwright := func(id, workers, files, part string) string {
 		return "env -C e2e E2E_WORKERS=" + workers + " E2E_OUT=../ci-results/playwright-" + id +
 			" E2E_PARTIAL_JUNIT=../ci-results/junit-" + id + "-partial.xml GOCOVERDIR=../ci-results/covdata-" + id +
-			" E2E_COVERMODE=" + mode + " npx playwright test --no-deps " + files + part
+			" E2E_COVERMODE=set" + part + " npx playwright test --no-deps " + files
 	}
-	part := func(id, flag string) (string, string) {
-		list := "ci-results/playwright-" + id + "/part.list"
-		return "go run ./ci/shardplan -select " + id + " -list " + list + "\n", " " + flag + "=../" + list
+	part := func(id string) string {
+		list := "ci-results/playwright-" + id + "/part.json"
+		return "go run ./ci/shardplan -select " + id + " -list " + list + "\n" +
+			playwright(id, "1", `'/a\.spec\.ts$'`, " E2E_PART=../"+list)
 	}
-	listCommand, listFlag := part("e2e-03", "--test-list")
-	restCommand, restFlag := part("e2e-04", "--test-list-invert")
 	for _, arch := range []string{"aarch64", "x86_64"} {
 		stubs := cpuStubs(t, 8)
 		writeShardFile(t, filepath.Join(stubs, "uname"), "#!/bin/sh\necho "+arch+"\n", 0o755)
 		for _, tc := range []struct{ id, want string }{
-			{"e2e-01", playwright("e2e-01", "2", "set", `'/worker-isolation\.spec\.ts$'`, "")},
-			{"e2e-02", playwright("e2e-02", "1", "set", `'/wide\.spec\.ts$' '/timeline\.spec\.ts$'`, "")},
-			{"e2e-03", listCommand + playwright("e2e-03", "1", "set", `'/a\.spec\.ts$'`, listFlag)},
-			{"e2e-04", restCommand + playwright("e2e-04", "1", "set", `'/a\.spec\.ts$'`, restFlag)},
+			{"e2e-01", playwright("e2e-01", "2", `'/worker-isolation\.spec\.ts$'`, "")},
+			{"e2e-02", playwright("e2e-02", "1", `'/wide\.spec\.ts$' '/timeline\.spec\.ts$'`, "")},
+			{"e2e-03", part("e2e-03")},
+			{"e2e-04", part("e2e-04")},
 		} {
 			out, status := runShard(t, dir, stubs, nil, "--dry-run", tc.id)
 			want := "BOARD_CI_CPUS=4 BOARD_CI_MEMORY=3g ci/run.sh ci/shard.sh --inside " + tc.id + "\n" + tc.want + "\n"
@@ -335,8 +334,7 @@ fi
 // shardStubPlanner stands in for go run ./ci/shardplan -select.
 const shardStubPlanner = `#!/bin/sh
 for a; do list=$a; done
-echo title > "$list"
-case $4 in e2e-04) echo --test-list-invert ;; *) echo --test-list ;; esac
+[ -n "${STUB_NO_PART:-}" ] || echo title > "$list"
 `
 
 func TestShardRunE2EAndVitest(t *testing.T) {
@@ -398,6 +396,13 @@ func TestShardRunE2EAndVitest(t *testing.T) {
 		if console, status := runShard(t, dir, stubs, []string{"STUB_NO_COVER=1"}, "--inside", id); status != 1 ||
 			!strings.Contains(console, "wrote no coverage data") {
 			t.Errorf("%s: exit %d when the run wrote no coverage data, want 1:\n%s", id, status, console)
+		}
+		// A part never runs as the whole file for want of its titles.
+		if part := id != "e2e-02"; part {
+			console, status := runShard(t, dir, stubs, []string{"STUB_NO_PART=1"}, "--inside", id)
+			if status != 1 || !strings.Contains(console, "wrote no titles") || strings.Contains(console, "npx") {
+				t.Errorf("%s: exit %d when the planner wrote no titles, want 1 and no run:\n%s", id, status, console)
+			}
 		}
 		// A run cut before Playwright wrote its file keeps the partial one, and
 		// no earlier run's complete one.
@@ -471,7 +476,7 @@ func TestShardCommittedPlan(t *testing.T) {
 				t.Errorf("dry run of %s: want %s workers in\n%s", s.ID, workers, out)
 			}
 			if part := len(s.Tests) > 0 || s.Rest; part != strings.Contains(out, "-select "+s.ID+" ") ||
-				s.Rest != strings.Contains(out, "--test-list-invert=") || (len(s.Tests) > 0) != strings.Contains(out, "--test-list=") {
+				part != strings.Contains(out, " E2E_PART=../ci-results/playwright-"+s.ID+"/part.json ") {
 				t.Errorf("dry run of %s: want the plan's part (tests %d, rest %v) in\n%s", s.ID, len(s.Tests), s.Rest, out)
 			}
 			continue

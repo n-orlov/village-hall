@@ -118,8 +118,8 @@ func planProblems(p shardPlan, tree planTree) []string {
 
 // splitProblems: the parts of a split spec run each of its tests once. Exactly
 // one part runs the rest of the file, so a test no part lists still runs; each
-// other part lists titles, and no title, nor a describe holding one, is listed
-// twice.
+// other part lists titles, and no title is listed twice. A title is a whole one
+// (e2e/part-reporter.ts), so a test may be named like another part's describe.
 func splitProblems(spec string, parts []planShard) []string {
 	var problems, titles []string
 	rest := 0
@@ -137,10 +137,8 @@ func splitProblems(spec string, parts []planShard) []string {
 	}
 	slices.Sort(titles)
 	for i, title := range titles {
-		for _, later := range titles[i+1:] {
-			if later == title || strings.HasPrefix(later, title+" › ") {
-				problems = append(problems, fmt.Sprintf("%s: the test %q is in two parts", spec, later))
-			}
+		if i > 0 && title == titles[i-1] {
+			problems = append(problems, fmt.Sprintf("%s: the test %q is in two parts", spec, title))
 		}
 	}
 	return problems
@@ -401,8 +399,7 @@ func TestShardPlanCheckCountsASplitSpecByPart(t *testing.T) {
 		"e2e/one.spec.ts is 3 times in the e2e shards")
 	wantProblems(t, "a doubled test", planProblems(split(a, a, rest), tree),
 		`e2e/one.spec.ts: the test "d › a" is in two parts`)
-	wantProblems(t, "a describe and its test", planProblems(split(a, planShard{Tests: []string{"d"}}, rest), tree),
-		`e2e/one.spec.ts: the test "d › a" is in two parts`)
+	wantProblems(t, "a test named like a describe", planProblems(split(a, planShard{Tests: []string{"d"}}, rest), tree))
 
 	p, _ := planFixture()
 	p.Shards[0].Rest = true

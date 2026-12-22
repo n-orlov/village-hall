@@ -1,8 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -44,19 +44,10 @@ func partsOf(p Plan, spec string) []Shard {
 	return parts
 }
 
-// runs says whether Playwright runs the test of the given title path of
-// a11y.spec.ts under the flag and test list: a line selects the tests of its
-// file whose title path starts with the line's titles.
-func runs(flag string, lines []string, title string) bool {
-	if flag == "" {
-		return true
-	}
-	titles := strings.Split("a11y.spec.ts"+titleSeparator+title, titleSeparator)
-	listed := slices.ContainsFunc(lines, func(line string) bool {
-		want := strings.Split(line, titleSeparator)
-		return len(want) <= len(titles) && slices.Equal(want, titles[:len(want)])
-	})
-	return listed == (flag == flagTestList)
+// runs says whether e2e/part-reporter.ts keeps the test of the given title path.
+// ci/repocheck runs the real one (TestSplitSpecRunsEachTestInOnePart).
+func runs(part *partSelection, title string) bool {
+	return part == nil || slices.Contains(part.Tests, title) != part.Rest
 }
 
 // runners is the ids of the parts that run the test.
@@ -64,11 +55,11 @@ func runners(t *testing.T, p Plan, title string) []string {
 	t.Helper()
 	var ids []string
 	for _, s := range partsOf(p, "e2e/a11y.spec.ts") {
-		flag, lines, err := selection(p, s.ID)
+		part, err := selection(p, s.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if runs(flag, lines, title) {
+		if runs(part, title) {
 			ids = append(ids, s.ID)
 		}
 	}
@@ -116,7 +107,7 @@ func TestSplitRunsATestAddedLaterOnce(t *testing.T) {
 			restID = s.ID
 		}
 	}
-	for _, added := range []string{"added at top level", "phone › added", "a new describe › a", "phone › a renamed", "wide › inner › d"} {
+	for _, added := range []string{"added at top level", "phone › added", "a new describe › a", "phone › a renamed", "wide › inner › d", "long one › in a describe named like a listed test", "phone"} {
 		if got := runners(t, p, added); !slices.Equal(got, []string{restID}) {
 			t.Errorf("%q runs in %v, want the rest part %s alone", added, got, restID)
 		}
@@ -269,34 +260,39 @@ func TestSplitLeavesWholeWhatItCannotCut(t *testing.T) {
 	}
 }
 
-// -select writes a part's test list and prints the flag to pass it with; a
-// shard that runs its files whole gets neither.
-func TestSelectWritesAPartsTestList(t *testing.T) {
+// -select writes a part's titles, the other parts' for the rest part, and no
+// file for a shard that runs its files whole.
+func TestSelectWritesAPartsTitles(t *testing.T) {
 	p, repo := splitFixture(t)
 	list := filepath.Join(t.TempDir(), "list")
+	var listed []string
+	for _, s := range partsOf(p, "e2e/a11y.spec.ts") {
+		listed = append(listed, s.Tests...)
+	}
 	whole := ""
 	for _, s := range p.Shards {
-		var out bytes.Buffer
 		_ = os.Remove(list)
-		if err := run([]string{"-repo", repo, "-select", s.ID, "-list", list}, &out); err != nil {
+		if err := run([]string{"-repo", repo, "-select", s.ID, "-list", list}, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		data, err := os.ReadFile(list)
-		switch {
-		case !s.Rest && s.Tests == nil:
+		if !s.Rest && s.Tests == nil {
 			whole = s.ID
-			if out.Len() != 0 || err == nil {
-				t.Errorf("%s runs whole, but got %q and the list %q", s.ID, out.String(), data)
+			if err == nil {
+				t.Errorf("%s runs whole, but got the list %q", s.ID, data)
 			}
-		case s.Rest:
-			if out.String() != flagTestListInvert+"\n" || len(strings.Split(strings.TrimSpace(string(data)), "\n")) < 2 {
-				t.Errorf("%s: %q, list %q", s.ID, out.String(), data)
-			}
-		default:
-			want := "a11y.spec.ts › " + strings.Join(s.Tests, "\na11y.spec.ts › ") + "\n"
-			if out.String() != flagTestList+"\n" || string(data) != want {
-				t.Errorf("%s: %q, list %q, want %q", s.ID, out.String(), data, want)
-			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := partSelection{Tests: s.Tests, Rest: s.Rest}
+		if s.Rest {
+			want.Tests = listed
+		}
+		var got partSelection
+		if err := json.Unmarshal(data, &got); err != nil || got.Rest != want.Rest || !slices.Equal(got.Tests, want.Tests) {
+			t.Errorf("%s: the list %q (%v), want %+v", s.ID, data, err, want)
 		}
 	}
 	if whole == "" {
