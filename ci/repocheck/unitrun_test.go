@@ -58,13 +58,31 @@ type unitRunResult struct {
 	elapsed time.Duration
 }
 
-// runUnitScript runs script as `unitrun.sh <name> <bound> <dir> -- sh -c <stub> sh <dir>`.
-func runUnitScript(t *testing.T, script, name string, bound int, sleep int, stubExit int) unitRunResult {
+// busyboxTimeout stands for busybox's timeout(1), which the pool's phones have:
+// it sends TERM to the command at the bound and exits with the command's own
+// status, 143 for a command the TERM ended, where GNU's exits 124.
+const busyboxTimeout = `#!/bin/sh
+[ "$1" = -k ] && shift 2
+bound=$1
+shift
+"$@" &
+command=$!
+( sleep "$bound" && kill "$command" ) >/dev/null 2>&1 &
+watch=$!
+status=0
+wait "$command" || status=$?
+kill "$watch" 2>/dev/null
+exit "$status"
+`
+
+// runUnitScript runs script as `unitrun.sh <name> <bound> <dir> -- sh -c <stub> sh <dir>`,
+// with the directories of path, if any, ahead of the PATH.
+func runUnitScript(t *testing.T, script, name string, bound int, sleep int, stubExit int, path ...string) unitRunResult {
 	t.Helper()
 	dir := t.TempDir()
 	cmd := exec.Command("sh", script, name, fmt.Sprint(bound), dir, "--", "sh", "-c", stubUnitCommand, "sh", dir)
 	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + strings.Join(append(path, os.Getenv("PATH")), ":"),
 		"HOME=" + t.TempDir(),
 		fmt.Sprintf("STUB_SLEEP=%d", sleep),
 		fmt.Sprintf("STUB_EXIT=%d", stubExit),
@@ -165,6 +183,30 @@ func TestUnitRunKeepsACutUnitsResultsAndNamesItsFailingTests(t *testing.T) {
 	}
 	if len(cutUnitProblems(runUnitScript(t, pass, "E2E", 2, 3, 0))) == 0 {
 		t.Error("a plain pass-through of the command satisfies the cut-off checks")
+	}
+}
+
+// A command cut by its bound is a reached bound on a phone as anywhere, so the
+// unit is retried elsewhere and not failed as a test: busybox's timeout ends it
+// with status 143. The same status before the bound is the command's own.
+func TestUnitRunTakesBusyboxTimeoutsStatusForTheBound(t *testing.T) {
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatalf("repositoryRoot: %v", err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(busyboxTimeout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "ci", "unitrun.sh")
+	// busybox ends the command alone: the stub's sleep outlives it and holds the
+	// output open for its own 8 seconds, as nothing does in a unit, whose output
+	// goes to a log and whose containers the script removes.
+	for _, p := range cutUnitProblems(runUnitScript(t, script, "E2E", 2, 8, 0, bin)) {
+		t.Errorf("ci/unitrun.sh under busybox's timeout: %s", p)
+	}
+	if r := runUnitScript(t, script, "E2E", 60, 0, 143, bin); r.exit != 143 || strings.Contains(r.out, "cut at") {
+		t.Errorf("a command that ended with 143 before the bound: exit %d, want its own 143 and no cut:\n%s", r.exit, r.out)
 	}
 }
 

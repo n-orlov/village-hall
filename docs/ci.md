@@ -984,8 +984,10 @@ outlives it is killed with its process group (TERM, then KILL 15 s later), the
 sibling containers of the attempt are removed by exact ID (label
 `ralphd.run=<attempt id>` and `ralphd.role=sibling`, never the job's own
 container), and the script exits 124, which counts as the unit's bound reached:
-`fail:timeout`, retried on another node. Any other exit status
-passes through.
+`fail:timeout`, retried on another node. That holds for busybox's `timeout`, on
+the pool's phones, too: it ends the command alone and exits with its status 143
+where GNU's exits 124, so a 143 at or past the bound is a cut. Any other exit
+status passes through.
 
 Nothing is deleted: every `junit-*.xml`, log, `flaky-*.txt` and finished
 mutation report the command wrote before it failed or was cut stays in

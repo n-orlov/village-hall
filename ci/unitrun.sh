@@ -9,7 +9,8 @@
 #
 # - The command runs under timeout(1) (its own process group, TERM at the
 #   bound, KILL 15 s later). A command that outlives the bound is cut: the
-#   script exits 124, and removes the sibling containers of this attempt
+#   script exits 124, whatever timeout(1) itself exited with (GNU's gives 124;
+#   busybox's, on the pool's phones, the command's own 143), and removes the sibling containers of this attempt
 #   (label ralphd.run=$RALPHD_RUN_ID with ralphd.role=sibling, by exact ID,
 #   never the job's own container) so nothing keeps writing while the
 #   results are stashed. Any other exit status is passed through.
@@ -63,7 +64,7 @@ if [ "$rc" -eq 0 ]; then
 fi
 
 cut=no
-if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$elapsed" -ge "$bound" ]; then
+if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; } && [ "$elapsed" -ge "$bound" ]; then
     cut=yes
     rc=124
     # Sibling containers of this attempt only: the id names the job, the
