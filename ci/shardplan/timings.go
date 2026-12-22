@@ -34,6 +34,8 @@ type junitFile struct {
 type timings struct {
 	goPackages map[string]float64 // by import path
 	specs      map[string]float64 // by spec file name
+	// The seconds of each test of a spec, by its title path.
+	specTests map[string]map[string]float64
 	// The mean seconds of one run of a scenario, by its Go subtest name, on
 	// each database leg.
 	sqlite, postgres map[string]float64
@@ -59,6 +61,20 @@ func suiteTimes(f junitFile) map[string]float64 {
 	times := map[string]float64{}
 	for _, s := range f.Suites {
 		times[s.Name] += s.Time
+	}
+	return times
+}
+
+// caseTimes sums the time of each test of the suites of one name.
+func caseTimes(f junitFile) map[string]map[string]float64 {
+	times := map[string]map[string]float64{}
+	for _, s := range f.Suites {
+		if times[s.Name] == nil {
+			times[s.Name] = map[string]float64{}
+		}
+		for _, c := range s.Cases {
+			times[s.Name][c.Name] += c.Time
+		}
 	}
 	return times
 }
@@ -109,6 +125,7 @@ func readTimings(dir string) (timings, error) {
 	return timings{
 		goPackages: suiteTimes(files[goJUnit]),
 		specs:      suiteTimes(files[e2eJUnit]),
+		specTests:  caseTimes(files[e2eJUnit]),
 		sqlite:     scenarioTimes(files[sqliteJUnit]),
 		postgres:   scenarioTimes(files[postgresJUnit]),
 	}, nil

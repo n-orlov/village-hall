@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,9 +34,9 @@ func junit(suites []timed, cases ...timed) string {
 	var b strings.Builder
 	b.WriteString("<testsuites>")
 	for _, s := range suites {
-		fmt.Fprintf(&b, "<testsuite name=%q time=\"%g\">", s.name, s.seconds)
+		fmt.Fprintf(&b, "<testsuite name=\"%s\" time=\"%g\">", html.EscapeString(s.name), s.seconds)
 		for _, c := range cases {
-			fmt.Fprintf(&b, "<testcase name=%q time=\"%g\"/>", c.name, c.seconds)
+			fmt.Fprintf(&b, "<testcase name=\"%s\" time=\"%g\"/>", html.EscapeString(c.name), c.seconds)
 		}
 		b.WriteString("</testsuite>")
 		cases = nil
@@ -233,7 +234,7 @@ func TestGoClassFollowsTheTestBinarysDependencies(t *testing.T) {
 	out := "m/a\t\tm\t\nm/a.test\t\t\tfmt " + containerDependency + "\nm/a [m/a.test]\tm/a\tm\t\n" +
 		"m\t\tm\t\nm.test\t\t\tfmt\n"
 	got := parseGoList(out, map[string]float64{"m/a": 3})
-	want := []member{{"./a", 3, classDocker}, {".", defaultSeconds, classLight}}
+	want := []member{{name: "./a", seconds: 3, group: classDocker}, {name: ".", seconds: defaultSeconds, group: classLight}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}

@@ -39,6 +39,9 @@ type planShard struct {
 	Seconds float64  `json:"seconds"`
 	Workers int      `json:"workers"`
 	Members []string `json:"members"`
+	// Of a part of a split spec: the titles it runs, or the rest of the file.
+	Tests []string `json:"tests"`
+	Rest  bool     `json:"rest"`
 }
 
 // planPin keeps one member on amd64: its subject is the real-time Limit, which
@@ -57,8 +60,9 @@ type planTree struct {
 const pinnedMax = 10
 
 // planProblems: each member of the checkout is in exactly one shard of each
-// kind that runs it, no shard lists anything else, and the pinned list is in
-// order (pinProblems).
+// kind that runs it (a spec file split by test: in the parts of one split,
+// splitProblems), no shard lists anything else, and the pinned list is in order
+// (pinProblems).
 func planProblems(p shardPlan, tree planTree) []string {
 	kinds := []struct {
 		name    string
@@ -74,7 +78,15 @@ func planProblems(p shardPlan, tree planTree) []string {
 	for _, k := range kinds {
 		listed[k.name] = map[string]int{}
 	}
+	parts := map[string][]planShard{} // the parts of a split spec, by member
 	for _, s := range p.Shards {
+		if s.Rest || len(s.Tests) != 0 {
+			if s.Kind != "e2e" || len(s.Members) != 1 {
+				problems = append(problems, fmt.Sprintf("shard %s runs part of a file, which only an e2e shard of one spec file does", s.ID))
+			} else {
+				parts[s.Members[0]] = append(parts[s.Members[0]], s)
+			}
+		}
 		if listed[s.Kind] == nil {
 			problems = append(problems, fmt.Sprintf("shard %s is of the unknown kind %q", s.ID, s.Kind))
 			continue
@@ -88,7 +100,7 @@ func planProblems(p shardPlan, tree planTree) []string {
 			switch n := listed[k.name][m]; {
 			case n == 0:
 				problems = append(problems, fmt.Sprintf("%s is in no %s shard", m, k.name))
-			case n > 1:
+			case n > 1 && (k.name != "e2e" || len(parts[m]) != n):
 				problems = append(problems, fmt.Sprintf("%s is %d times in the %s shards", m, n, k.name))
 			}
 		}
@@ -98,7 +110,40 @@ func planProblems(p shardPlan, tree planTree) []string {
 			}
 		}
 	}
+	for _, spec := range slices.Sorted(maps.Keys(parts)) {
+		problems = append(problems, splitProblems(spec, parts[spec])...)
+	}
 	return append(problems, pinProblems(p.Pinned, tree)...)
+}
+
+// splitProblems: the parts of a split spec run each of its tests once. Exactly
+// one part runs the rest of the file, so a test no part lists still runs; each
+// other part lists titles, and no title, nor a describe holding one, is listed
+// twice.
+func splitProblems(spec string, parts []planShard) []string {
+	var problems, titles []string
+	rest := 0
+	for _, s := range parts {
+		if s.Rest {
+			rest++
+		}
+		if s.Rest == (len(s.Tests) != 0) {
+			problems = append(problems, fmt.Sprintf("shard %s of %s must either list tests or take the rest", s.ID, spec))
+		}
+		titles = append(titles, s.Tests...)
+	}
+	if rest != 1 {
+		problems = append(problems, fmt.Sprintf("%s is split with %d parts that take the rest, want one", spec, rest))
+	}
+	slices.Sort(titles)
+	for i, title := range titles {
+		for _, later := range titles[i+1:] {
+			if later == title || strings.HasPrefix(later, title+" › ") {
+				problems = append(problems, fmt.Sprintf("%s: the test %q is in two parts", spec, later))
+			}
+		}
+	}
+	return problems
 }
 
 // pinProblems: at most pinnedMax entries, each a member of the checkout named
@@ -329,4 +374,38 @@ func TestShardPlanCheckRefusesAnEleventhPin(t *testing.T) {
 		}
 	}
 	wantProblems(t, "eleven pins", planProblems(p, tree), "the pinned list has 11 entries, more than 10")
+}
+
+func TestShardPlanCheckCountsASplitSpecByPart(t *testing.T) {
+	_, tree := planFixture()
+	split := func(parts ...planShard) shardPlan {
+		p, _ := planFixture()
+		p.Shards[3].Members = []string{"e2e/two.spec.ts"}
+		for i, part := range parts {
+			part.ID, part.Kind, part.Members = fmt.Sprintf("e2e-%02d", i+2), "e2e", []string{"e2e/one.spec.ts"}
+			p.Shards = append(p.Shards, part)
+		}
+		return p
+	}
+	a, b, rest := planShard{Tests: []string{"d › a"}}, planShard{Tests: []string{"b"}}, planShard{Rest: true}
+	wantProblems(t, "a whole split", planProblems(split(a, b, rest), tree))
+	wantProblems(t, "no rest part", planProblems(split(a, b), tree),
+		"e2e/one.spec.ts is split with 0 parts that take the rest, want one")
+	wantProblems(t, "one part that lists tests", planProblems(split(a), tree),
+		"e2e/one.spec.ts is split with 0 parts that take the rest, want one")
+	wantProblems(t, "two rest parts", planProblems(split(a, rest, rest), tree),
+		"e2e/one.spec.ts is split with 2 parts that take the rest, want one")
+	wantProblems(t, "a part that does both", planProblems(split(a, planShard{Tests: []string{"b"}, Rest: true}), tree),
+		"shard e2e-03 of e2e/one.spec.ts must either list tests or take the rest")
+	wantProblems(t, "a whole run beside the parts", planProblems(split(a, rest, planShard{}), tree),
+		"e2e/one.spec.ts is 3 times in the e2e shards")
+	wantProblems(t, "a doubled test", planProblems(split(a, a, rest), tree),
+		`e2e/one.spec.ts: the test "d › a" is in two parts`)
+	wantProblems(t, "a describe and its test", planProblems(split(a, planShard{Tests: []string{"d"}}, rest), tree),
+		`e2e/one.spec.ts: the test "d › a" is in two parts`)
+
+	p, _ := planFixture()
+	p.Shards[0].Rest = true
+	wantProblems(t, "a part of a package", planProblems(p, tree),
+		"shard go-01 runs part of a file, which only an e2e shard of one spec file does")
 }

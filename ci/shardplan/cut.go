@@ -51,11 +51,35 @@ type Shard struct {
 	// Workers is the Playwright worker count of an e2e shard.
 	Workers int      `json:"workers,omitempty"`
 	Members []string `json:"members"`
+	// A part of a split spec has one of the two: the titles it runs, or Rest,
+	// every test of the file the other parts do not list.
+	Tests []string `json:"tests,omitempty"`
+	Rest  bool     `json:"rest,omitempty"`
 }
 
 type bin struct {
 	seconds float64
 	members []string
+	// Of a part of a split spec.
+	tests []string
+	rest  bool
+}
+
+// bins packs the members, and cuts a spec that is above the target into its
+// parts.
+func bins(list []member) []bin {
+	var out []bin
+	for _, b := range pack(list) {
+		if len(b.members) == 1 {
+			i := slices.IndexFunc(list, func(m member) bool { return m.name == b.members[0] })
+			if parts := specParts(list[i]); parts != nil {
+				out = append(out, parts...)
+				continue
+			}
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // pack puts the members, longest first, each into the first bin it fits in
@@ -84,13 +108,14 @@ func shards(kind string, list []member, groups []string, shape func(group string
 	var out []Shard
 	for _, group := range groups {
 		of := slices.DeleteFunc(slices.Clone(list), func(m member) bool { return m.group != group })
-		for _, b := range pack(of) {
+		for _, b := range bins(of) {
 			s := shape(group)
 			s.ID = fmt.Sprintf("%s-%02d", kind, len(out)+1)
 			s.Kind = kind
 			s.Seconds = math.Round(b.seconds*10) / 10
 			slices.Sort(b.members)
 			s.Members = b.members
+			s.Tests, s.Rest = b.tests, b.rest
 			out = append(out, s)
 		}
 	}

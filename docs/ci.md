@@ -96,7 +96,9 @@ pipeline runs them yet. Each shard has:
   or spec files;
 - `seconds`: the members' recorded time;
 - `workers`: of an `e2e` shard, its Playwright worker count: 1, but 2 for the
-  shard of `worker-isolation.spec.ts`.
+  shard of `worker-isolation.spec.ts`;
+- `tests` or `rest`: of a part of a split spec file (below): the test titles the
+  part runs, or `true` for the part that runs the rest of the file.
 
 The plan also has a list, `pinned`, of the members that run on amd64 only,
 because their subject is a real-time limit that a phone cannot keep steady.
@@ -127,12 +129,37 @@ The planner plans what the checkout holds: every package `go list ./...` names,
 every `features/*.feature` once for each database leg, and every
 `e2e/*.spec.ts`. A member the build has no time for gets 60 seconds and is in a
 shard all the same. Shards are cut to 240 recorded seconds, longest member first;
-a member above that is a shard alone. A feature file's time on a leg is the sum
+a member above that is a shard alone, except a spec file, which is split (below).
+A feature file's time on a leg is the sum
 over its scenarios of the mean time of the scenario's name there. Packages of the
 two classes are not mixed (a package is `docker` when its test binary depends on
 testcontainers), and neither are specs of different Playwright projects
 (`e2e/playwright.config.ts`), so the `lists` specs' store holds nothing another
 project's spec added.
+
+### Split spec files
+
+A spec file whose recorded time is above 240 seconds is cut into parts, each an
+`e2e` shard with that file as its one member, by test title (the describes and
+the test's name, joined by ` › `). The tests are packed like members, their
+times scaled so that they add up to the file's time, hooks included. The part
+with the least time takes the rest: it has `rest` and lists no test, and runs
+every test of the file that no other part lists. So a test added or renamed
+after the plan was cut runs in that part, once, until the plan is regenerated.
+`worker-isolation.spec.ts` is never split: its two tests meet in one run.
+`ci/repocheck` holds each split file to one rest part and to no title in two
+parts.
+
+To run one part, let the planner write its Playwright test list, from the
+repository root:
+
+    flag=$(go run ./ci/shardplan -select <shard id> -list "$PWD/part.list")
+    cd e2e && npx playwright test <spec file> --no-deps "$flag=$OLDPWD/part.list"
+
+The flag is `--test-list` with the part's titles, or `--test-list-invert` with
+the other parts' titles for the rest part. For a shard that is not a part,
+`-select` writes and prints nothing. `--no-deps` keeps Playwright from running
+`worker-isolation.spec.ts` as well.
 
 ## Running a command: `ci/run.sh`
 

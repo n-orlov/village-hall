@@ -23,6 +23,8 @@ type member struct {
 	// group is what it may share a shard with: the class of a Go package, the
 	// Playwright project of a spec.
 	group string
+	// tests are the recorded tests of a spec that may be split.
+	tests []member
 }
 
 type members struct {
@@ -188,7 +190,7 @@ func specProject(spec string, lists []string) string {
 	return projectChromium
 }
 
-func specMembers(repo string, times map[string]float64) ([]member, error) {
+func specMembers(repo string, times map[string]float64, tests map[string]map[string]float64) ([]member, error) {
 	lists, err := listSpecPatterns(repo)
 	if err != nil {
 		return nil, err
@@ -201,7 +203,11 @@ func specMembers(repo string, times map[string]float64) ([]member, error) {
 	for _, file := range files {
 		spec := path.Base(file)
 		seconds, ok := times[spec]
-		list = append(list, member{name: file, seconds: recorded(seconds, ok), group: specProject(spec, lists)})
+		s := member{name: file, seconds: recorded(seconds, ok), group: specProject(spec, lists)}
+		if s.group != projectIsolation { // its two tests meet in one run
+			s.tests = testsOf(tests[spec])
+		}
+		list = append(list, s)
 	}
 	return list, nil
 }
@@ -228,6 +234,6 @@ func readMembers(repo string, t timings) (m members, err error) {
 	if m.sqlite, m.postgres, err = featureMembers(repo, t); err != nil {
 		return m, err
 	}
-	m.specs, err = specMembers(repo, t.specs)
+	m.specs, err = specMembers(repo, t.specs, t.specTests)
 	return m, err
 }
