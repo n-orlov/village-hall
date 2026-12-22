@@ -19,14 +19,18 @@ import (
 )
 
 // shardFixture is a checkout holding ci/shard.sh and a plan of one shard of each
-// kind the script runs, and one e2e shard.
+// go and features kind, and of e2e the worker-isolation shard, a shard of whole
+// files and both sorts of part of a split file.
 func shardFixture(t *testing.T) string {
 	t.Helper()
 	plan := shardPlan{Build: "main #1", Shards: []planShard{
 		{ID: "go-01", Kind: "go", Class: "light", Members: []string{"./ci/a", "./internal/b"}},
 		{ID: "features-sqlite-01", Kind: "features-sqlite", Class: "light", Members: []string{"features/a.feature", "features/b.feature"}},
 		{ID: "features-postgres-01", Kind: "features-postgres", Class: "docker", Members: []string{"features/c.feature"}},
-		{ID: "e2e-01", Kind: "e2e", Class: "docker", Members: []string{"e2e/a.spec.ts"}, Tests: []string{`a "go-01" › "id": "go-02",`}},
+		{ID: "e2e-01", Kind: "e2e", Class: "docker", Workers: 2, Members: []string{"e2e/worker-isolation.spec.ts"}},
+		{ID: "e2e-02", Kind: "e2e", Class: "docker", Workers: 1, Members: []string{"e2e/wide.spec.ts", "e2e/timeline.spec.ts"}},
+		{ID: "e2e-03", Kind: "e2e", Class: "docker", Workers: 1, Members: []string{"e2e/a.spec.ts"}, Tests: []string{`a "go-01" › "id": "go-02",`, `"workers": 3,`}},
+		{ID: "e2e-04", Kind: "e2e", Class: "docker", Workers: 1, Members: []string{"e2e/a.spec.ts"}, Rest: true},
 	}, Pinned: []planPin{}}
 	var data bytes.Buffer
 	encoder := json.NewEncoder(&data) // as ci/shardplan writes it
@@ -120,6 +124,48 @@ func TestShardDryRun(t *testing.T) {
 	}
 }
 
+// The e2e shards run their files, or their part of one, with --no-deps and the
+// plan's worker count, which no architecture changes: 1 on arm64, 2 for the
+// worker-isolation shard. No command sets a retry count.
+func TestShardDryRunE2E(t *testing.T) {
+	dir := shardFixture(t)
+	playwright := func(id, workers, files, part string) string {
+		return "env -C e2e E2E_WORKERS=" + workers + " E2E_OUT=../ci-results/playwright-" + id +
+			" E2E_PARTIAL_JUNIT=../ci-results/junit-" + id + "-partial.xml npx playwright test --no-deps " + files + part
+	}
+	part := func(id, flag string) (string, string) {
+		list := "ci-results/playwright-" + id + "/part.list"
+		return "go run ./ci/shardplan -select " + id + " -list " + list + "\n", " " + flag + "=../" + list
+	}
+	listCommand, listFlag := part("e2e-03", "--test-list")
+	restCommand, restFlag := part("e2e-04", "--test-list-invert")
+	for _, arch := range []string{"aarch64", "x86_64"} {
+		stubs := cpuStubs(t, 8)
+		writeShardFile(t, filepath.Join(stubs, "uname"), "#!/bin/sh\necho "+arch+"\n", 0o755)
+		for _, tc := range []struct{ id, want string }{
+			{"e2e-01", playwright("e2e-01", "2", `'/worker-isolation\.spec\.ts$'`, "")},
+			{"e2e-02", playwright("e2e-02", "1", `'/wide\.spec\.ts$' '/timeline\.spec\.ts$'`, "")},
+			{"e2e-03", listCommand + playwright("e2e-03", "1", `'/a\.spec\.ts$'`, listFlag)},
+			{"e2e-04", restCommand + playwright("e2e-04", "1", `'/a\.spec\.ts$'`, restFlag)},
+		} {
+			out, status := runShard(t, dir, stubs, nil, "--dry-run", tc.id)
+			want := "BOARD_CI_CPUS=4 BOARD_CI_MEMORY=3g ci/run.sh ci/shard.sh --inside " + tc.id + "\n" + tc.want + "\n"
+			if status != 0 || out != want {
+				t.Errorf("dry run of %s on %s: exit %d, printed\n%s\nwant\n%s", tc.id, arch, status, out, want)
+			}
+		}
+	}
+}
+
+func TestShardDryRunVitest(t *testing.T) {
+	out, status := runShard(t, shardFixture(t), cpuStubs(t, 8), nil, "--dry-run", "vitest")
+	want := "BOARD_CI_CPUS=4 BOARD_CI_MEMORY=2500m ci/run.sh ci/shard.sh --inside vitest\n" +
+		"env -C web WEB_JUNIT_FILE=../ci-results/junit-vitest.xml WEB_COVERAGE_DIR=../ci-results/web-coverage npm run test\n"
+	if status != 0 || out != want {
+		t.Errorf("dry run of vitest: exit %d, printed\n%s\nwant\n%s", status, out, want)
+	}
+}
+
 // Two shards of a class fit on the smallest node the class may use: 6 GB for a
 // light one, 8 GB for a docker one, which also holds each shard's Postgres
 // container and the node's own processes; and on the CPUs of any node.
@@ -132,6 +178,8 @@ func TestShardLimitsFitTwoToANode(t *testing.T) {
 		node, beside, minimum int // MiB; beside: what each shard needs outside its container
 	}{
 		{"go-01", 6 * gib, 256, 2 * gib},
+		{"vitest", 6 * gib, 256, 2 * gib},
+		{"e2e-02", 8 * gib, gib, 2 * gib},
 		{"features-sqlite-01", 6 * gib, 256, 2 * gib},
 		{"features-postgres-01", 8 * gib, gib, 2 * gib},
 	} {
@@ -163,7 +211,7 @@ func TestShardUsageErrors(t *testing.T) {
 		{"nope"}, {"--dry-run", "nope"}, {"--results", "nope"}, {"--inside", "nope"},
 		{"go-02"}, // only a test title of the plan names it
 		{"go-0"}, {"go-.*"}, {""}, {}, {"--dry-run"}, {"go-01", "go-01"}, {"--list"},
-		{"e2e-01"}, // a kind the script does not run
+		{"vitest-01"}, {"e2e-05"},
 	} {
 		if out, status := runShard(t, dir, "", nil, args...); status != 2 || out != "" {
 			t.Errorf("ci/shard.sh %q: exit %d, printed %q; want a usage error, exit 2", args, status, out)
@@ -247,6 +295,100 @@ func TestShardRunWritesItsOwnNamesAndItsStatus(t *testing.T) {
 	}
 }
 
+// shardStubNpx stands in for Playwright: it writes the JUnit and Allure files
+// under E2E_OUT and a partial JUnit file, and prints its arguments.
+const shardStubNpx = `#!/bin/sh
+echo "npx $* in $(basename "$PWD") with $E2E_WORKERS workers"
+echo x > "$E2E_PARTIAL_JUNIT"
+[ -n "${STUB_CUT:-}" ] && exit 124
+mkdir -p "$E2E_OUT/allure-results"
+echo x > "$E2E_OUT/allure-results/a-result.json"
+echo x > "$E2E_OUT/junit.xml"
+exit "${STUB_STATUS:-0}"
+`
+
+// shardStubNpm stands in for npm: "run test" writes what Vitest writes.
+const shardStubNpm = `#!/bin/sh
+echo "npm $* in $(basename "$PWD")"
+if [ "$1 $2" = "run test" ]; then
+    echo x > "$WEB_JUNIT_FILE"
+    mkdir -p "$WEB_COVERAGE_DIR"
+    [ -n "${STUB_NO_COVER:-}" ] || echo x > "$WEB_COVERAGE_DIR/coverage-summary.json"
+    exit "${STUB_STATUS:-0}"
+fi
+`
+
+// shardStubPlanner stands in for go run ./ci/shardplan -select.
+const shardStubPlanner = `#!/bin/sh
+for a; do list=$a; done
+echo title > "$list"
+case $4 in e2e-04) echo --test-list-invert ;; *) echo --test-list ;; esac
+`
+
+func TestShardRunE2EAndVitest(t *testing.T) {
+	stubs := cpuStubs(t, 8)
+	for name, body := range map[string]string{"npm": shardStubNpm, "npx": shardStubNpx, "go": shardStubPlanner} {
+		writeShardFile(t, filepath.Join(stubs, name), body, 0o755)
+	}
+	for _, id := range []string{"e2e-02", "e2e-03", "e2e-04", "vitest"} {
+		dir := shardFixture(t)
+		for _, sub := range []string{"e2e", "web"} {
+			if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out := filepath.Join(dir, "ci-results")
+		console, status := runShard(t, dir, stubs, nil, "--inside", id)
+		if status != 0 || !strings.Contains(console, "shard "+id+" is green") {
+			t.Fatalf("%s: exit %d for a green run:\n%s", id, status, console)
+		}
+		names := shardResults(t, dir, id)
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var written []string
+		for _, e := range entries {
+			written = append(written, e.Name())
+			if !slices.Contains(names, e.Name()) {
+				t.Errorf("%s wrote %s, which --results %s does not name: %v", id, e.Name(), id, names)
+			}
+		}
+		want := []string{"junit-vitest.xml", "web-coverage", "vitest.log"}
+		if id != "vitest" {
+			want = []string{"junit-" + id + ".xml", "allure-results-" + id, "playwright-" + id, id + ".log"}
+			if slices.Contains(written, "junit-"+id+"-partial.xml") {
+				t.Errorf("%s kept the partial JUnit file of a run that ended", id)
+			}
+		}
+		for _, name := range want {
+			if !slices.Contains(written, name) {
+				t.Errorf("%s wrote no %s: %v", id, name, written)
+			}
+		}
+		if _, status := runShard(t, dir, stubs, []string{"STUB_STATUS=1"}, "--inside", id); status != 1 {
+			t.Errorf("%s: exit %d when the tests fail, want 1", id, status)
+		}
+		if id == "vitest" {
+			if _, status := runShard(t, dir, stubs, []string{"STUB_NO_COVER=1"}, "--inside", id); status != 1 {
+				t.Errorf("vitest: exit %d when the run wrote no coverage, want 1", status)
+			}
+			continue
+		}
+		// A run cut before Playwright wrote its file keeps the partial one, and
+		// no earlier run's complete one.
+		if _, status := runShard(t, dir, stubs, []string{"STUB_CUT=1"}, "--inside", id); status != 1 {
+			t.Errorf("%s: exit %d for a cut run, want 1", id, status)
+		}
+		if _, err := os.Stat(filepath.Join(out, "junit-"+id+"-partial.xml")); err != nil {
+			t.Errorf("%s: a cut run has no partial JUnit file: %v", id, err)
+		}
+		if _, err := os.Stat(filepath.Join(out, "junit-"+id+".xml")); err == nil {
+			t.Errorf("%s: a cut run kept an earlier run's JUnit file", id)
+		}
+	}
+}
+
 func shardResults(t *testing.T, dir, id string) []string {
 	t.Helper()
 	out, status := runShard(t, dir, "", nil, "--results", id)
@@ -257,25 +399,59 @@ func shardResults(t *testing.T, dir, id string) []string {
 	return names
 }
 
-// Over the committed plan: no two shards share a result file name, and the
-// script reads each go and features shard's members as the plan lists them.
+// Over the committed plan: no two shards, the Vitest lane among them, share a
+// result file name; the script reads each go and features shard's members as
+// the plan lists them; and each e2e shard's file arguments select exactly its
+// spec files among the checkout's, with the plan's part and worker count.
 func TestShardCommittedPlan(t *testing.T) {
 	root, err := repositoryRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
+	specs, err := filepath.Glob(filepath.Join(root, "e2e", "*.spec.ts"))
+	if err != nil || len(specs) == 0 {
+		t.Fatalf("spec files: %v (%v)", specs, err)
+	}
+	fileArg := regexp.MustCompile(`'(/[^' ]*)'`)
 	owner := map[string]string{}
-	for _, s := range committedPlan(t).Shards {
+	for _, s := range append(committedPlan(t).Shards, planShard{ID: "vitest", Kind: "vitest"}) {
 		for _, name := range shardResults(t, root, s.ID) {
 			if other, taken := owner[name]; taken {
 				t.Errorf("shards %s and %s both write %s", other, s.ID, name)
 			}
 			owner[name] = s.ID
 		}
-		if s.Kind == "e2e" {
+		if s.Kind == "vitest" {
 			continue
 		}
 		out, status := runShard(t, root, "", nil, "--dry-run", s.ID)
+		if s.Kind == "e2e" {
+			var selected, members []string
+			for _, m := range fileArg.FindAllStringSubmatch(out, -1) {
+				// As Playwright reads a file argument: on the path, ignoring case.
+				re := regexp.MustCompile("(?i)" + m[1])
+				for _, spec := range specs {
+					if re.MatchString(filepath.ToSlash(spec)) {
+						selected = append(selected, "e2e/"+filepath.Base(spec))
+					}
+				}
+			}
+			members = slices.Clone(s.Members)
+			slices.Sort(members)
+			slices.Sort(selected)
+			if status != 0 || !slices.Equal(selected, members) {
+				t.Errorf("dry run of %s: exit %d, selects %v, want %v:\n%s", s.ID, status, selected, members, out)
+			}
+			isolation := slices.Contains(s.Members, "e2e/worker-isolation.spec.ts")
+			if workers := map[bool]string{false: "1", true: "2"}[isolation]; !strings.Contains(out, " E2E_WORKERS="+workers+" ") {
+				t.Errorf("dry run of %s: want %s workers in\n%s", s.ID, workers, out)
+			}
+			if part := len(s.Tests) > 0 || s.Rest; part != strings.Contains(out, "-select "+s.ID+" ") ||
+				s.Rest != strings.Contains(out, "--test-list-invert=") || (len(s.Tests) > 0) != strings.Contains(out, "--test-list=") {
+				t.Errorf("dry run of %s: want the plan's part (tests %d, rest %v) in\n%s", s.ID, len(s.Tests), s.Rest, out)
+			}
+			continue
+		}
 		members := "--packages '" + strings.Join(s.Members, " ") + "'"
 		if len(s.Members) == 1 {
 			members = "--packages " + s.Members[0]

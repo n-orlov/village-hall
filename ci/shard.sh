@@ -3,14 +3,20 @@
 # node or a workstation, under ci/run.sh:
 #
 #   ci/shard.sh <id>              # run the shard, e.g. ci/shard.sh go-01
-#   ci/shard.sh --dry-run <id>    # print the two commands a run makes, run nothing
+#   ci/shard.sh vitest            # run the Vitest lane, which is not in the plan
+#   ci/shard.sh --dry-run <id>    # print the commands a run makes, run nothing
 #   ci/shard.sh --results <id>    # print the names the run may write in the outdir
 #
-# This runs the go, features-sqlite and features-postgres kinds. It exits 0 when
-# the shard is green, 1 when it is not and 2 on a usage error, an unknown id
-# included. The results go to $BOARD_CI_OUT (ci-results when unset), a directory
+# This runs every kind of the plan: go, features-sqlite, features-postgres and
+# e2e. An e2e shard runs its spec files, or its part of one, without the
+# projects they depend on (--no-deps): worker-isolation is a shard of its own.
+# It exits 0 when the shard is green, 1 when it is not and 2 on a usage error,
+# an unknown id included. The results go to $BOARD_CI_OUT (ci-results when unset), a directory
 # inside the checkout, under names that carry the shard id (docs/ci.md "Running
 # one shard"). BOARD_CI_GO_EXTRA_FLAGS (the nightly's -race) reaches `go test`.
+#
+# An e2e shard's Playwright worker count is the plan's: 1, on a phone as
+# anywhere, but 2 for the shard of worker-isolation.spec.ts.
 #
 # The shard's container is limited so that two shards of its class fit on the
 # smallest node the class may use: 2500m of memory for a light shard (a 6 GB
@@ -49,6 +55,9 @@ shard=$(awk -v id="$id" '
     !found { next }
     $1 == "\"kind\":" { split($0, q, "\""); print "kind", q[4]; next }
     $1 == "\"class\":" { split($0, q, "\""); print "class", q[4]; next }
+    $1 == "\"workers\":" { sub(/,$/, "", $2); print "workers", $2; next }
+    $1 == "\"tests\":" && $2 == "[" { print "part --test-list"; next }
+    $1 == "\"rest\":" && $2 ~ /^true/ { print "part --test-list-invert"; next }
     $1 == "\"members\":" { members = 1; next }
     members && $1 ~ /^\]/ { members = 0; next }
     members { split($0, q, "\""); print "member", q[2] }
@@ -57,6 +66,13 @@ kind=$(printf '%s\n' "$shard" | sed -n 's/^kind //p')
 class=$(printf '%s\n' "$shard" | sed -n 's/^class //p')
 members=$(printf '%s\n' "$shard" | sed -n 's/^member //p' | tr '\n' ' ')
 members=${members% }
+workers=$(printf '%s\n' "$shard" | sed -n 's/^workers //p')
+# The flag that hands Playwright a part's test list, empty for whole files.
+part_flag=$(printf '%s\n' "$shard" | sed -n 's/^part //p')
+# The Vitest lane is one command of its own, not a shard of the plan.
+if [ "$id" = vitest ]; then
+    kind=vitest class=light members=web
+fi
 if [ -z "$kind" ]; then
     echo "ci/shard.sh: no shard $id in $plan" >&2
     exit 2
@@ -76,9 +92,11 @@ result_names() {
     case "$kind" in
         go) echo "junit-$id.xml covdata-$id allure-results-$id" ;;
         features-*) echo "junit-$id.xml junit-$id-serial.xml junit-$id-gotestsum.xml covdata-$id allure-results-$id" ;;
-        e2e) echo "junit-$id.xml allure-results-$id playwright-$id" ;;
+        e2e) echo "junit-$id.xml junit-$id-partial.xml allure-results-$id playwright-$id e2e-install-$id.log" ;;
+        vitest) echo "junit-vitest.xml web-coverage" ;;
     esac
-    echo "web-build-$id.log $id.log"
+    [ "$kind" = vitest ] || echo "web-build-$id.log"
+    echo "$id.log"
 }
 if [ "$mode" = results ]; then
     for name in $(result_names); do
@@ -88,7 +106,16 @@ if [ "$mode" = results ]; then
 fi
 
 case "$kind" in
-    go | features-sqlite | features-postgres) ;;
+    go | features-sqlite | features-postgres | vitest) ;;
+    e2e)
+        case "$workers" in
+            1 | 2 | 3) ;;
+            *)
+                echo "ci/shard.sh: shard $id needs a worker count from 1 to 3 (got '$workers')" >&2
+                exit 2
+                ;;
+        esac
+        ;;
     *)
         echo "ci/shard.sh: shard $id is of kind $kind, which this script does not run" >&2
         exit 2
@@ -125,6 +152,19 @@ ci_run_id=${BOARD_CI_RUN_ID:-}
 ci_docker_host=${BOARD_CI_DOCKER_HOST:-}
 gotestsum_pkg="gotest.tools/gotestsum@${GOTESTSUM_VERSION:-v1.13.0}" # as ci/suite.sh pins it
 
+# from_sub: sets sub_outdir, $outdir as seen from a directory of the checkout.
+from_sub() {
+    case "$outdir" in
+        /*) sub_outdir=$outdir ;;
+        *) sub_outdir=../$outdir ;;
+    esac
+}
+
+# part_command <function>: hands the command that writes a part's test list to it.
+part_command() {
+    "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.list"
+}
+
 # test_command <function>: hands the shard's test command, under $outdir, to it.
 test_command() {
     action=$1
@@ -145,6 +185,24 @@ test_command() {
                 "BOARD_GODOG_JUNIT=$outdir/junit-$id.xml" "BOARD_GODOG_ALLURE=$outdir/allure-results-$id" \
                 "BOARD_FEATURES_COVERMODE=$covermode" "GOCOVERDIR=$outdir/covdata-$id" \
                 ${ci_run_id:+"BOARD_CI_RUN_ID=$ci_run_id"} ${ci_docker_host:+"BOARD_CI_DOCKER_HOST=$ci_docker_host"} "$@"
+            ;;
+        e2e)
+            # Run from e2e/: a relative outdir (the dry run) is one level up.
+            from_sub
+            set --
+            for member in $members; do
+                # Playwright takes a file argument as a regular expression on the
+                # path: bare, wide.spec.ts would run task-wide.spec.ts too.
+                set -- "$@" "/$(printf '%s' "${member#e2e/}" | sed 's/\./\\./g')\$"
+            done
+            [ -z "$part_flag" ] || set -- "$@" "$part_flag=$sub_outdir/playwright-$id/part.list"
+            # The config's one retry (retries: 1) is left as it is.
+            set -- env -C e2e "E2E_WORKERS=$workers" "E2E_OUT=$sub_outdir/playwright-$id" \
+                "E2E_PARTIAL_JUNIT=$sub_outdir/junit-$id-partial.xml" npx playwright test --no-deps "$@"
+            ;;
+        vitest)
+            from_sub
+            set -- env -C web "WEB_JUNIT_FILE=$sub_outdir/junit-vitest.xml" "WEB_COVERAGE_DIR=$sub_outdir/web-coverage" npm run test
             ;;
     esac
     "$action" "$@"
@@ -170,6 +228,7 @@ if [ "$mode" != inside ]; then
     if [ "$mode" = dry ]; then
         echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside $id"
         outdir=$out
+        [ -z "$part_flag" ] || part_command show
         test_command show
         exit 0
     fi
@@ -196,18 +255,28 @@ run_it() {
     "$@"
 }
 
-run_shard() {
-    echo "ci/shard.sh: shard $id ($kind, $class): $members"
-    # The binary embeds the web UI: the pipeline's stashed build (ci/web-build.sh)
-    # is used as it is, else the UI is built here.
+# build_web: the binary embeds the web UI: the pipeline's stashed build
+# (ci/web-build.sh) is used as it is, else the UI is built here.
+build_web() {
     if [ -f web/package.json ] && ! { [ -f internal/webui/dist/.ci-stashed-build ] && [ -f internal/webui/dist/index.html ]; }; then
         if ! (cd web && npm ci --no-audit --no-fund && npm run build) > "$outdir/web-build-$id.log" 2>&1; then
             echo "ci/shard.sh: the web build failed (see $out/web-build-$id.log)"
             return 1
         fi
     fi
+}
+
+# need_junit <file>: a run that wrote no JUnit file is not green.
+need_junit() {
+    if [ ! -s "$1" ]; then
+        echo "ci/shard.sh: the run wrote no JUnit file"
+        result=1
+    fi
+}
+
+# run_go: the go and features kinds.
+run_go() {
     mkdir -p "$outdir/covdata-$id" "$outdir/allure-results-$id"
-    result=0
     test_command run_it || result=1
     if [ "$kind" = go ]; then
         junit=$outdir/junit-$id.xml
@@ -217,14 +286,62 @@ run_shard() {
     else
         junit=$outdir/junit-$id-gotestsum.xml
     fi
-    if [ ! -s "$junit" ]; then
-        echo "ci/shard.sh: the run wrote no JUnit file"
-        result=1
-    fi
+    need_junit "$junit"
     if [ -z "$(find "$outdir/covdata-$id" -type f -name 'covcounters.*' -size +0c)" ]; then
         echo "ci/shard.sh: the run wrote no coverage data"
         result=1
     fi
+}
+
+run_e2e() {
+    if ! (cd e2e && npm ci --no-audit --no-fund) > "$outdir/e2e-install-$id.log" 2>&1; then
+        echo "ci/shard.sh: e2e npm ci failed (see $out/e2e-install-$id.log)"
+        result=1
+        return
+    fi
+    mkdir -p "$outdir/playwright-$id"
+    if [ -n "$part_flag" ]; then
+        # The planner writes the list; its flag is the one read from the plan.
+        if ! written=$(part_command run_it) || [ "$written" != "$part_flag" ]; then
+            echo "ci/shard.sh: ci/shardplan wrote no test list for $part_flag"
+            result=1
+            return
+        fi
+    fi
+    test_command run_it || result=1
+    if [ -f "$outdir/playwright-$id/junit.xml" ]; then
+        cp "$outdir/playwright-$id/junit.xml" "$outdir/junit-$id.xml"
+        # The run ended, so the complete file stands in for the partial one.
+        rm -f "$outdir/junit-$id-partial.xml"
+    fi
+    if [ -d "$outdir/playwright-$id/allure-results" ]; then
+        mv "$outdir/playwright-$id/allure-results" "$outdir/allure-results-$id"
+    fi
+    need_junit "$outdir/junit-$id.xml"
+}
+
+run_vitest() {
+    if ! (cd web && npm ci --no-audit --no-fund); then
+        echo "ci/shard.sh: web npm ci failed"
+        result=1
+        return
+    fi
+    test_command run_it || result=1
+    need_junit "$outdir/junit-vitest.xml"
+    if [ ! -s "$outdir/web-coverage/coverage-summary.json" ]; then
+        echo "ci/shard.sh: the run wrote no coverage data"
+        result=1
+    fi
+}
+
+run_shard() {
+    echo "ci/shard.sh: shard $id ($kind, $class): $members"
+    result=0
+    case "$kind" in
+        vitest) run_vitest ;;
+        e2e) if build_web; then run_e2e; else result=1; fi ;;
+        *) if build_web; then run_go; else result=1; fi ;;
+    esac
     if [ "$result" -eq 0 ]; then
         echo "ci/shard.sh: shard $id is green"
     else

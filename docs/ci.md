@@ -150,54 +150,66 @@ after the plan was cut runs in that part, once, until the plan is regenerated.
 `ci/repocheck` holds each split file to one rest part and to no title in two
 parts.
 
-To run one part, let the planner write its Playwright test list, from the
-repository root:
+`ci/shard.sh <id>` runs a part as it runs any shard (below). It lets the planner
+write the part's Playwright test list:
 
-    flag=$(go run ./ci/shardplan -select <shard id> -list "$PWD/part.list")
-    cd e2e && npx playwright test <spec file> --no-deps "$flag=$OLDPWD/part.list"
+    go run ./ci/shardplan -select <shard id> -list <file>
 
-The flag is `--test-list` with the part's titles, or `--test-list-invert` with
-the other parts' titles for the rest part. For a shard that is not a part,
-`-select` writes and prints nothing. `--no-deps` keeps Playwright from running
-`worker-isolation.spec.ts` as well.
+This prints the flag to pass the list with: `--test-list` with the part's titles,
+or `--test-list-invert` with the other parts' titles for the rest part. For a
+shard that is not a part, `-select` writes and prints nothing.
 
 ## Running one shard: `ci/shard.sh`
 
-    ci/shard.sh <id>              # e.g. ci/shard.sh go-01
-    ci/shard.sh --dry-run <id>    # print the two commands a run makes, run nothing
+    ci/shard.sh <id>              # e.g. ci/shard.sh go-01 or e2e-02
+    ci/shard.sh vitest            # the Vitest lane
+    ci/shard.sh --dry-run <id>    # print the commands a run makes, run nothing
     ci/shard.sh --results <id>    # print the names the run may write
 
 One command runs one shard of the plan under `ci/run.sh`, on an amd64 or arm64
-node and on a workstation alike (which needs `board-ci:local`). It runs the
-`go`, `features-sqlite` and `features-postgres` kinds; nothing in the pipeline
-calls it yet. A `go` shard runs every test of its packages but `TestFeatures`; a
-features shard runs `TestFeatures` over its files on its leg. The web UI the
-binary embeds is the stashed build when its marker is there, else it is built
-first. `BOARD_CI_GO_EXTRA_FLAGS` (`-race`) reaches `go test`; no other
-`BOARD_*` or `VH_*` variable of the caller reaches a test.
+node and on a workstation alike (which needs `board-ci:local`, built with
+`docker build -t board-ci:local -f ci/Dockerfile ci`). It runs every kind of the
+plan; nothing in the pipeline calls it yet. A `go` shard runs every test of its
+packages but `TestFeatures`; a features shard runs `TestFeatures` over its files
+on its leg. An `e2e` shard runs `npm ci` in `e2e/` and then Playwright over its
+spec files, or its part of one, with `--no-deps`, so the `worker-isolation`
+project the others depend on runs only in its own shard. It uses the plan's
+worker count (1 on a phone as anywhere, 2 for `worker-isolation.spec.ts`), and
+the one retry of `e2e/playwright.config.ts` applies. The web UI the binary
+embeds is the stashed build when its marker is there, else it is built first.
+`BOARD_CI_GO_EXTRA_FLAGS` (`-race`) reaches `go test`; no other `BOARD_*` or
+`VH_*` variable of the caller reaches a test.
+
+`ci/shard.sh vitest` is the Vitest lane, a single command that is not a shard of
+the plan: `npm ci` in `web/`, then `npm run test`. It needs no web build.
 
 It exits 0 when the shard is green, 1 when it is not (a failed test, or a run
-that wrote no JUnit file or no coverage data) and 2 on a usage error, an unknown
-id included. The results go to `$BOARD_CI_OUT` (`ci-results` when unset), a
+that wrote no JUnit file or, except for an `e2e` shard, no coverage data) and 2
+on a usage error, an unknown id included. The results go to `$BOARD_CI_OUT` (`ci-results` when unset), a
 directory inside the checkout. Each name carries the shard id, so the results of
 all shards can be put in one directory:
 
 - `junit-<id>.xml`: of a `go` shard, gotestsum's; of a features shard, Godog's,
   one test case per scenario, with `junit-<id>-serial.xml` for the scenarios
-  that run one at a time;
+  that run one at a time; of an `e2e` shard, Playwright's, and for a run that
+  was cut before it ended, `junit-<id>-partial.xml` in its place;
 - `junit-<id>-gotestsum.xml`: a features shard's run as `go test` saw it;
 - `covdata-<id>/`: coverage counters, for `go tool covdata`;
 - `allure-results-<id>/`: Allure results (a `go` shard's are converted from its
   JUnit file);
+- `playwright-<id>/`: an `e2e` shard's traces, screenshots and part list;
+  `e2e-install-<id>.log`: its `npm ci`;
 - `<id>.log`: what the console showed;
 - `web-build-<id>.log`: the web build, when the shard ran it.
+
+The Vitest lane writes `junit-vitest.xml`, `web-coverage/` and `vitest.log`.
 
 The container is limited so that two shards of its class fit on the smallest
 node the class may use:
 
 | class | memory | smallest node |
 |---|---|---|
-| `light` | 2500m | 6 GB |
+| `light` (and the Vitest lane) | 2500m | 6 GB |
 | `docker` | 3g | 8 GB, which also holds each shard's Postgres container, outside the limit |
 
 Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
