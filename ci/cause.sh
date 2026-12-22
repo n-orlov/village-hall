@@ -574,9 +574,11 @@ if [ -f "$dir/distributed/timing.md" ]; then
         # the network, every failing test explained by one; nnet says
         # whether any was. The Stability runs unit reads each run that
         # ci/stability.sh labelled FAIL (a run directory with no summary, or
-        # a summary with no final tally, is a failure of its own); the Suite
-        # unit reads junit-go.xml when the Go package matrix is the only
-        # reason ci/suite.sh recorded. No other unit records the output of its tests.
+        # a summary with no final tally, is a failure of its own); a go shard
+        # reads its own junit-<id>.xml, and a gate-<id>.txt line is a failure
+        # of its own; the Suite unit (ci/suite.sh) reads junit-go.xml when the
+        # Go package matrix is the only reason it recorded. No other unit
+        # records the output of its tests.
         function fetchonly(u,   m, i, s, line, done, d, k, ok, seen) {
             nnet = 0; ngen = 0
             if (last[u] !~ /^fail:[0-9]+$/) return 0
@@ -607,6 +609,10 @@ if [ -f "$dir/distributed/timing.md" ]; then
                 close(dir "/suite-failures.txt")
                 netjunit(dir "/junit-go.xml")
                 if (!ok || !seen) ngen++
+            } else if (u ~ /^go-[0-9]+$/) {
+                while ((getline line < (dir "/gate-" u ".txt")) > 0) if (line ~ /[^ \t]/) ngen++
+                close(dir "/gate-" u ".txt")
+                netjunit(dir "/junit-" u ".xml")
             } else return 0
             return nnet > 0 && ngen == 0
         }

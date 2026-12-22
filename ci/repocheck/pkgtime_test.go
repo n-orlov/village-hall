@@ -11,12 +11,12 @@ import (
 // branch's text only.
 func pkgtimeProblems(jf string) []string {
 	var problems []string
-	start := strings.Index(jf, "branches['Quality'] = {")
+	start := strings.Index(jf, "stage('Quality') {")
 	if start < 0 {
-		return []string{"the Jenkinsfile has no Quality branch"}
+		return []string{"the Jenkinsfile has no Quality stage"}
 	}
 	quality := jf[start:]
-	if end := strings.Index(quality, "parallel branches"); end >= 0 {
+	if end := strings.Index(quality, "stage('Stability and Mutation')"); end >= 0 {
 		quality = quality[:end]
 	}
 	call := `ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}`
@@ -32,11 +32,11 @@ func pkgtimeProblems(jf string) []string {
 	}
 	// The load decides whether a plain overrun fails (trusted: no row's load1
 	// over 12), is advisory (untrusted) or cannot be judged (unknown), so the
-	// call passes -load with the Suite unit's samples file (task 001's
-	// load-samples-suite.txt, not the E2E unit's load-samples.txt). It carries
+	// call passes -load with the samples file of the shard that ran the budgeted
+	// package (load-samples-suite.txt, not another unit's). It carries
 	// no other mode flag: the case comes from the samples alone.
 	if !strings.Contains(quality, `-load \"\$BOARD_CI_OUT/load-samples-suite.txt\"`) {
-		problems = append(problems, "the pkgtime call does not pass -load with the Suite unit's ci-results/load-samples-suite.txt")
+		problems = append(problems, "the pkgtime call does not pass -load with the budgeted shard's ci-results/load-samples-suite.txt")
 	}
 	if strings.Contains(quality, "-advisory") || strings.Contains(quality, "-strict") || strings.Contains(quality, "-hard") {
 		problems = append(problems, "the pkgtime call passes a mode flag, but the case comes from -load alone")
@@ -48,7 +48,7 @@ func pkgtimeProblems(jf string) []string {
 	if !strings.Contains(quality, `int budgets = unitStep("ci/run.sh `+call+`", 'budgets')`) {
 		problems = append(problems, "ci/pkgtime's status is not read")
 	}
-	if !strings.Contains(quality, "gates != 0 ? gates : budgets") {
+	if !strings.Contains(quality, "gates != 0 ? gates : budgets != 0 ? budgets : same") {
 		problems = append(problems, "Quality's result does not carry both the gates' and ci/pkgtime's status")
 	}
 	return problems
@@ -62,7 +62,7 @@ func TestQualityRunsThePackageTimeBudgetAfterTheGates(t *testing.T) {
 			`-junit \"\$BOARD_CI_OUT/junit-features.xml\"`),
 		"other budgets":                  replaceOnce(t, jf, "-budgets ${budgetsFile} -load", "-budgets /dev/null -load"),
 		"no load flag":                   replaceOnce(t, jf, ` -load \"\$BOARD_CI_OUT/load-samples-suite.txt\"`, ""),
-		"the E2E samples":                replaceOnce(t, jf, `-load \"\$BOARD_CI_OUT/load-samples-suite.txt\"`, `-load \"\$BOARD_CI_OUT/load-samples.txt\"`),
+		"another unit's samples":         replaceOnce(t, jf, `-load \"\$BOARD_CI_OUT/load-samples-suite.txt\"`, `-load \"\$BOARD_CI_OUT/load-samples.txt\"`),
 		"race flag dropped":              replaceOnce(t, jf, "contains('-race') ? '-race' : ''", "contains('-race') ? '' : ''"),
 		"hard mode asked for":            replaceOnce(t, jf, "${raceFlag}\",", "${raceFlag} -advisory\","),
 		"race build on the plain budget": replaceOnce(t, jf, "? 'ci/pkgtime/budgets-race.json' :", "? 'ci/pkgtime/budgets.json' :"),

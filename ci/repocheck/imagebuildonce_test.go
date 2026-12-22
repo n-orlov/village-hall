@@ -332,7 +332,7 @@ func TestDoctoredReleaseScriptsThatBuildTheImageAgainAreCaught(t *testing.T) {
 // ci/image-build.sh once and reaches the release dry run only through
 // ci/release-check.sh (which reuses that image), never ci/release-build.sh.
 func imageUnitBuildsOnceProblems(jf string) []string {
-	core, _ := jenkinsStage(jf, "Core")
+	core := lanesBody(jf)
 	i := strings.Index(core, "units << [name: 'Image'")
 	if i < 0 {
 		return []string{"Core has no Image unit"}

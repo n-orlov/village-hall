@@ -3,6 +3,7 @@ package repocheck
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -206,61 +207,43 @@ func TestLoadSampleRefusesAnUnreadableProcDirectory(t *testing.T) {
 	}
 }
 
-func TestJenkinsfileRunsTheE2EUnitUnderTheLoadSampler(t *testing.T) {
+// budgetedShardSamples is the samples file the shard of the budgeted package
+// writes (shardUnit), or "" when it samples none.
+func budgetedShardSamples(jf string) string {
+	body := functionBody(jf, "Map shardUnit(Map shard, List pinned) {")
+	m := regexp.MustCompile(`if \(shard\.members\.contains\(BUDGETED_PACKAGE\)\) \{\n    u\.sample = true\n    u\.samples = '([^']+)'`).FindStringSubmatch(body)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// TestBudgetedShardSamplesLoad: the shard that runs the package with a test
+// time budget runs under the load sampler, into a file of its own: every unit's
+// stash is unstashed into one ci-results/, so two units writing one name would
+// overwrite one another, and the report archives the file.
+func TestBudgetedShardSamplesLoad(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	for _, want := range []string{
-		"name: 'E2E', minutes: 60, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt'",
 		`"ci/loadsample.sh \"\$BOARD_CI_OUT/${env.BOARD_UNIT_SAMPLES_FILE}\" -- "`,
 		"BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}",
 		"BOARD_UNIT_SAMPLES_FILE=${u.sample ? u.samples : ''}",
+		"@Field final String BUDGETED_PACKAGE = './internal/server'",
 	} {
 		if !strings.Contains(jf, want) {
 			t.Errorf("Jenkinsfile lacks %q", want)
 		}
 	}
-}
-
-// TestSuiteUnitSamplesLoad: the Suite unit runs under the load sampler too, into
-// a file of its own. The report and Quality unstash res-suite and res-e2e into
-// one ci-results/, so two units writing load-samples.txt would overwrite one
-// another; every sampled unit has a distinct file, and the report archives it.
-func TestSuiteUnitSamplesLoad(t *testing.T) {
-	jf := readRepoFile(t, "Jenkinsfile")
-	suite, ok := coreUnitDecl(jf, "Suite")
-	if !ok {
-		t.Fatal("no Suite unit in the Jenkinsfile")
+	file := budgetedShardSamples(jf)
+	if file != "load-samples-suite.txt" {
+		t.Fatalf("the budgeted package's shard samples into %q, want load-samples-suite.txt", file)
 	}
-	if !strings.Contains(suite, "sample: true") {
-		t.Fatalf("the Suite unit is not declared sample: true:\n%s", suite)
+	var budgets map[string]float64
+	if err := json.Unmarshal([]byte(readRepoFile(t, "ci", "pkgtime", "budgets.json")), &budgets); err != nil {
+		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`samples: '([^']+)'`).FindStringSubmatch(suite)
-	if m == nil {
-		t.Fatalf("the Suite unit names no samples file:\n%s", suite)
-	}
-	e2e, ok := coreUnitDecl(jf, "E2E")
-	if !ok {
-		t.Fatal("no E2E unit in the Jenkinsfile")
-	}
-	e := regexp.MustCompile(`samples: '([^']+)'`).FindStringSubmatch(e2e)
-	if e == nil {
-		t.Fatalf("the E2E unit names no samples file:\n%s", e2e)
-	}
-	if m[1] == e[1] {
-		t.Errorf("Suite and E2E both write ci-results/%s", m[1])
-	}
-	if m[1] == "load-samples.txt" {
-		t.Errorf("the Suite unit's samples file is the E2E unit's load-samples.txt")
-	}
-	// The samples files of all sampled units are pairwise distinct.
-	seen := map[string]bool{}
-	for _, f := range regexp.MustCompile(`sample: true,[^\n]*samples: '([^']+)'`).FindAllStringSubmatch(jf, -1) {
-		if seen[f[1]] {
-			t.Errorf("two units write the samples file %s", f[1])
-		}
-		seen[f[1]] = true
-	}
-	if len(seen) != 2 {
-		t.Errorf("%d sampled units with a samples file, want Suite and E2E", len(seen))
+	if _, ok := budgets["internal/server"]; !ok || len(budgets) != 1 {
+		t.Errorf("ci/pkgtime/budgets.json budgets %v: the Jenkinsfile samples internal/server's shard alone", budgets)
 	}
 	// The report archives the file (and its -procs.txt companion).
 	var pattern string
@@ -272,7 +255,7 @@ func TestSuiteUnitSamplesLoad(t *testing.T) {
 	if pattern == "" {
 		t.Fatal("no report archiveArtifacts pattern with ci-results/**/*.txt")
 	}
-	for _, f := range []string{m[1], strings.TrimSuffix(m[1], ".txt") + "-procs.txt"} {
+	for _, f := range []string{file, strings.TrimSuffix(file, ".txt") + "-procs.txt"} {
 		// Ant's "**/" matches zero or more directories: drop it and glob.
 		ok, _ := path.Match("ci-results/*.txt", "ci-results/"+f)
 		if !ok || !strings.Contains(pattern, "ci-results/**/*.txt") {
@@ -284,7 +267,7 @@ func TestSuiteUnitSamplesLoad(t *testing.T) {
 // TestPerfUnitSamplesLoad: the Perf unit's body calls sh directly (not unitSh),
 // so the sampler is wrapped explicitly: the command is `ci/loadsample.sh
 // <ci-results file> -- ci/run.sh ci/perf.sh ...`, into a file that is neither
-// the E2E unit's nor the Suite unit's, and the report archives that file.
+// the budgeted shard's nor a name a unit had before, and the report archives it.
 func TestPerfUnitSamplesLoad(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	perf, ok := jenkinsStage(jf, "Perf")
@@ -296,19 +279,8 @@ func TestPerfUnitSamplesLoad(t *testing.T) {
 		t.Fatalf("the Perf unit's command does not run under ci/loadsample.sh into a $BOARD_CI_OUT .txt file:\n%s", perf)
 	}
 	file := m[1]
-	suite, _ := coreUnitDecl(jf, "Suite")
-	e2e, _ := coreUnitDecl(jf, "E2E")
-	for name, decl := range map[string]string{"Suite": suite, "E2E": e2e} {
-		u := regexp.MustCompile(`samples: '([^']+)'`).FindStringSubmatch(decl)
-		if u == nil {
-			t.Fatalf("the %s unit names no samples file", name)
-		}
-		if u[1] == file {
-			t.Errorf("the Perf unit and the %s unit both write ci-results/%s", name, file)
-		}
-	}
-	if file == "load-samples.txt" || file == "load-samples-suite.txt" {
-		t.Errorf("the Perf unit's samples file %s is the E2E unit's or the Suite unit's", file)
+	if shard := budgetedShardSamples(jf); shard == "" || shard == file || file == "load-samples.txt" {
+		t.Errorf("the Perf unit's samples file %s is the budgeted shard's %q or a taken name", file, shard)
 	}
 	// The report archives the file (and its -procs.txt companion).
 	var pattern string

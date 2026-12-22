@@ -61,26 +61,12 @@ type unitRun struct {
 	OtherOutcomes []string `json:"otherOutcomes"`
 }
 
-// runUnits runs testdata/rununit.groovy in a throwaway Groovy container over the
-// repository's Jenkinsfile and classifier scripts.
-func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
+// runGroovy runs one script of the files in a throwaway Groovy container, with
+// the directory holding them as its argument, and returns what it printed.
+func runGroovy(t *testing.T, script string, contents map[string]string) string {
 	t.Helper()
-	in, err := json.Marshal(scenarios)
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe, err := os.ReadFile("testdata/rununit.groovy")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var files []testcontainers.ContainerFile
-	for name, content := range map[string]string{
-		"rununit.groovy":   string(probe),
-		"scenarios.json":   string(in),
-		"Jenkinsfile":      readRepoFile(t, "Jenkinsfile"),
-		"attempt-class.sh": readRepoFile(t, "ci", "attempt-class.sh"),
-		"node-label.sh":    readRepoFile(t, "ci", "node-label.sh"),
-	} {
+	for name, content := range contents {
 		files = append(files, testcontainers.ContainerFile{
 			Reader: strings.NewReader(content), ContainerFilePath: "/tmp/" + name, FileMode: 0o644,
 		})
@@ -97,7 +83,7 @@ func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
 	defer cancel()
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{Started: true, ContainerRequest: testcontainers.ContainerRequest{
 		Image:      groovyImage,
-		Cmd:        []string{"groovy", "/tmp/rununit.groovy", "/tmp"},
+		Cmd:        []string{"groovy", "/tmp/" + script, "/tmp"},
 		Files:      files,
 		Labels:     labels,
 		WaitingFor: wait.ForExit().WithExitTimeout(4 * time.Minute),
@@ -117,8 +103,30 @@ func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(out)
+}
+
+// runUnits runs testdata/rununit.groovy over the repository's Jenkinsfile and
+// classifier scripts.
+func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
+	t.Helper()
+	in, err := json.Marshal(scenarios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.ReadFile("testdata/rununit.groovy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := runGroovy(t, "rununit.groovy", map[string]string{
+		"rununit.groovy":   string(probe),
+		"scenarios.json":   string(in),
+		"Jenkinsfile":      readRepoFile(t, "Jenkinsfile"),
+		"attempt-class.sh": readRepoFile(t, "ci", "attempt-class.sh"),
+		"node-label.sh":    readRepoFile(t, "ci", "node-label.sh"),
+	})
 	runs := map[string]unitRun{}
-	lines := bufio.NewScanner(strings.NewReader(string(out)))
+	lines := bufio.NewScanner(strings.NewReader(out))
 	lines.Buffer(nil, 1<<20)
 	for lines.Scan() {
 		_, line, found := strings.Cut(lines.Text(), "RESULT ")

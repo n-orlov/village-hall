@@ -123,8 +123,9 @@ func expectProblems(t *testing.T, good string, check func(string) []string, doct
 }
 
 // phaseProblems: the phases Core, Stability and Mutation (side by side, the
-// two parallel stages of one phase), Perf, in that order; Core's units are
-// Lint, Web UI, Suite, E2E, Image and Allure smoke with Quality after Suite, E2E and Image;
+// two parallel stages of one phase), Perf, in that order; Core runs the Web UI
+// unit, then the map's lanes (Lint, Vitest, Image and Allure smoke, beside the
+// plan's shards: shardmap_test.go), then Quality;
 // Stability needs EXTENDED or the nightly timer; Mutation is gated on
 // CI_MUTATION alone (EXTENDED on its own runs no mutation); a phase runs only
 // while the build has not failed; each unit runs its command.
@@ -139,27 +140,30 @@ func phaseProblems(jf string) []string {
 		problems = append(problems, "Stability and Mutation are not the two parallel stages of one phase (stages "+got+")")
 	}
 	core, _ := jenkinsStage(jf, "Core")
-	if got := strings.Join(coreUnits(core), ","); got != "Lint,Web UI,Suite,E2E,Image,Allure smoke" {
-		problems = append(problems, "Core units are "+got+", want Lint,Web UI,Suite,E2E,Image,Allure smoke")
+	lanes := lanesBody(jf)
+	if got := strings.Join(coreUnits(lanes), ","); got != "Lint,Vitest,Image,Allure smoke" {
+		problems = append(problems, "the map's lanes are "+got+", want Lint,Vitest,Image,Allure smoke")
 	}
-	if !strings.Contains(core, "branches['Quality'] = {") || !strings.Contains(core, "stage('Quality') {") {
-		problems = append(problems, "Core does not run Quality as a branch of its own")
+	if _, ok := webUnitDecl(jf); !ok {
+		problems = append(problems, "Core has no Web UI unit before the map")
 	}
-	if !strings.Contains(core, "waitUntil(initialRecurrencePeriod: 15000) { signals['Suite'] == true && signals['E2E'] == true && signals['Image'] == true }") {
-		problems = append(problems, "Quality does not wait for Suite, E2E and Image")
+	web, mapped, quality := strings.Index(core, "parallel before"), strings.Index(core, "runMap("), strings.Index(core, "stage('Quality') {")
+	if web < 0 || mapped < web || quality < mapped {
+		problems = append(problems, "Core does not run the Web UI unit, then the map, then Quality")
 	}
 	for _, want := range []string{
 		"ci/run.sh ci/lint.sh",
-		"BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh",
-		"BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh",
+		"ci/shard.sh vitest",
 		`ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"`,
 		"-run '^TestAllureFormatterWritesResultsForAFixtureRun$' ./features/",
 		"ci/allure-smoke.sh allure-smoke/fixture allure-smoke/report",
-		"ci/run.sh ci/quality.sh",
 	} {
-		if !strings.Contains(core, want) {
-			problems = append(problems, "Core lacks the command "+want)
+		if !strings.Contains(lanes, want) {
+			problems = append(problems, "the map's lanes lack the command "+want)
 		}
+	}
+	if !strings.Contains(core, "ci/run.sh ci/web-build.sh") || !strings.Contains(core, "ci/run.sh ci/quality.sh") {
+		problems = append(problems, "Core does not build the web UI and run the quality gates")
 	}
 	stability, _ := jenkinsStage(jf, "Stability")
 	if !strings.Contains(stability, "expression { env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE' }") {
@@ -200,15 +204,12 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 		"a fourth phase":                   replaceOnce(t, jf, "    stage('Perf') {", "    stage('Extra') {\n      steps { echo 'x' }\n    }\n    stage('Perf') {"),
 		"Perf before Mutation":             replaceOnce(t, replaceOnce(t, jf, "    stage('Perf') {", "    stage('Late') {"), "    stage('Stability and Mutation') {", "    stage('Perf') {\n      steps { echo 'x' }\n    }\n    stage('Stability and Mutation') {"),
 		"no Lint unit":                     replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"),
+		"no Vitest unit":                   replaceOnce(t, jf, "units << [name: 'Vitest'", "units << [name: 'Unit'"),
 		"no Allure smoke unit":             replaceOnce(t, jf, "units << [name: 'Allure smoke'", "units << [name: 'Smoke'"),
 		"no Image unit":                    replaceOnce(t, jf, "units << [name: 'Image'", "units << [name: 'Picture'"),
-		"Quality not waiting for Image":    replaceOnce(t, jf, " && signals['Image'] == true", ""),
-		"Quality not waiting for Suite":    replaceOnce(t, jf, "signals['Suite'] == true && ", ""),
-		"Quality not waiting for E2E":      replaceOnce(t, jf, " && signals['E2E'] == true", ""),
-		"no E2E unit":                      replaceOnce(t, jf, "units << [name: 'E2E'", "units << [name: 'Browser'"),
-		"Lint not running ci/lint.sh":      replaceOnce(t, jf, "ci/run.sh ci/lint.sh", "ci/run.sh true"),
-		"Suite not running ci/suite.sh":    replaceOnce(t, jf, "BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh", "ci/run.sh true"),
-		"E2E not running ci/suite.sh":      replaceOnce(t, jf, "BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh", "ci/run.sh true"),
+		"no Web UI unit":                   replaceOnce(t, jf, "def webUI = [name: 'Web UI',", "def webUI = [name: 'UI',"),
+		"Quality beside the map":           replaceOnce(t, jf, "          stage('Quality') {", "          stage('Gates') {"),
+		"Vitest not run":                   replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
 		"Image not checked":                replaceOnce(t, jf, ` && ci/image-check.sh "$BOARD_CI_OUT"`, ""),
 		"smoke not running the fixture":    replaceOnce(t, jf, "TestAllureFormatterWritesResultsForAFixtureRun", "TestNothing"),
 		"Stability on every build":         replaceOnce(t, jf, "expression { env.CI_NIGHTLY == 'true' && currentBuild", "expression { currentBuild"),
@@ -361,7 +362,7 @@ func nightlyProblems(jf string) []string {
 	if strings.Contains(jf, "/go-cache/trivy") {
 		problems = append(problems, "still removes or reads /go-cache/trivy")
 	}
-	if i, j := strings.Index(jf, "if (env.CI_NIGHTLY == 'true') {\n                             // Nightly only"), strings.Index(jf, "gocache-trim.sh"); i < 0 || j < i || j-i > 600 {
+	if i, j := strings.Index(jf, "if (env.CI_NIGHTLY == 'true') {\n                           // Nightly only"), strings.Index(jf, "gocache-trim.sh"); i < 0 || j < i || j-i > 600 {
 		problems = append(problems, "the trim is not inside the Quality unit's `if (env.CI_NIGHTLY == 'true')` branch")
 	}
 	return problems
@@ -380,15 +381,16 @@ func TestJenkinsfileNightlyLane(t *testing.T) {
 		"a nightly decided by the timer only": replaceOnce(t, jf, "params.EXTENDED || timer", "timer"),
 		"no -race":                            replaceOnce(t, jf, "nightly ? '-race' : ''", "''"),
 		"cached govulncheck data":             replaceOnce(t, jf, "rm -rf /go-cache/xdg-cache/govulncheck && ", ""),
-		"a trim outside the nightly branch":   replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n                             // Nightly only", "if (true) {\n                             // Nightly only"),
+		"a trim outside the nightly branch":   replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n                           // Nightly only", "if (true) {\n                           // Nightly only"),
 		"a second trim":                       replaceOnce(t, jf, "runUnit([name: 'Quality'", "sh 'ci/run.sh sh ci/gocache-trim.sh'\n                runUnit([name: 'Quality'"),
 		"a Trivy removal":                     replaceOnce(t, jf, "rm -rf /go-cache/xdg-cache/govulncheck && ", "rm -rf /go-cache/trivy/db && "),
 	})
 }
 
 // qualityProblems: the Quality unit runs ci/quality.sh over the results with
-// the mutation rows deferred to the Mutation phase, needs Suite's, E2E's and
-// Image's stashes, and lets a red gate fail the build.
+// the mutation rows deferred to the Mutation phase, reads the web build, the
+// stash of every unit of the map and the Image unit's tars, names a unit that
+// left none, and lets a red gate fail the build.
 func qualityProblems(jf string) []string {
 	var problems []string
 	core, _ := jenkinsStage(jf, "Core")
@@ -399,13 +401,30 @@ func qualityProblems(jf string) []string {
 	quality := core[i:]
 	for _, want := range []string{
 		`ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred`,
-		"needs: ['res-suite', 'res-e2e', 'res-image', 'image', 'web-dist']",
+		"needs: ['web-dist'], prepare: { unstashResults(mapped) },",
 		"catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')",
 		"env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'",
 	} {
 		if !strings.Contains(quality, want) {
 			problems = append(problems, "the Quality stage lacks "+want)
 		}
+	}
+	unstash := functionBody(jf, "def unstashResults(List names) {")
+	for _, want := range []string{
+		"def lost = names.findAll { !stashedUnits[it] }",
+		"echo 'Quality: no results to read from ' + lost.join(', ')",
+		"  for (name in names) {\n    if (stashedUnits[name]) {\n      unstash 'res-' + slug(name)\n",
+		"  if (imageTarStashed) {\n    unstash 'image'\n",
+	} {
+		if !strings.Contains(unstash, want) {
+			problems = append(problems, "unstashResults lacks "+want)
+		}
+	}
+	if !strings.Contains(lanesBody(jf), "allowEmpty: true\n              imageTarStashed = true") {
+		problems = append(problems, "the Image unit does not say that it stashed its tars")
+	}
+	if !strings.Contains(jf, "stashedUnits[u.name] = true") {
+		problems = append(problems, "runUnit does not record which units stashed their results")
 	}
 	return problems
 }
@@ -418,9 +437,12 @@ func TestJenkinsfileRunsTheQualityGates(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, qualityProblems, map[string]string{
 		"gates that read missing mutation reports": replaceOnce(t, jf, " --mutation-deferred", ""),
-		"a Quality unit without the image":         replaceOnce(t, jf, "needs: ['res-suite', 'res-e2e', 'res-image', 'image', 'web-dist']", "needs: ['res-suite', 'res-e2e', 'web-dist']"),
-		"a Quality unit without E2E's results":     replaceOnce(t, jf, "needs: ['res-suite', 'res-e2e', 'res-image', 'image', 'web-dist']", "needs: ['res-suite', 'res-image', 'image', 'web-dist']"),
-		"a red gate that cannot fail the build":    replaceOnce(t, jf, "      catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                env.QUALITY_RESULT", "      catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n                env.QUALITY_RESULT"),
+		"a Quality unit without the image":         replaceOnce(t, jf, "unstash 'image'", "echo 'image'"),
+		"the image tars not said to be there":      replaceOnce(t, jf, "imageTarStashed = true", "echo 'stashed'"),
+		"a Quality unit without the results":       replaceOnce(t, jf, "unstash 'res-' + slug(name)\n    }\n  }\n  if (imageTarStashed)", "echo name\n    }\n  }\n  if (imageTarStashed)"),
+		"a missing stash not named":                replaceOnce(t, jf, "echo 'Quality: no results to read from '", "echo 'Quality: '"),
+		"stashes not recorded":                     strings.ReplaceAll(jf, "stashedUnits[u.name] = true", ""),
+		"a red gate that cannot fail the build":    replaceOnce(t, jf, "      catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n              env.QUALITY_RESULT", "      catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n              env.QUALITY_RESULT"),
 		"no quality badge result":                  replaceOnce(t, jf, "env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'", ""),
 	})
 	build := readRepoFile(t, "ci", "image-build.sh")

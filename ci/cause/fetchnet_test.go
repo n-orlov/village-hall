@@ -225,3 +225,42 @@ func TestCauseFetchFailureInTheSuite(t *testing.T) {
 		})
 	}
 }
+
+// TestCauseFetchFailureInAGoShard: a go shard of the pipeline is its packages'
+// Go tests, so a failing test of its junit that failed on a dependency fetch is
+// infra, and anything else beside it keeps test.
+func TestCauseFetchFailureInAGoShard(t *testing.T) {
+	const lint = "github.com/n-orlov/village-hall/ci/lintcheck :: TestESLintFailsOnAPlantedViolation"
+	const srv = "github.com/n-orlov/village-hall/internal/server :: TestCreateTask"
+	npm := "=== RUN   TestESLintFailsOnAPlantedViolation\n" + strings.Split(npmReset, "FAIL\n")[0]
+	shard := func(outcome, junit, gate string) map[string]string {
+		files := map[string]string{
+			"distributed/timing.md": timingHead + row("go-02", "fail", 1, outcome) + row("go-01", "pass", 1, "pass"),
+			"junit-go-02.xml":       junit,
+			// The merged report holds every shard's failures: a shard reads its own.
+			"junit-go.xml": goJUnit(t, [2]string{srv, assertion}),
+		}
+		if gate != "" {
+			files["gate-go-02.txt"] = gate
+		}
+		return files
+	}
+	cases := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"npm reset alone":               {shard("fail:1", goJUnit(t, [2]string{lint, npm}, [2]string{srv, ""}), ""), "infra"},
+		"npm reset beside an assertion": {shard("fail:1", goJUnit(t, [2]string{lint, npm}, [2]string{srv, assertion}), ""), "test, infra"},
+		"npm reset beside a gate":       {shard("fail:1", goJUnit(t, [2]string{lint, npm}), "the run wrote no coverage data\n"), "test, infra"},
+		"an assertion":                  {shard("fail:1", goJUnit(t, [2]string{srv, assertion}), ""), "test"},
+		"no JUnit file":                 {shard("fail:1", "", ""), "test"},
+		"cut by its bound":              {shard("fail:timeout", goJUnit(t, [2]string{lint, npm}), ""), "test"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := derive(t, c.files); got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+}

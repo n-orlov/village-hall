@@ -214,20 +214,18 @@ func TestUnitRunLeavesAPassingUnitAlone(t *testing.T) {
 // arrayTakeRE: take(n) straight on split's String[] result.
 var arrayTakeRE = regexp.MustCompile(`\.split\([^)]*\)\.take\(`)
 
-// unitRunWiringProblems: the Suite and E2E units and the three full mutation
-// units run through unitSh, which runs ci/unitrun.sh and prints its summary to
-// the console and the build description; runUnit hands it the bound and reads
-// an exit status of 124 as the unit's own timeout.
+// unitRunWiringProblems: the shards, Vitest and the full mutation units run
+// through unitSh, which runs ci/unitrun.sh and prints its summary to the console
+// and the build description; runUnit hands it the bound and reads an exit status
+// of 124 as the unit's own timeout.
 func unitRunWiringProblems(jf string) []string {
 	var problems []string
-	core, _ := jenkinsStage(jf, "Core")
-	for name, want := range map[string]string{
-		"Suite": "body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }",
-		"E2E":   "body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh') }",
+	for where, c := range map[string][2]string{
+		"Vitest":  {lanesBody(jf), "body: { unitSh(script: 'ci/shard.sh vitest') }"},
+		"a shard": {functionBody(jf, "Map shardUnit(Map shard, List pinned) {"), "body: { unitSh(script: 'ci/shard.sh ' + id) }"},
 	} {
-		decl, ok := coreUnitDecl(core, name)
-		if !ok || !strings.Contains(decl, want) {
-			problems = append(problems, name+" does not run through unitSh")
+		if !strings.Contains(c[0], c[1]) {
+			problems = append(problems, where+" does not run through unitSh")
 		}
 	}
 	full := functionBody(jf, "def runFullMutation(Map plan) {")
@@ -277,8 +275,8 @@ func unitRunWiringProblems(jf string) []string {
 func TestJenkinsfileRunsTheHeavyUnitsThroughUnitRun(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, unitRunWiringProblems, map[string]string{
-		"Suite bare":           replaceOnce(t, jf, "unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh')", "sh(returnStatus: true, script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh')"),
-		"E2E bare":             replaceOnce(t, jf, "unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh')", "sh(returnStatus: true, script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh')"),
+		"a shard bare":         replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh ' + id)", "sh(returnStatus: true, script: 'ci/shard.sh ' + id)"),
+		"Vitest bare":          replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh vitest')", "sh(returnStatus: true, script: 'ci/shard.sh vitest')"),
 		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: fullTune + ", "body: { sh(returnStatus: true, script: fullTune + "),
 		"no console text":      replaceOnce(t, jf, "    echo text\n", ""),
 		"no description":       replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + lines", "def ignored = ' | ' + lines"),

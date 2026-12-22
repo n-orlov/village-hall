@@ -51,7 +51,7 @@ func TestImageBuildKeepsBoardCiUnlessTheReleaseRenamesIt(t *testing.T) {
 }
 
 func TestImageUnitRunsTheReleaseDryRunAfterTheImageCheck(t *testing.T) {
-	core, _ := jenkinsStage(readRepoFile(t, "Jenkinsfile"), "Core")
+	core := lanesBody(readRepoFile(t, "Jenkinsfile"))
 	start, _, _ := strings.Cut(core, "units << [name: 'Allure smoke'")
 	i := strings.Index(start, "units << [name: 'Image'")
 	if i < 0 {

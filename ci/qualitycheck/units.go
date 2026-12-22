@@ -7,16 +7,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
 
 // unitResultsDir (-unit-results) is the directory the Jenkinsfile's units left their
-// results in (ci-results after Quality unstashed Suite, E2E and Image). Empty turns
-// the units gate off.
+// results in (ci-results after Quality unstashed every unit of the map). Empty
+// turns the units gate off.
 var unitResultsDir string
 
-// The units gate (task 006, R3). Quality runs after Suite and E2E whatever their
+// The units gate (task 006, R3). Quality runs after the map whatever its units'
 // outcome, and a unit that failed or was cut by its bound leaves partial results
 // (ci/unitrun.sh keeps them and writes unit-failure-<unit>.txt). The gate reads those
 // results and says which unit failed, how, and which tests had failed, so a Quality
@@ -24,12 +26,31 @@ var unitResultsDir string
 // a unit's failure. It appears only when there is something to report, and a section
 // that appears fails: Quality judged results that are not a whole run.
 
-// unitOfJUnit names the unit that writes a JUnit file, by the file's name.
-func unitOfJUnit(name string) string {
+// shardRE matches a shard's id, which names its unit, and shardJUnitRE a JUnit
+// file ci/shard.sh writes, which carries it.
+var (
+	shardRE      = regexp.MustCompile(`^(?:go|features-sqlite|features-postgres|e2e)-[0-9]+$`)
+	shardJUnitRE = regexp.MustCompile(`^junit-((?:go|features-sqlite|features-postgres|e2e)-[0-9]+)(?:-serial|-partial|-gotestsum)?\.xml$`)
+)
+
+// unitOfJUnit names the unit that writes a JUnit file, by the file's name. In a
+// sharded directory (the pipeline's) a merged file repeats the shards' own
+// cases and is no unit's; without shards the files are ci/suite.sh's.
+func unitOfJUnit(name string, sharded bool) string {
+	if m := shardJUnitRE.FindStringSubmatch(name); m != nil {
+		return m[1]
+	}
 	switch {
+	case strings.HasPrefix(name, "junit-vitest"):
+		if sharded {
+			return "Vitest"
+		}
+		return "Suite"
+	case sharded:
+		return ""
 	case strings.HasPrefix(name, "junit-playwright"):
 		return "E2E"
-	case strings.HasPrefix(name, "junit-vitest"), strings.HasPrefix(name, "junit-go"), strings.HasPrefix(name, "junit-features"):
+	case strings.HasPrefix(name, "junit-go"), strings.HasPrefix(name, "junit-features"):
 		return "Suite"
 	}
 	return ""
@@ -37,7 +58,10 @@ func unitOfJUnit(name string) string {
 
 // unitOfSlug is unitSlug's inverse for the units that write JUnit files.
 func unitOfSlug(slug string) string {
-	for _, u := range []string{"E2E", "Suite"} {
+	if shardRE.MatchString(slug) {
+		return slug
+	}
+	for _, u := range []string{"E2E", "Suite", "Vitest"} {
 		if unitSlug(u) == slug {
 			return u
 		}
@@ -189,8 +213,9 @@ func readJUnitCases(dir string, summarised map[string]bool, heads map[string]str
 	junits, _ := filepath.Glob(filepath.Join(dir, "junit-*.xml"))
 	sort.Strings(junits)
 	cases := map[string][]string{} // slug -> report lines
+	sharded := slices.ContainsFunc(junits, func(path string) bool { return shardJUnitRE.MatchString(filepath.Base(path)) })
 	for _, path := range junits {
-		unit := unitOfJUnit(filepath.Base(path))
+		unit := unitOfJUnit(filepath.Base(path), sharded)
 		slug := unitSlug(unit)
 		failed, truncated, ok := unsummarisedFailures(path, unit, summarised[slug])
 		if !ok {

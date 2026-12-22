@@ -5,9 +5,10 @@
 // another. Every unit takes its node through one wrapper, runUnit, and
 // ci/repocheck fails on a unit that calls node() itself. Labels are settings of
 // the site with defaults, never literals inside a node(): BOARD_CI_POOL_LABEL
-// (default 'village-hall-test && docker') is the pool, BOARD_CI_AMD64_LABEL
-// (default the pool's amd64 nodes) where the lanes run that ask for no other:
-// today every one of them.
+// (default 'village-hall-test && docker') is the pool; BOARD_CI_AMD64_LABEL
+// and BOARD_CI_ARM64_LABEL (default the pool's amd64 and arm64 nodes) are its
+// two architectures; BOARD_CI_DOCKER_LABEL (default the pool's nodes of 8 GB
+// or more) is where a shard of the docker class runs.
 //
 // Bounds (R5). A unit's bound starts when its node starts it; time queued for
 // a node is not part of it, is not a failure and uses no try. By kind
@@ -93,32 +94,40 @@
 //
 // The web UI is built once per build (R9 l): the Web UI unit runs
 // ci/web-build.sh (`npm ci`, `npm run build` into internal/webui/dist, a marker
-// file beside it) and stashes dist as web-dist. Suite, E2E, Image and Quality
-// unstash it (`needs`); Suite, E2E and Image also wait for the unit's signal
-// without holding an executor (`after`) and do not run when it failed.
+// file beside it) and stashes dist as web-dist. The shards, Image and Quality
+// unstash it (`needs`); the shards and Image do not run when it failed.
 // The extended lane's units (Stability runs, Mutation diff, the full mutation
 // units) unstash it as well, after Core: internal/server's UI tests need it.
-// ci/suite.sh and the release dry run (ci/release-build.sh) find the marker and
-// run no `npm run build`. Suite still runs `npm ci` in web/ for Vitest, and
-// Quality runs `npm ci` only because crap-ts and the openapi gates read
-// web/node_modules. The Image unit's image embeds that same build, on both
-// architectures: ci/image-build.sh hands dist to the root Dockerfile as the named
-// build context `web`, which replaces the Dockerfile's `web` stage, so the image
-// runs no web build either (a standalone `docker build .` has no marker and builds
-// the UI in the Dockerfile's `webbuild` stage). ci/repocheck webbuildonce_test.go
-// pins the stash reuse and webbuildimage_test.go the image path.
+// ci/shard.sh and the release dry run (ci/release-build.sh) find the marker and
+// run no `npm run build`. Quality runs `npm ci` only because crap-ts and the
+// openapi gates read web/node_modules. The Image unit's image embeds that same
+// build, on both architectures: ci/image-build.sh hands dist to the root
+// Dockerfile as the named build context `web`, which replaces the Dockerfile's
+// `web` stage, so the image runs no web build either (a standalone
+// `docker build .` has no marker and builds the UI in the Dockerfile's
+// `webbuild` stage). ci/repocheck webbuildonce_test.go pins the stash reuse and
+// webbuildimage_test.go the image path.
 //
-// Quality waits for Suite (coverage),
-// E2E (Playwright's results) and Image (the image tar; the Image unit builds the
-// image once and its release dry run reuses that tar). The report runs once
-// at the end over every unit's stash. An attempt cut off before its stash (its
-// own limit, a lost agent) writes ci-results/unit-cut-<unit>.txt, stashes and
-// archives the logs, JUnit files and finished mutation reports written so far,
-// so Quality reads them (ci/mutation.sh writes each package's report as soon as
-// the package finishes, so a cut mutation unit keeps every finished package's;
-// the gate names only the unfinished ones as missing: "the package never ran").
+// The map (R4). Core publishes the toolchain image of each architecture
+// (ci/image-publish.sh, which builds nothing when the registry holds the tag
+// of the image's inputs, or when the site has no registry) and builds the web
+// UI, then starts every lane and every shard of ci/shards.json in one parallel
+// map (runMap): Lint and Vitest and each `light` shard on any pool node, each
+// `docker` shard on a node of 8 GB or more, the Image unit, Allure smoke and a
+// shard with a pinned member on amd64. ci/shard.sh runs each shard under its
+// own CPU and memory limits. Quality starts when the whole map has ended:
+// ci/shard-merge.sh merges every shard's results and prints "N/M shards
+// passed", the gates read the merged files, and ci/shard-check.sh fails a
+// merged report that misses or doubles a test of the commit. The report runs
+// once at the end over every unit's stash. An attempt cut off before its stash
+// (its own limit, a lost agent) writes ci-results/unit-cut-<unit>.txt, stashes
+// and archives the logs, JUnit files and finished mutation reports written so
+// far, so Quality reads them (ci/mutation.sh writes each package's report as
+// soon as the package finishes, so a cut mutation unit keeps every finished
+// package's; the gate names only the unfinished ones as missing: "the package
+// never ran").
 //
-// Unit runs: the Suite and E2E units and the full mutation units run
+// Unit runs: the shards, Vitest and the full mutation units run
 // their command through unitSh, which runs it under ci/unitrun.sh with a bound
 // a little inside the try's own (the bound less the time checkout
 // and the image build used and 2 minutes). A command that outlives it is
@@ -130,34 +139,30 @@
 // to the console and the build description and to
 // ci-results/unit-failure-<unit>.txt in the unit's stash.
 //
-// Load samples (R6): the Suite and E2E units (sample: true) and the Perf unit (its body
-// wraps its command itself) run under ci/loadsample.sh,
-// on int21h-ws, for the whole run of their commands: one row per minute of load
-// average (1 minute), CPU busy and iowait in ci-results/load-samples-suite.txt (Suite),
-// ci-results/load-samples.txt (E2E) and ci-results/load-samples-perf.txt (Perf), and the
-// runnable threads by process name and cgroup beside each (load-samples-suite-procs.txt,
-// load-samples-procs.txt, load-samples-perf-procs.txt;
-// ci/loadsample.sh header), which the report archives. The ceiling (load at most 12 on every row) and the
-// Playwright worker count are judged on that file.
+// Load samples (R6): the shard that runs internal/server (sample: true) and the
+// Perf unit (its body wraps its command itself) run under ci/loadsample.sh,
+// for the whole run of their commands: one row per minute of load average
+// (1 minute), CPU busy and iowait in ci-results/load-samples-suite.txt (the
+// shard) and ci-results/load-samples-perf.txt (Perf), and the runnable threads
+// by process name and cgroup beside each (load-samples-suite-procs.txt,
+// load-samples-perf-procs.txt; ci/loadsample.sh header), which the report
+// archives.
 //
 // CPU caps (R6, task 020): a unit's cpus: is exported as BOARD_CI_CPUS, which
 // ci/run.sh passes as docker run --cpus and ci/image-build.sh as its BuildKit
-// container's cpu-quota, so the Core phase cannot run the agent's 12 hardware
-// threads past a load of 12 (an uncapped cold Go build ran 25-30 threads). The
-// four largest caps sum to 11 (ci/repocheck/cpucap_test.go); empty is no cap. Image
-// holds 1 CPU: at 2 its two cross-compiles ran 8 compile threads in the third minute
-// and one load row passed 12.
+// container's cpu-quota (ci/repocheck/cpucap_test.go); empty is no cap. A shard
+// and Vitest set their own limits (ci/shard.sh). Image holds 1 CPU: at 2 its two
+// cross-compiles ran 8 compile threads in the third minute and one load row
+// passed 12.
 //
-// Playwright workers (R6, task 010): E2E_WORKERS below, 2, at most 3 (ci/suitecheck
-// pins it). It is exported as BOARD_E2E_WORKERS to ci/suite.sh, which hands it
-// to e2e/playwright.config.ts (ci/suite.sh header). Chosen from builds #288 and
-// #291 at one worker: E2E alone held a load of 1.3 to 2.7 (about 2 per worker),
-// its last stretch 7 to 11, so a third worker would cross the ceiling of 12.
+// Playwright workers: each e2e shard's count is the plan's (ci/shards.json,
+// written by ci/shardplan): 1, but 2 for worker-isolation.spec.ts.
 //
 // Package test-time budget (R9 e): after ci/quality.sh, the Quality unit runs
-// ci/pkgtime over the Suite unit's ci-results/junit-go.xml and
+// ci/pkgtime over the merged ci-results/junit-go.xml and
 // ci/pkgtime/budgets.json (budgets-race.json for a -race build, whose slowdown is
-// the detector's). -load names the Suite unit's ci-results/load-samples-suite.txt:
+// the detector's). -load names the samples of the shard that ran the package,
+// ci-results/load-samples-suite.txt:
 // under trusted load (no row's load1 over 12) a plain-budget overrun fails the unit;
 // under untrusted load it is reported ("advisory: over budget under load <max
 // load1>"); with no samples the load is unknown and the check fails. The -race
@@ -165,17 +170,9 @@
 // (internal/server) that has no testsuite in the junit fails the unit.
 //
 // Phases; each phase's units run in parallel:
-//   1. Core (every build): Lint, Web UI, Suite, E2E, Image, Allure smoke, then
-//      Quality (Quality waits for Suite, E2E and Image without holding an
-//      executor). Suite is ci/suite.sh with BOARD_CI_PLAYWRIGHT=skip (45
-//      minutes, 120 EXTENDED) and E2E is the same script with
-//      BOARD_CI_PLAYWRIGHT=only: the Playwright suite on E2E_WORKERS workers
-//      (2, R6: see Playwright workers below), run once (the script repeats
-//      no failed run, of Playwright or anything else; 60 minutes), in
-//      parallel with Suite, which no longer waits for it. E2E's bound keeps
-//      its slowest measured run at most 70 % of it (board-64: #57 and #58 cut
-//      at the old 40 with 3 and 17 of 1993 tests left; the runs it is judged
-//      on are ci/repocheck/testdata/e2e_unit_minutes.json).
+//   1. Core (every build): the toolchain publish units and Web UI, then the map
+//      (Lint, Vitest, Image, Allure smoke and every shard of the plan), then
+//      Quality. EXTENDED runs the shards and Vitest with -race where Go has it.
 //   2. Stability and Mutation, side by side, once Core passed:
 //      - Stability (EXTENDED=true, or nightly on main): one unit (one
 //        executor) running the three stability runs side by side, each in its
@@ -242,7 +239,7 @@ import groovy.transform.Field
 // Units' results and attempts, shared by the parallel branches.
 @Field def results = [:]        // unit -> 'pass' | 'fail'
 @Field def attemptLog = [:]     // unit -> [attempt maps]
-@Field def signals = [:]        // 'Suite' / 'E2E' / 'Image' / 'Stability' -> true once the unit ended (pass or fail)
+@Field def signals = [:]        // 'Web UI' / 'Stability' -> true once the unit ended (pass or fail)
 @Field def stashedUnits = [:]   // unit -> true once an attempt stashed its results
 @Field String commitSha = ''
 @Field String imageVersion = ''
@@ -260,10 +257,10 @@ import groovy.transform.Field
 @Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 120]
 @Field def waiting = [:]         // unit -> what it waits for while it runs on no node
 @Field boolean limitNoted = false
-// The E2E unit's Playwright worker count, the one place it is set (R6, task
-// 010; at most 3, ci/suitecheck pins that). It reaches e2e/playwright.config.ts
-// as BOARD_E2E_WORKERS, through ci/suite.sh (see its header). Why 2: header.
-@Field final int E2E_WORKERS = 2
+// The package with a test-time budget (ci/pkgtime/budgets.json): the shard
+// that runs it samples the node's load, which the budget is judged by.
+@Field final String BUDGETED_PACKAGE = './internal/server'
+@Field boolean imageTarStashed = false  // the Image unit stashed its image tar
 // Full mutation's units (see the header): every lane of ci/quality.json's
 // mutation_go.lanes in exactly one unit (ci/repocheck checks the union), and
 // lane base carries Stryker, which ci/mutation.sh runs after the unit's
@@ -438,6 +435,28 @@ String amd64Label() {
   return env.BOARD_CI_AMD64_LABEL ?: '(' + poolLabel() + ') && amd64'
 }
 
+String arm64Label() {
+  return env.BOARD_CI_ARM64_LABEL ?: '(' + poolLabel() + ') && arm64'
+}
+
+// The pool's nodes of 8 GB of memory or more, for a shard of the docker class.
+String dockerLabel() {
+  return env.BOARD_CI_DOCKER_LABEL ?: '(' + poolLabel() + ') && (mem-8g || mem-12g || mem-16g || mem-32g || mem-64g)'
+}
+
+// Whether a node of the label is online. A list that cannot be read says yes.
+boolean anyOnline(String label) {
+  try {
+    return !labelNodes(label).isEmpty()
+  } catch (Throwable e) {
+    if (endStatus(e, [start: 1L, stage: 'run']) == null) {
+      throw e
+    }
+    echo "the online nodes of '${label}' cannot be read: ${e}"
+    return true
+  }
+}
+
 // The pool and its online nodes, for the build's log only: a list that cannot
 // be read fails nothing.
 def notePool() {
@@ -568,9 +587,9 @@ int unitSh(Map m) {
   writeFile file: '.unit-command', text: m.script + '\n'
   // A unit marked sample: true runs under ci/loadsample.sh, which appends a
   // row of load average, CPU busy and iowait per minute to the unit's own
-  // ci-results file (its samples: key; Suite and E2E are stashed and unstashed
-  // into one ci-results/, so each unit has a file name of its own) for the
-  // whole run of its command.
+  // ci-results file (its samples: key; every unit's stash is unstashed into one
+  // ci-results/, so a sampled unit has a file name of its own) for the whole
+  // run of its command.
   String sampler = env.BOARD_UNIT_SAMPLE ? "ci/loadsample.sh \"\$BOARD_CI_OUT/${env.BOARD_UNIT_SAMPLES_FILE}\" -- " : ''
   int rc = unitStep(sampler + 'ci/unitrun.sh "$BOARD_UNIT_NAME" "$BOARD_UNIT_BOUND_SECONDS" "$BOARD_CI_OUT" -- sh -xe .unit-command')
   String summary = "${env.BOARD_CI_OUT}/unit-failure-${slug(env.BOARD_UNIT_NAME)}.txt"
@@ -596,15 +615,29 @@ int unitSh(Map m) {
 // BOARD_CI_REGISTRY, BOARD_CI_REGISTRY_USER and BOARD_CI_REGISTRY_CREDENTIALS_ID,
 // a secret text credential (the user's password) bound for this one step.
 def ciImage() {
-  String id = sh(returnStdout: true, script: 'printf %s "${BOARD_CI_REGISTRY:+${BOARD_CI_REGISTRY_CREDENTIALS_ID:-}}"').trim()
   int rc = 0
+  withRegistryPassword { rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh') }
+  return rc
+}
+
+// Runs body with the registry's password bound, when the site names the
+// credential that holds it.
+def withRegistryPassword(Closure body) {
+  String id = sh(returnStdout: true, script: 'printf %s "${BOARD_CI_REGISTRY:+${BOARD_CI_REGISTRY_CREDENTIALS_ID:-}}"').trim()
   if (id) {
     withCredentials([string(credentialsId: id, variable: 'REGISTRY_PASSWORD')]) {
-      rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')
+      body()
     }
   } else {
-    rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')
+    body()
   }
+}
+
+// A publish unit's command: the toolchain image of this node's architecture,
+// built and pushed only when the registry does not hold it (R1).
+int publishImage() {
+  int rc = 0
+  withRegistryPassword { rc = unitStep('ci/image-publish.sh') }
   return rc
 }
 
@@ -631,10 +664,13 @@ def tryUnit(Map u, Map a, int bound) {
         imageVersion = sh(returnStdout: true, script: 'git describe --tags --exact-match HEAD 2>/dev/null || git rev-parse --short=7 HEAD').trim()
       }
       a.stage = 'image'
-      rc = ciImage()
-      if (rc != 0) {
-        a.status = "${rc}"
-        return
+      // A publish unit builds the image itself, and only when it is missing.
+      if (!u.publishes) {
+        rc = ciImage()
+        if (rc != 0) {
+          a.status = "${rc}"
+          return
+        }
       }
       // The cleanup id comes from ci/attempt-id.sh (tested by ci/repocheck): it
       // names the job, because build numbers repeat across branches and PR-1
@@ -1187,6 +1223,154 @@ def unitMarkingStage(Map u) {
   }
 }
 
+// The toolchain publish units, one to an architecture with a node online. A
+// publish that fails costs no build: a unit that finds no image in the registry
+// builds its own.
+def publishBranches() {
+  def branches = [:]
+  for (arch in [[name: 'amd64', label: amd64Label()], [name: 'arm64', label: arm64Label()]]) {
+    if (anyOnline(arch.label)) {
+      Map u = [name: 'Toolchain ' + arch.name, minutes: 30, label: arch.label, publishes: true, body: { publishImage() }]
+      branches[u.name] = publishBranch(u)
+    } else {
+      echo "no ${arch.name} node is online: its toolchain image is not published by this build"
+    }
+  }
+  return branches
+}
+
+def publishBranch(Map u) {
+  return {
+    stage(u.name) {
+      catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE', catchInterruptions: false) {
+        runUnit(u)
+      }
+    }
+  }
+}
+
+// ci/shards.json as the map needs it: each shard's id, class and members, and
+// the pinned members. Read line by line, one field or member to a line, the
+// form ci/shardplan writes and ci/shard.sh reads.
+@NonCPS
+Map readShardPlan(String text) {
+  def shards = []
+  def pinned = []
+  Map shard = null
+  boolean members = false
+  for (String raw : text.split('\n')) {
+    String line = raw.trim()
+    String[] quoted = line.split('"')
+    if (line.startsWith('"id": "')) {
+      shard = [id: quoted[3], cls: '', members: []]
+      shards << shard
+    } else if (line.startsWith('"class": "')) {
+      shard.cls = quoted[3]
+    } else if (line.startsWith('"member": "')) {
+      pinned << quoted[3]
+    } else if (line.startsWith('"members": [') && line.endsWith('[')) {
+      members = true
+    } else if (members && line.startsWith(']')) {
+      members = false
+    } else if (members) {
+      shard.members << quoted[1]
+    }
+  }
+  return [shards: shards, pinned: pinned]
+}
+
+// The lanes of the map. Lint and Vitest run on any node of the pool; the image
+// build with its checks runs the amd64 vh and Allure smoke the agent's JRE, so
+// both ask for no label and run on amd64.
+List laneUnits() {
+  def units = []
+  // gofmt, go vet, tidy drift, golangci-lint.
+  units << [name: 'Lint', minutes: 30, cpus: 2, label: poolLabel(), body: { unitStep('ci/run.sh ci/lint.sh') }]
+  units << [name: 'Vitest', minutes: 30, label: poolLabel(), body: { unitSh(script: 'ci/shard.sh vitest') }]
+  // Both platforms cross-built and never pushed; the amd64 image is run
+  // and probed. The root Dockerfile is built once per architecture, by the
+  // one ci/image-build.sh below: the release dry run (ci/release-check.sh)
+  // reuses that build's OCI tar and docker-save tar and builds no image of
+  // its own (ci/repocheck imagebuildonce_test.go). It also unstashes the Web UI
+  // unit's build, so the image (ci/image-build.sh's named context `web`) and the dry
+  // run's release binaries embed it and nothing builds the UI again
+  // (ci/release-build.sh).
+  units << [name: 'Image', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],
+            body: {
+              int rc = unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"')
+              if (rc != 0) {
+                return rc
+              }
+              // The release dry run (SPEC 12.5): every asset built at this commit and
+              // checked, nothing published.
+              unitStep('ci/release-check.sh "$BOARD_CI_OUT"')
+            },
+            extraStash: {
+              stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
+              imageTarStashed = true
+            }]
+  units << [name: 'Allure smoke', minutes: 15, cpus: 1,
+            body: {
+              unitStep('''
+                set -e
+                mkdir -p allure-smoke/fixture/allure-results
+                BOARD_ALLURE_FIXTURE_OUT=/w/allure-smoke/fixture/allure-results \
+                  ci/run.sh go test -count=1 -run '^TestAllureFormatterWritesResultsForAFixtureRun$' ./features/
+                ALLURE_CACHE_DIR="$HOME/.cache/board-allure" ci/allure-smoke.sh allure-smoke/fixture allure-smoke/report
+              ''')
+            }]
+  return units
+}
+
+// The unit of one shard of the plan (R2, R4): ci/shard.sh runs it on a node of
+// its class, any pool node for `light` and one of 8 GB or more for `docker`,
+// and on amd64 when a member of it is pinned there.
+Map shardUnit(Map shard, List pinned) {
+  String id = shard.id
+  String label = shard.members.any { pinned.contains(it) } ? amd64Label() : shard.cls == 'docker' ? dockerLabel() : poolLabel()
+  Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],
+           body: { unitSh(script: 'ci/shard.sh ' + id) }]
+  // ci/pkgtime judges the budgeted package's time by the load of its own shard.
+  if (shard.members.contains(BUDGETED_PACKAGE)) {
+    u.sample = true
+    u.samples = 'load-samples-suite.txt'
+  }
+  return u
+}
+
+// The parallel map (R4): every lane and every shard of the plan, each a unit of
+// its own, started together; none waits for another but on an input it reads.
+// Returns the units' names.
+List runMap(Map plan) {
+  def units = laneUnits()
+  for (shard in plan.shards) {
+    units << shardUnit(shard, plan.pinned)
+  }
+  def branches = [:]
+  units.each { u -> branches[u.name] = unitBranch(u) }
+  parallel branches
+  return units.collect { it.name }
+}
+
+// The results of every unit of the map that stashed any, into this workspace.
+// A unit that left none (it never got a node, or its agent was lost before the
+// partial stash) is named; its failure has failed the build already.
+def unstashResults(List names) {
+  def lost = names.findAll { !stashedUnits[it] }
+  if (lost) {
+    echo 'Quality: no results to read from ' + lost.join(', ') + ' (' +
+         lost.collect { it + ': ' + (results[it] ?: 'no result') + ', ' + (attemptLog[it] ? attemptSummary(attemptLog[it]) : 'no attempt') }.join('; ') + ')'
+  }
+  for (name in names) {
+    if (stashedUnits[name]) {
+      unstash 'res-' + slug(name)
+    }
+  }
+  if (imageTarStashed) {
+    unstash 'image'
+  }
+}
+
 @NonCPS
 String timingReport() {
   def lines = ['| unit | result | attempt | node | queue (min) | run (min) | outcome |',
@@ -1263,127 +1447,85 @@ pipeline {
           env.CI_MUTATION = mode ? 'true' : 'false'
           env.CI_MUTATION_MODE = mode ?: 'diff'
           env.BOARD_CI_GO_EXTRA_FLAGS = nightly ? '-race' : ''
-          env.BOARD_E2E_WORKERS = "${E2E_WORKERS}"
           def lanes = ['core'] + (nightly ? ['stability'] : []) + (env.CI_MUTATION == 'true' ? ["mutation(${env.CI_MUTATION_MODE})"] : [])
-          currentBuild.description = 'int21h-ws: ' + lanes.join(' + ') + (nightly ? ' (-race)' : '')
-          def units = []
-          // gofmt, go vet, tidy drift, golangci-lint.
-          units << [name: 'Lint', minutes: 30, cpus: 2, body: { unitStep('ci/run.sh ci/lint.sh') }]
-          // The web UI, built once per build (R9 l): ci/web-build.sh writes
-          // internal/webui/dist, which the unit stashes as web-dist. Suite, E2E and
-          // Quality (needs, below) wait for it and unstash it, and run no web build
-          // of their own (ci/suite.sh finds the build's marker), and the Image unit's
-          // image embeds it too (ci/image-build.sh passes it as the Dockerfile's named
-          // context `web`).
-          units << [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
-                    body: { unitStep('ci/run.sh ci/web-build.sh') },
-                    extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
-          // Everything but Playwright: Vitest, the Go passes and the merged files
-          // (BOARD_CI_PLAYWRIGHT=skip, ci/suite.sh header), on the stashed web build.
-          units << [name: 'Suite', minutes: nightly ? 120 : 45, cpus: 4, signal: 'Suite', after: 'Web UI', needs: ['web-dist'], sample: true, samples: 'load-samples-suite.txt',
-                    body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }]
-          // Playwright alone (BOARD_CI_PLAYWRIGHT=only): every spec, on
-          // E2E_WORKERS workers, run once with no repeat of a failed run. 60 minutes on every build:
-          // the slowest recorded run at most 70 % of it (header, board-64).
-          units << [name: 'E2E', minutes: 60, cpus: 3, signal: 'E2E', sample: true, after: 'Web UI', needs: ['web-dist'], samples: 'load-samples.txt',
-                    body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh') }]
-          // Both platforms cross-built and never pushed; the amd64 image is run
-          // and probed. The root Dockerfile is built once per architecture, by the
-          // one ci/image-build.sh below: the release dry run (ci/release-check.sh)
-          // reuses that build's OCI tar and docker-save tar and builds no image of
-          // its own (ci/repocheck imagebuildonce_test.go). It also unstashes the Web UI
-          // unit's build, so the image (ci/image-build.sh's named context `web`) and the dry
-          // run's release binaries embed it and nothing builds the UI again
-          // (ci/release-build.sh).
-          units << [name: 'Image', minutes: 30, cpus: 1, signal: 'Image', after: 'Web UI', needs: ['web-dist'],
-                    body: {
-                      int rc = unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"')
-                      if (rc != 0) {
-                        return rc
-                      }
-                      // The release dry run (SPEC 12.5): every asset built at this commit and
-                      // checked, nothing published.
-                      unitStep('ci/release-check.sh "$BOARD_CI_OUT"')
-                    },
-                    extraStash: { stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true }]
-          units << [name: 'Allure smoke', minutes: 15, cpus: 1,
-                    body: {
-                      unitStep('''
-                        set -e
-                        mkdir -p allure-smoke/fixture/allure-results
-                        BOARD_ALLURE_FIXTURE_OUT=/w/allure-smoke/fixture/allure-results \
-                          ci/run.sh go test -count=1 -run '^TestAllureFormatterWritesResultsForAFixtureRun$' ./features/
-                        ALLURE_CACHE_DIR="$HOME/.cache/board-allure" ci/allure-smoke.sh allure-smoke/fixture allure-smoke/report
-                      ''')
-                    }]
-          def branches = [:]
-          units.each { u -> branches[u.name] = unitBranch(u) }
-          // The quality gates read Suite's coverage, E2E's results and Image's tar: wait for all three.
-          branches['Quality'] = {
-            stage('Quality') {
-              waiting['Quality'] = 'the Suite, E2E and Image units'
-              waitUntil(initialRecurrencePeriod: 15000) { signals['Suite'] == true && signals['E2E'] == true && signals['Image'] == true }
-              waiting.remove('Quality')
-              catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                env.QUALITY_RESULT = 'failing'
-                // A unit that left no stash at all (it never got a node, or its
-                // agent was lost before the partial stash) is named here, instead
-                // of Quality failing on its missing stash. A unit that failed or
-                // was cut has a stash, and Quality's units section names it.
-                def lost = ['Suite', 'E2E', 'Image'].findAll { !stashedUnits[it] }
-                if (lost) {
-                  results['Quality'] = 'fail'
-                  error('Quality: no results to read from ' + lost.join(', ') + ' (' +
-                        lost.collect { it + ': ' + (results[it] ?: 'no result') + ', ' + (attemptLog[it] ? attemptSummary(attemptLog[it]) : 'no attempt') }.join('; ') + ')')
-                }
-                runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: ['res-suite', 'res-e2e', 'res-image', 'image', 'web-dist'],
-                         body: {
-                           if (env.CI_NIGHTLY == 'true') {
-                             // Nightly only (concurrent builds share the volume): fresh govulncheck
-                             // data, and the Go build cache bounded by BOARD_CI_GOCACHE_MAX_MB.
-                             int trim = unitStep("ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'", 'trim')
-                             if (trim != 0) {
-                               return trim
-                             }
+          currentBuild.description = 'pool: ' + lanes.join(' + ') + (nightly ? ' (-race)' : '')
+          // Before the map: the toolchain image of both architectures, and the
+          // web UI, built once per build (R9 l): ci/web-build.sh writes
+          // internal/webui/dist, which the unit stashes as web-dist. The shards,
+          // Image and Quality (needs) unstash it and run no web build of their own
+          // (ci/shard.sh finds the build's marker), and the Image unit's image embeds
+          // it too (ci/image-build.sh passes it as the Dockerfile's named context `web`).
+          def webUI = [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
+                       body: { unitStep('ci/run.sh ci/web-build.sh') },
+                       extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
+          def before = publishBranches()
+          before['Web UI'] = unitBranch(webUI)
+          parallel before
+          // The map, and Quality once every unit of it has ended, pass or fail.
+          waiting['Quality'] = 'the map to end'
+          List mapped = runMap(readShardPlan(readTrusted('ci/shards.json')))
+          waiting.remove('Quality')
+          stage('Quality') {
+            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+              env.QUALITY_RESULT = 'failing'
+              runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: ['web-dist'], prepare: { unstashResults(mapped) },
+                       body: {
+                         if (env.CI_NIGHTLY == 'true') {
+                           // Nightly only (concurrent builds share the volume): fresh govulncheck
+                           // data, and the Go build cache bounded by BOARD_CI_GOCACHE_MAX_MB.
+                           int trim = unitStep("ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'", 'trim')
+                           if (trim != 0) {
+                             return trim
                            }
-                           // Quality builds no web UI: it unstashes the Web UI unit's dist
-                           // (needs above). It runs `npm ci` only because crap-ts and the
-                           // openapi gates read web/node_modules, which Suite installed in
-                           // its own workspace, not this one.
-                           int rc = unitStep("ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'", 'npm')
-                           if (rc != 0) {
-                             return rc
-                           }
-                           int gates = unitStep('ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred', 'gates')
-                           // The gates' own status, for ci/cause.sh: a unit failure that
-                           // ci/pkgtime's trusted-load line explains is a timing cause only when
-                           // the gates passed (quality-gates-rc.txt is 0).
-                           writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
-                           // R9 e: the Suite unit's Go junit holds each budgeted package
-                           // (ci/pkgtime/budgets.json) to its test time; the gates above and
-                           // this check both run, and either failing fails the unit.
-                           // A -race build (nightly, EXTENDED) is held to ci/pkgtime/budgets-race.json,
-                           // R9 e's 110 s (raised once, by operator ruling,): the race detector's slowdown is not the package's.
-                           // -load names the Suite unit's samples (ci-results/load-samples-suite.txt) and
-                           // makes the plain budget hard under trusted load (no row's load1 over 12): an
-                           // overrun then fails the unit. Under untrusted load (a row over 12) it is an
-                           // "advisory: over budget under load <max load1>" line, and with no samples file
-                           // or no row the load is unknown and the check fails. The -race budget is
-                           // advisory in every case (operator ruling: the detector's slowdown is not the
-                           // package's); -race only names it in the advisory line. A missing testsuite fails.
-                           // ci/goexec.sh (go build, then run) keeps pkgtime's own status, which go run
-                           // would make 1: 3 is a failure on the trusted budget verdict alone, the unit's
-                           // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
-                           String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
-                           String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
-                           int budgets = unitStep("ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}", 'budgets')
-                           gates != 0 ? gates : budgets
-                         }])
-                env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
-              }
+                         }
+                         // Quality builds no web UI: it unstashes the Web UI unit's dist
+                         // (needs above). It runs `npm ci` only because crap-ts and the
+                         // openapi gates read web/node_modules.
+                         int rc = unitStep("ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'", 'npm')
+                         if (rc != 0) {
+                           return rc
+                         }
+                         // Every shard's results merged, and "N/M shards passed". Status 1
+                         // is a shard that did not pass, whose unit is red by itself, or a
+                         // leg divergence, which the report's ci/flakygate.sh fails: only a
+                         // merge that could not be made (2) stops Quality.
+                         int merged = unitStep('ci/run.sh ci/shard-merge.sh "$BOARD_CI_OUT"', 'merge')
+                         if (merged > 1) {
+                           return merged
+                         }
+                         int gates = unitStep('ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred', 'gates')
+                         // The gates' own status, for ci/cause.sh: a unit failure that
+                         // ci/pkgtime's trusted-load line explains is a timing cause only when
+                         // the gates passed (quality-gates-rc.txt is 0).
+                         writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
+                         // R9 e: the merged Go junit holds each budgeted package
+                         // (ci/pkgtime/budgets.json) to its test time; the gates above and
+                         // this check both run, and either failing fails the unit.
+                         // A -race build (nightly, EXTENDED) is held to ci/pkgtime/budgets-race.json,
+                         // R9 e's 110 s (raised once, by operator ruling,): the race detector's slowdown is not the package's.
+                         // -load names the samples of the shard that ran the budgeted package
+                         // (ci-results/load-samples-suite.txt) and
+                         // makes the plain budget hard under trusted load (no row's load1 over 12): an
+                         // overrun then fails the unit. Under untrusted load (a row over 12) it is an
+                         // "advisory: over budget under load <max load1>" line, and with no samples file
+                         // or no row the load is unknown and the check fails. The -race budget is
+                         // advisory in every case (operator ruling: the detector's slowdown is not the
+                         // package's); -race only names it in the advisory line. A missing testsuite fails.
+                         // ci/goexec.sh (go build, then run) keeps pkgtime's own status, which go run
+                         // would make 1: 3 is a failure on the trusted budget verdict alone, the unit's
+                         // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
+                         String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
+                         String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
+                         int budgets = unitStep("ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}", 'budgets')
+                         // The merged report holds the tests of this commit, none missing and
+                         // none doubled (ci/shard-check.sh). Last: its npm installs are not
+                         // part of what the gates scan.
+                         int same = unitStep('ci/run.sh ci/shard-check.sh "$BOARD_CI_OUT"', 'check')
+                         gates != 0 ? gates : budgets != 0 ? budgets : same
+                       }])
+              env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
             }
           }
-          parallel branches
         }
       }
     }
@@ -1516,9 +1658,9 @@ pipeline {
           // the product, not suites or mutants running beside it. Its failure
           // fails the build like any unit's; perf.json is archived with the
           // rest. The body calls sh directly, not unitSh, so it runs under
-          // ci/loadsample.sh itself (as unitSh does for Suite and E2E), into a
+          // ci/loadsample.sh itself (as unitSh does for a sampled shard), into a
           // samples file of its own: the report unstashes res-perf beside
-          // res-suite and res-e2e into one ci-results/, and a shared name would
+          // every other unit's stash into one ci-results/, and a shared name would
           // be overwritten. The report archives it (ci-results/**/*.txt).
           // The unit's exit status is the judge's (ci/perf/judge), a step of its
           // own AFTER ci/loadsample.sh has exited: the sampler writes its closing

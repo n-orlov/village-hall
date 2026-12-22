@@ -315,7 +315,7 @@ func TestImageCiStepBuildsBothPlatformsAndPushesNothing(t *testing.T) {
 // (Quality's need for that stash is qualityProblems's).
 func imageUnitProblems(jf string) []string {
 	var problems []string
-	core, _ := jenkinsStage(jf, "Core")
+	core := lanesBody(jf)
 	i := strings.Index(core, "units << [name: 'Image'")
 	if i < 0 {
 		return []string{"Core has no Image unit"}
