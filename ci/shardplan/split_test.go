@@ -212,6 +212,35 @@ func TestSplitCutsByTitleWithoutUsableTestTimes(t *testing.T) {
 	}
 }
 
+// A test's annotations are properties of its testcase too, and may have the name
+// of the reporter's, which comes after them: the last one is the title.
+func TestSplitReadsTheReportersTitleAfterAnnotations(t *testing.T) {
+	annotated := func(name string, ids ...string) string {
+		out := `<testcase name="` + name + `"><properties>`
+		for _, id := range ids {
+			out += `<property name="shard-plan-title-id" value="` + id + `"></property>`
+		}
+		return out + `<property name="issue" value="x"></property></properties></testcase>`
+	}
+	for name, cases := range map[string]string{
+		"an annotation naming another test": annotated("Alpha", "Beta", "Alpha") + `<testcase name="Beta"/>`,
+		"two tests with one annotation":     annotated("Alpha", "Gamma", "Alpha") + annotated("Beta", "Gamma", "Beta"),
+		"several annotations":               annotated("Alpha", "Beta", "", "Beta", "Alpha") + annotated("Beta", "Alpha", "Beta"),
+		"an empty annotation":               annotated("Alpha", "", "Alpha") + annotated("Beta", "", "Beta"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			parts := partsOf(untimedPlan(t, 480, cases), "e2e/a11y.spec.ts")
+			if len(parts) != 2 || parts[0].Seconds != 240 || parts[1].Seconds != 240 {
+				t.Fatalf("two untimed tests of a 480 s file are cut into %+v, want two parts of 240 s", parts)
+			}
+			listed := slices.Concat(parts[0].Tests, parts[1].Tests)
+			if len(listed) != 1 || (listed[0] != "Alpha" && listed[0] != "Beta") || parts[0].Rest == parts[1].Rest {
+				t.Errorf("parts %+v, want one that lists Alpha or Beta and one that takes the rest", parts)
+			}
+		})
+	}
+}
+
 // The parts name tests by the titles the spec gives them, where the JUnit file's
 // name attribute, or an XML parser's reading of it, is another string.
 func TestSplitKeepsTitlesTheReportAlters(t *testing.T) {

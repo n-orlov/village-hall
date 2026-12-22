@@ -6,11 +6,13 @@ package repocheck
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -249,9 +251,24 @@ func splitSpec(t *testing.T, paths [][]string) string {
 	return spec
 }
 
+// annotatedTests are tests whose annotations are written under the name of the
+// property the planner reads a test's title from, or under a name the junit
+// reporter writes as it: it drops a control character and writes a list of one
+// as its member. Most of them name the recorded test "pays by card".
+const annotatedTests = `test('notes an alias', { annotation: { type: 'shard-plan-title-id', description: 'pays by card' } }, ran('notes an alias'));
+test('aliases when run', () => { test.info().annotations.push({ type: 'shard-plan-title-id', description: 'pays by card' }); ran('aliases when run')(); });
+test.describe('Grouped', { annotation: { type: 'shard-plan-title-id', description: 'pays by card' } }, () => {
+  test('inherits an alias', ran('Grouped › inherits an alias'));
+  test('inherits it too', ran('Grouped › inherits it too'));
+});
+test('aliases by a dropped character', { annotation: { type: 'shard-plan-\u0007title-id', description: 'pays by card' } }, ran('aliases by a dropped character'));
+test('aliases by a list', () => { test.info().annotations.push({ type: ['shard-plan-title-id'] as unknown as string, description: 'pays by card' }); ran('aliases by a list')(); });
+test('names no test', { annotation: [{ type: 'shard-plan-title-id', description: 'no such title' }, { type: 'shard-plan-title-id' }] }, ran('names no test'));
+`
+
 // The parts of a spec that the planner splits by title run each of its tests in
 // exactly one part, and a test added later in the rest part alone, whatever the
-// titles look like. This runs Playwright itself: its report of the whole file,
+// titles look like and whatever the tests are annotated with. This runs Playwright itself: its report of the whole file,
 // the tests' times taken out, is the planner's input, and each part is run by
 // the commands ci/shard.sh prints for it.
 func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
@@ -306,6 +323,12 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 		{"Bell\x01rings"}, {`Bell\u0007rings`}, {"Deland C1"}, {"Nul"}, {"Noncharacter"}, {"Noncharacter\ufffd"},
 		{`Half \ud800`}, {"Escaped \a"}, {`Escaped \u005cu0007`},
 	}
+	annotated := [][]string{
+		{"notes an alias"}, {"aliases when run"}, {"Grouped", "inherits an alias"}, {"Grouped", "inherits it too"},
+		{"aliases by a dropped character"}, {"aliases by a list"}, {"names no test"},
+	}
+	// whole is the spec with the tests of paths and the annotated ones.
+	whole := func(paths [][]string) string { return splitSpec(t, paths) + annotatedTests }
 	title := func(path []string) string { return strings.Join(path, " › ") }
 	specFile := filepath.Join(dir, filepath.FromSlash(member))
 	// ran is the titles of the tests that ran, from the file they write.
@@ -327,8 +350,9 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 	}
 
 	// The named build: a run of the whole file, with no time for any test and
-	// 960 s for the file.
-	writeShardFile(t, specFile, splitSpec(t, recorded), 0o644)
+	// 33 s for each in the file's time, so that a part holds seven.
+	writeShardFile(t, specFile, whole(recorded), 0o644)
+	recorded = slices.Concat(recorded, annotated)
 	must(`mkdir build && cd e2e && E2E_OUT=../build npx playwright test --no-deps '/checkout\.spec\.ts$'`)
 	if got := ran("build"); len(got) != len(recorded) {
 		t.Fatalf("the whole file ran %q", got)
@@ -338,7 +362,7 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 		t.Fatal(err)
 	}
 	untimed := regexp.MustCompile(`(<testcase [^>]*?) time="[^"]*"`).ReplaceAllString(string(report), "$1")
-	untimed = regexp.MustCompile(`(<testsuite [^>]*?) time="[^"]*"`).ReplaceAllString(untimed, `$1 time="960"`)
+	untimed = regexp.MustCompile(`(<testsuite [^>]*?) time="[^"]*"`).ReplaceAllString(untimed, `$1 time="`+strconv.Itoa(33*len(recorded))+`"`)
 	writeShardFile(t, filepath.Join(dir, "build", "junit-playwright.xml"), untimed, 0o644)
 	for _, name := range []string{"junit-go.xml", "junit-features-gotestsum.xml", "junit-features-postgres-gotestsum.xml"} {
 		writeShardFile(t, filepath.Join(dir, "build", name), `<testsuites><testsuite name="x"/></testsuites>`, 0o644)
@@ -364,7 +388,7 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 			}
 		}
 	}
-	if len(parts) < 4 || restID == "" || seconds < 959 || seconds > 961 {
+	if len(parts) < 4 || restID == "" || math.Abs(seconds-33*float64(len(recorded))) > 1 {
 		t.Fatalf("%s is cut into %+v", member, parts)
 	}
 
@@ -391,6 +415,17 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 		return by
 	}
 	before := runners()
+	// Each test is a title of its own to the planner: with no test timed, a
+	// part's seconds are its share of the file's by the tests it runs.
+	for _, s := range parts {
+		count := len(ran("ci-results/playwright-" + s.ID))
+		if want := 33 * float64(count); math.Abs(s.Seconds-want) > 1 {
+			t.Errorf("part %s holds %g s and runs %d of the %d tests, want %.1f s", s.ID, s.Seconds, count, len(recorded), want)
+		}
+		if !s.Rest && len(s.Tests) != count {
+			t.Errorf("part %s lists %q and runs %d tests", s.ID, s.Tests, count)
+		}
+	}
 	for _, p := range recorded {
 		if got := before[title(p)]; len(got) != 1 {
 			t.Errorf("%q runs in %v, want one part", title(p), got)
@@ -411,7 +446,8 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 		t.Errorf("the parts ran %d tests, want %d: %v", len(before), len(recorded), before)
 	}
 
-	writeShardFile(t, specFile, splitSpec(t, slices.Concat(added, recorded)), 0o644)
+	// recorded ends with the annotated tests, which the spec writes itself.
+	writeShardFile(t, specFile, whole(slices.Concat(added, recorded[:len(recorded)-len(annotated)])), 0o644)
 	after := runners()
 	for _, p := range recorded {
 		if got := after[title(p)]; !slices.Equal(got, before[title(p)]) {

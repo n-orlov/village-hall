@@ -157,10 +157,13 @@ Whole means to the character, the ends of lines included. Playwright's JUnit
 file cannot hold every title: it drops control characters. So the plan writes
 such a character, and a noncharacter or half a surrogate pair, as `\uXXXX` (and
 the backslash of a title that spells `\uXXXX` itself as `\u005c`), and
-`e2e/part-reporter.ts`, which is in every run of the config, leaves the title in
-that form in the JUnit file, as the test's property `shard-plan-title-id`, when
-it is not the test's name. The planner takes the property over the name. A
-report made with a `--reporter` flag has no such property: do not plan from one.
+`e2e/part-reporter.ts`, which is in every run of the config, leaves every test's
+title in that form in the JUnit file, as the test's property
+`shard-plan-title-id`. A test's own annotations are properties too, and one of
+them may have that name, so the reporter appends its own after them and the
+planner reads the last one, over the name: no annotation changes which title a
+test is. A report made with a `--reporter` flag has no property of the
+reporter's: do not plan from one.
 
 `worker-isolation.spec.ts` is never split: its two tests meet in one run.
 `ci/repocheck` holds each split file to one rest part and to no title in two

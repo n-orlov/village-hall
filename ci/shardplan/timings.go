@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -37,18 +38,19 @@ type junitCase struct {
 	} `xml:"properties>property"`
 }
 
-// idProperty holds the id of a test whose name in the JUnit file is not its id
-// (e2e/part-reporter.ts).
+// idProperty holds the id of a spec's test (e2e/part-reporter.ts).
 const idProperty = "shard-plan-title-id"
 
 // The start of a title's own text that reads like an escape in an id.
 var escapeLike = regexp.MustCompile(`\\(u[0-9a-f]{4})`)
 
 // titleID is the id of a spec's test: its title path, as e2e/part-reporter.ts
-// computes it from the test. A report made without that reporter has no
-// idProperty, and the name is all there is.
+// computes it from the test. That reporter appends its idProperty after the
+// test's own annotations, which may be written under the same name, so the last
+// one is read. A report made without the reporter has none of its own, and the
+// name is all there is.
 func titleID(c junitCase) string {
-	for _, p := range c.Properties {
+	for _, p := range slices.Backward(c.Properties) {
 		if p.Name == idProperty {
 			return p.Value
 		}

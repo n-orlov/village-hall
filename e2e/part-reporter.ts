@@ -7,7 +7,9 @@
 // It is a reporter because only Reporter.preprocess can leave tests out of a run by a rule of our own.
 //
 // It also gives the junit reporter what the next plan needs. That one drops control characters from a test's name, so
-// a test whose id is not its name gets the id as an annotation, which the report holds as a <property>.
+// every test gets its id as an annotation, which the report holds as a <property>. The planner reads the last property
+// of that name. A test's own annotations may have its type, or a type the junit reporter writes as it (it drops
+// characters from that too), so this one is appended after them, to every test, and no other counts.
 import { readFileSync } from 'node:fs';
 import type { FullConfig, Reporter, Suite, TestCase } from '@playwright/test/reporter';
 
@@ -20,15 +22,10 @@ const idProperty = 'shard-plan-title-id';
 // eslint-disable-next-line no-control-regex
 const unsafe = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ufffe\uffff]|\p{Surrogate}|\\(?=u[0-9a-f]{4})/gu;
 
-// The titles below the file, describes first, joined as the junit reporter names a test. The root, the project and the
-// file come before them.
-function titlePath(test: TestCase): string {
-  return test.titlePath().slice(3).join(' › ');
-}
-
-// The title path with every unsafe character as \uXXXX.
+// The titles below the file, describes first, joined as the junit reporter names a test (the root, the project and the
+// file come before them), with every unsafe character as \uXXXX.
 function titleId(test: TestCase): string {
-  return titlePath(test).replace(unsafe, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return test.titlePath().slice(3).join(' › ').replace(unsafe, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 interface Part {
@@ -70,8 +67,7 @@ export default class PartReporter implements Reporter {
   // anew each time it ends.
   onEnd(): void {
     for (const test of this.suite?.allTests() ?? []) {
-      const id = titleId(test);
-      if (id !== titlePath(test)) test.annotations.push({ type: idProperty, description: id });
+      test.annotations.push({ type: idProperty, description: titleId(test) });
     }
   }
 
