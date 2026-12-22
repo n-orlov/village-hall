@@ -169,6 +169,10 @@ pipeline {
     timeout(time: 600, unit: 'MINUTES')
   }
 
+  environment {
+    BOARD_CI_CACHE_VOLUME = 'board-go-cache-jenkins'
+  }
+
   stages {
     stage('Measure') {
       steps {
