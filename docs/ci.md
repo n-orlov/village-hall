@@ -19,6 +19,39 @@ fails on an unpinned one. Build it once by hand:
 
     docker build -t board-ci:local -f ci/Dockerfile ci
 
+### On a Jenkins node: pulled, else built
+
+`ci/jenkins-image.sh` provides `board-ci:local` on the node a unit holds. With no
+registry set it builds it there, as above. With one set it pulls
+`<registry>/board-ci:<tag>-<arch>` and tags it `board-ci:local`:
+
+- `<tag>` is printed by `ci/image-tag.sh`: a hash of `ci/Dockerfile`, the files its
+  `COPY` and `ADD` lines take from `ci/`, and `ci/.dockerignore` if there is one.
+  Another file under `ci/` does not change it. A `COPY` source the script cannot
+  read back (a wildcard, a variable, a URL, a JSON array, a heredoc) is an error:
+  name each file;
+- `<arch>` is the node's own, `amd64` or `arm64`.
+
+A registry that does not answer, a missing tag, a refused login or any other
+failure there falls back to the local build (a login is cut after 60 seconds, a
+pull after 10 minutes), so a build never depends on the registry.
+
+The registry is three settings, environment variables the Jenkins site sets for
+the job (like the dependency cache below); no address or user is in this
+repository:
+
+| setting | what it holds |
+|---|---|
+| `BOARD_CI_REGISTRY` | the registry's address, with an optional path; unset: every node builds locally |
+| `BOARD_CI_REGISTRY_USER` | the user that logs in |
+| `BOARD_CI_REGISTRY_CREDENTIALS_ID` | the ID of the Jenkins secret text credential holding that user's password |
+
+With no user or credential the pull is anonymous. The `Jenkinsfile` binds the
+credential as `REGISTRY_PASSWORD` around `ci/jenkins-image.sh` alone, and the script
+passes it to `docker login` on stdin, in a temporary docker config it removes.
+A credential ID that names no credential fails the unit. `ci/repocheck/ciimage_test.go`
+runs both scripts, the image one against a stub `docker`.
+
 ## Running a command: `ci/run.sh`
 
 `ci/run.sh <command...>` runs the command in a throwaway sibling container of
@@ -327,8 +360,8 @@ a **unit**: its own parallel branch, with its own retry policy, that checks the
 build's commit out into its own workspace on the one agent every unit uses
 (`int21h-ws`, reached through the single label constant `AMD`, `board-test &&
 amd64 && docker`, with 4 executors; no unit asks for an arm64 or any other
-label), builds `board-ci:local` (`ci/jenkins-image.sh`, cached by the Docker
-daemon; the cache volume `board-go-cache-jenkins`,
+label), provides `board-ci:local` (`ci/jenkins-image.sh`, pulled or built, see
+"Toolchain image"; cached by the Docker daemon; the cache volume `board-go-cache-jenkins`,
 chowned to the agent's uid once), runs, and removes the sibling and
 Testcontainers containers its attempt labelled (`ralphd.run=<attempt id>`, by
 exact ID; the id comes from `ci/attempt-id.sh` (job, build number, unit and attempt, tested by `ci/repocheck/attemptid_test.go`), so a build of another branch with the same number never matches). The Mutation units are no exception (each parallel unit has its own attempt id, so none reaps another's containers): `ci/mutation.sh` scrubs every `BOARD_*`
@@ -1550,8 +1583,8 @@ Scripts, each run through `ci/run.sh` unless noted:
   test (`deployed_test.go`) starts the loaded image as the deployment does.
 - `ci/stability.sh`: the suite N times, each run labelled by the exit status of
   `go test` itself.
-- On the Jenkins agent, outside `ci/run.sh`: `ci/jenkins-image.sh` (builds
-  `board-ci:local` and fixes the cache volume's owner), `ci/allure-report.sh`
+- On the Jenkins agent, outside `ci/run.sh`: `ci/jenkins-image.sh` (pulls or builds
+  `board-ci:local` and fixes the cache volume's owner; `ci/image-tag.sh` names the tag), `ci/allure-report.sh`
   (pinned, checksum-verified Allure CLI), `ci/allure-smoke.sh`,
   `ci/jenkins-report.sh` and `ci/summary.sh` (the Allure report and CI summary
   pages).

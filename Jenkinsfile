@@ -65,8 +65,10 @@
 // Each attempt reports node, queue wait and run time; the build page gets a
 // per-unit timing table (ci-results/distributed/timing.md).
 //
-// Each unit checks out the build's commit in its own workspace, builds
-// board-ci:local (ci/jenkins-image.sh; cached by the Docker daemon), runs,
+// Each unit checks out the build's commit in its own workspace, provides
+// board-ci:local (ci/jenkins-image.sh: pulled from the site's registry by the hash
+// of its inputs when BOARD_CI_REGISTRY is set, else built, or on a failed pull
+// built; cached by the Docker daemon), runs,
 // removes the sibling containers it labelled (ralphd.run=<attempt id>, by
 // exact ID; the id names the job, so another branch's build with the same
 // number never matches) and stashes its ci-results.
@@ -498,6 +500,24 @@ int unitSh(Map m) {
   return rc
 }
 
+// board-ci:local on the node the caller holds (ci/jenkins-image.sh): pulled from
+// the site's registry when one is set, else built. The registry is three settings
+// of the site, read from the node's environment (docs/ci.md, "Toolchain image"):
+// BOARD_CI_REGISTRY, BOARD_CI_REGISTRY_USER and BOARD_CI_REGISTRY_CREDENTIALS_ID,
+// a secret text credential (the user's password) bound for this one step.
+def ciImage() {
+  String id = sh(returnStdout: true, script: 'printf %s "${BOARD_CI_REGISTRY:+${BOARD_CI_REGISTRY_CREDENTIALS_ID:-}}"').trim()
+  int rc = 0
+  if (id) {
+    withCredentials([string(credentialsId: id, variable: 'REGISTRY_PASSWORD')]) {
+      rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')
+    }
+  } else {
+    rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')
+  }
+  return rc
+}
+
 // Runs one unit on int21h-ws (AMD; every attempt asks for the same label,
 // which matches that one node). u: name, minutes (the attempt's hard limit),
 // body (closure on the node, returns the command's exit status), needs
@@ -546,7 +566,7 @@ def runUnit(Map u) {
                 commitSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
                 imageVersion = sh(returnStdout: true, script: 'git describe --tags --exact-match HEAD 2>/dev/null || git rev-parse --short=7 HEAD').trim()
               }
-              if (sh(returnStatus: true, script: 'ci/jenkins-image.sh') != 0) {
+              if (ciImage() != 0) {
                 a.outcome = 'infra:ci-image'
                 return
               }
