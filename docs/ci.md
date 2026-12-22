@@ -314,6 +314,42 @@ as missing. What an earlier merge of the directory wrote is removed first. It
 exits 0 when every shard passed and the legs agree, 1 when not, and 2 when the
 results could not be merged or compared.
 
+## Retrying a unit elsewhere: `ci/attempt-class.sh` and `ci/node-label.sh`
+
+Two scripts hold the retry rules of the distributed pipeline: what ended a try of
+a unit that did not pass, and which nodes its next try may use. The `Jenkinsfile`
+described below does not call them yet: its units still follow
+`ci/rerun-decision.sh`.
+
+`ci/attempt-class.sh <try> <stage> <status> [<log file>...]` prints
+`retry: <cause>` or `stop: <cause>`. `<stage>` is `docker`, `checkout`, `image`,
+`unstash` or `run`. `<status>` is the step's exit status, or `lost`, `silent`,
+`bound` or `abort`. The first rule that fits names the cause:
+
+| What ended the try | Cause | Another try |
+| --- | --- | --- |
+| `abort` | `abort` | no |
+| `lost` | `agent lost` | yes |
+| `silent`, or status `-1` | `agent silent` | yes |
+| `bound`, or status `124` of a `run` | `shard bound reached` | yes |
+| a log says the disk is full (`no space left on device`, `ENOSPC`, `disk quota exceeded`) | `disk full` | yes |
+| stage `docker`, a log line the Docker client starts with "cannot connect to the daemon", or status `125` of a `run` | `Docker unavailable` | yes |
+| stage `checkout` | `checkout failed` | yes |
+| stage `image` | `image pull failed` | yes |
+| stage `unstash` | `unstash failed` | yes |
+| any other `run` | `test failure` | no |
+
+A unit has 3 tries in all. After the third, the cause reads `timed out on 3 nodes`
+for the bound and `infrastructure: <cause> on 3 nodes` for the others.
+
+`ci/node-label.sh <pool label> <online nodes> [<failed node>...]` prints the label
+expression of the next try: `(<pool label>) && !"<failed node>" && ...`.
+`<online nodes>` are the pool's online node names, one per line. When none of them
+is a node the unit has not failed on, it prints the pool label alone, so the unit
+may run on the same node again.
+
+`ci/repocheck/attemptclass_test.go` covers both.
+
 ## Running a command: `ci/run.sh`
 
 `ci/run.sh <command...>` runs the command in a throwaway sibling container of
