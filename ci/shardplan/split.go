@@ -36,14 +36,25 @@ func specParts(m member) []bin {
 	if m.seconds <= targetSeconds || sum <= 0 {
 		return nil
 	}
-	tests := slices.Clone(m.tests)
-	for i := range tests {
-		tests[i].seconds *= m.seconds / sum
-	}
-	parts := pack(tests)
+	parts := pack(scaled(m.tests, m.seconds/sum))
 	if len(parts) < 2 {
 		return nil
 	}
+	asParts(parts, m.name)
+	return parts
+}
+
+// scaled is a copy of tests with each time multiplied by factor.
+func scaled(tests []member, factor float64) []member {
+	out := slices.Clone(tests)
+	for i := range out {
+		out[i].seconds *= factor
+	}
+	return out
+}
+
+// asParts turns bins of test titles into the parts of spec.
+func asParts(parts []bin, spec string) {
 	rest := 0
 	for i, p := range parts {
 		if p.seconds <= parts[rest].seconds {
@@ -53,14 +64,13 @@ func specParts(m member) []bin {
 	for i := range parts {
 		titles := parts[i].members
 		slices.Sort(titles)
-		parts[i].members = []string{m.name}
+		parts[i].members = []string{spec}
 		if i == rest {
 			parts[i].rest = true
 		} else {
 			parts[i].tests = titles
 		}
 	}
-	return parts
 }
 
 // testsOf is a spec's recorded tests, in the order of their titles.
@@ -89,15 +99,7 @@ func selection(p Plan, id string) (flag string, lines []string, err error) {
 		return "", nil, fmt.Errorf("shard %s is a part of %d spec files, not of one", id, len(shard.Members))
 	}
 	spec := shard.Members[0]
-	flag, titles := flagTestList, shard.Tests
-	if shard.Rest {
-		flag, titles = flagTestListInvert, nil
-		for _, other := range p.Shards {
-			if other.Kind == shard.Kind && slices.Contains(other.Members, spec) {
-				titles = append(titles, other.Tests...)
-			}
-		}
-	}
+	flag, titles := partTitles(p, shard, spec)
 	for _, title := range titles {
 		// The file is named as Playwright knows it: from the config's directory.
 		lines = append(lines, path.Base(spec)+titleSeparator+title)
@@ -106,6 +108,21 @@ func selection(p Plan, id string) (flag string, lines []string, err error) {
 		return "", nil, fmt.Errorf("shard %s is the rest of %s, but no part of it lists a test", id, spec)
 	}
 	return flag, lines, nil
+}
+
+// partTitles is the flag of a part of spec and the titles of its list: its own,
+// or for the rest part those of every part of its kind, to leave out.
+func partTitles(p Plan, shard Shard, spec string) (string, []string) {
+	if !shard.Rest {
+		return flagTestList, shard.Tests
+	}
+	var titles []string
+	for _, other := range p.Shards {
+		if other.Kind == shard.Kind && slices.Contains(other.Members, spec) {
+			titles = append(titles, other.Tests...)
+		}
+	}
+	return flagTestListInvert, titles
 }
 
 // writeSelection writes the test list of the shard id to list and returns the

@@ -103,13 +103,24 @@ func run(args []string, stdout io.Writer) error {
 		out = filepath.Join(o.repo, out)
 	}
 	if o.selectID != "" {
-		flag, err := writeSelection(out, o.selectID, o.list)
-		if err != nil || flag == "" {
-			return err
-		}
-		_, err = fmt.Fprintln(stdout, flag)
+		return printSelection(o, out, stdout)
+	}
+	return writePlan(o, out, stdout)
+}
+
+// printSelection writes a shard's test list and prints the flag that takes it,
+// and does neither for a shard that runs its files whole.
+func printSelection(o options, plan string, stdout io.Writer) error {
+	flag, err := writeSelection(plan, o.selectID, o.list)
+	if err != nil || flag == "" {
 		return err
 	}
+	_, err = fmt.Fprintln(stdout, flag)
+	return err
+}
+
+// writePlan cuts the plan from the build's timings into the file out.
+func writePlan(o options, out string, stdout io.Writer) error {
 	times, err := readTimings(o.junit)
 	if err != nil {
 		return err
