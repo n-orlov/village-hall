@@ -804,7 +804,12 @@ steps ends the unit like one that lands in its command, whether the try had
 passed, failed or was about to be retried: the rest of the cleanup runs, no
 further node is asked for, and a superseded build is ABORTED. A cleanup step's
 own 3-minute timeout, a lost agent or any other error of it is logged and passed
-over, and the try keeps its own outcome and retry. `ci/repocheck`
+over, and the try keeps its own outcome and retry. An interruption counts as an
+abort unless every cause it names is a timeout or a lost agent
+(`interruptionStatus`). So a cause the pipeline does not know is an abort, and so
+is an interruption that names none: Jenkins terminates the steps of a build that
+still runs seconds after its abort that way ("Forcibly terminating running
+steps"), and that termination often lands in the cleanup. `ci/repocheck`
 (`rununit_test.go`) runs `runUnit` itself over these cases, under Groovy in a
 container.
 

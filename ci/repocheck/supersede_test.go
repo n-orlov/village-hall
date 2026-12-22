@@ -82,7 +82,9 @@ func supersededEndProblems(jf string) []string {
 		problems = append(problems, "endSuperseded() does not set the result ABORTED")
 	}
 	run, ok := groovyFunction(jf, "def runUnit(Map u)")
-	if !ok || !strings.Contains(run, "        a.outcome = 'aborted'\n        a.end = nowMs()\n        noteOuterLimit()\n        if (supersededBy(e)) {\n          endSuperseded()\n        }\n        throw e\n") {
+	aborted, found := groovyFunction(jf, "def endAborted(Map a, Throwable e)")
+	if !ok || !found || !strings.Contains(run, "      if (status == null) {\n        endAborted(a, e)\n        throw e\n") ||
+		!strings.Contains(aborted, "  a.outcome = 'aborted'\n") || !strings.Contains(aborted, "  if (supersededBy(e)) {\n    endSuperseded()\n  }") {
 		problems = append(problems, "an attempt stopped by a newer build does not end the build ABORTED")
 	}
 	if !strings.Contains(run, "    if (isSuperseded()) {\n      a.outcome = 'aborted'\n      endSuperseded()\n      results[u.name] = 'fail'\n      error(") {
@@ -155,7 +157,8 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || outerLimitReached()) {", "    if (outerLimitReached()) {"),
 		"the cause not recognised":       replaceOnce(t, jf, "return causes.contains('CancelledCause') || causes.contains('Superseded by') || isSuperseded()", "return false"),
 		"the newer build not looked for": replaceOnce(t, jf, "return currentBuild.nextBuild != null", "return false"),
-		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "        if (supersededBy(e)) {\n          endSuperseded()\n        }\n", ""),
+		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "  if (supersededBy(e)) {\n    endSuperseded()\n  }\n", ""),
+		"an aborted attempt not ended":   replaceOnce(t, jf, "      if (status == null) {\n        endAborted(a, e)\n", "      if (status == null) {\n"),
 		"a cut-short attempt rerun":      replaceOnce(t, jf, "    if (isSuperseded()) {\n      a.outcome = 'aborted'\n", "    if (false) {\n      a.outcome = 'aborted'\n"),
 		"ends NOT_BUILT outside a unit":  replaceOnce(t, jf, "        if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {\n", "        if (false) {\n"),
 		"the report runs, then a kill":   replaceOnce(t, jf, "          echo timingReport()\n          return\n", "          echo timingReport()\n"),
@@ -165,6 +168,6 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"history from the last build":    replaceOnce(t, jf, "selector: historyFrom ? specific(historyFrom) : lastCompleted(),", "selector: lastCompleted(),"),
 		"a field isSuperseded() reads":   replaceOnce(t, jf, "@Field boolean supersedeSeen = false", "@Field boolean superseded = false"),
 		"nowMs a CPS method":             replaceOnce(t, jf, "@NonCPS\nlong nowMs() {", "long nowMs() {"),
-		"reads the refused result":       replaceOnce(t, jf, "    return 'lost'\n  }", "    if (e.result?.toString() == 'ABORTED') {\n      return null\n    }\n    return 'lost'\n  }"),
+		"reads the refused result":       replaceOnce(t, jf, "    return ended\n  }", "    if (e.result?.toString() == 'ABORTED') {\n      return null\n    }\n    return ended\n  }"),
 	})
 }

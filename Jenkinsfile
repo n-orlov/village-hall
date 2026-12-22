@@ -28,7 +28,10 @@
 //     on 3 nodes";
 //   - never retried: the unit's command fails (outcome fail:<exit status>), and
 //     an abort by a person or a newer build, one that lands in a try's cleanup
-//     included (stopsBuild(); the cleanup's own timeout is not an abort).
+//     included (stopsBuild(); the cleanup's own timeout is not an abort). An
+//     interruption is an abort unless every cause it names is a timeout or a
+//     lost agent (interruptionStatus()): the forced termination that follows an
+//     abort names none.
 // Each new try excludes every node the unit has failed on (ci/node-label.sh:
 // (<pool>) && !"<node>"), unless no other node of its pool is online
 // (labelNodes, from the homelab library). The two scripts are read from the
@@ -462,6 +465,24 @@ String exitStatusOf(Throwable e) {
   return message.startsWith(said) ? message.substring(said.length()).trim() : ''
 }
 
+// What an interruption's causes (interruptionCauses) say of a try: lost (its
+// agent was removed or did not come back), bound (a timeout step ran out) or
+// null, an abort. Only an interruption whose every cause is one of the first two
+// is the try's own end. All others stop the build: a person's abort, a cancelled
+// queue item, a cause not known here or not readable, and the one that names no
+// cause at all, which is how Jenkins terminates the steps of a build that still
+// runs seconds after its abort ("Forcibly terminating running steps").
+@NonCPS
+String interruptionStatus(String causes) {
+  List named = causes.tokenize(' ')
+  boolean lost = named.any { it.contains('RemovedNode') || it.contains('Offline') }
+  boolean own = named.every { it.contains('RemovedNode') || it.contains('Offline') || it.contains('ExceededTimeout') }
+  if (!named || !own) {
+    return null
+  }
+  return lost ? 'lost' : 'bound'
+}
+
 // How a try that threw ended, as ci/attempt-class.sh reads it: bound, lost or
 // an exit status. null: not the try's own end (an abort by a person or a newer
 // build, the build's outer limit, an error of the pipeline's code): it
@@ -471,19 +492,12 @@ String endStatus(Throwable e, Map a) {
     if (supersededBy(e) || outerLimitReached()) {
       return null
     }
-    // getCauses needs a script approval; without it, treat as an abort.
-    String causes = interruptionCauses(e)
-    if (causes.contains('ExceededTimeout') || causes.contains('Timeout')) {
+    String ended = interruptionStatus(interruptionCauses(e))
+    if (ended == 'bound') {
       // Only a try on a node has a bound; no time queued is ever one.
       return a.start ? 'bound' : null
     }
-    if (causes.contains('RemovedNode') || causes.contains('Offline')) {
-      return 'lost'
-    }
-    if (causes.contains('UserInterruption') || causes.contains('QueueTaskCancelled') || causes == 'unknown') {
-      return null
-    }
-    return 'lost'
+    return ended
   }
   // A pipeline-code error (serialization, sandbox) fails the same on any
   // node: never worth another one.
@@ -689,11 +703,13 @@ def cleanUpTry(Map u, Map a, int bound) {
   try {
     wipeWorkspace()
   } catch (Throwable c) {
-    // Never in the place of an abort: a failed wipe would be a retry.
-    if (!stop) {
-      throw c
+    // A failed wipe is never thrown: it would take the place of an abort on its
+    // way out of the try, and the unit would be retried.
+    if (endStatus(c, a) == null) {
+      stop = stop ?: c
+    } else {
+      echo "unit ${u.name}: workspace on ${a.node} not deleted: ${c}"
     }
-    echo "unit ${u.name}: workspace on ${a.node} not deleted: ${c}"
   }
   if (stop) {
     throw stop
@@ -701,7 +717,8 @@ def cleanUpTry(Map u, Map a, int bound) {
 }
 
 // Whether what a cleanup step threw stops more than that step: an abort by a
-// person or a newer build, or the build's outer limit (endStatus() null). Its
+// person or a newer build, the termination Jenkins sends after either, or the
+// build's outer limit (endStatus() null). Its
 // own timeout and a lost agent are not, nor is any other error.
 boolean stopsBuild(Throwable e, Map a) {
   return e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException && endStatus(e, a) == null
@@ -793,6 +810,18 @@ String unjudgedVerdict(Map a) {
   return boundReached(a) ? 'stop: timed out on 3 nodes' : 'stop: infrastructure: ' + cause + ' on 3 nodes'
 }
 
+// The end of a try an abort stopped (endStatus() null), whether it landed on the
+// try's node or while another node judged it. The caller then throws e: no
+// further node is asked for.
+def endAborted(Map a, Throwable e) {
+  a.outcome = 'aborted'
+  a.end = a.end ?: nowMs()
+  noteOuterLimit()
+  if (supersededBy(e)) {
+    endSuperseded()
+  }
+}
+
 // A try whose own node could not judge it (the agent was lost) is judged on
 // another node of its pool, unless its log has to be read: no other node has
 // it, and without it a full disk would pass for a failed test. When no node
@@ -807,12 +836,20 @@ def judgeElsewhere(Map u, Map a, String pool, List failed) {
         try {
           judge(a, pool, failed, false)
         } finally {
-          wipeWorkspace()
+          try {
+            wipeWorkspace()
+          } catch (Throwable c) {
+            // As in cleanUpTry: a failed wipe never takes an abort's place.
+            if (endStatus(c, a) == null) {
+              throw c
+            }
+            echo "unit ${u.name}: workspace on ${env.NODE_NAME} not deleted: ${c}"
+          }
         }
       }
     } catch (Throwable e) {
       if (endStatus(e, [start: 1L, stage: 'run']) == null) {
-        noteOuterLimit()
+        endAborted(a, e)
         throw e
       }
       echo "unit ${u.name}: try ${a.n} not judged on another node: ${e}"
@@ -873,12 +910,7 @@ def runUnit(Map u) {
     } catch (Throwable e) {
       String status = endStatus(e, a)
       if (status == null) {
-        a.outcome = 'aborted'
-        a.end = nowMs()
-        noteOuterLimit()
-        if (supersededBy(e)) {
-          endSuperseded()
-        }
+        endAborted(a, e)
         throw e
       }
       // A try that had already ended keeps its own status.

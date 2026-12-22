@@ -346,9 +346,11 @@ func outerLimitProblems(jf string) []string {
 	run := functionBody(jf, "def runUnit(Map u) {")
 	want("runUnit", run,
 		"      waiting[u.name] = 'a node'\n      node(label) {\n        waiting.remove(u.name)\n",
-		"noteOuterLimit()")
+		"        endAborted(a, e)\n        throw e\n")
+	want("endAborted", functionBody(jf, "def endAborted(Map a, Throwable e) {"), "  noteOuterLimit()\n")
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
-		"      waiting[u.name] = 'a node'\n      node(elsewhere) {\n        waiting.remove(u.name)\n")
+		"      waiting[u.name] = 'a node'\n      node(elsewhere) {\n        waiting.remove(u.name)\n",
+		"        endAborted(a, e)\n        throw e\n")
 	want("unitMarkingStage", functionBody(jf, "def unitMarkingStage(Map u) {"),
 		`waiting[u.name] = "the ${u.waitFor} unit"`, `waiting[u.name] = "the ${u.after} unit"`)
 	want("Core", jf, "waiting['Quality'] = 'the Suite, E2E and Image units'")
@@ -371,6 +373,7 @@ func TestJenkinsfileNamesTheUnitsStillWaitingAtTheOuterLimit(t *testing.T) {
 		"waiting never cleared":       replaceOnce(t, jf, "        waiting.remove(u.name)\n        a.node", "        a.node"),
 		"nothing named":               replaceOnce(t, jf, "waiting.keySet().sort().collect { it + ' (for ' + waiting[it] + ')' }.join(', ')", "''"),
 		"not in the description":      replaceOnce(t, jf, "' | ' + note", "''"),
+		"not named by an aborted try": replaceOnce(t, jf, "  noteOuterLimit()\n  if (supersededBy(e)) {", "  if (supersededBy(e)) {"),
 		"not named in post":           replaceOnce(t, jf, "        noteOuterLimit()\n        // The report", "        // The report"),
 		"a signal wait not recorded":  replaceOnce(t, jf, `        waiting[u.name] = "the ${u.after} unit"`+"\n", ""),
 		"Quality's wait not recorded": replaceOnce(t, jf, "              waiting['Quality'] = 'the Suite, E2E and Image units'\n", ""),

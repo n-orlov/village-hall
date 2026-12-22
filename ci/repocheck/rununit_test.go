@@ -19,8 +19,9 @@ import (
 const groovyImage = "groovy:2.4-jdk8@sha256:5e954fda0be19633f72372b56da32b6b054402cd746bcfcb908f9414092eef98"
 
 // unitScenario is one run of runUnit over one unit: how the first try's command
-// ends, and what its cleanup steps throw (containers, note, stash, archive,
-// wipe: an interruption's kind, or io). A later try passes.
+// ends, and what its later steps throw (judge, containers, note, stash,
+// archive, wipe: an interruption's kind, or io; "<step> elsewhere" on the node
+// that judges a try its own node could not). A later try passes.
 type unitScenario struct {
 	Name    string            `json:"name"`
 	Body    string            `json:"body"`
@@ -116,7 +117,9 @@ func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
 }
 
 // An abort that lands in a try's cleanup stops the unit: no further node is
-// asked for, however the try had ended, and a superseded build ends ABORTED. A
+// asked for, however the try had ended, and a superseded build ends ABORTED.
+// The forced termination Jenkins sends after an abort names no cause and is
+// one too, as is any cause that is not a timeout or a lost agent. A
 // cleanup step's own timeout, or a lost agent, costs only that step, and the
 // retries go on away from the failed node.
 func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
@@ -127,37 +130,52 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 		aborts, retried bool
 		// ends is part of the error of a unit its first try decides red.
 		ends string
+		// nodes is how many nodes an aborted unit had asked for, 1 when unset.
+		nodes int
 	}
 	var cases []kase
 	add := func(name, body string, cleanup map[string]string, aborts, retried bool, ends string) {
-		cases = append(cases, kase{unitScenario{name, body, cleanup}, aborts, retried, ends})
+		cases = append(cases, kase{unitScenario{name, body, cleanup}, aborts, retried, ends, 0})
 	}
 	// The container cleanup follows every try.
 	for _, body := range []string{"pass", "fail", "lost", "bound", "stashFails"} {
-		for _, stop := range []string{"user", "supersede", "termination", "outer"} {
+		for _, stop := range []string{"user", "forced", "unlisted", "userOnTimeout", "supersede", "termination", "outer"} {
 			add(body+" then "+stop+" in containers", body, map[string]string{"containers": stop}, true, false, "")
 		}
 	}
 	// The partial results are kept of a try cut off before its stash.
 	for _, step := range []string{"note", "stash", "archive"} {
 		for _, body := range []string{"lost", "bound", "stashFails"} {
-			for _, stop := range []string{"user", "supersede"} {
+			for _, stop := range []string{"user", "forced", "unlisted", "userOnTimeout", "supersede", "termination"} {
 				add(body+" then "+stop+" in "+step, body, map[string]string{step: stop}, true, false, "")
 			}
 		}
-		add("termination in "+step, "bound", map[string]string{step: "termination"}, true, false, "")
 		add("outer limit in "+step, "lost", map[string]string{step: "outer"}, true, false, "")
 	}
 	add("abort then a cleanup timeout", "bound", map[string]string{"containers": "user", "archive": "timeout"}, true, false, "")
 	add("abort then a failed wipe", "lost", map[string]string{"containers": "user", "wipe": "io"}, true, false, "")
-	add("abort in the wipe", "pass", map[string]string{"wipe": "user"}, true, false, "")
+	for _, stop := range []string{"user", "forced"} {
+		add(stop+" abort in the wipe", "pass", map[string]string{"wipe": stop}, true, false, "")
+		add("judge "+stop+" abort then a failed wipe", "bound", map[string]string{"judge": stop, "wipe": "io"}, true, false, "")
+	}
+	for _, stop := range []string{"user", "forced", "supersede", "termination"} {
+		add(stop+" abort while another node judges", "lost", map[string]string{"judge": "io", "judge elsewhere": stop, "wipe elsewhere": "io"}, true, false, "")
+		cases[len(cases)-1].nodes = 2
+	}
+	add("forced abort of the command", "forcedAbort", map[string]string{}, true, false, "")
+	add("body abort then a failed wipe", "userAbort", map[string]string{"wipe": "io"}, true, false, "")
+	add("forced body abort then a failed wipe", "forcedAbort", map[string]string{"wipe": "io"}, true, false, "")
+	add("body abort then a forced termination", "userAbort", map[string]string{"containers": "forced"}, true, false, "")
 	add("body abort then a cleanup timeout", "userAbort", map[string]string{"containers": "timeout"}, true, false, "")
 	// A cleanup step's own failure changes nothing about the try.
-	for _, own := range []string{"timeout", "offline", "io"} {
+	add("pass, wipe io", "pass", map[string]string{"wipe": "io"}, false, false, "")
+	add("test failure, wipe io", "fail", map[string]string{"wipe": "io"}, false, false, "test failure")
+	add("agent gone, wipe io", "gone", map[string]string{"wipe": "io"}, false, true, "")
+	for _, own := range []string{"timeout", "offline", "gone", "io"} {
 		add("pass, containers "+own, "pass", map[string]string{"containers": own}, false, false, "")
 		add("test failure, containers "+own, "fail", map[string]string{"containers": own}, false, false, "test failure")
 		for _, step := range []string{"containers", "note", "stash", "archive"} {
-			for _, body := range []string{"lost", "bound", "stashFails"} {
+			for _, body := range []string{"lost", "gone", "bound", "stashFails"} {
 				add(body+", "+step+" "+own, body, map[string]string{step: own}, false, true, "")
 			}
 		}
@@ -181,8 +199,8 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 			if r.Error == nil || !strings.HasPrefix(*r.Error, "interrupted ") {
 				t.Errorf("%s: the interruption did not leave runUnit: %+v", c.Name, r)
 			}
-			if len(r.Labels) != 1 || !slices.Equal(r.Outcomes, []string{"aborted"}) {
-				t.Errorf("%s: asked for %q with outcomes %q, want one node and an aborted try", c.Name, r.Labels, r.Outcomes)
+			if len(r.Labels) != max(c.nodes, 1) || !slices.Equal(r.Outcomes, []string{"aborted"}) {
+				t.Errorf("%s: asked for %q with outcomes %q, want %d node(s) and an aborted try", c.Name, r.Labels, r.Outcomes, max(c.nodes, 1))
 			}
 			superseded := false
 			for _, kind := range c.Cleanup {
@@ -196,15 +214,20 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 				t.Errorf("%s: an abort marked as superseded: %+v", c.Name, r)
 			}
 			// The rest of the cleanup still runs.
-			if _, atWipe := c.Cleanup["wipe"]; !atWipe && !slices.Equal(r.Wiped, []int{1}) {
+			if _, atWipe := c.Cleanup["wipe"]; !atWipe && c.nodes == 0 && !slices.Equal(r.Wiped, []int{1}) {
 				t.Errorf("%s: the workspace was wiped on tries %v, want the first", c.Name, r.Wiped)
 			}
 		case c.retried:
 			if r.Error != nil || len(r.Labels) != 2 || r.Labels[1] != `(pool) && !"node-a"` {
 				t.Errorf("%s: want a second try away from node-a that passes: %+v", c.Name, r)
 			}
-			if len(r.Outcomes) != 2 || r.Outcomes[1] != "pass" || r.Outcomes[0] == "aborted" {
-				t.Errorf("%s: outcomes %q", c.Name, r.Outcomes)
+			// stashFails: the results are lost with the agent's channel.
+			first := "infra:agent-lost"
+			if c.Body == "bound" {
+				first = "fail:timeout"
+			}
+			if !slices.Equal(r.Outcomes, []string{first, "pass"}) {
+				t.Errorf("%s: outcomes %q, want %s and pass", c.Name, r.Outcomes, first)
 			}
 		case c.ends != "":
 			if r.Error == nil || !strings.Contains(*r.Error, c.ends) || len(r.Labels) != 1 {

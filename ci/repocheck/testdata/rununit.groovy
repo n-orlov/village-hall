@@ -21,15 +21,21 @@ class FlowInterruptedException extends Exception {
 def interrupted = loader.loadClass('org.jenkinsci.plugins.workflow.steps.FlowInterruptedException')
 def pipeline = new GroovyShell(loader).parse(source).getClass()
 
-// The causes as Jenkins prints them; 'termination' is the later interruption of
-// a superseded build's steps, which names no newer build.
+// The causes as Jenkins prints them. The forced termination of a build that
+// still runs seconds after its abort (WorkflowRun.doTerm) names none: 'forced'
+// after a person's abort, 'termination' after a newer build's.
 def causes = [
   user       : 'jenkins.model.CauseOfInterruption$UserInterruption@1',
+  forced     : [],
+  termination: [],
+  unlisted   : 'org.example.SomeOtherCause@1',
+  userOnTimeout: ['org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout@1',
+                  'jenkins.model.CauseOfInterruption$UserInterruption@1'],
   supersede  : 'org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty$CancelledCause@1',
-  termination: 'org.jenkinsci.plugins.workflow.support.steps.input.Rejection@1',
   outer      : 'org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout@1',
   timeout    : 'org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout@1',
   offline    : 'org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeCause@1',
+  gone       : 'org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeTimeoutCause@1',
 ]
 
 new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
@@ -50,11 +56,13 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     if (kind == 'outer') {
       build.startTimeInMillis = 0L
     }
-    return interrupted.newInstance([[causes[kind]]] as Object[])
+    return interrupted.newInstance([[causes[kind]].flatten()] as Object[])
   }
-  // A cleanup step of the first try throws what the scenario names for it.
-  def cleanupStep = { String step ->
-    if (labels.size() == 1 && sc.cleanup[step]) {
+  // A step of the first try throws what the scenario names for it; a step on
+  // the second node (the one that judges a lost try) as '<step> elsewhere'.
+  def cleanupStep = { String name ->
+    String step = labels.size() == 1 ? name : name + ' elsewhere'
+    if (labels.size() <= 2 && sc.cleanup[step]) {
       thrown << step
       throw interrupt(sc.cleanup[step])
     }
@@ -100,6 +108,9 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     sh: { Object x ->
       Map m = x instanceof Map ? x : [script: x]
       String s = m.script.toString()
+      if (s.contains('/attempt-class.sh')) {
+        cleanupStep('judge')
+      }
       if (s.contains('/attempt-class.sh') || s.contains('/node-label.sh')) {
         def p = ['sh', '-c', s].execute(['BOARD_POOL=' + env.BOARD_POOL, 'PATH=' + System.getenv('PATH')], new File('/tmp'))
         def out = p.inputStream.text
@@ -136,8 +147,12 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
           throw new IOException('channel closed')
         case 'bound':
           throw interrupt('timeout')
+        case 'gone':
+          throw interrupt('gone')
         case 'userAbort':
           throw interrupt('user')
+        case 'forcedAbort':
+          throw interrupt('forced')
         default:
           return 0
       }
