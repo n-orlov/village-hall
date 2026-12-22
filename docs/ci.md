@@ -252,9 +252,11 @@ all shards can be put in one directory:
 - `playwright-<id>/`: an `e2e` shard's traces, screenshots and part titles (`part.json`);
   `e2e-install-<id>.log`: its `npm ci`;
 - `<id>.log`: what the console showed;
+- `status-<id>.txt`: `green` or `failed`, written when the run ends;
 - `web-build-<id>.log`: the web build, when the shard ran it.
 
-The Vitest lane writes `junit-vitest.xml`, `web-coverage/` and `vitest.log`.
+The Vitest lane writes `junit-vitest.xml`, `web-coverage/`, `vitest.log` and
+`status-vitest.txt`.
 
 The container is limited so that two shards of its class fit on the smallest
 node the class may use:
@@ -269,6 +271,46 @@ names no directory in their container.
 
 Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
 a `-race` `go` shard), longer than the bound of a test shard.
+
+## Merging the shards' results: `ci/shard-merge.sh`
+
+    ci/run.sh ci/shard-merge.sh <results dir> [<plan>]
+
+With every shard's results in one directory, this writes there the files the
+gates and the build report read, under the names `ci/suite.sh` gives them, and
+prints `N/M shards passed`, over the shards of the plan. The pipeline does not
+call it yet.
+
+A shard passed when its `status-<id>.txt` says `green`, its JUnit file is there
+and reads as JUnit and, for a `go` or features shard, it left coverage counters.
+Any other shard is named on a line of its own with the reason: `no results`, a
+run that did not end, a failed one, or a green one that lacks a file. The Vitest
+lane is not a shard of the plan: it is named when it left no results, and it is
+not counted.
+
+- `junit-go.xml`, `junit-merged/junit-go.xml`: the `go` shards' test suites.
+- `junit-merged/junit-features.xml` (SQLite), `junit-merged/junit-features-postgres.xml`:
+  each leg's scenarios as Godog wrote them, one to a test case, with the feature
+  as its `classname`. A shard Godog wrote nothing for gives its `go test` view.
+- `junit-features-gotestsum.xml`, `junit-features-postgres-gotestsum.xml`: each
+  leg as `go test` saw it, which `ci/shard-plan.sh` takes times from.
+- `junit-playwright.xml`: the `e2e` shards', the partial file of a cut run among
+  them.
+- `coverage-merged.out`, `coverage-unit.out`, `coverage-features.out`,
+  `coverage-summary.txt`: from the counters of the `go` and features shards.
+  The `e2e` shards' counters are left out, as the gates' profile never held
+  them; the thresholds of `ci/quality.json` apply as before.
+- `allure-results/`: the results of every shard but the Postgres leg's, whose
+  scenarios Allure would take for retries of the SQLite leg's.
+- `leg-divergence.txt`: `ci/legcompare` over the two legs' merged files, so a
+  scenario green on one and red on the other is named whichever shards ran it.
+  `ci/flakygate.sh` fails on it.
+
+Test suites are copied as they were written and never folded by name. A file
+that no shard gave anything to is not written, so its reader reports the input
+as missing. What an earlier merge of the directory wrote is removed first. It
+exits 0 when every shard passed and the legs agree, 1 when not, and 2 when the
+results could not be merged or compared.
 
 ## Running a command: `ci/run.sh`
 

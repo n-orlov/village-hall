@@ -103,6 +103,7 @@ result_names() {
     esac
     [ "$kind" = vitest ] || echo "web-build-$id.log"
     echo "$id.log"
+    echo "status-$id.txt"
 }
 if [ "$mode" = results ]; then
     for name in $(result_names); do
@@ -358,9 +359,13 @@ run_shard() {
         e2e) if build_web; then run_e2e; else result=1; fi ;;
         *) if build_web; then run_go; else result=1; fi ;;
     esac
+    # ci/shard-merge.sh counts a shard as passed on this word alone: a run that
+    # was cut before it ended leaves none.
     if [ "$result" -eq 0 ]; then
+        echo green > "$outdir/status-$id.txt"
         echo "ci/shard.sh: shard $id is green"
     else
+        echo failed > "$outdir/status-$id.txt"
         echo "ci/shard.sh: shard $id failed"
     fi
     return "$result"

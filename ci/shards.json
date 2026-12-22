@@ -25,7 +25,7 @@
         "./ci/junitflaky",
         "./ci/lintcheck",
         "./ci/qualitycheck",
-        "./ci/shardplan",
+        "./ci/shardmerge",
         "./internal/asks",
         "./internal/checkin",
         "./internal/oidc"
@@ -35,7 +35,7 @@
       "id": "go-03",
       "kind": "go",
       "class": "light",
-      "seconds": 86.3,
+      "seconds": 146.3,
       "members": [
         "./api",
         "./ci/allureverify",
@@ -50,6 +50,7 @@
         "./ci/perf",
         "./ci/perf/judge",
         "./ci/pkgtime",
+        "./ci/shardplan",
         "./cmd/fake-oidc",
         "./cmd/vh",
         "./internal/attention",
