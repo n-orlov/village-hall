@@ -213,6 +213,7 @@ runs them with Playwright.
     ci/shard.sh vitest            # the Vitest lane
     ci/shard.sh --dry-run <id>    # print the commands a run makes, run nothing
     ci/shard.sh --results <id>    # print the names the run may write
+    ci/shard.sh --only <file> <id>  # run only the tests the file selects
 
 One command runs one shard of the plan under `ci/run.sh`, on an amd64 or arm64
 node and on a workstation alike (which needs `board-ci:local`, built with
@@ -253,6 +254,9 @@ all shards can be put in one directory:
   `e2e-install-<id>.log`: its `npm ci`;
 - `<id>.log`: what the console showed;
 - `status-<id>.txt`: `green` or `failed`, written when the run ends;
+- `gate-<id>.txt`: written for a failure that is no test's (the Allure results
+  could not be written, or tests that passed left no coverage data); such a
+  shard gets no second opinion;
 - `web-build-<id>.log`: the web build, when the shard ran it.
 
 The Vitest lane writes `junit-vitest.xml`, `web-coverage/`, `vitest.log` and
@@ -271,6 +275,45 @@ names no directory in their container.
 
 Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
 a `-race` `go` shard), longer than the bound of a test shard.
+
+## The second opinion
+
+A shard's failed tests, and no others, run once more on another node (R6). The
+decision and the selection are made here; the pipeline does not do it yet.
+
+    ci/run.sh go run ./ci/shardmerge -dir <results dir> -second <id> -select <file>
+    BOARD_CI_OUT=<another dir> ci/shard.sh --only <file> <id>
+
+The first command reads the shard's results. It writes `<file>` and names the
+tests when the shard gets a second opinion, writes no file and says why when the
+shard is red at once, and exits 2 when it cannot tell. It is red at once when:
+
+- the shard is green, or did not end;
+- it has a `gate-<id>.txt`, or left no JUnit report;
+- no failed test is named, or more than 10 failed (a Go test that failed only
+  because of its subtests is not counted);
+- a Go package did not build or failed outside its tests, or a test ended its
+  test binary (a panic, an exit, the alarm), so that later tests did not run;
+- a features shard's `go test` view shows a failure that Godog's report does not
+  name (a data race, a crash, a timeout).
+
+`--only` takes the file by a path relative to the checkout. What it holds, by
+kind:
+
+| kind | a line of the file | what runs |
+|---|---|---|
+| `go` | import path, tab, `-run` pattern | one `go test` to a package; a failed subtest is reached through its parent |
+| `features-*` | `features/x.feature:<line>` | the scenario, or the one example row of an outline, at that line |
+| `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
+
+Godog picks a scenario by its line but an outline only whole, so for a row's
+line `TestFeatures` hands it the outline with the other rows blanked
+(`features/godog_rows_test.go`). Such a second report numbers the rows that are
+left, so its names need not be the first run's.
+
+A spec test that waits for another test of its file fails when it runs alone:
+the two of `worker-isolation.spec.ts` pass a second opinion only when both
+failed.
 
 ## Merging the shards' results: `ci/shard-merge.sh`
 

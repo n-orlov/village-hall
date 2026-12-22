@@ -65,7 +65,8 @@ func legTags(tags, leg string) string {
 // TestFeatures runs the Godog scenarios against the real binary.
 //
 // BOARD_GODOG_PATHS (comma separated feature files relative to this package,
-// each optionally suffixed ":<line>", or a bundle of godogBundles; see
+// each optionally suffixed ":<line>" of a scenario or of an outline's example
+// row (godog_rows_test.go), or a bundle of godogBundles; see
 // godogPaths) narrows the run to those files, and
 // BOARD_DB_LEG (sqlite, the default, or postgres) selects the database the
 // server under test runs on. Unset, the whole directory runs on SQLite. A
@@ -79,6 +80,10 @@ func TestFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, err := godogPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, files, err := selectRows(featureDir(), paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +105,7 @@ func TestFeatures(t *testing.T) {
 			Options: &godog.Options{
 				Format:      godogFormatFor(i),
 				Paths:       paths,
+				FS:          files,
 				Strict:      true,
 				Tags:        legTags(fs.tags, leg),
 				Concurrency: fs.concurrency,

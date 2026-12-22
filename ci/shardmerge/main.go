@@ -11,6 +11,10 @@
 //
 // With -inventory it merges nothing: it compares the merged files of the
 // directory with the tests of the build's commit (check.go).
+//
+// With -second <shard id> -select <file> it merges nothing: it decides on a
+// second opinion for a failed shard and writes the failed tests, as
+// `ci/shard.sh --only <file>` runs them, to the file (second.go).
 package main
 
 import (
@@ -61,9 +65,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dir := flags.String("dir", "", "the directory holding every shard's results")
 	planFile := flags.String("plan", "ci/shards.json", "the shard plan")
 	inventoryFile := flags.String("inventory", "", "compare the merged files with this inventory (ci/testinventory) instead of merging")
-	if err := flags.Parse(args); err != nil || *dir == "" || flags.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file>]")
+	second := flags.String("second", "", "decide on a second opinion for this shard instead of merging")
+	selectFile := flags.String("select", "", "the file -second writes the tests to run again to")
+	repo := flags.String("repo", ".", "the checkout -second reads the feature files of")
+	if err := flags.Parse(args); err != nil || *dir == "" || flags.NArg() != 0 || (*second == "") != (*selectFile == "") {
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>]]")
 		return 2
+	}
+	if *second != "" {
+		return runSecond(stdout, stderr, *repo, *dir, *planFile, *second, *selectFile)
 	}
 	if *inventoryFile != "" {
 		return runCheck(stdout, stderr, *dir, *planFile, *inventoryFile)
