@@ -85,8 +85,8 @@ the script against a stub `docker`.
 
 ## The shard plan
 
-`ci/shards.json` lists the shards the test suite is cut into. Nothing in the
-pipeline runs them yet. Each shard has:
+`ci/shards.json` lists the shards the test suite is cut into; `ci/shard.sh` runs
+one (below). Nothing in the pipeline runs them yet. Each shard has:
 
 - `id`: its kind and a number, such as `go-01`;
 - `kind`: `go`, `features-sqlite`, `features-postgres` or `e2e`;
@@ -103,8 +103,8 @@ pipeline runs them yet. Each shard has:
 The plan also has a list, `pinned`, of the members that run on amd64 only,
 because their subject is a real-time limit that a phone cannot keep steady.
 Each entry names a `member`, its `limit` as a duration (`40s`, `115ms`) and a
-`reason` that quotes that limit. The list holds at most 10 entries. No shard is
-run yet, so nothing reads it to place work.
+`reason` that quotes that limit. The list holds at most 10 entries. The pipeline
+runs no shard yet, so nothing reads it to place work.
 
 `ci/repocheck` fails when the plan and the checkout differ: when a package of
 `go list ./...` or an `e2e/*.spec.ts` is in no shard of its kind or in two, when
@@ -160,6 +160,48 @@ The flag is `--test-list` with the part's titles, or `--test-list-invert` with
 the other parts' titles for the rest part. For a shard that is not a part,
 `-select` writes and prints nothing. `--no-deps` keeps Playwright from running
 `worker-isolation.spec.ts` as well.
+
+## Running one shard: `ci/shard.sh`
+
+    ci/shard.sh <id>              # e.g. ci/shard.sh go-01
+    ci/shard.sh --dry-run <id>    # print the two commands a run makes, run nothing
+    ci/shard.sh --results <id>    # print the names the run may write
+
+One command runs one shard of the plan under `ci/run.sh`, on an amd64 or arm64
+node and on a workstation alike (which needs `board-ci:local`). It runs the
+`go`, `features-sqlite` and `features-postgres` kinds; nothing in the pipeline
+calls it yet. A `go` shard runs every test of its packages but `TestFeatures`; a
+features shard runs `TestFeatures` over its files on its leg. The web UI the
+binary embeds is the stashed build when its marker is there, else it is built
+first. `BOARD_CI_GO_EXTRA_FLAGS` (`-race`) reaches `go test`; no other
+`BOARD_*` or `VH_*` variable of the caller reaches a test.
+
+It exits 0 when the shard is green, 1 when it is not (a failed test, or a run
+that wrote no JUnit file or no coverage data) and 2 on a usage error, an unknown
+id included. The results go to `$BOARD_CI_OUT` (`ci-results` when unset), a
+directory inside the checkout. Each name carries the shard id, so the results of
+all shards can be put in one directory:
+
+- `junit-<id>.xml`: of a `go` shard, gotestsum's; of a features shard, Godog's,
+  one test case per scenario, with `junit-<id>-serial.xml` for the scenarios
+  that run one at a time;
+- `junit-<id>-gotestsum.xml`: a features shard's run as `go test` saw it;
+- `covdata-<id>/`: coverage counters, for `go tool covdata`;
+- `allure-results-<id>/`: Allure results (a `go` shard's are converted from its
+  JUnit file);
+- `<id>.log`: what the console showed;
+- `web-build-<id>.log`: the web build, when the shard ran it.
+
+The container is limited so that two shards of its class fit on the smallest
+node the class may use:
+
+| class | memory | smallest node |
+|---|---|---|
+| `light` | 2500m | 6 GB |
+| `docker` | 3g | 8 GB, which also holds each shard's Postgres container, outside the limit |
+
+Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
+a `-race` `go` shard), longer than the bound of a test shard.
 
 ## Running a command: `ci/run.sh`
 
