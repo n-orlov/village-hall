@@ -23,18 +23,18 @@ fails on an unpinned one. Build it once by hand:
 
 `ci/jenkins-image.sh` provides `board-ci:local` on the node a unit holds. With no
 registry set it builds it there, as above. With one set it pulls
-`<registry>/board-ci:<tag>-<arch>` and tags it `board-ci:local`:
+`<registry>/board-ci:<tag>` for the node's own architecture, `amd64` or `arm64`,
+and tags it `board-ci:local`.
+`<tag>` is printed by `ci/image-tag.sh`: a hash of `ci/Dockerfile`, the files its
+`COPY` and `ADD` lines take from `ci/`, and `ci/.dockerignore` if there is one.
+Another file under `ci/` does not change it. A `COPY` source the script cannot
+read back (a wildcard, a variable, a URL, a JSON array, a heredoc) is an error:
+name each file.
 
-- `<tag>` is printed by `ci/image-tag.sh`: a hash of `ci/Dockerfile`, the files its
-  `COPY` and `ADD` lines take from `ci/`, and `ci/.dockerignore` if there is one.
-  Another file under `ci/` does not change it. A `COPY` source the script cannot
-  read back (a wildcard, a variable, a URL, a JSON array, a heredoc) is an error:
-  name each file;
-- `<arch>` is the node's own, `amd64` or `arm64`.
-
-A registry that does not answer, a missing tag, a refused login or any other
-failure there falls back to the local build (a login is cut after 60 seconds, a
-pull after 10 minutes), so a build never depends on the registry.
+A registry that does not answer, a missing tag, a tag that does not serve this
+architecture, a refused login or any other failure there falls back to the local
+build (a login is cut after 60 seconds, a pull after 10 minutes), so a build never
+depends on the registry.
 
 The registry is three settings, environment variables the Jenkins site sets for
 the job (like the dependency cache below); no address or user is in this
@@ -61,17 +61,19 @@ runs both scripts, the image one against a stub `docker`.
 node's own architecture. It takes the three settings above, and the password in
 `REGISTRY_PASSWORD`; the user must be allowed to push. Run it on an amd64 node and
 on an arm64 node: each builds natively (the same `docker build` as the local one,
-never emulated) and pushes `<registry>/board-ci:<tag>-<arch>`, which is what
-`ci/jenkins-image.sh` pulls. It also writes `<registry>/board-ci:<tag>`, a list of
-the architectures published so far (`docker manifest`), so once both have run it
-that one tag serves both.
+never emulated), pushes `<registry>/board-ci:<tag>-<arch>` and puts that image in
+`<registry>/board-ci:<tag>`, a list of the architectures published so far (`docker
+manifest`). Once both have run it that one tag, which is what `ci/jenkins-image.sh`
+pulls, serves both.
 
-- An image the registry already holds is not built or pushed again, and a list
-  that names it is not rewritten: with both architectures published, a run on
-  either builds nothing and pushes nothing.
-- With one architecture published, only a run on the other builds.
-- A list that does not name a published image is written again, without a build;
-  the script reads it back, so two nodes publishing at once still leave both in it.
+- The list decides. An architecture `<tag>` serves is not built or pushed again,
+  whether or not its `<tag>-<arch>` name is still in the registry: with both
+  served, a run on either builds nothing and pushes nothing.
+- With one architecture served, only a run on the other builds, and the list
+  keeps the first one's image.
+- An image that is pushed but not in the list is added to it without a build. The
+  script reads the list back, so two nodes publishing at once still leave both in
+  it.
 - With no registry it does nothing. A refused login, a failed build or a failed
   push exits non-zero. No build depends on it: a node that finds no image builds
   its own.

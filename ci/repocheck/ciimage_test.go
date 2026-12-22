@@ -270,8 +270,8 @@ func TestJenkinsImagePullsItsArchitecturesTagAndBuildsNothing(t *testing.T) {
 	tag := mustTag(t, "")
 	for machine, arch := range map[string]string{"x86_64": "amd64", "aarch64": "arm64"} {
 		run := jenkinsImage(t, machine, []string{"BOARD_CI_REGISTRY=" + testRegistry + "/"}, nil)
-		ref := testRegistry + "/board-ci:" + tag + "-" + arch
-		assertCalls(t, run, "pull "+ref, "tag "+ref+" board-ci:local")
+		ref := testRegistry + "/board-ci:" + tag
+		assertCalls(t, run, "pull --platform linux/"+arch+" "+ref, "tag "+ref+" board-ci:local")
 	}
 }
 
@@ -283,9 +283,9 @@ func TestJenkinsImageLogsInWithThePasswordOnStdin(t *testing.T) {
 		"BOARD_CI_REGISTRY_CREDENTIALS_ID=an-id",
 		"REGISTRY_PASSWORD=" + password,
 	}, nil)
-	ref := testRegistry + "/board-ci:" + mustTag(t, "") + "-amd64"
+	ref := testRegistry + "/board-ci:" + mustTag(t, "")
 	assertCalls(t, run, "login registry.invalid:5000 --username puller --password-stdin",
-		"pull "+ref, "tag "+ref+" board-ci:local")
+		"pull --platform linux/amd64 "+ref, "tag "+ref+" board-ci:local")
 	if got := run.file("stdin"); got != password {
 		t.Errorf("docker login read %d bytes on stdin, want the password", len(got))
 	}
@@ -305,7 +305,7 @@ func TestJenkinsImageLogsInWithThePasswordOnStdin(t *testing.T) {
 // is anonymous, whatever login the node or its environment holds.
 func TestJenkinsImageNeverUsesALoginOfTheNode(t *testing.T) {
 	const nodeLogin = `{"auths":{"registry.invalid:5000":{"auth":"bm9kZTpub2Rl"}}}`
-	ref := testRegistry + "/board-ci:" + mustTag(t, "") + "-amd64"
+	ref := testRegistry + "/board-ci:" + mustTag(t, "")
 	for name, settings := range map[string][]string{
 		"neither setting":       nil,
 		"no credential ID":      {"BOARD_CI_REGISTRY_USER=puller"},
@@ -321,7 +321,7 @@ func TestJenkinsImageNeverUsesALoginOfTheNode(t *testing.T) {
 				"DOCKER_CONFIG=" + node,
 				"DOCKER_AUTH_CONFIG=" + nodeLogin,
 			}, settings...), nil)
-			want := []string{"pull " + ref, "tag " + ref + " board-ci:local"}
+			want := []string{"pull --platform linux/amd64 " + ref, "tag " + ref + " board-ci:local"}
 			if len(settings) == 2 {
 				want = append([]string{"login registry.invalid:5000 --username puller --password-stdin"}, want...)
 			}
@@ -353,7 +353,7 @@ func TestJenkinsImageNeverUsesALoginOfTheNode(t *testing.T) {
 
 func TestJenkinsImageFallsBackToTheLocalBuild(t *testing.T) {
 	tag := mustTag(t, "")
-	pull := "pull " + testRegistry + "/board-ci:" + tag + "-amd64"
+	pull := "pull --platform linux/amd64 " + testRegistry + "/board-ci:" + tag
 	registry := "BOARD_CI_REGISTRY=" + testRegistry
 	for name, message := range map[string]string{
 		"no answer":   `Error response from daemon: Get "https://registry.invalid:5000/v2/": context deadline exceeded`,

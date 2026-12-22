@@ -4,11 +4,12 @@
 # repository root on a node of each architecture, amd64 and arm64; the image is
 # built natively, never emulated.
 #
-# <registry>/board-ci:<tag>-<arch> is one architecture's image (what
-# ci/jenkins-image.sh pulls) and <registry>/board-ci:<tag> the list of those
-# published so far, so the one tag serves both architectures once a node of each
-# has run this. <tag> is ci/image-tag.sh's hash of the image's inputs. An image
-# that is there is not built again, and a list that names it is not written again.
+# <registry>/board-ci:<tag> is a list of the images published so far, so the one
+# tag serves both architectures once a node of each has run this, and it is what
+# ci/jenkins-image.sh pulls. <tag> is ci/image-tag.sh's hash of the image's inputs.
+# What that list serves decides: an architecture it names is neither built nor
+# pushed again. An image is pushed as <registry>/board-ci:<tag>-<arch> on its way
+# into the list, and nothing needs that name once the list has it.
 #
 # The registry is BOARD_CI_REGISTRY, with the login settings ci/jenkins-image.sh
 # takes (ci/registry-env.sh); with no registry there is nothing to do. A refused
@@ -47,13 +48,19 @@ registry_login "$config"
 published() {
   DOCKER_CONFIG="$config" timeout 60 docker manifest inspect "$1" >"$config/manifest"
 }
-# listed <arch>: the manifest last read is a list that names this architecture.
+# listed <arch>: the image the one tag serves for this architecture, by digest;
+# nothing when it serves none. `docker manifest inspect` prints an entry's digest
+# before its platform.
 listed() {
-  grep -Eq "\"architecture\": *\"$1\"" "$config/manifest"
+  published "$ref" || return 0
+  awk -F '"' -v arch="$1" -v repo="${ref%:*}" '
+    $2 == "digest" { digest = $4 }
+    $2 == "architecture" && $4 == arch { print repo "@" digest; exit }' "$config/manifest"
 }
 
-built=
-if published "$ref-$arch"; then
+if [ -n "$(listed "$arch")" ]; then
+  echo "ci-image: $tag serves $arch already, nothing to build"
+elif published "$ref-$arch"; then
   echo "ci-image: $tag-$arch is published already, nothing to build"
 else
   # The same build as ci/jenkins-image.sh's local one. No attestations: with them
@@ -62,25 +69,29 @@ else
     --build-arg npm_config_fetch_timeout --build-arg npm_config_fetch_retries \
     -t "$ref-$arch" -f ci/Dockerfile ci
   DOCKER_CONFIG="$config" timeout 1800 docker push "$ref-$arch"
-  built=yes
 fi
 
-# The one tag. Read again after each write: the other architecture's node may
-# have pushed its image and written the list while this one wrote it.
+# The one tag gets what it lacks and keeps what it serves. It is read again after
+# each write: the other architecture's node may have pushed its image and written
+# the list while this one wrote it.
 writes=0
 while :; do
-  set -- "$ref-$arch"
-  ! published "$ref-$other" || set -- "$@" "$ref-$other"
-  if [ -z "$built" ] && published "$ref" && listed "$arch" && { [ $# -eq 1 ] || listed "$other"; }; then
-    break
+  mine=$(listed "$arch")
+  theirs=$(listed "$other")
+  lacks=
+  if [ -z "$mine" ]; then
+    mine=$ref-$arch lacks=yes
   fi
+  if [ -z "$theirs" ] && published "$ref-$other"; then
+    theirs=$ref-$other lacks=yes
+  fi
+  [ -n "$lacks" ] || break
   if [ "$writes" -ge 3 ]; then
     echo "ci-image: $ref does not list what was written to it" >&2
     exit 1
   fi
   writes=$((writes + 1))
-  DOCKER_CONFIG="$config" timeout 60 docker manifest create "$ref" "$@" >/dev/null
+  DOCKER_CONFIG="$config" timeout 60 docker manifest create "$ref" "$mine" ${theirs:+"$theirs"} >/dev/null
   DOCKER_CONFIG="$config" timeout 600 docker manifest push --purge "$ref" >/dev/null
-  built=
 done
 echo "ci-image: $ref serves this node's $arch image"

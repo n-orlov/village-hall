@@ -1,6 +1,6 @@
 // Publishing the CI toolchain image (R1): ci/image-publish.sh, run on a node of
-// each architecture, builds and pushes that node's image when the registry lacks
-// it and keeps the one tag a list of both. It runs through sh against a stub
+// each architecture, builds and pushes that node's image when the one tag does not
+// serve it yet and keeps that tag a list of both. It runs through sh against a stub
 // `docker` that is a registry in files: what one run pushes, the next one reads.
 package repocheck
 
@@ -15,8 +15,8 @@ import (
 )
 
 // publishDockerStub: a file of $STUB_REGISTRY is one ref, holding the
-// architectures it serves, one a line. `manifest inspect` of a missing one fails
-// as the docker CLI does.
+// architectures it serves, one a line; an architecture's image has the digest
+// sha256:<arch>. `manifest inspect` of a missing ref fails as the docker CLI does.
 const publishDockerStub = `#!/bin/sh
 printf '%s\n' "$*" >>"$STUB_DIR/calls"
 entry() { printf '%s/%s' "$STUB_REGISTRY" "$(printf %s "$1" | tr '/:' '__')"; }
@@ -36,7 +36,10 @@ case "$1 ${2-}" in
     f=$(entry "$3")
     [ -f "$f" ] || { echo "no such manifest: $3" >&2; exit 1; }
     echo '{ "manifests": ['
-    while read -r a; do printf '   { "platform": { "architecture": "%s", "os": "linux" } },\n' "$a"; done <"$f"
+    while read -r a; do
+        printf '   {\n      "digest": "sha256:%s",\n' "$a"
+        printf '      "platform": {\n         "architecture": "%s",\n         "os": "linux"\n      }\n   },\n' "$a"
+    done <"$f"
     echo '] }'
     ;;
 "manifest create")
@@ -45,7 +48,10 @@ case "$1 ${2-}" in
     shift
     : >"$STUB_DIR/created"
     for ref; do
-        cat "$(entry "$ref")" >>"$STUB_DIR/created" || exit 1
+        case $ref in
+        *@sha256:*) echo "${ref##*@sha256:}" ;;
+        *) cat "$(entry "$ref")" ;;
+        esac >>"$STUB_DIR/created" || exit 1
     done
     printf '%s\n' "$list" >"$STUB_DIR/created-as"
     ;;
@@ -77,6 +83,11 @@ func (r registryStub) path(ref string) string {
 
 func (r registryStub) put(ref string, arches ...string) {
 	writeFiles(r.t, "", map[string]string{r.path(ref): strings.Join(arches, "\n") + "\n"})
+}
+
+// served is the image the one tag serves for arch, as a list entry names it.
+func (r registryStub) served(arch string) string {
+	return r.ref[:strings.LastIndex(r.ref, ":")] + "@sha256:" + arch
 }
 
 // arches is what the registry serves under ref, sorted; nil when it lacks ref.
@@ -174,54 +185,68 @@ func TestImagePublishServesBothArchitecturesUnderOneTag(t *testing.T) {
 		t.Errorf("after the amd64 node the tag serves %v", got)
 	}
 	assertWrites(t, r.mustPublish("aarch64"), publishBuild(arm), "push "+arm,
-		"manifest create "+r.ref+" "+arm+" "+amd, "manifest push --purge "+r.ref)
+		"manifest create "+r.ref+" "+arm+" "+r.served("amd64"), "manifest push --purge "+r.ref)
 	if got := r.arches(r.ref); !slices.Equal(got, bothArches) {
 		t.Errorf("after both nodes the tag serves %v", got)
 	}
 }
 
 // TestImagePublishDoesNothingWhenBothArchitecturesArePublished: no build, no
-// push, on either node.
+// push, on either node. The one tag alone decides: the names the images were
+// pushed under may be gone from the registry.
 func TestImagePublishDoesNothingWhenBothArchitecturesArePublished(t *testing.T) {
-	r := newRegistryStub(t)
-	r.put(r.ref+"-amd64", "amd64")
-	r.put(r.ref+"-arm64", "arm64")
-	r.put(r.ref, bothArches...)
-	for _, machine := range []string{"x86_64", "aarch64"} {
-		run := r.mustPublish(machine)
-		assertWrites(t, run)
-		if len(run.calls) == 0 {
-			t.Errorf("%s: the registry was never asked", machine)
-		}
+	for name, names := range map[string][]string{
+		"the one tag alone": nil, "one pushed name left": {"arm64"}, "both pushed names left": bothArches,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistryStub(t)
+			r.put(r.ref, bothArches...)
+			for _, arch := range names {
+				r.put(r.ref+"-"+arch, arch)
+			}
+			for _, machine := range []string{"x86_64", "aarch64"} {
+				run := r.mustPublish(machine)
+				assertWrites(t, run)
+				if len(run.calls) == 0 {
+					t.Errorf("%s: the registry was never asked", machine)
+				}
+			}
+		})
 	}
 }
 
 // TestImagePublishBuildsOnlyTheMissingArchitecture: with one published, its own
-// node builds nothing and the other one builds.
+// node builds nothing, the other one builds, and the tag keeps the first.
 func TestImagePublishBuildsOnlyTheMissingArchitecture(t *testing.T) {
 	for _, c := range []struct{ present, presentMachine, missing, missingMachine string }{
 		{"amd64", "x86_64", "arm64", "aarch64"},
 		{"arm64", "aarch64", "amd64", "x86_64"},
 	} {
-		t.Run(c.present+" only", func(t *testing.T) {
-			r := newRegistryStub(t)
-			there, missing := r.ref+"-"+c.present, r.ref+"-"+c.missing
-			r.put(there, c.present)
-			r.put(r.ref, c.present)
-			assertWrites(t, r.mustPublish(c.presentMachine))
-			assertWrites(t, r.mustPublish(c.missingMachine), publishBuild(missing), "push "+missing,
-				"manifest create "+r.ref+" "+missing+" "+there, "manifest push --purge "+r.ref)
-			if got := r.arches(r.ref); !slices.Equal(got, bothArches) {
-				t.Errorf("the tag serves %v", got)
-			}
-		})
+		for _, pushedName := range []string{"there", "gone"} {
+			t.Run(c.present+" only, its pushed name "+pushedName, func(t *testing.T) {
+				r := newRegistryStub(t)
+				missing := r.ref + "-" + c.missing
+				if pushedName == "there" {
+					r.put(r.ref+"-"+c.present, c.present)
+				}
+				r.put(r.ref, c.present)
+				assertWrites(t, r.mustPublish(c.presentMachine))
+				assertWrites(t, r.mustPublish(c.missingMachine), publishBuild(missing), "push "+missing,
+					"manifest create "+r.ref+" "+missing+" "+r.served(c.present), "manifest push --purge "+r.ref)
+				if got := r.arches(r.ref); !slices.Equal(got, bothArches) {
+					t.Errorf("the tag serves %v", got)
+				}
+			})
+		}
 	}
 }
 
 // TestImagePublishRepairsTheList: the images are there and the one tag does not
 // name them all, so only the list is written.
 func TestImagePublishRepairsTheList(t *testing.T) {
-	for name, list := range map[string][]string{"no list": nil, "a list of the other alone": {"arm64"}} {
+	for name, list := range map[string][]string{
+		"no list": nil, "a list of the other alone": {"arm64"}, "a list of this one alone": {"amd64"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRegistryStub(t)
 			r.put(r.ref+"-amd64", "amd64")
@@ -229,21 +254,18 @@ func TestImagePublishRepairsTheList(t *testing.T) {
 			if list != nil {
 				r.put(r.ref, list...)
 			}
+			// What the list has it keeps by digest; what it lacks comes from the pushed name.
+			from := map[string]string{"amd64": r.ref + "-amd64", "arm64": r.ref + "-arm64"}
+			for _, arch := range list {
+				from[arch] = r.served(arch)
+			}
 			assertWrites(t, r.mustPublish("x86_64"),
-				"manifest create "+r.ref+" "+r.ref+"-amd64 "+r.ref+"-arm64", "manifest push --purge "+r.ref)
+				"manifest create "+r.ref+" "+from["amd64"]+" "+from["arm64"], "manifest push --purge "+r.ref)
 			if got := r.arches(r.ref); !slices.Equal(got, bothArches) {
 				t.Errorf("the tag serves %v", got)
 			}
 		})
 	}
-	t.Run("an image built again is listed again", func(t *testing.T) {
-		r := newRegistryStub(t)
-		r.put(r.ref, bothArches...)
-		r.put(r.ref+"-arm64", "arm64")
-		amd := r.ref + "-amd64"
-		assertWrites(t, r.mustPublish("x86_64"), publishBuild(amd), "push "+amd,
-			"manifest create "+r.ref+" "+amd+" "+r.ref+"-arm64", "manifest push --purge "+r.ref)
-	})
 	t.Run("the other node pushes while the list is written", func(t *testing.T) {
 		r := newRegistryStub(t)
 		amd, arm := r.ref+"-amd64", r.ref+"-arm64"
