@@ -147,6 +147,9 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 		}
 		if slices.ContainsFunc(s.Members, func(m string) bool { return pinned[m] }) {
 			label = amd64
+			if s.Class == "docker" {
+				label = "(" + docker + ") && (" + amd64 + ")"
+			}
 		}
 		if deref(u.Kind) != "shard" || deref(u.Label) != label {
 			problems = append(problems, s.ID+" is a "+deref(u.Kind)+" unit on "+deref(u.Label)+", want a shard on "+label)
@@ -186,7 +189,8 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 	if len(plan.Shards) == 0 {
 		t.Fatal("ci/shards.json lists no shard")
 	}
-	// A plan with one more pinned member, in the form ci/shardplan writes.
+	// A plan with one more pinned member, in the form ci/shardplan writes. The
+	// committed one is in a docker shard, this one in a light shard.
 	var pinnedPlan mapPlan
 	light := slices.IndexFunc(plan.Shards, func(s mapShard) bool { return s.Class == "light" })
 	if light < 0 {
@@ -219,8 +223,9 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 		"a shard left out": replaceOnce(t, jf, "  for (shard in plan.shards) {\n", "  for (shard in plan.shards.drop(1)) {\n"),
 		"a shard twice": replaceOnce(t, jf, "  def branches = [:]\n  units.each { u -> branches[u.name] = unitBranch(u) }\n  parallel branches\n",
 			"  def branches = [:]\n  units.each { u -> branches[u.name] = unitBranch(u) }\n  parallel branches\n  branches['"+first+"']()\n"),
-		"docker shards on the whole pool": replaceOnce(t, jf, "shard.cls == 'docker' ? dockerLabel() : poolLabel()", "poolLabel()"),
-		"pinned members not read":         replaceOnce(t, jf, "pinned << quoted[3]", "quoted.size()"),
+		"docker shards on the whole pool":         replaceOnce(t, jf, "cls == 'docker' ? dockerLabel() : poolLabel()", "poolLabel()"),
+		"a pinned docker shard on any amd64 node": replaceOnce(t, jf, "cls == 'docker' ? '(' + label + ') && (' + amd64Label() + ')' : amd64Label()", "amd64Label()"),
+		"pinned members not read":                 replaceOnce(t, jf, "pinned << quoted[3]", "quoted.size()"),
 	} {
 		got := runMaps(t, doctored, []mapScenario{{Name: name, Plan: &pinnedText}})[name]
 		if len(mapProblems(got, pinnedPlan, testPool, testDocker, testAMD64)) == 0 {

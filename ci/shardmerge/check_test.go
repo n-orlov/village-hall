@@ -181,7 +181,7 @@ func TestWhatAShardThatDidNotPassLacksIsExplainedByIt(t *testing.T) {
 		"3 test(s) missing or unexpected in features-postgres-01, which did not pass",
 		"3 test(s) missing or unexpected in go-01, which did not pass",
 		"1 test(s) missing or unexpected in vitest, which did not pass",
-		"the same tests as the commit: 0 missing, 0 doubled, 0 unexpected")
+		"the same tests as the commit but for 8 in shards that did not pass: 0 missing, 0 doubled, 0 unexpected")
 	if code != 0 {
 		t.Errorf("exit %d, want 0: the failed shards already fail the build", code)
 	}

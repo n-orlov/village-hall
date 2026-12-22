@@ -113,9 +113,10 @@
 // of the image's inputs, or when the site has no registry) and builds the web
 // UI, then starts every lane and every shard of ci/shards.json in one parallel
 // map (runMap): Lint and Vitest and each `light` shard on any pool node, each
-// `docker` shard on a node of 8 GB or more, the Image unit, Allure smoke and a
-// shard with a pinned member on amd64. ci/shard.sh runs each shard under its
-// own CPU and memory limits. Quality starts when the whole map has ended:
+// `docker` shard on a node of 8 GB or more, a shard with a pinned member on an
+// amd64 node of its class, the Image unit and Allure smoke on amd64.
+// ci/shard.sh runs each shard under its own CPU and memory limits. Quality
+// starts when the whole map has ended:
 // ci/shard-merge.sh merges every shard's results and prints "N/M shards
 // passed", the gates read the merged files, and ci/shard-check.sh fails a
 // merged report that misses or doubles a test of the commit. The report runs
@@ -442,6 +443,16 @@ String arm64Label() {
 // The pool's nodes of 8 GB of memory or more, for a shard of the docker class.
 String dockerLabel() {
   return env.BOARD_CI_DOCKER_LABEL ?: '(' + poolLabel() + ') && (mem-8g || mem-12g || mem-16g || mem-32g || mem-64g)'
+}
+
+// The nodes a shard may use: its class's, and of those the amd64 ones when a
+// member of it is pinned there.
+String shardLabel(String cls, boolean pinned) {
+  String label = cls == 'docker' ? dockerLabel() : poolLabel()
+  if (!pinned) {
+    return label
+  }
+  return cls == 'docker' ? '(' + label + ') && (' + amd64Label() + ')' : amd64Label()
 }
 
 // Whether a node of the label is online. A list that cannot be read says yes.
@@ -1324,10 +1335,10 @@ List laneUnits() {
 
 // The unit of one shard of the plan (R2, R4): ci/shard.sh runs it on a node of
 // its class, any pool node for `light` and one of 8 GB or more for `docker`,
-// and on amd64 when a member of it is pinned there.
+// that is an amd64 one too when a member of it is pinned there.
 Map shardUnit(Map shard, List pinned) {
   String id = shard.id
-  String label = shard.members.any { pinned.contains(it) } ? amd64Label() : shard.cls == 'docker' ? dockerLabel() : poolLabel()
+  String label = shardLabel(shard.cls, shard.members.any { pinned.contains(it) })
   Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],
            body: { unitSh(script: 'ci/shard.sh ' + id) }]
   // ci/pkgtime judges the budgeted package's time by the load of its own shard.

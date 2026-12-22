@@ -356,10 +356,16 @@ func runCheck(stdout, stderr io.Writer, dir, planFile, inventoryFile string) int
 	for _, line := range c.lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
+	unheld := 0
 	for _, id := range slices.Sorted(maps.Keys(c.explained)) {
+		unheld += c.explained[id]
 		_, _ = fmt.Fprintf(stdout, "%d test(s) missing or unexpected in %s, which did not pass\n", c.explained[id], id)
 	}
-	_, _ = fmt.Fprintf(stdout, "the same tests as the commit: %d missing, %d doubled, %d unexpected\n", c.missing, c.doubled, c.unexpected)
+	scope := ""
+	if unheld > 0 {
+		scope = fmt.Sprintf(" but for %d in shards that did not pass", unheld)
+	}
+	_, _ = fmt.Fprintf(stdout, "the same tests as the commit%s: %d missing, %d doubled, %d unexpected\n", scope, c.missing, c.doubled, c.unexpected)
 	if len(c.lines) > 0 {
 		return 1
 	}
