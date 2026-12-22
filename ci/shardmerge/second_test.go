@@ -97,6 +97,8 @@ func TestSecondOpinionDecision(t *testing.T) {
 		"a gate failure":       {with(report(goFails(1)...), "gate-go-01.txt", "no coverage data\n"), 0, "no coverage data"},
 		"a shard that did not end": {map[string]string{"junit-go-01.xml": junit(suite(pkg, goFail(pkg, "TestA")))}, 0,
 			"did not end"},
+		"a subtest behind a sibling that passed": {report(goCase(pkg, "TestA/x", ""), goFail(pkg, "TestA/x/y"), goFail(pkg, "TestA")), 0,
+			"TestA/x/y cannot run again without TestA/x, which did not fail"},
 		"a green shard": {with(report(goFails(1)...), "status-go-01.txt", "green\n"), 0, "it is green"},
 		"no report":     {map[string]string{"status-go-01.txt": "failed\n"}, 0, "left no junit-go-01.xml"},
 	} {
@@ -274,22 +276,31 @@ func TestParent(t *testing.T) {
 	t.Run("bad one (x|y)/z", func(*testing.T) {})
 	t.Run("bad one (x|y)/z", func(*testing.T) {})
 	t.Run("bad one (x|y)/zz", func(*testing.T) {})
+	t.Run("url", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
+	t.Run("url/bad", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
+	t.Run("url/good", func(*testing.T) {})
 	t.Run("mid", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
 }
 `
 	write(t, dir, "a/a_test.go", "package a\n"+body)
 	write(t, dir, "b/b_test.go", "package b\n"+body)
 	const a, b = "scratch/a", "scratch/b"
-	_, lines, _ := secondOf(t, ".", writePlan(t, "go-01"), "go-01", map[string]string{
+	said, lines, _ := secondOf(t, ".", writePlan(t, "go-01"), "go-01", map[string]string{
 		"status-go-01.txt": "failed\n",
 		"junit-go-01.xml": junit(
 			suite(a, goCase(a, "TestParent/good", ""), goCase(a, "TestParent/bad_one_(x|y)/z", ""),
 				goFail(a, "TestParent/bad_one_(x|y)/z#01"), goCase(a, "TestParent/bad_one_(x|y)/zz", ""),
+				goCase(a, "TestParent/url/passes", ""), goFail(a, "TestParent/url"), goCase(a, "TestParent/url/bad/passes", ""),
+				goFail(a, "TestParent/url/bad"), goCase(a, "TestParent/url/good", ""),
 				goCase(a, "TestParent/mid/passes", ""), goFail(a, "TestParent/mid"), goFail(a, "TestParent"),
 				goCase(a, "TestTop/any/deeper", ""), goCase(a, "TestTop/any", ""), goCase(a, "TestTop//path/of", ""),
 				goFail(a, "TestTop"), goCase(a, "TestTopper", ""), goCase(a, "TestShared", "")),
 			suite(b, goFail(b, "TestShared"), goCase(b, "TestTop", ""))),
 	})
+	// "url" ended before "url/bad", so it is a failed test of its own.
+	if !strings.Contains(said, ": 6 failed test(s)\n") || !strings.Contains(said, "  scratch/a: TestParent/url\n") {
+		t.Errorf("want 6 failed tests, TestParent/url one of them:\n%s", said)
+	}
 	var ran []string
 	for _, line := range lines {
 		fields := strings.Split(line, "\t")
@@ -316,11 +327,13 @@ func TestParent(t *testing.T) {
 		}
 	}
 	slices.Sort(ran)
-	// The failed tests, and TestParent, the way to two of them.
+	// The failed tests, and TestParent, the way to four of them.
 	want := []string{
 		"scratch/a TestParent",
 		"scratch/a TestParent/bad_one_(x|y)/z#01",
 		"scratch/a TestParent/mid",
+		"scratch/a TestParent/url",
+		"scratch/a TestParent/url/bad",
 		"scratch/a TestTop",
 		"scratch/b TestShared",
 	}

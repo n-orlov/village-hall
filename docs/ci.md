@@ -294,6 +294,10 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
   because of its subtests is not counted);
 - a Go package did not build or failed outside its tests, or a test ended its
   test binary (a panic, an exit, the alarm), so that later tests did not run;
+- a failed Go subtest cannot run without one that did not fail: `go test` takes a
+  `/` in a subtest's own name for a level, so with `a` and `a/b` both subtests of
+  one test it reaches `a/b` only through `a`. Name subtests so that none is the
+  start of another up to a `/`;
 - a features shard's `go test` view shows a failure that Godog's report does not
   name (a data race, a crash, a timeout).
 
@@ -307,9 +311,7 @@ kind:
 | `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
 
 A Go test that failed while its subtests passed runs again without them, so a
-check it makes on what they did sees nothing done. Go reads a `/` in a subtest's
-own name as a level: with `a` and `a/b` both subtests of one test, a second run
-of `a/b` goes through `a`.
+check it makes on what they did sees nothing done.
 
 Godog picks a scenario by its line but an outline only whole, so for a row's
 line `TestFeatures` hands it the outline with the other rows blanked

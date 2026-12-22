@@ -43,7 +43,8 @@ func leaseReadDescriptions(t *testing.T) map[string]string {
 // leases before it answers, which would make the answer wait on that record.
 func TestLeaseReadsAreDescribedByEffectiveStateNotByTheExpiryRecord(t *testing.T) {
 	for name, text := range leaseReadDescriptions(t) {
-		t.Run(name, func(t *testing.T) {
+		// A "/" is a level to `go test`: the second path would run only with the first.
+		t.Run(strings.ReplaceAll(name, "/", "_"), func(t *testing.T) {
 			if !strings.Contains(text, "instant of the request") {
 				t.Errorf("does not say the answer is judged at the instant of the request: %q", text)
 			}
