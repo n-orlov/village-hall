@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -52,8 +53,33 @@ var browserMarker = regexp.MustCompile(`(?m)^//shardplan:browser\r?$`)
 
 const browserTag = "@browser"
 
-const listFormat = "{{.ImportPath}}\t{{.ForTest}}\t{{if .Module}}{{.Module.Path}}{{end}}\t{{join .Deps \" \"}}\t" +
-	"{{.Dir}}\t{{join .TestGoFiles \" \"}} {{join .XTestGoFiles \" \"}}"
+// The `go list` output of one package is a line of fields, each a tag letter and
+// a value, each ended by a NUL byte. A file or directory name may hold a space,
+// a tab, a newline or any other byte but NUL, so nothing else separates them:
+// the newline `go list` adds after a package is the only one that follows a NUL.
+const (
+	fieldPath    = 'p'
+	fieldForTest = 't' // set for a package recompiled for a test
+	fieldMatched = 'a' // set for a package of the checkout, not a test binary
+	fieldModule  = 'm'
+	fieldDir     = 'd'
+	fieldDep     = 'D'
+	fieldFile    = 'f' // a test file, one field each
+
+	fieldEnd  = "\x00"
+	recordEnd = fieldEnd + "\n"
+)
+
+// The template writes each field's NUL with {{"\x00"}}: an argument of a
+// command cannot hold the byte.
+const listFormat = `p{{.ImportPath}}{{"\x00"}}` +
+	`{{with .ForTest}}t{{.}}{{"\x00"}}{{end}}` +
+	`{{with .Match}}a{{"\x00"}}{{end}}` +
+	`{{with .Module}}m{{.Path}}{{"\x00"}}{{end}}` +
+	`d{{.Dir}}{{"\x00"}}` +
+	`{{range .Deps}}D{{.}}{{"\x00"}}{{end}}` +
+	`{{range .TestGoFiles}}f{{.}}{{"\x00"}}{{end}}` +
+	`{{range .XTestGoFiles}}f{{.}}{{"\x00"}}{{end}}`
 
 // A goBuild is one way ci/shard.sh may build the Go tests: its container is
 // Linux with cgo, on a node of either architecture, and the nightly adds -race.
@@ -136,29 +162,55 @@ func mergeBuilds(lists [][]member) ([]member, error) {
 	return merged, nil
 }
 
+// listed is the fields of one package, the values of each under its tag.
+type listed map[byte][]string
+
+func parseListed(record string) listed {
+	p := listed{}
+	for _, field := range strings.Split(record, fieldEnd) {
+		if field != "" {
+			p[field[0]] = append(p[field[0]], field[1:])
+		}
+	}
+	return p
+}
+
+// value is a field a package has at most one of, "" when it has none.
+func (p listed) value(tag byte) string { return strings.Join(p[tag], "") }
+
+// containers reports whether a dependency starts containers; one recompiled
+// for the test reads "path [path.test]".
+func (p listed) containers() bool {
+	return slices.ContainsFunc(p[fieldDep], func(dep string) bool {
+		path, _, _ := strings.Cut(dep, " ")
+		return path == containerDependency
+	})
+}
+
+// parseGoList reads the output of one build's `go list -test`. A test binary
+// is the listed "<package>.test" that the checkout's pattern did not match: a
+// directory may be called that too, and is then a package like any other.
 func parseGoList(out string, times map[string]float64) ([]member, error) {
-	type listed struct{ path, module, dir, testFiles string }
 	var packages []listed
 	docker := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 6 || f[1] != "" {
-			continue // a package recompiled for a test
+	for _, record := range strings.Split(out, recordEnd) {
+		switch p := parseListed(record); {
+		case p.value(fieldPath) == "" || p.value(fieldForTest) != "":
+		case p[fieldMatched] != nil:
+			packages = append(packages, p)
+		default:
+			docker[strings.TrimSuffix(p.value(fieldPath), ".test")] = p.containers()
 		}
-		if tested, ok := strings.CutSuffix(f[0], ".test"); ok {
-			docker[tested] = slices.Contains(strings.Fields(f[3]), containerDependency)
-			continue
-		}
-		packages = append(packages, listed{path: f[0], module: f[2], dir: f[4], testFiles: f[5]})
 	}
 	var list []member
 	for _, p := range packages {
-		browser, err := declaresBrowser(p.dir, strings.Fields(p.testFiles))
+		browser, err := declaresBrowser(p.value(fieldDir), p[fieldFile])
 		if err != nil {
 			return nil, err
 		}
-		seconds, ok := times[p.path]
-		list = append(list, member{name: relativePackage(p.path, p.module), seconds: recorded(seconds, ok), group: class(docker[p.path] || browser)})
+		path := p.value(fieldPath)
+		seconds, ok := times[path]
+		list = append(list, member{name: relativePackage(path, p.value(fieldModule)), seconds: recorded(seconds, ok), group: class(docker[path] || browser)})
 	}
 	return list, nil
 }
@@ -313,17 +365,15 @@ func specMembers(repo string, times map[string]float64, tests map[string]map[str
 	return list, nil
 }
 
-// globFiles is the files of repo that match pattern, relative to repo.
+// globFiles is the files of repo that match pattern, relative to repo. The
+// checkout's own path is not read as part of the pattern.
 func globFiles(repo, pattern string) ([]string, error) {
-	found, err := filepath.Glob(filepath.Join(repo, filepath.FromSlash(pattern)))
+	found, err := fs.Glob(os.DirFS(repo), pattern)
 	if err != nil {
 		return nil, err
 	}
 	if len(found) == 0 {
 		return nil, fmt.Errorf("no %s in %s", pattern, repo)
-	}
-	for i, f := range found {
-		found[i] = path.Join(path.Dir(pattern), filepath.Base(f))
 	}
 	return found, nil
 }

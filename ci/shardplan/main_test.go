@@ -231,12 +231,30 @@ func TestPlanCarriesThePinnedListOver(t *testing.T) {
 	}
 }
 
-// A package whose test binary depends on testcontainers is of the docker class.
+// listing is `go list` output in listFormat, one package for each list of fields.
+func listing(packages ...[]string) string {
+	var b strings.Builder
+	for _, fields := range packages {
+		b.WriteString(strings.Join(fields, fieldEnd) + recordEnd)
+	}
+	return b.String()
+}
+
+// A package whose test binary depends on testcontainers, as listed or
+// recompiled for the test, is of the docker class.
 func TestGoClassFollowsTheTestBinarysDependencies(t *testing.T) {
-	out := "m/a\t\tm\t\t\t \nm/a.test\t\t\tfmt " + containerDependency + "\t\t \nm/a [m/a.test]\tm/a\tm\t\t\t \n" +
-		"m\t\tm\t\t\t \nm.test\t\t\tfmt\t\t \n"
+	out := listing(
+		[]string{"pm/a", "a", "mm"}, []string{"pm/a.test", "Dfmt", "D" + containerDependency},
+		[]string{"pm/a [m/a.test]", "tm/a", "a", "mm"},
+		[]string{"pm/b", "a", "mm"}, []string{"pm/b.test", "D" + containerDependency + " [m/b.test]"},
+		[]string{"pm", "a", "mm"}, []string{"pm.test", "Dfmt"},
+	)
 	got, err := parseGoList(out, map[string]float64{"m/a": 3})
-	want := []member{{name: "./a", seconds: 3, group: classDocker}, {name: ".", seconds: defaultSeconds, group: classLight}}
+	want := []member{
+		{name: "./a", seconds: 3, group: classDocker},
+		{name: "./b", seconds: defaultSeconds, group: classDocker},
+		{name: ".", seconds: defaultSeconds, group: classLight},
+	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, %v, want %v", got, err, want)
 	}
@@ -359,9 +377,66 @@ func TestGoMembersRefuseAPackageMissingFromABuild(t *testing.T) {
 	}
 }
 
+// Every package of the named build's plan is listed once, whatever bytes Go
+// allows in the names of its test files and of the checkout's directory, and
+// the browser marker is read from the file that holds it, on either
+// architecture.
+func TestPlanReadsEveryGoFileByItsWholeName(t *testing.T) {
+	old, results := fixture(t)
+	repo := filepath.Join(t.TempDir(), "my\tcheckout [1] |x")
+	if err := os.CopyFS(repo, os.DirFS(old)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "ci/keep", "")
+	browser := "//shardplan:browser\n"
+	for dir, files := range map[string]map[string]string{
+		"space":     {"valid file_test.go": "", "other_test.go": ""},
+		"leading":   {"a  two_arm64_test.go": browser},
+		"tab":       {"a\tb_amd64_test.go": browser},
+		"newline":   {"a\nb_test.go": browser},
+		"nbsp":      {"a\u00a0b\u2003c_test.go": browser},
+		"pipe":      {"a|\"b'_test.go": browser},
+		"bytes":     {"bad\xff_test.go": browser},
+		"plain":     {"a b\tc\nd|e_test.go": ""},
+		"twin":      {"x_test.go": ""},
+		"twin.test": {"y z_test.go": browser},
+		"lone.test": {},
+	} {
+		writeFile(t, repo, dir+"/doc.go", "package x\n")
+		for name, marker := range files {
+			writeFile(t, repo, dir+"/"+name, marker+"package x\n")
+		}
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Setenv("GOARCH", arch)
+		if err := run([]string{"-repo", repo, "-junit", results, "-build", "main #7"}, io.Discard); err != nil {
+			t.Fatalf("%s: %v", arch, err)
+		}
+		got := map[string][]string{}
+		for _, s := range readPlan(t, filepath.Join(repo, "ci", "shards.json")).Shards {
+			if s.Kind != kindGo {
+				continue
+			}
+			for _, m := range s.Members {
+				got[m] = append(got[m], s.Class)
+			}
+		}
+		want := map[string][]string{}
+		for _, p := range []string{"./a", "./b", "./big", "./c", "./d", "./new", "./space", "./plain", "./twin", "./lone.test"} {
+			want[p] = []string{classLight}
+		}
+		for _, p := range []string{"./leading", "./tab", "./newline", "./nbsp", "./pipe", "./bytes", "./twin.test"} {
+			want[p] = []string{classDocker}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", arch, got, want)
+		}
+	}
+}
+
 // A test file go list names and that cannot be read ends the plan.
 func TestGoClassRefusesAnUnreadableTestFile(t *testing.T) {
-	out := "m\t\tm\t\t" + t.TempDir() + "\tgone_test.go \n"
+	out := listing([]string{"pm", "a", "mm", "d" + t.TempDir(), "fgone_test.go"})
 	if _, err := parseGoList(out, nil); err == nil || !strings.Contains(err.Error(), "gone_test.go") {
 		t.Errorf("got %v, want an error naming the file", err)
 	}

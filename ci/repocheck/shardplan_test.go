@@ -201,8 +201,8 @@ type shardBuild struct {
 
 var shardBuilds = []shardBuild{{"amd64", nil}, {"arm64", nil}, {"amd64", []string{"-race"}}, {"arm64", []string{"-race"}}}
 
-// goList is the lines `go list` prints in dir for a build.
-func goList(t *testing.T, dir string, build shardBuild, args ...string) []string {
+// goList is what `go list` prints in dir for a build.
+func goList(t *testing.T, dir string, build shardBuild, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("go", slices.Concat([]string{"list"}, build.args, args)...)
 	cmd.Dir = dir
@@ -213,7 +213,7 @@ func goList(t *testing.T, dir string, build shardBuild, args ...string) []string
 	if err != nil {
 		t.Fatalf("go list %v: %v: %s", args, err, stderr.String())
 	}
-	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' })
+	return string(out)
 }
 
 func checkoutFiles(t *testing.T, dir, pattern string) []string {
@@ -247,19 +247,22 @@ var browserLine = regexp.MustCompile(`(?m)^//shardplan:browser\r?$`)
 // one of them (ci/shardplan reads the same line).
 func checkoutPackages(t *testing.T, dir string) (packages, browsers []string) {
 	t.Helper()
-	const format = `{{.ImportPath}}|{{.Module.Path}}|{{.Dir}}|{{join .TestGoFiles "|"}}|{{join .XTestGoFiles "|"}}`
+	// A file name may hold any byte but NUL, a newline included, so each field
+	// ends in one, and only the line of the next package follows a NUL.
+	const format = `{{.ImportPath}}{{"\x00"}}{{.Module.Path}}{{"\x00"}}{{.Dir}}{{"\x00"}}` +
+		`{{range .TestGoFiles}}{{.}}{{"\x00"}}{{end}}{{range .XTestGoFiles}}{{.}}{{"\x00"}}{{end}}`
 	for _, build := range shardBuilds {
-		for _, line := range goList(t, dir, build, "-f", format, "./...") {
-			f := strings.Split(line, "|")
+		for _, record := range strings.Split(goList(t, dir, build, "-f", format, "./..."), "\x00\n") {
+			if record == "" {
+				continue
+			}
+			f := strings.Split(record, "\x00")
 			name := "."
 			if f[0] != f[1] {
 				name = "./" + strings.TrimPrefix(f[0], f[1]+"/")
 			}
 			packages = append(packages, name)
 			for _, file := range f[3:] {
-				if file == "" {
-					continue
-				}
 				body, err := os.ReadFile(filepath.Join(f[2], file))
 				if err != nil {
 					t.Fatal(err)
@@ -324,6 +327,9 @@ func TestShardPlanSeesTheBrowserWorkOfEveryBuild(t *testing.T) {
 		"plain/p_arm64_test.go": "package plain\n",
 		"mac/doc.go":            "package mac\n",
 		"mac/b_darwin_test.go":  "//shardplan:browser\npackage mac\n",
+		"odd/doc.go":            "package odd\n",
+		// A name of one file, not of several: spaces, a tab, a newline, a bar.
+		"odd/a b\tc\nd|e_arm64_test.go": "//shardplan:browser\npackage odd\n",
 	} {
 		path := filepath.Join(dir, filepath.FromSlash(file))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -336,10 +342,10 @@ func TestShardPlanSeesTheBrowserWorkOfEveryBuild(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
 		t.Setenv("GOARCH", arch)
 		packages, browsers := checkoutPackages(t, dir)
-		if want := []string{".", "./amd", "./mac", "./plain", "./race"}; !slices.Equal(packages, want) {
+		if want := []string{".", "./amd", "./mac", "./odd", "./plain", "./race"}; !slices.Equal(packages, want) {
 			t.Errorf("from %s: packages %v, want %v", arch, packages, want)
 		}
-		if want := []string{".", "./amd", "./race"}; !slices.Equal(browsers, want) {
+		if want := []string{".", "./amd", "./odd", "./race"}; !slices.Equal(browsers, want) {
 			t.Errorf("from %s: browser packages %v, want %v", arch, browsers, want)
 		}
 	}
