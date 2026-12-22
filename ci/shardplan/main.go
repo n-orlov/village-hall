@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -37,18 +38,38 @@ type options struct {
 
 func parseOptions(args []string) (options, error) {
 	var o options
-	fs := flag.NewFlagSet("shardplan", flag.ContinueOnError)
-	fs.StringVar(&o.repo, "repo", ".", "the checkout whose members are planned")
-	fs.StringVar(&o.junit, "junit", "", "directory holding the build's JUnit files")
-	fs.StringVar(&o.build, "build", "", "the build the JUnit files are from, recorded in the plan")
-	fs.StringVar(&o.out, "out", "ci/shards.json", "the plan file, relative to -repo")
-	if err := fs.Parse(args); err != nil {
+	flags := flag.NewFlagSet("shardplan", flag.ContinueOnError)
+	flags.StringVar(&o.repo, "repo", ".", "the checkout whose members are planned")
+	flags.StringVar(&o.junit, "junit", "", "directory holding the build's JUnit files")
+	flags.StringVar(&o.build, "build", "", "the build the JUnit files are from, recorded in the plan")
+	flags.StringVar(&o.out, "out", "ci/shards.json", "the plan file, relative to -repo")
+	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
-	if o.junit == "" || o.build == "" || fs.NArg() != 0 {
+	if o.junit == "" || o.build == "" || flags.NArg() != 0 {
 		return o, errors.New("usage: shardplan -junit <dir> -build <name> [-repo <dir>] [-out <file>]")
 	}
 	return o, nil
+}
+
+// pinnedIn is the pinned list of the plan already at path, empty when there is
+// none.
+func pinnedIn(path string) ([]Pin, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the plan file is the tool's own command-line argument
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Pin{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var old Plan
+	if err := json.Unmarshal(data, &old); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if old.Pinned == nil {
+		return []Pin{}, nil
+	}
+	return old.Pinned, nil
 }
 
 func run(args []string, stdout io.Writer) error {
@@ -64,14 +85,17 @@ func run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan := cutPlan(o.build, members)
-	data, err := json.MarshalIndent(plan, "", "  ")
-	if err != nil {
-		return err
-	}
 	out := o.out
 	if !filepath.IsAbs(out) {
 		out = filepath.Join(o.repo, out)
+	}
+	plan := cutPlan(o.build, members)
+	if plan.Pinned, err = pinnedIn(out); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(plan, "", "  ")
+	if err != nil {
+		return err
 	}
 	if err := os.WriteFile(out, append(data, '\n'), 0o644); err != nil { //nolint:gosec // G306: the plan is a committed file, readable like the rest of the checkout
 		return err

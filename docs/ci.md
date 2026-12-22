@@ -98,7 +98,21 @@ pipeline runs them yet. Each shard has:
 - `workers`: of an `e2e` shard, its Playwright worker count: 1, but 2 for the
   shard of `worker-isolation.spec.ts`.
 
-The plan is generated; do not edit it. Regenerate it from the JUnit files of a
+The plan also has a list, `pinned`, of the members that run on amd64 only,
+because their subject is a real-time limit that a phone cannot keep steady.
+Each entry names a `member`, its `limit` as a duration (`40s`, `115ms`) and a
+`reason` that quotes that limit. The list holds at most 10 entries. No shard is
+run yet, so nothing reads it to place work.
+
+`ci/repocheck` fails when the plan and the checkout differ: when a package of
+`go list ./...` or an `e2e/*.spec.ts` is in no shard of its kind or in two, when
+a `features/*.feature` is not in exactly one shard of each database leg, when a
+shard lists what the checkout does not hold, and when an entry of `pinned`
+breaks a rule above. So a change that adds, renames or removes a package,
+feature file or spec file regenerates the plan.
+
+The plan is generated; `pinned` is the only part edited by hand, and a
+regeneration carries it over. Regenerate it from the JUnit files of a
 build of `village-hall/ci`, given its number (the branch is `main` unless named):
 
     JENKINS_URL=<the Jenkins site> ci/shard-plan.sh <build number> [branch]

@@ -190,6 +190,44 @@ func TestPlanKeepsThePlaywrightProjectsApart(t *testing.T) {
 	}
 }
 
+// A regeneration keeps the plan's pinned list, which is written by hand, and a
+// plan it cannot read is not overwritten.
+func TestPlanCarriesThePinnedListOver(t *testing.T) {
+	repo, results := fixture(t)
+	writeFile(t, repo, "ci/keep", "")
+	out := filepath.Join(repo, "ci", "shards.json")
+	args := []string{"-repo", repo, "-junit", results, "-build", "b"}
+	plan := func() Plan {
+		t.Helper()
+		if err := run(args, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return readPlan(t, out)
+	}
+	if got := plan().Pinned; got == nil || len(got) != 0 {
+		t.Errorf("a new plan's pinned list: %#v, want an empty one", got)
+	}
+	writeFile(t, repo, "ci/shards.json", `{"pinned":[{"member":"./a","limit":"40s","reason":"held to 40s"}]}`)
+	want := []Pin{{Member: "./a", Limit: "40s", Reason: "held to 40s"}}
+	if got := plan(); !slices.Equal(got.Pinned, want) || len(got.Shards) == 0 {
+		t.Errorf("regenerated: %d shards, pinned %v, want %v", len(got.Shards), got.Pinned, want)
+	}
+	writeFile(t, repo, "ci/shards.json", "{}")
+	if got := plan().Pinned; got == nil {
+		t.Error("a plan with no pinned list got none")
+	}
+	writeFile(t, repo, "ci/shards.json", "not a plan")
+	if err := run(args, io.Discard); err == nil || !strings.Contains(err.Error(), "shards.json") {
+		t.Errorf("an unreadable plan: %v", err)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "not a plan" {
+		t.Errorf("an unreadable plan was overwritten: %q, %v", data, err)
+	}
+	if err := run(append(args, "-out", "ci"), io.Discard); err == nil {
+		t.Error("a plan that is a directory passed")
+	}
+}
+
 // A package whose test binary depends on testcontainers is of the docker class.
 func TestGoClassFollowsTheTestBinarysDependencies(t *testing.T) {
 	out := "m/a\t\tm\t\nm/a.test\t\t\tfmt " + containerDependency + "\nm/a [m/a.test]\tm/a\tm\t\n" +

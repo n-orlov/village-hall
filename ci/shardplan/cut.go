@@ -28,6 +28,17 @@ type Plan struct {
 	TargetSeconds  float64 `json:"target_seconds"`
 	DefaultSeconds float64 `json:"default_seconds"`
 	Shards         []Shard `json:"shards"`
+	// Pinned is the one part of the plan written by hand, at most 10 entries
+	// (ci/repocheck); a regeneration carries it over.
+	Pinned []Pin `json:"pinned"`
+}
+
+// Pin keeps a member on amd64: its subject is the real-time Limit ("40s"),
+// which Reason names.
+type Pin struct {
+	Member string `json:"member"`
+	Limit  string `json:"limit"`
+	Reason string `json:"reason"`
 }
 
 // Shard is one unit of test work. Members are Go packages ("./ci/cause") or

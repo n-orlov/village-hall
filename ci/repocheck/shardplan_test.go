@@ -1,0 +1,332 @@
+// shardplan_test.go holds the committed shard plan (ci/shards.json, written by
+// ci/shardplan) to the checkout: every Go package and e2e spec file is in one
+// shard, every feature file in one of each database leg, and the list of
+// entries pinned to amd64 is short and each entry names its real-time limit
+// (docs/ci.md "The shard plan"). planProblems is a pure function of the plan
+// and the checkout's members, fed the committed plan and small fixtures.
+package repocheck
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// shardPlan is ci/shards.json.
+type shardPlan struct {
+	Build          string      `json:"build"`
+	TargetSeconds  float64     `json:"target_seconds"`
+	DefaultSeconds float64     `json:"default_seconds"`
+	Shards         []planShard `json:"shards"`
+	Pinned         []planPin   `json:"pinned"`
+}
+
+type planShard struct {
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	Class   string   `json:"class"`
+	Seconds float64  `json:"seconds"`
+	Workers int      `json:"workers"`
+	Members []string `json:"members"`
+}
+
+// planPin keeps one member on amd64: its subject is the real-time Limit, which
+// Reason names.
+type planPin struct {
+	Member string `json:"member"`
+	Limit  string `json:"limit"`
+	Reason string `json:"reason"`
+}
+
+// planTree is what the checkout holds for the plan to run.
+type planTree struct {
+	packages, features, specs []string
+}
+
+const pinnedMax = 10
+
+// planProblems: each member of the checkout is in exactly one shard of each
+// kind that runs it, no shard lists anything else, and the pinned list is in
+// order (pinProblems).
+func planProblems(p shardPlan, tree planTree) []string {
+	kinds := []struct {
+		name    string
+		members []string
+	}{
+		{"go", tree.packages},
+		{"features-sqlite", tree.features},
+		{"features-postgres", tree.features},
+		{"e2e", tree.specs},
+	}
+	var problems []string
+	listed := map[string]map[string]int{}
+	for _, k := range kinds {
+		listed[k.name] = map[string]int{}
+	}
+	for _, s := range p.Shards {
+		if listed[s.Kind] == nil {
+			problems = append(problems, fmt.Sprintf("shard %s is of the unknown kind %q", s.ID, s.Kind))
+			continue
+		}
+		for _, m := range s.Members {
+			listed[s.Kind][m]++
+		}
+	}
+	for _, k := range kinds {
+		for _, m := range k.members {
+			switch n := listed[k.name][m]; {
+			case n == 0:
+				problems = append(problems, fmt.Sprintf("%s is in no %s shard", m, k.name))
+			case n > 1:
+				problems = append(problems, fmt.Sprintf("%s is %d times in the %s shards", m, n, k.name))
+			}
+		}
+		for _, m := range slices.Sorted(maps.Keys(listed[k.name])) {
+			if !slices.Contains(k.members, m) {
+				problems = append(problems, fmt.Sprintf("%s, in a %s shard, is not in the checkout", m, k.name))
+			}
+		}
+	}
+	return append(problems, pinProblems(p.Pinned, tree)...)
+}
+
+// pinProblems: at most pinnedMax entries, each a member of the checkout named
+// once, with its real-time limit as a duration ("40s", "115ms") that the reason
+// quotes.
+func pinProblems(pins []planPin, tree planTree) []string {
+	var problems []string
+	if len(pins) > pinnedMax {
+		problems = append(problems, fmt.Sprintf("the pinned list has %d entries, more than %d", len(pins), pinnedMax))
+	}
+	members := slices.Concat(tree.packages, tree.features, tree.specs)
+	seen := map[string]bool{}
+	for _, pin := range pins {
+		if !slices.Contains(members, pin.Member) {
+			problems = append(problems, fmt.Sprintf("pinned %q is not in the checkout", pin.Member))
+		}
+		if seen[pin.Member] {
+			problems = append(problems, fmt.Sprintf("pinned %q is listed twice", pin.Member))
+		}
+		seen[pin.Member] = true
+		if d, err := time.ParseDuration(pin.Limit); err != nil || d <= 0 {
+			problems = append(problems, fmt.Sprintf("pinned %q: the limit %q is not a real-time limit such as \"40s\"", pin.Member, pin.Limit))
+			continue
+		}
+		whole := regexp.MustCompile(`(^|[^\w.])` + regexp.QuoteMeta(pin.Limit) + `($|\W)`)
+		if !whole.MatchString(pin.Reason) {
+			problems = append(problems, fmt.Sprintf("pinned %q: the reason %q does not name the real-time limit %s", pin.Member, pin.Reason, pin.Limit))
+		}
+	}
+	return problems
+}
+
+// committedPlan reads ci/shards.json; a field it does not know (a misspelt
+// "pinned" would hide the list) fails.
+func committedPlan(t *testing.T) shardPlan {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(readRepoFile(t, "ci", "shards.json")))
+	dec.DisallowUnknownFields()
+	var p shardPlan
+	if err := dec.Decode(&p); err != nil {
+		t.Fatalf("ci/shards.json: %v", err)
+	}
+	return p
+}
+
+func goList(t *testing.T, args ...string) []string {
+	t.Helper()
+	cmd := exec.Command("go", append([]string{"list"}, args...)...)
+	cmd.Dir = filepath.Join("..", "..")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list %v: %v: %s", args, err, stderr.String())
+	}
+	return strings.Fields(string(out))
+}
+
+func checkoutFiles(t *testing.T, dir, pattern string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join("..", "..", dir, pattern))
+	if err != nil || len(found) == 0 {
+		t.Fatalf("no %s/%s: %v", dir, pattern, err)
+	}
+	for i, f := range found {
+		found[i] = dir + "/" + filepath.Base(f)
+	}
+	return found
+}
+
+func checkoutTree(t *testing.T) planTree {
+	t.Helper()
+	module := goList(t, "-m")[0]
+	var packages []string
+	for _, pkg := range goList(t, "./...") {
+		if pkg == module {
+			packages = append(packages, ".")
+			continue
+		}
+		packages = append(packages, "./"+strings.TrimPrefix(pkg, module+"/"))
+	}
+	return planTree{
+		packages: packages,
+		features: checkoutFiles(t, "features", "*.feature"),
+		specs:    checkoutFiles(t, "e2e", "*.spec.ts"),
+	}
+}
+
+func TestShardPlanHoldsEveryMemberOnce(t *testing.T) {
+	plan := committedPlan(t)
+	// The list is there, empty or not: an entry is added to it, not to a new
+	// field nobody reads.
+	if plan.Pinned == nil {
+		t.Error("ci/shards.json has no pinned list")
+	}
+	for _, problem := range planProblems(plan, checkoutTree(t)) {
+		t.Errorf("ci/shards.json: %s (regenerate it: docs/ci.md \"The shard plan\")", problem)
+	}
+}
+
+// The ordinary Go tests of features/ (every one but TestFeatures, which the
+// features shards run) run in exactly one go shard.
+func TestShardPlanRunsTheOrdinaryFeaturesTestsInOneGoShard(t *testing.T) {
+	var ordinary []string
+	for _, file := range checkoutFiles(t, "features", "*_test.go") {
+		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", file), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range parsed.Decls {
+			f, ok := decl.(*ast.FuncDecl)
+			if ok && f.Recv == nil && strings.HasPrefix(f.Name.Name, "Test") && f.Name.Name != "TestFeatures" && f.Name.Name != "TestMain" {
+				ordinary = append(ordinary, f.Name.Name)
+			}
+		}
+	}
+	if len(ordinary) == 0 {
+		t.Fatal("features/ has no ordinary Go test")
+	}
+	var holding []string
+	for _, s := range committedPlan(t).Shards {
+		for _, m := range s.Members {
+			if s.Kind == "go" && m == "./features" {
+				holding = append(holding, s.ID)
+			}
+		}
+	}
+	if len(holding) != 1 {
+		t.Errorf("%d ordinary tests of features/ are in the go shards %v, want exactly one", len(ordinary), holding)
+	}
+}
+
+// planFixture is a checkout and a plan that holds it whole.
+func planFixture() (shardPlan, planTree) {
+	tree := planTree{
+		packages: []string{".", "./a", "./features"},
+		features: []string{"features/x.feature", "features/y.feature"},
+		specs:    []string{"e2e/one.spec.ts", "e2e/two.spec.ts"},
+	}
+	var p shardPlan
+	for _, s := range []struct {
+		kind    string
+		members []string
+	}{
+		{"go", tree.packages},
+		{"features-sqlite", tree.features},
+		{"features-postgres", tree.features},
+		{"e2e", tree.specs},
+	} {
+		p.Shards = append(p.Shards, planShard{ID: s.kind + "-01", Kind: s.kind, Members: slices.Clone(s.members)})
+	}
+	return p, tree
+}
+
+func wantProblems(t *testing.T, name string, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s:\n got %q\nwant %q", name, got, want)
+	}
+}
+
+func TestShardPlanCheckNamesAMissingAndADoubledMember(t *testing.T) {
+	good, tree := planFixture()
+	wantProblems(t, "a whole plan", planProblems(good, tree))
+	for i, s := range good.Shards {
+		member := s.Members[1]
+
+		missing, _ := planFixture()
+		missing.Shards[i].Members = slices.Delete(missing.Shards[i].Members, 1, 2)
+		wantProblems(t, "missing from "+s.Kind, planProblems(missing, tree),
+			member+" is in no "+s.Kind+" shard")
+
+		doubled, _ := planFixture()
+		doubled.Shards = append(doubled.Shards, planShard{ID: s.Kind + "-02", Kind: s.Kind, Members: []string{member}})
+		wantProblems(t, "doubled in "+s.Kind, planProblems(doubled, tree),
+			member+" is 2 times in the "+s.Kind+" shards")
+	}
+
+	stale, _ := planFixture()
+	stale.Shards[0].Members = append(stale.Shards[0].Members, "./gone")
+	stale.Shards = append(stale.Shards, planShard{ID: "vitest-01", Kind: "vitest"})
+	wantProblems(t, "what the checkout does not hold", planProblems(stale, tree),
+		`shard vitest-01 is of the unknown kind "vitest"`,
+		"./gone, in a go shard, is not in the checkout")
+}
+
+func TestShardPlanCheckWantsThePinsRealTimeLimit(t *testing.T) {
+	good, tree := planFixture()
+	good.Pinned = []planPin{
+		{"./a", "40s", "its wall time is held to 40s, which a phone's core cannot meet"},
+		{"e2e/one.spec.ts", "115ms", "asserts an answer within 115ms."},
+		{"features/x.feature", "1.5s", "1.5s is the wait it is about"},
+	}
+	wantProblems(t, "pins that name their limits", planProblems(good, tree))
+
+	for name, pin := range map[string]planPin{
+		"no limit in the reason":  {"./a", "40s", "slow and flaky on a phone"},
+		"another limit":           {"./a", "40s", "it must answer within 140s"},
+		"a fraction of another":   {"./a", "5s", "it must answer within 1.5s"},
+		"a longer unit":           {"./a", "5m", "it must answer within 5ms"},
+		"no reason":               {"./a", "40s", ""},
+		"no limit field":          {"./a", "", "it must answer within 40s"},
+		"a limit that is no time": {"./a", "450 errors", "at most 450 errors"},
+		"a limit of nothing":      {"./a", "0s", "0s"},
+	} {
+		bad, _ := planFixture()
+		bad.Pinned = []planPin{pin}
+		if got := planProblems(bad, tree); len(got) != 1 || !strings.Contains(got[0], "real-time limit") {
+			t.Errorf("%s: got %q, want one problem about the real-time limit", name, got)
+		}
+	}
+
+	bad, _ := planFixture()
+	bad.Pinned = []planPin{{"./gone", "1s", "1s"}, {"./a", "1s", "1s"}, {"./a", "1s", "1s"}}
+	wantProblems(t, "stale and doubled pins", planProblems(bad, tree),
+		`pinned "./gone" is not in the checkout`, `pinned "./a" is listed twice`)
+}
+
+func TestShardPlanCheckRefusesAnEleventhPin(t *testing.T) {
+	p, tree := planFixture()
+	for i := range 11 {
+		pkg := fmt.Sprintf("./p%d", i)
+		tree.packages = append(tree.packages, pkg)
+		p.Shards[0].Members = append(p.Shards[0].Members, pkg)
+		p.Pinned = append(p.Pinned, planPin{pkg, "2s", "asserts an expiry 2s out"})
+		if i == 9 {
+			wantProblems(t, "ten pins", planProblems(p, tree))
+		}
+	}
+	wantProblems(t, "eleven pins", planProblems(p, tree), "the pinned list has 11 entries, more than 10")
+}
