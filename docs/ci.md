@@ -292,7 +292,7 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
 - the shard is green, or did not end;
 - it has a `gate-<id>.txt`, or left no JUnit report;
 - no failed test is named, or more than 10 failed (a Go test that failed only
-  because of its subtests is not counted);
+  because of its subtests is not counted, one that failed by itself as well is);
 - a Go package did not build or failed outside its tests, or a test ended its
   test binary (a panic, an exit, the alarm), so that later tests did not run;
 - a features shard's `go test` view shows a failure that Godog's report does not
@@ -305,14 +305,25 @@ nothing else. `go test` by itself joins a subtest's name to its parent's with
 in the report and to `-run`, like the subtest `b` of `a`. `ci/shard.sh` therefore
 runs a `go` shard, both times, under `go test -overlay` with the file that
 `ci/go-test-names.sh` writes outside the checkout: the toolchain's own `testing`
-package with one call changed, which writes a `/` of a name given to `t.Run` as
+package with a few lines changed, which writes a `/` of a name given to `t.Run` as
 `~s` and a `~` as `~~`. The subtest `POST /leases new` of `TestX` is
-`TestX/POST_~sleases_new`. So a test that failed only because of its subtests is
-told from a failed sibling whose name starts another's, whichever of the two
-ran first: each failed test counts once, and the second run holds the failed
-tests, the parents they are reached through and no other. To run one of them by
-hand under plain `go test`, write its `~s` as `/`. A toolchain whose `testing`
-package no longer makes that call fails the shard with a gate.
+`TestX/POST_~sleases_new`. So a parent is told from a failed sibling whose name
+starts another's, whichever of the two ran first. To run a test by hand under
+plain `go test`, write its `~s` as `/`.
+
+`go test` also fails every parent of a failed test and does not say which of them
+failed anyway. The same overlay has a test that failed both ways, through a
+subtest and by a call of its own, print `failed by itself too, not only through a
+subtest` after its `--- FAIL:` line. A call of its own is any that fails it:
+`t.Error`, `t.Fatal`, a bare `t.Fail` or `t.FailNow` (one made because a subtest
+failed included), one in a cleanup or in a `synctest` bubble, a call of a subtest
+on its parent's `t`, a data race. A parent with that line is a failed test and
+counts beside its failed subtests; a parent without it does not count.
+
+Each failed test therefore counts once, and the second run holds the failed
+tests, the parents they are reached through and no other. A toolchain whose
+`testing` package no longer has the lines the overlay changes fails the shard
+with a gate.
 
 `--only` takes the file by a path relative to the checkout. What it holds, by
 kind:
@@ -323,7 +334,7 @@ kind:
 | `features-*` | `features/x.feature:<line>` | the scenario, or the one example row of an outline, at that line |
 | `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
 
-A Go test that failed while its subtests passed runs again without them, so a
+A Go test that failed by itself runs again without its subtests that passed, so a
 check it makes on what they did sees nothing done.
 
 Godog picks a scenario by its line but an outline only whole, so for a row's

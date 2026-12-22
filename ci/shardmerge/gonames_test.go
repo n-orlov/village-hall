@@ -18,13 +18,16 @@ import (
 
 // sub is a test of a scratch package.
 type sub struct {
-	name  string
-	fails bool // by itself, not through a subtest
-	subs  []sub
+	name          string
+	before, after string // what it does itself, before and after its subtests
+	subs          []sub
 }
 
-func fails(name string, subs ...sub) sub  { return sub{name, true, subs} }
-func passes(name string, subs ...sub) sub { return sub{name, false, subs} }
+func fails(name string, subs ...sub) sub  { return sub{name, `t.Error("no")`, "", subs} }
+func passes(name string, subs ...sub) sub { return sub{name, "", "", subs} }
+
+// after is a test that runs the statement once its subtests are through.
+func after(statement, name string, subs ...sub) sub { return sub{name, "", statement, subs} }
 
 // source is the scratch tests, the siblings of each level in the order given or
 // backwards.
@@ -40,22 +43,20 @@ func source(tests []sub, backwards bool) string {
 	}
 	body = func(subs []sub) {
 		for _, s := range ordered(subs) {
-			fmt.Fprintf(&b, "t.Run(%q, func(t *testing.T) {\n_ = t\n", s.name)
-			if s.fails {
-				b.WriteString("t.Error(\"no\")\n")
-			}
+			fmt.Fprintf(&b, "t.Run(%q, func(t *testing.T) {\n_ = t\n%s\n", s.name, s.before)
 			body(s.subs)
-			b.WriteString("})\n")
+			b.WriteString(s.after + "\n})\n")
 		}
 	}
-	b.WriteString("package scratch\n\nimport \"testing\"\n\n")
+	b.WriteString("package scratch\n\nimport (\n\"testing\"\n\"testing/synctest\"\n)\n\nvar _ = synctest.Test\n\n")
 	for _, s := range ordered(tests) {
-		fmt.Fprintf(&b, "func %s(t *testing.T) {\n", s.name)
-		if s.fails {
-			b.WriteString("t.Error(\"no\")\n")
+		kind := "T"
+		if strings.HasPrefix(s.name, "Fuzz") {
+			kind = "F"
 		}
+		fmt.Fprintf(&b, "func %s(t *testing.%s) {\n%s\n", s.name, kind, s.before)
 		body(s.subs)
-		b.WriteString("}\n")
+		b.WriteString(s.after + "\n}\n")
 	}
 	return b.String()
 }
@@ -121,9 +122,34 @@ func pairs(n int) []sub {
 	return out
 }
 
+// nine failed tests of the parent TestP, one of them a level down and one of
+// them its slash sibling, and what passes beside them.
+func nine() []sub {
+	return append(pairs(3), passes("m", fails("u"), passes("v")), fails("m/u"), fails("z"), passes("z/y"))
+}
+
+func nineFailed() []string {
+	names := []string{"TestP/m/u", "TestP/m~su", "TestP/z"}
+	for i := range 3 {
+		name := "TestP/x" + strconv.Itoa(i)
+		names = append(names, name, name+"~sy")
+	}
+	return names
+}
+
+// seeds is a fuzz target's run of two seeds, the first of which fails.
+const seeds = `t.Add(1)
+t.Add(2)
+t.Fuzz(func(t *testing.T, i int) {
+if i == 1 {
+t.Error("no")
+}
+})`
+
 // A "/" in a subtest's own name is no level: whichever sibling ran first, a
-// failed test counts once, a parent that failed through its subtests does not
-// count, and the second run holds the failed tests, their parents and no other.
+// failed test counts once, and the second run holds the failed tests, their
+// parents and no other. A parent that failed only through its subtests does not
+// count; one that failed by a call of its own does, whatever its subtests did.
 func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 	// Ten failed tests; TestP, TestQ and TestQ/m~sn fail through them.
 	ten := func(more ...sub) []sub {
@@ -170,6 +196,54 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 			failed:  []string{"a TestP/a~~sb", "a TestP/c", "a TestP/c~s", "a TestP/~sc"},
 			parents: []string{"a TestP"},
 		},
+		"10: a parent that failed itself, and nine under it": {
+			packages: map[string][]sub{"a": {fails("TestP", nine()...)}},
+			failed:   prefixed("a ", append(nineFailed(), "TestP")), parents: []string{"a TestP/m"},
+		},
+		"11: a parent that failed itself before its subtests": {
+			packages: map[string][]sub{"a": {fails("TestP", append(nine(), fails("ten"))...)}},
+			refused:  "11 tests failed, more than 10",
+		},
+		"11: a parent that failed itself after its subtests, saying nothing": {
+			packages: map[string][]sub{"a": {after("t.FailNow()", "TestP", append(nine(), fails("ten"))...)}},
+			refused:  "11 tests failed, more than 10",
+		},
+		"11: a parent whose cleanup failed": {
+			packages: map[string][]sub{"a": {{"TestP", `t.Cleanup(func() { t.Error("left over") })`, "", append(nine(), fails("ten"))}}},
+			refused:  "11 tests failed, more than 10",
+		},
+		"11: a parent under a parent": {
+			packages: map[string][]sub{"a": {passes("TestP", append(nine(), after(`t.Fatal("no")`, "deep/er", passes("on", fails("ten"))))...)}},
+			refused:  "11 tests failed, more than 10",
+		},
+		"parents at two levels, one of them by itself": {
+			packages: map[string][]sub{"a": {
+				passes("TestP", after(`t.Error("no")`, "a", passes("b", fails("c"), passes("d")), passes("e")), fails("a/b"), passes("a/e")),
+			}},
+			failed:  []string{"a TestP/a", "a TestP/a/b/c", "a TestP/a~sb"},
+			parents: []string{"a TestP", "a TestP/a/b"},
+		},
+		"a parent of parallel subtests": {
+			packages: map[string][]sub{"a": {
+				fails("TestP", sub{"a", "t.Parallel()", `t.Error("no")`, nil}, sub{"b", "t.Parallel()", "", nil}),
+				passes("TestQ", sub{"a", "t.Parallel()", `t.Error("no")`, nil}, sub{"b", "t.Parallel()", "", nil}),
+			}},
+			failed: []string{"a TestP", "a TestP/a", "a TestQ/a"}, parents: []string{"a TestQ"},
+		},
+		"a synctest bubble is the test itself": {
+			packages: map[string][]sub{"a": {
+				after(`synctest.Test(t, func(t *testing.T) { t.Error("no") })`, "TestP", fails("a"), passes("b")),
+				after(`synctest.Test(t, func(t *testing.T) { t.Log("yes") })`, "TestQ", fails("a"), passes("b")),
+			}},
+			failed: []string{"a TestP", "a TestP/a", "a TestQ/a"}, parents: []string{"a TestQ"},
+		},
+		"a fuzz target and its seeds": {
+			packages: map[string][]sub{"a": {
+				{"FuzzP", `t.Cleanup(func() { t.Error("left over") })`, seeds, nil},
+				after(seeds, "FuzzQ"),
+			}},
+			failed: []string{"a FuzzP", "a FuzzP/seed#0", "a FuzzQ/seed#0"}, parents: []string{"a FuzzQ"},
+		},
 		"what else the shard holds stays out": {
 			packages: map[string][]sub{
 				"a": {
@@ -188,7 +262,7 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 			t.Run(name+" "+order, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				write(t, dir, "go.mod", "module scratch\n\ngo 1.24\n")
+				write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 				for p, tests := range c.packages {
 					write(t, dir, p+"/a_test.go", source(tests, backwards))
 				}

@@ -266,17 +266,37 @@ func aTest(suite string, c junitCase) error {
 	return nil
 }
 
-// leaves leaves out a test that has a failed subtest: it failed with it, and
-// runs to reach it. A "/" of a go shard's names is a level and nothing else
-// (ci/go-test-names.sh writes a "/" of a subtest's own name "~s"), so the
-// report's order does not matter.
-func leaves(failed []junitCase) []failure {
+// What ci/go-test-names.sh has a test say, on the line after its "--- FAIL:",
+// that failed by a call of its own as well as through a subtest.
+const failedByItselfToo = "failed by itself too, not only through a subtest"
+
+// byItself: the test failed by a call of its own, whatever its subtests did.
+func byItself(c junitCase) bool {
+	if c.Failure == nil {
+		return false
+	}
+	lines := strings.Split(c.Failure.Text, "\n")
+	for i, line := range lines[:len(lines)-1] {
+		if strings.HasPrefix(strings.TrimSpace(line), "--- FAIL: "+c.Name+" (") && strings.TrimSpace(lines[i+1]) == failedByItselfToo {
+			return true
+		}
+	}
+	return false
+}
+
+// under: the test is a subtest of the parent, at any depth. A "/" of a go
+// shard's names is a level and nothing else (ci/go-test-names.sh writes a "/" of
+// a subtest's own name "~s"), so the report's order does not matter.
+func under(name, parent string) bool { return strings.HasPrefix(name, parent+"/") }
+
+// independent leaves out a test that failed only because a subtest did.
+func independent(failed []junitCase) []failure {
 	var out []failure
 	for _, c := range failed {
 		parent := slices.ContainsFunc(failed, func(o junitCase) bool {
-			return o.Classname == c.Classname && strings.HasPrefix(o.Name, c.Name+"/")
+			return o.Classname == c.Classname && under(o.Name, c.Name)
 		})
-		if !parent {
+		if !parent || byItself(c) {
 			out = append(out, failure{group: c.Classname, name: c.Name})
 		}
 	}
@@ -288,17 +308,22 @@ func goFailures(dir, id string) ([]failure, error) {
 	if err != nil {
 		return nil, err
 	}
-	return leaves(failed), nil
+	return independent(failed), nil
 }
 
 // goSelection is a line to each package: its import path, the -run pattern of
 // its failed tests, each level of a name anchored, and the -skip pattern of what
-// -run would take along, with tabs between. A selected test has no failed
-// subtest, so it did not fail through one and all of its subtests are left out.
+// -run would take along, with tabs between. A test with a selected subtest runs
+// to reach it, so it has no pattern of its own, which would take its other
+// subtests along. Of the rest none has a failed subtest: all of theirs are left
+// out.
 func goSelection(failures []failure) selection {
 	var packages []string
 	runs, skips := map[string][]string{}, map[string][]string{}
 	for _, f := range failures {
+		if slices.ContainsFunc(failures, func(o failure) bool { return o.group == f.group && under(o.name, f.name) }) {
+			continue
+		}
 		levels := strings.Split(f.name, "/")
 		for i, level := range levels {
 			levels[i] = "^" + regexp.QuoteMeta(level) + "$"
