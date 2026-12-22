@@ -41,6 +41,9 @@ func shardFixture(t *testing.T) string {
 	dir := t.TempDir()
 	writeShardFile(t, filepath.Join(dir, "ci", "shards.json"), data.String(), 0o644)
 	writeShardFile(t, filepath.Join(dir, "ci", "shard.sh"), readRepoFile(t, "ci", "shard.sh"), 0o755)
+	// The overlay of the subtest names, which needs a real go: ci/shardmerge
+	// runs the script itself.
+	writeShardFile(t, filepath.Join(dir, "ci", "go-test-names.sh"), "#!/bin/sh\n", 0o755)
 	return dir
 }
 
@@ -96,10 +99,12 @@ func TestShardDryRun(t *testing.T) {
 			" --format standard-verbose --junitfile ci-results/junit-" + id + "-gotestsum.xml --packages ./features/" +
 			" -- -p=1 -count=1 -run '^TestFeatures$' -timeout=25m" + race
 	}
+	const names = "/tmp/shard-test-names-go-01"
 	goTest := func(timeout, mode, race string) string {
-		return gotestsum + " --format testname --junitfile ci-results/junit-go-01.xml --packages './ci/a ./internal/b'" +
+		return "ci/go-test-names.sh " + names + "\n" +
+			gotestsum + " --format testname --junitfile ci-results/junit-go-01.xml --packages './ci/a ./internal/b'" +
 			" -- -p=2 -count=1 -skip '^TestFeatures$' -timeout=" + timeout + " -covermode=" + mode +
-			" -cover -coverpkg=./..." + race + " -args -test.gocoverdir=ci-results/covdata-go-01"
+			" -cover -coverpkg=./... -overlay=" + names + "/overlay.json" + race + " -args -test.gocoverdir=ci-results/covdata-go-01"
 	}
 	sqlite := "features/a.feature,features/b.feature"
 	light := "BOARD_CI_CPUS=4 BOARD_CI_MEMORY=2500m ci/run.sh ci/shard.sh --inside "

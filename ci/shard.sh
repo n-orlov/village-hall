@@ -16,6 +16,10 @@
 # combines with --dry-run. Give the run a BOARD_CI_OUT of its own, so that the
 # first run's results stay.
 #
+# A go shard runs under the overlay of ci/go-test-names.sh, so that a "/" of a
+# subtest's own name is written "~s" in its results and in a selection, and a
+# level of a name is never anything else.
+#
 # A failure that is no test's is written to gate-<id>.txt: such a shard gets no
 # second opinion.
 #
@@ -200,6 +204,15 @@ from_sub() {
     esac
 }
 
+# Outside the checkout: a .go file in it would be taken for a package.
+names_dir=${TMPDIR:-/tmp}/shard-test-names-$id
+
+# names_command <function>: hands the command that writes a go shard's overlay
+# (ci/go-test-names.sh) to it.
+names_command() {
+    "$1" ci/go-test-names.sh "$names_dir"
+}
+
 # part_command <function>: hands the command that writes a part's titles to it.
 part_command() {
     "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.json"
@@ -228,11 +241,11 @@ test_command() {
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --raw-command \
                     -- sh -c "$go_selected" go-selected "$only" "$outdir/covdata-$id" \
                     -p=2 -count=1 "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
-                    $go_extra_flags
+                    "-overlay=$names_dir/overlay.json" $go_extra_flags
             else
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --packages "$members" \
                     -- -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
-                    $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
+                    "-overlay=$names_dir/overlay.json" $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
             fi
             ;;
         features-*)
@@ -291,6 +304,7 @@ if [ "$mode" != inside ]; then
         echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside ${only:+--only $only }$id"
         outdir=$out
         [ -z "$part" ] || [ -n "$only" ] || part_command show
+        [ "$kind" != go ] || names_command show
         test_command show
         exit 0
     fi
@@ -362,6 +376,10 @@ need_covdata() {
 # run_go: the go and features kinds.
 run_go() {
     mkdir -p "$outdir/covdata-$id" "$outdir/allure-results-$id"
+    if [ "$kind" = go ] && ! names_command run_it; then
+        gate "the overlay of the subtest names could not be written"
+        return
+    fi
     test_command run_it || tests_failed=1
     [ "$tests_failed" -eq 0 ] || result=1
     if [ "$kind" = go ]; then

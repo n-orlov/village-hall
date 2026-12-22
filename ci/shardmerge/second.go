@@ -233,27 +233,26 @@ func readSuites(dir, name string) ([]junitSuite, error) {
 // not run yet never does, and is in no report.
 var crashLine = regexp.MustCompile(`(?m)^(panic|fatal error): `)
 
-// goCases are the cases of a `go test` report, the failed ones apart. It is red
-// when one of those says no test (a build error, a package failure), or a run
-// that did not finish.
-func goCases(dir, name string) (failed, others []junitCase, err error) {
+// goCases are the failed cases of a `go test` report. It is red when one of
+// those says no test (a build error, a package failure), or a run that did not
+// finish.
+func goCases(dir, name string) (failed []junitCase, err error) {
 	suites, err := readSuites(dir, name)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for _, suite := range suites {
 		for _, c := range suite.Cases {
 			if !c.failed() {
-				others = append(others, c)
 				continue
 			}
 			if err := aTest(suite.Name, c); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			failed = append(failed, c)
 		}
 	}
-	return failed, others, nil
+	return failed, nil
 }
 
 // aTest: the failed case is of one test, and the run went on after it.
@@ -267,19 +266,15 @@ func aTest(suite string, c junitCase) error {
 	return nil
 }
 
-// under: the name is one that `go test` reaches through the test above. Go takes
-// every "/" of a name for a level, one in a subtest's own name too, so above need
-// not be its parent.
-func under(name, above string) bool { return strings.HasPrefix(name, above+"/") }
-
-// leaves leaves out a test that has a failed subtest: it runs to reach it. The
-// report has the failed tests in the order they ended, a parent after its
-// subtests, so a test that ended before a name under its own is no parent.
+// leaves leaves out a test that has a failed subtest: it failed with it, and
+// runs to reach it. A "/" of a go shard's names is a level and nothing else
+// (ci/go-test-names.sh writes a "/" of a subtest's own name "~s"), so the
+// report's order does not matter.
 func leaves(failed []junitCase) []failure {
 	var out []failure
-	for i, c := range failed {
-		parent := slices.ContainsFunc(failed[:i], func(o junitCase) bool {
-			return o.Classname == c.Classname && under(o.Name, c.Name)
+	for _, c := range failed {
+		parent := slices.ContainsFunc(failed, func(o junitCase) bool {
+			return o.Classname == c.Classname && strings.HasPrefix(o.Name, c.Name+"/")
 		})
 		if !parent {
 			out = append(out, failure{group: c.Classname, name: c.Name})
@@ -289,41 +284,21 @@ func leaves(failed []junitCase) []failure {
 }
 
 func goFailures(dir, id string) ([]failure, error) {
-	failed, others, err := goCases(dir, "junit-"+id+".xml")
+	failed, err := goCases(dir, "junit-"+id+".xml")
 	if err != nil {
 		return nil, err
 	}
-	failures := leaves(failed)
-	return failures, runsAlone(failures, others)
-}
-
-// runsAlone: no failed test is reached through a test that did not fail. A parent
-// fails with its subtest, so such a test is a sibling, as "a" is of "a/b" when one
-// test runs both, and no -run or -skip pattern takes the second without the first.
-func runsAlone(failures []failure, others []junitCase) error {
-	for _, f := range failures {
-		for _, o := range others {
-			if o.Classname == f.group && under(f.name, o.Name) {
-				return redf("%s cannot run again without %s, which did not fail: rename the subtest, go test takes a / in its name for a level", f.name, o.Name)
-			}
-		}
-	}
-	return nil
+	return leaves(failed), nil
 }
 
 // goSelection is a line to each package: its import path, the -run pattern of
 // its failed tests, each level of a name anchored, and the -skip pattern of what
-// -run would take along, with tabs between. A test that failed and has no failed
-// subtest did not fail through one, so all of its subtests are left out. A test
-// another failed one is reached through runs with that one: a pattern of its own
-// would take along what passed under it.
+// -run would take along, with tabs between. A selected test has no failed
+// subtest, so it did not fail through one and all of its subtests are left out.
 func goSelection(failures []failure) selection {
 	var packages []string
 	runs, skips := map[string][]string{}, map[string][]string{}
 	for _, f := range failures {
-		if slices.ContainsFunc(failures, func(o failure) bool { return o.group == f.group && under(o.name, f.name) }) {
-			continue
-		}
 		levels := strings.Split(f.name, "/")
 		for i, level := range levels {
 			levels[i] = "^" + regexp.QuoteMeta(level) + "$"
@@ -440,7 +415,7 @@ func subtestName(scenario string) string {
 }
 
 func unnamed(dir, id string, failures []failure) error {
-	failed, _, err := goCases(dir, "junit-"+id+"-gotestsum.xml")
+	failed, err := goCases(dir, "junit-"+id+"-gotestsum.xml")
 	if err != nil {
 		return err
 	}
@@ -448,12 +423,14 @@ func unnamed(dir, id string, failures []failure) error {
 	for _, f := range failures {
 		named[subtestName(rowSuffix.ReplaceAllString(f.name, ""))] = true
 	}
-	for _, f := range leaves(failed) {
-		scenario, ok := strings.CutPrefix(f.name, featuresWrapper+"/")
-		if f.name == featuresWrapper || (ok && named[subtestCount.ReplaceAllString(scenario, "")]) {
+	// Every scenario is a subtest of the wrapper itself, whatever "/" its name
+	// holds, so none is the parent of another.
+	for _, c := range failed {
+		scenario, ok := strings.CutPrefix(c.Name, featuresWrapper+"/")
+		if c.Name == featuresWrapper || (ok && named[subtestCount.ReplaceAllString(scenario, "")]) {
 			continue
 		}
-		return redf("%s failed, which the scenario report does not name", f.name)
+		return redf("%s failed, which the scenario report does not name", c.Name)
 	}
 	return nil
 }

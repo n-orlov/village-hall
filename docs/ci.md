@@ -255,8 +255,9 @@ all shards can be put in one directory:
 - `<id>.log`: what the console showed;
 - `status-<id>.txt`: `green` or `failed`, written when the run ends;
 - `gate-<id>.txt`: written for a failure that is no test's (the Allure results
-  could not be written, or tests that passed left no coverage data); such a
-  shard gets no second opinion;
+  could not be written, tests that passed left no coverage data, or a `go`
+  shard's overlay of the subtest names could not be written); such a shard gets
+  no second opinion;
 - `web-build-<id>.log`: the web build, when the shard ran it.
 
 The Vitest lane writes `junit-vitest.xml`, `web-coverage/`, `vitest.log` and
@@ -294,12 +295,24 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
   because of its subtests is not counted);
 - a Go package did not build or failed outside its tests, or a test ended its
   test binary (a panic, an exit, the alarm), so that later tests did not run;
-- a failed Go subtest cannot run without one that did not fail: `go test` takes a
-  `/` in a subtest's own name for a level, so with `a` and `a/b` both subtests of
-  one test it reaches `a/b` only through `a`. Name subtests so that none is the
-  start of another up to a `/`;
 - a features shard's `go test` view shows a failure that Godog's report does not
   name (a data race, a crash, a timeout).
+
+In the results of a `go` shard, and so in a selection and in what the first
+command prints, a `/` of a Go test's name is a level of the test tree and
+nothing else. `go test` by itself joins a subtest's name to its parent's with
+`/` and takes a `/` of the name for one more, so that the subtest `a/b` reads,
+in the report and to `-run`, like the subtest `b` of `a`. `ci/shard.sh` therefore
+runs a `go` shard, both times, under `go test -overlay` with the file that
+`ci/go-test-names.sh` writes outside the checkout: the toolchain's own `testing`
+package with one call changed, which writes a `/` of a name given to `t.Run` as
+`~s` and a `~` as `~~`. The subtest `POST /leases new` of `TestX` is
+`TestX/POST_~sleases_new`. So a test that failed only because of its subtests is
+told from a failed sibling whose name starts another's, whichever of the two
+ran first: each failed test counts once, and the second run holds the failed
+tests, the parents they are reached through and no other. To run one of them by
+hand under plain `go test`, write its `~s` as `/`. A toolchain whose `testing`
+package no longer makes that call fails the shard with a gate.
 
 `--only` takes the file by a path relative to the checkout. What it holds, by
 kind:

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -97,8 +96,6 @@ func TestSecondOpinionDecision(t *testing.T) {
 		"a gate failure":       {with(report(goFails(1)...), "gate-go-01.txt", "no coverage data\n"), 0, "no coverage data"},
 		"a shard that did not end": {map[string]string{"junit-go-01.xml": junit(suite(pkg, goFail(pkg, "TestA")))}, 0,
 			"did not end"},
-		"a subtest behind a sibling that passed": {report(goCase(pkg, "TestA/x", ""), goFail(pkg, "TestA/x/y"), goFail(pkg, "TestA")), 0,
-			"TestA/x/y cannot run again without TestA/x, which did not fail"},
 		"a green shard": {with(report(goFails(1)...), "status-go-01.txt", "green\n"), 0, "it is green"},
 		"no report":     {map[string]string{"status-go-01.txt": "failed\n"}, 0, "left no junit-go-01.xml"},
 	} {
@@ -233,6 +230,23 @@ func TestSecondOpinionSelectors(t *testing.T) {
 		}
 	})
 
+	// "plain/slash" is a scenario of its own, not one under "plain".
+	t.Run("a failure only go test saw, named like the start of another", func(t *testing.T) {
+		seen := []string{goFail("features", "TestFeatures/plain/slash"), goFail("features", "TestFeatures/plain")}
+		for range 2 {
+			said, lines, _ := secondOf(t, repo, plan, "features-sqlite-01", map[string]string{
+				"status-features-sqlite-01.txt": "failed\n",
+				"junit-features-sqlite-01.xml":  junit(suite("Rows", scenarioCase("plain/slash", "failed"))),
+				"junit-features-sqlite-01-gotestsum.xml": junit(suite("features",
+					seen[0], seen[1], goFail("features", "TestFeatures"))),
+			})
+			if lines != nil || !strings.Contains(said, "TestFeatures/plain failed, which the scenario report does not name") {
+				t.Errorf("want red at once, got %q and %q", said, lines)
+			}
+			slices.Reverse(seen)
+		}
+	})
+
 	t.Run("e2e", func(t *testing.T) {
 		_, lines, part := secondOf(t, repo, plan, "e2e-01", map[string]string{
 			"status-e2e-01.txt": "failed\n",
@@ -253,93 +267,6 @@ func TestSecondOpinionSelectors(t *testing.T) {
 func specCase(file, title, children string) string {
 	return `<testcase name="` + title + `" classname="` + file + `"><properties><property name="shard-plan-title-id" value="` +
 		title + `"></property></properties>` + children + `</testcase>`
-}
-
-// The selected `go test` runs of a shard run its failed tests and, of the rest,
-// only the parent a failed subtest is reached through: not a test of the same
-// name in another package, a sibling subtest, a test whose name starts alike or
-// a subtest that passed under a failed test.
-func TestGoSelectionRunsOnlyTheFailedTests(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, "go.mod", "module scratch\n\ngo 1.24\n")
-	const body = `
-import "testing"
-
-func TestTop(t *testing.T) {
-	t.Run("any", func(t *testing.T) { t.Run("deeper", func(*testing.T) {}) })
-	t.Run("/path/of", func(*testing.T) {})
-}
-func TestTopper(*testing.T)   {}
-func TestShared(*testing.T)   {}
-func TestParent(t *testing.T) {
-	t.Run("good", func(*testing.T) {})
-	t.Run("bad one (x|y)/z", func(*testing.T) {})
-	t.Run("bad one (x|y)/z", func(*testing.T) {})
-	t.Run("bad one (x|y)/zz", func(*testing.T) {})
-	t.Run("url", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
-	t.Run("url/bad", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
-	t.Run("url/good", func(*testing.T) {})
-	t.Run("mid", func(t *testing.T) { t.Run("passes", func(*testing.T) {}) })
-}
-`
-	write(t, dir, "a/a_test.go", "package a\n"+body)
-	write(t, dir, "b/b_test.go", "package b\n"+body)
-	const a, b = "scratch/a", "scratch/b"
-	said, lines, _ := secondOf(t, ".", writePlan(t, "go-01"), "go-01", map[string]string{
-		"status-go-01.txt": "failed\n",
-		"junit-go-01.xml": junit(
-			suite(a, goCase(a, "TestParent/good", ""), goCase(a, "TestParent/bad_one_(x|y)/z", ""),
-				goFail(a, "TestParent/bad_one_(x|y)/z#01"), goCase(a, "TestParent/bad_one_(x|y)/zz", ""),
-				goCase(a, "TestParent/url/passes", ""), goFail(a, "TestParent/url"), goCase(a, "TestParent/url/bad/passes", ""),
-				goFail(a, "TestParent/url/bad"), goCase(a, "TestParent/url/good", ""),
-				goCase(a, "TestParent/mid/passes", ""), goFail(a, "TestParent/mid"), goFail(a, "TestParent"),
-				goCase(a, "TestTop/any/deeper", ""), goCase(a, "TestTop/any", ""), goCase(a, "TestTop//path/of", ""),
-				goFail(a, "TestTop"), goCase(a, "TestTopper", ""), goCase(a, "TestShared", "")),
-			suite(b, goFail(b, "TestShared"), goCase(b, "TestTop", ""))),
-	})
-	// "url" ended before "url/bad", so it is a failed test of its own.
-	if !strings.Contains(said, ": 6 failed test(s)\n") || !strings.Contains(said, "  scratch/a: TestParent/url\n") {
-		t.Errorf("want 6 failed tests, TestParent/url one of them:\n%s", said)
-	}
-	var ran []string
-	for _, line := range lines {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("the line %q is not a package, what to run and what to skip", line)
-		}
-		pkg, pattern, skip := fields[0], fields[1], fields[2]
-		// As ci/shard.sh --only runs it (ci/repocheck TestShardRunOnlyGo).
-		cmd := exec.Command("go", "test", "-json", "-count=1", "-run", pattern, "-skip", "^TestFeatures$|"+skip, pkg) // of this test
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("go test -run %q %s: %v\n%s", pattern, pkg, err, out)
-		}
-		for event := range strings.Lines(string(out)) {
-			var e struct{ Action, Package, Test string }
-			if err := json.Unmarshal([]byte(event), &e); err != nil {
-				t.Fatal(err)
-			}
-			if e.Action == "run" {
-				ran = append(ran, e.Package+" "+e.Test)
-			}
-		}
-	}
-	slices.Sort(ran)
-	// The failed tests, and TestParent, the way to four of them.
-	want := []string{
-		"scratch/a TestParent",
-		"scratch/a TestParent/bad_one_(x|y)/z#01",
-		"scratch/a TestParent/mid",
-		"scratch/a TestParent/url",
-		"scratch/a TestParent/url/bad",
-		"scratch/a TestTop",
-		"scratch/b TestShared",
-	}
-	if !slices.Equal(ran, want) {
-		t.Errorf("ran %q, want %q", ran, want)
-	}
 }
 
 // The selected Playwright run holds the failed tests and no other: the part the
