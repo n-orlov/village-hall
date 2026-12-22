@@ -19,36 +19,24 @@ set -eu
 # by name: an unhealthy cache is dropped, so the image build reaches upstream.
 # shellcheck disable=SC1091 # linted on its own, as ci/deps-env.sh
 . "$(dirname "$0")/deps-env.sh"
+# shellcheck disable=SC1091 # linted on its own, as ci/registry-env.sh
+. "$(dirname "$0")/registry-env.sh"
 
 : "${BOARD_CI_CACHE_VOLUME:?set BOARD_CI_CACHE_VOLUME}"
 
 # A subshell: the temporary docker config and its trap stay inside it. A login is
 # cut after 60 s and a pull after 10 minutes, so a registry that stops answering
-# part-way still ends in the local build.
-#
-# The config names one registry with no login: the docker CLI looks for a keychain
-# helper on the node when a config holds no entry at all, and would read the node's
-# logins from it (and leave ours in it). DOCKER_AUTH_CONFIG, a login in the
-# environment, is dropped for the same reason. `docker tag` runs in the node's own
+# part-way still ends in the local build. ci/registry-env.sh makes the config, so
+# the pull never uses a login the node holds; `docker tag` runs in the node's own
 # config, so an image pulled into another daemon than the node's is not taken.
 pull_image() (
-  case $(uname -m) in
-  x86_64 | amd64) arch=amd64 ;;
-  aarch64 | arm64) arch=arm64 ;;
-  *) echo "ci-image: no published image for $(uname -m)" >&2; exit 1 ;;
-  esac
+  arch=$(image_arch) || exit 1
   tag=$(sh "$(dirname "$0")/image-tag.sh") || exit 1
   ref=${BOARD_CI_REGISTRY%/}/board-ci:$tag-$arch
   config=$(mktemp -d) || exit 1
   trap 'rm -rf "$config"' EXIT
   trap 'exit 1' INT TERM
-  printf '{"auths":{"none.invalid":{}}}\n' >"$config/config.json" || exit 1
-  unset DOCKER_AUTH_CONFIG
-  if [ -n "${BOARD_CI_REGISTRY_USER:-}" ] && [ -n "${BOARD_CI_REGISTRY_CREDENTIALS_ID:-}" ]; then
-    printf '%s\n' "${REGISTRY_PASSWORD:-}" |
-      DOCKER_CONFIG="$config" timeout 60 docker login "${BOARD_CI_REGISTRY%%/*}" \
-        --username "$BOARD_CI_REGISTRY_USER" --password-stdin >/dev/null || exit 1
-  fi
+  registry_login "$config" || exit 1
   DOCKER_CONFIG="$config" timeout 600 docker pull "$ref" || exit 1
   docker tag "$ref" board-ci:local || exit 1
   echo "ci-image: pulled the toolchain image $tag-$arch"

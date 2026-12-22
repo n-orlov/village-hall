@@ -55,6 +55,32 @@ login: one the node holds itself (its docker config, a keychain helper,
 A credential ID that names no credential fails the unit. `ci/repocheck/ciimage_test.go`
 runs both scripts, the image one against a stub `docker`.
 
+### Publishing the image
+
+`ci/image-publish.sh`, run from the repository root, publishes the image for the
+node's own architecture. It takes the three settings above, and the password in
+`REGISTRY_PASSWORD`; the user must be allowed to push. Run it on an amd64 node and
+on an arm64 node: each builds natively (the same `docker build` as the local one,
+never emulated) and pushes `<registry>/board-ci:<tag>-<arch>`, which is what
+`ci/jenkins-image.sh` pulls. It also writes `<registry>/board-ci:<tag>`, a list of
+the architectures published so far (`docker manifest`), so once both have run it
+that one tag serves both.
+
+- An image the registry already holds is not built or pushed again, and a list
+  that names it is not rewritten: with both architectures published, a run on
+  either builds nothing and pushes nothing.
+- With one architecture published, only a run on the other builds.
+- A list that does not name a published image is written again, without a build;
+  the script reads it back, so two nodes publishing at once still leave both in it.
+- With no registry it does nothing. A refused login, a failed build or a failed
+  push exits non-zero. No build depends on it: a node that finds no image builds
+  its own.
+- `docker manifest` reaches the registry from the docker CLI, over HTTPS with a
+  certificate the node trusts, whatever the daemon's insecure registries are.
+
+The pipeline does not run this step yet. `ci/repocheck/imagepublish_test.go` runs
+the script against a stub `docker`.
+
 ## Running a command: `ci/run.sh`
 
 `ci/run.sh <command...>` runs the command in a throwaway sibling container of
@@ -1587,7 +1613,8 @@ Scripts, each run through `ci/run.sh` unless noted:
 - `ci/stability.sh`: the suite N times, each run labelled by the exit status of
   `go test` itself.
 - On the Jenkins agent, outside `ci/run.sh`: `ci/jenkins-image.sh` (pulls or builds
-  `board-ci:local` and fixes the cache volume's owner; `ci/image-tag.sh` names the tag), `ci/allure-report.sh`
+  `board-ci:local` and fixes the cache volume's owner; `ci/image-tag.sh` names the tag), `ci/image-publish.sh`
+  (publishes that image; `ci/registry-env.sh` is the registry login the two share), `ci/allure-report.sh`
   (pinned, checksum-verified Allure CLI), `ci/allure-smoke.sh`,
   `ci/jenkins-report.sh` and `ci/summary.sh` (the Allure report and CI summary
   pages).
