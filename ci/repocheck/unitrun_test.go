@@ -263,7 +263,8 @@ func unitRunWiringProblems(jf string) []string {
 		}
 	}
 	// A command cut by its bound (exit 124) is the unit's own timeout.
-	if !strings.Contains(functionBody(jf, "String outcomeOf(Map a) {"), "(a.stage == 'run' && a.status == '124')) {\n    return 'fail:timeout'") {
+	if !strings.Contains(functionBody(jf, "String outcomeOf(Map a) {"), "if (boundReached(a)) {\n    return 'fail:timeout'") ||
+		!strings.Contains(functionBody(jf, "boolean boundReached(Map a) {"), "(a.stage == 'run' && a.status == '124')") {
 		problems = append(problems, "an exit status of 124 is not the unit's own timeout")
 	}
 	// The bound stays inside the try's own limit.

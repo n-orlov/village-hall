@@ -329,7 +329,7 @@ a unit that did not pass, and which nodes its next try may use. `runUnit`, the
 | --- | --- | --- |
 | `abort` | `abort` | no |
 | `lost` | `agent lost` | yes |
-| `silent`, or status `-1` | `agent silent` | yes |
+| `silent`, or status `-1` or `-2` (Jenkins lost the command, or never started it) | `agent silent` | yes |
 | `bound`, or status `124` of a `run` | `shard bound reached` | yes |
 | a log says the disk is full (`no space left on device`, `ENOSPC`, `disk quota exceeded`) | `disk full` | yes |
 | stage `docker`, a log line the Docker client starts with "cannot connect to the daemon", or status `125` of a `run` | `Docker unavailable` | yes |
@@ -694,10 +694,16 @@ on, three tries in all; a failed command and an abort by a person or a newer
 build get none. The pool's online nodes come from the `homelab` library's
 `labelNodes`. The scripts are read from the build's commit (`readTrusted`) and
 run on the try's own node, or on another node of the pool when that node was
-lost. When neither can run them, a command that ran and failed ends the unit,
-anything else is retried, and `nextLabel` in the `Jenkinsfile` excludes the failed
-nodes by the same rule as `ci/node-label.sh`; it needs no node. When the pool's
-online nodes cannot be read either, the failed nodes stay excluded.
+lost. The verdict comes before the label and needs no list of online nodes. When
+no node can run the scripts, the `Jenkinsfile` applies their rules itself:
+`unjudgedVerdict` names the cause from the stage and the status, with the same
+words and the same three tries, and `nextLabel` excludes the failed nodes. When
+the pool's online nodes cannot be read either, the failed nodes stay excluded.
+One cause is the pipeline's own: a command failed and its node could not run the
+classifier afterwards, so nothing can tell a failed test from a full disk. No
+other node has that log, so the try is not judged elsewhere; it is retried as
+`log not read`. A command that failed keeps its status when a later step of the
+try (the stash) fails too.
 Each command of a unit runs under `ci/unit-step.sh <log> <command file>`, which
 shows its output, keeps it for the classifier and ends with its status. A unit
 ends red with the cause: `test failure`, `timed out on 3 nodes` or

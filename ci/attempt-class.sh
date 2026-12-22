@@ -7,7 +7,7 @@
 #             checkout, image (pulling or building the toolchain image), unstash,
 #             or run (the unit's own command)
 #   <status>  how it ended: the step's exit status, or lost (the agent is gone),
-#             silent (the agent stopped answering; so is status -1), bound (the
+#             silent (the agent stopped answering; so are status -1 and -2), bound (the
 #             unit ran out its time bound; so is status 124 of a run) or abort
 #             (a person or a newer build stopped it)
 #   <log>     what the try printed; a file that is not there is skipped
@@ -49,7 +49,7 @@ case $stage in
     *) usage ;;
 esac
 case $status in
-    lost | silent | bound | abort | -1) ;;
+    lost | silent | bound | abort | -1 | -2) ;;
     '' | *[!0-9]* | 0) usage ;;
 esac
 
@@ -75,7 +75,7 @@ if [ "$status" = abort ]; then
     cause="abort"
 elif [ "$status" = lost ]; then
     cause="agent lost"
-elif [ "$status" = silent ] || [ "$status" = -1 ]; then
+elif [ "$status" = silent ] || [ "$status" = -1 ] || [ "$status" = -2 ]; then
     cause="agent silent"
 elif [ "$status" = bound ] || { [ "$stage" = run ] && [ "$status" = 124 ]; }; then
     cause="shard bound reached"

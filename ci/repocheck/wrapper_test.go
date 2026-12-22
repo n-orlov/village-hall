@@ -125,28 +125,47 @@ func wrapperProblems(jf string) []string {
 		"failed << a.node",
 		"judgeElsewhere(u, a, pool, failed)",
 		"if (!a.verdict.startsWith('retry:')) {",
-		"label = a.next")
+		"label = a.next ?: nextLabel(pool, failed)\n")
 	want("judge", functionBody(jf, "def judge(Map a, String pool, List failed, boolean here) {"),
 		"readTrusted('ci/attempt-class.sh')",
 		"readTrusted('ci/node-label.sh')",
 		"labelNodes(pool)",
-		"/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}",
+		"a.verdict = sh(returnStdout: true, script: \"sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}\")",
 		`/node-label.sh' \"\$BOARD_POOL\"`,
 		"String excluded = failed.collect { \"'\" + it + \"'\" }.join(' ')")
-	// The fallback of a try nothing could judge keeps the classifier's count,
-	// and never retries a command that ran and failed.
+	// The verdict needs no list of online nodes: a list that cannot be read
+	// must not cost a full disk its retry.
+	judge := functionBody(jf, "def judge(Map a, String pool, List failed, boolean here) {")
+	if v, l := strings.Index(judge, "a.verdict = "), strings.Index(judge, "labelNodes("); v < 0 || l < v {
+		problems = append(problems, "judge reads the online nodes before it has the verdict")
+	}
+	// A failed command whose log its node cannot read is not judged without the
+	// log, which would call a full disk a failed test.
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
-		"boolean commandFailed = a.stage == 'run' && !['lost', 'bound', '-1', '124', '125'].contains(a.status.toString())",
-		"a.verdict = commandFailed ? 'stop: not judged' : a.n < 3 ? 'retry: ",
+		"if (unjudgedCause(a) != 'log not read') {",
 		"String elsewhere = nextLabel(pool, failed)",
-		"a.next = nextLabel(pool, failed)")
+		"  if (!a.verdict) {\n    a.verdict = unjudgedVerdict(a)\n  }")
+	// A try nothing could judge has the classifier's causes, count and words.
+	want("boundReached", functionBody(jf, "boolean boundReached(Map a) {"),
+		"return a.status == 'bound' || (a.stage == 'run' && a.status == '124')")
+	want("unjudgedCause", functionBody(jf, "String unjudgedCause(Map a) {"),
+		"if (boundReached(a)) {\n    return 'shard bound reached'\n",
+		"if (a.status == 'lost') {\n    return 'agent lost'\n",
+		"if (a.status == '-1' || a.status == '-2') {\n    return 'agent silent'\n",
+		"if (a.stage == 'docker' || (a.stage == 'run' && a.status == '125')) {\n    return 'Docker unavailable'\n",
+		"return [checkout: 'checkout failed', image: 'image pull failed', unstash: 'unstash failed'][a.stage] ?: 'log not read'")
+	want("unjudgedVerdict", functionBody(jf, "String unjudgedVerdict(Map a) {"),
+		"  if (a.n < 3) {\n    return 'retry: ' + cause\n  }\n",
+		"return boundReached(a) ? 'stop: timed out on 3 nodes' : 'stop: infrastructure: ' + cause + ' on 3 nodes'")
+	want("tryUnit", functionBody(jf, "def tryUnit(Map u, Map a, int bound) {"),
+		"    if (!a.status || a.status == '0') {\n      a.status = status\n    }\n")
 	// A label comes from ci/node-label.sh or from nextLabel, its rule without a
 	// node: nothing sends the next try to the pool with the failed nodes in it.
 	want("nextLabel", functionBody(jf, "String nextLabel(String pool, List failed) {"),
 		"List others = labelNodes(pool).findAll { !failed.contains(it) }\n    if (!others) {\n      return pool\n",
 		"return '(' + pool + ')' + failed.collect { ' && !\"' + it + '\"' }.join('')")
 	for _, m := range regexp.MustCompile(`\ba\.next = [^\n]*`).FindAllString(jf, -1) {
-		if m != "a.next = nextLabel(pool, failed)" && !strings.Contains(m, "/node-label.sh'") {
+		if !strings.Contains(m, "/node-label.sh'") {
 			problems = append(problems, "a next label that excludes no failed node: "+m)
 		}
 	}
@@ -171,21 +190,53 @@ func TestJenkinsfileUnitsTakeNodesThroughOneWrapper(t *testing.T) {
 		"no setting":                             replaceOnce(t, jf, "return env.BOARD_CI_POOL_LABEL ?: POOL_LABEL_DEFAULT", "return POOL_LABEL_DEFAULT"),
 		"no amd64 setting":                       replaceOnce(t, jf, "return env.BOARD_CI_AMD64_LABEL ?: ", "return "),
 		"a failed node not excluded":             replaceOnce(t, jf, "      failed << a.node\n", ""),
-		"the next label ignored":                 replaceOnce(t, jf, "    label = a.next\n", ""),
+		"the next label ignored":                 replaceOnce(t, jf, "    label = a.next ?: nextLabel(pool, failed)\n", ""),
 		"no classifier":                          replaceOnce(t, jf, "readTrusted('ci/attempt-class.sh')", "'echo retry: x'"),
 		"no label script":                        replaceOnce(t, jf, "readTrusted('ci/node-label.sh')", "'echo x'"),
 		"online nodes not asked":                 replaceOnce(t, jf, "labelNodes(pool).join", "[].join"),
 		"a stop that is retried":                 replaceOnce(t, jf, "if (!a.verdict.startsWith('retry:')) {", "if (false) {"),
-		"a fallback without an end":              replaceOnce(t, jf, "a.n < 3 ? 'retry: ", "true ? 'retry: "),
-		"a reached bound not retried":            replaceOnce(t, jf, "'-1', '124', '125']", "'-1']"),
-		"a failed command retried":               replaceOnce(t, jf, "commandFailed ? 'stop: not judged' : ", ""),
-		"an unjudged try sent to the whole pool": replaceOnce(t, jf, "    a.next = nextLabel(pool, failed)\n", "    a.next = pool\n"),
-		"a second next label":                    replaceOnce(t, jf, "    label = a.next\n", "    a.next = pool\n    label = a.next\n"),
+		"a fallback without an end":              replaceOnce(t, jf, "  if (a.n < 3) {\n", "  if (true) {\n"),
+		"a third timeout called infrastructure":  replaceOnce(t, jf, "return boundReached(a) ? 'stop: timed out on 3 nodes' : ", "return "),
+		"a killed command not a timeout":         replaceOnce(t, jf, "return a.status == 'bound' || (a.stage == 'run' && a.status == '124')", "return a.status == 'bound'"),
+		"a failed command judged without a log":  replaceOnce(t, jf, "if (unjudgedCause(a) != 'log not read') {", "if (true) {"),
+		"a failed command taken as a lost agent": replaceOnce(t, jf, "    if (!a.status || a.status == '0') {\n      a.status = status\n    }\n", "    a.status = status\n"),
+		"the online nodes read first":            replaceOnce(t, jf, "    String logs = here ?", "    String up = labelNodes(pool)\n    String logs = here ?"),
+		"an unjudged try sent to the whole pool": replaceOnce(t, jf, "    label = a.next ?: nextLabel(pool, failed)\n", "    label = a.next ?: pool\n"),
+		"a second next label":                    replaceOnce(t, jf, "    label = a.next ?:", "    a.next = pool\n    label = a.next ?:"),
 		"a judge on the failed node":             replaceOnce(t, jf, "String elsewhere = nextLabel(pool, failed)", "String elsewhere = pool"),
 		"nextLabel excludes nothing":             replaceOnce(t, jf, "return '(' + pool + ')' + failed.collect", "return pool + [].collect"),
 		"nextLabel with no fallback":             replaceOnce(t, jf, "    if (!others) {\n      return pool\n    }\n", ""),
 		"a lost node that is not seen":           replaceOnce(t, jf, "      judgeElsewhere(u, a, pool, failed)\n", ""),
 	})
+}
+
+// The Jenkinsfile's own verdict on a try no node could judge says what
+// ci/attempt-class.sh says for the same stage and status, first try and last.
+func TestUnjudgedTryHasTheClassifiersCauses(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	cause := functionBody(jf, "String unjudgedCause(Map a) {")
+	verdict := functionBody(jf, "String unjudgedVerdict(Map a) {")
+	script := repoScript(t, "ci/attempt-class.sh")
+	for _, c := range []struct{ stage, status string }{
+		{"run", "bound"}, {"image", "bound"}, {"run", "124"}, {"run", "lost"}, {"checkout", "lost"}, {"run", "-1"},
+		{"run", "-2"}, {"docker", "1"}, {"run", "125"}, {"checkout", "1"}, {"image", "1"}, {"unstash", "1"},
+	} {
+		first, _ := scriptLine(t, script, "1", c.stage, c.status)
+		name, retried := strings.CutPrefix(first, "retry: ")
+		if !retried || !strings.Contains(cause, "'"+name+"'") {
+			t.Errorf("%s of %s: the classifier says %q, which unjudgedCause() does not", c.status, c.stage, first)
+		}
+		last, _ := scriptLine(t, script, "3", c.stage, c.status)
+		want := "'stop: infrastructure: ' + cause + ' on 3 nodes'"
+		if name == "shard bound reached" {
+			want = "'" + last + "'"
+		} else if last != "stop: infrastructure: "+name+" on 3 nodes" {
+			t.Errorf("%s of %s: the classifier ends with %q", c.status, c.stage, last)
+		}
+		if !strings.Contains(verdict, want) {
+			t.Errorf("%s of %s: unjudgedVerdict() lacks %s", c.status, c.stage, want)
+		}
+	}
 }
 
 func TestJenkinsfileHoldsNoLiteralLabelInANode(t *testing.T) {
@@ -297,7 +348,7 @@ func outerLimitProblems(jf string) []string {
 		"      waiting[u.name] = 'a node'\n      node(label) {\n        waiting.remove(u.name)\n",
 		"noteOuterLimit()")
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
-		"    waiting[u.name] = 'a node'\n    node(elsewhere) {\n      waiting.remove(u.name)\n")
+		"      waiting[u.name] = 'a node'\n      node(elsewhere) {\n        waiting.remove(u.name)\n")
 	want("unitMarkingStage", functionBody(jf, "def unitMarkingStage(Map u) {"),
 		`waiting[u.name] = "the ${u.waitFor} unit"`, `waiting[u.name] = "the ${u.after} unit"`)
 	want("Core", jf, "waiting['Quality'] = 'the Suite, E2E and Image units'")

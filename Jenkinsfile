@@ -32,9 +32,12 @@
 // (<pool>) && !"<node>"), unless no other node of its pool is online
 // (labelNodes, from the homelab library). The two scripts are read from the
 // build's commit (readTrusted) and run on the try's own node, or on another
-// node of the pool when that one was lost. When neither can run them, nextLabel
+// node of the pool when that one was lost. When neither can run them,
+// unjudgedVerdict retries the try with the same cause and count, and nextLabel
 // excludes the same nodes by the same rule. A command's output reaches the
-// classifier through ci/unit-step.sh. A non-empty flaky list
+// classifier through ci/unit-step.sh; a failed command whose log its own node
+// can no longer read is retried as "log not read", since a full disk is one
+// reason for that. A non-empty flaky list
 // (ci-results/flaky-*.txt) or leg-divergence list
 // (ci-results/leg-divergence.txt) fails the build in the report
 // (ci/flakygate.sh).
@@ -400,6 +403,21 @@ String amd64Label() {
   return env.BOARD_CI_AMD64_LABEL ?: '(' + poolLabel() + ') && amd64'
 }
 
+// The pool and its online nodes, for the build's log only: a list that cannot
+// be read fails nothing.
+def notePool() {
+  String online = 'unknown'
+  try {
+    online = labelNodes(poolLabel()).join(', ')
+  } catch (Throwable e) {
+    if (endStatus(e, [start: 1L, stage: 'run']) == null) {
+      throw e
+    }
+    echo "the online nodes of '${poolLabel()}' cannot be read: ${e}"
+  }
+  echo "pool '${poolLabel()}', online: ${online}"
+}
+
 // A unit's time bound in minutes: its kind's (BOUND_MINUTES), else its lane's
 // own minutes.
 int boundMinutes(Map u) {
@@ -605,7 +623,11 @@ def tryUnit(Map u, Map a, int bound) {
     if (status == null) {
       throw e
     }
-    a.status = status
+    // A command that had failed keeps its own status: what broke after it (the
+    // stash of its results) does not make a failed test a lost agent.
+    if (!a.status || a.status == '0') {
+      a.status = status
+    }
     echo "unit ${u.name}: try ${a.n} ended while at ${a.stage}: ${status} (${e})"
   }
 }
@@ -655,33 +677,34 @@ def cleanUpTry(Map u, Map a, int bound) {
 }
 
 // Whether a try that did not pass gets another one, and where: a.verdict is
-// ci/attempt-class.sh's line and a.next ci/node-label.sh's label, which
-// excludes the nodes the unit failed on. labelNodes (the homelab library) names
-// the pool's online nodes. The scripts are read from the build's commit
-// (readTrusted), so a try whose checkout failed is judged like any other. here:
-// the caller holds the try's own node, so its logs are read, and the verdict
-// they gave stands when only the label is still missing.
+// ci/attempt-class.sh's line and, for a retry, a.next is ci/node-label.sh's
+// label, which excludes the nodes the unit failed on. labelNodes (the homelab
+// library) names the pool's online nodes. The verdict comes first and needs no
+// node list, so it stands when the label cannot be made (nextLabel then makes
+// it). The scripts are read from the build's commit (readTrusted), so a try
+// whose checkout failed is judged like any other. here: the caller holds the
+// try's own node, so its logs are read.
 def judge(Map a, String pool, List failed, boolean here) {
   timeout(time: 5, unit: 'MINUTES') {
     String dir = "${env.WORKSPACE}@tmp/judge"
     writeFile file: "${dir}/attempt-class.sh", text: readTrusted('ci/attempt-class.sh')
-    writeFile file: "${dir}/node-label.sh", text: readTrusted('ci/node-label.sh')
-    writeFile file: "${dir}/online", text: labelNodes(pool).join('\n')
     String logs = here ? "'${env.WORKSPACE}@tmp/unit'/*.log" : ''
-    String excluded = failed.collect { "'" + it + "'" }.join(' ')
-    withEnv(["BOARD_POOL=${pool}"]) {
-      if (!a.verdict) {
-        a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
+    a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
+    if (a.verdict.startsWith('retry:')) {
+      writeFile file: "${dir}/node-label.sh", text: readTrusted('ci/node-label.sh')
+      writeFile file: "${dir}/online", text: labelNodes(pool).join('\n')
+      String excluded = failed.collect { "'" + it + "'" }.join(' ')
+      withEnv(["BOARD_POOL=${pool}"]) {
+        a.next = sh(returnStdout: true, script: "sh '${dir}/node-label.sh' \"\$BOARD_POOL\" \"\$(cat '${dir}/online')\" ${excluded}").trim()
       }
-      a.next = sh(returnStdout: true, script: "sh '${dir}/node-label.sh' \"\$BOARD_POOL\" \"\$(cat '${dir}/online')\" ${excluded}").trim()
     }
   }
 }
 
-// ci/node-label.sh's rule for when no node ran it: the pool without the nodes
-// the unit failed on, or the whole pool when no other node of it is online.
-// It needs no node. When the online nodes cannot be read, the failed ones stay
-// excluded: the unit then waits for another node, which uses no try.
+// ci/node-label.sh's rule for when that script did not run: the pool without
+// the nodes the unit failed on, or the whole pool when no other node of it is
+// online. It needs no node. When the online nodes cannot be read, the failed
+// ones stay excluded: the unit then waits for another node, which uses no try.
 String nextLabel(String pool, List failed) {
   if (!failed) {
     return pool
@@ -700,37 +723,72 @@ String nextLabel(String pool, List failed) {
   return '(' + pool + ')' + failed.collect { ' && !"' + it + '"' }.join('')
 }
 
+// Whether a try reached its bound, as ci/attempt-class.sh reads it.
+@NonCPS
+boolean boundReached(Map a) {
+  return a.status == 'bound' || (a.stage == 'run' && a.status == '124')
+}
+
+// What ended a try no node could judge, in ci/attempt-class.sh's words, as far
+// as the stage and the status tell. 'log not read': the command failed, and
+// only its log, on a node that no longer runs a script, could tell a failed
+// test from a full disk.
+@NonCPS
+String unjudgedCause(Map a) {
+  if (boundReached(a)) {
+    return 'shard bound reached'
+  }
+  if (a.status == 'lost') {
+    return 'agent lost'
+  }
+  if (a.status == '-1' || a.status == '-2') {
+    return 'agent silent'
+  }
+  if (a.stage == 'docker' || (a.stage == 'run' && a.status == '125')) {
+    return 'Docker unavailable'
+  }
+  return [checkout: 'checkout failed', image: 'image pull failed', unstash: 'unstash failed'][a.stage] ?: 'log not read'
+}
+
+// The verdict on a try no node could judge: such a try is an infrastructure
+// failure or a reached bound, so it is retried, 3 tries in all, and its third
+// ends the unit with the same words as the classifier's.
+@NonCPS
+String unjudgedVerdict(Map a) {
+  String cause = unjudgedCause(a)
+  if (a.n < 3) {
+    return 'retry: ' + cause
+  }
+  return boundReached(a) ? 'stop: timed out on 3 nodes' : 'stop: infrastructure: ' + cause + ' on 3 nodes'
+}
+
 // A try whose own node could not judge it (the agent was lost) is judged on
-// another node of its pool. When that fails too, a try whose command ran and
-// failed still ends the unit; any other (124 is the bound reached and 125
-// docker run's own failure, as in the classifier) counts as infrastructure, and
-// its next try excludes the failed nodes all the same (nextLabel).
+// another node of its pool, unless its log has to be read: no other node has
+// it, and without it a full disk would pass for a failed test. When no node
+// judged it, unjudgedVerdict does.
 def judgeElsewhere(Map u, Map a, String pool, List failed) {
-  try {
-    String elsewhere = nextLabel(pool, failed)
-    waiting[u.name] = 'a node'
-    node(elsewhere) {
-      waiting.remove(u.name)
-      try {
-        judge(a, pool, failed, false)
-      } finally {
-        wipeWorkspace()
+  if (unjudgedCause(a) != 'log not read') {
+    try {
+      String elsewhere = nextLabel(pool, failed)
+      waiting[u.name] = 'a node'
+      node(elsewhere) {
+        waiting.remove(u.name)
+        try {
+          judge(a, pool, failed, false)
+        } finally {
+          wipeWorkspace()
+        }
       }
+    } catch (Throwable e) {
+      if (endStatus(e, [start: 1L, stage: 'run']) == null) {
+        noteOuterLimit()
+        throw e
+      }
+      echo "unit ${u.name}: try ${a.n} not judged on another node: ${e}"
     }
-  } catch (Throwable e) {
-    if (endStatus(e, [start: 1L, stage: 'run']) == null) {
-      noteOuterLimit()
-      throw e
-    }
-    echo "unit ${u.name}: try ${a.n} not judged: ${e}"
   }
   if (!a.verdict) {
-    // toString: contains() never finds a GString among Strings.
-    boolean commandFailed = a.stage == 'run' && !['lost', 'bound', '-1', '124', '125'].contains(a.status.toString())
-    a.verdict = commandFailed ? 'stop: not judged' : a.n < 3 ? 'retry: not judged' : 'stop: infrastructure: not judged on 3 nodes'
-  }
-  if (!a.next) {
-    a.next = nextLabel(pool, failed)
+    a.verdict = unjudgedVerdict(a)
   }
 }
 
@@ -742,7 +800,7 @@ String outcomeOf(Map a) {
   if (cause == 'test failure') {
     return "fail:${a.status}"
   }
-  if (a.status == 'bound' || (a.stage == 'run' && a.status == '124')) {
+  if (boundReached(a)) {
     return 'fail:timeout'
   }
   return 'infra:' + slug(cause.replaceFirst('^infrastructure: ', '').replaceFirst(' on [0-9]+ nodes$', ''))
@@ -813,7 +871,7 @@ def runUnit(Map u) {
     if (a.node) {
       failed << a.node
     }
-    if (!a.verdict || !a.next) {
+    if (!a.verdict) {
       judgeElsewhere(u, a, pool, failed)
     }
     a.outcome = outcomeOf(a)
@@ -822,7 +880,7 @@ def runUnit(Map u) {
       results[u.name] = 'fail'
       error("${u.name}: ${a.verdict.substring(a.verdict.indexOf(' ') + 1)} (" + attemptSummary(attempts) + ')')
     }
-    label = a.next
+    label = a.next ?: nextLabel(pool, failed)
   }
 }
 
@@ -1074,7 +1132,7 @@ pipeline {
           boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
           boolean nightly = params.EXTENDED || timer
           env.CI_NIGHTLY = nightly ? 'true' : 'false'
-          echo "pool '${poolLabel()}', online: ${labelNodes(poolLabel()).join(', ')}"
+          notePool()
           // Mutation's mode (see the header): MUTATION_FULL forces full, the
           // nightly of main runs MUTATION_MODE, MUTATION alone is diff mode.
           boolean nightlyMutation = timer || (params.EXTENDED && env.BRANCH_NAME == 'main')

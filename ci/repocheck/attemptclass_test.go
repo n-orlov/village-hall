@@ -85,6 +85,8 @@ func TestAttemptClassReadsStatusAndLog(t *testing.T) {
 		name, stage, status, log, want string
 	}{
 		{"silent by name", "checkout", "silent", "", "retry: agent silent"},
+		{"a step that lost its command", "run", "-1", "no space left on device\n", "retry: agent silent"},
+		{"a step that never started its command", "run", "-2", "", "retry: agent silent"},
 		{"ci/unitrun.sh cut the command", "run", "124", "", "retry: shard bound reached"},
 		{"the bound during the image build", "image", "bound", "", "retry: shard bound reached"},
 		{"abort during checkout", "checkout", "abort", "fatal: no space left on device\n", "stop: abort"},
