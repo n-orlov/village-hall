@@ -8,6 +8,9 @@
 //
 // It exits 0 when every shard of the plan passed, 1 when one did not, and 2
 // when the results could not be merged.
+//
+// With -inventory it merges nothing: it compares the merged files of the
+// directory with the tests of the build's commit (check.go).
 package main
 
 import (
@@ -32,8 +35,13 @@ const (
 )
 
 type shard struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
+	ID      string   `json:"id"`
+	Kind    string   `json:"kind"`
+	Members []string `json:"members"`
+	// Tests and Rest are of a part of a split spec file: the titles it runs, or
+	// every one no other part lists.
+	Tests []string `json:"tests"`
+	Rest  bool     `json:"rest"`
 }
 
 type plan struct {
@@ -52,9 +60,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	dir := flags.String("dir", "", "the directory holding every shard's results")
 	planFile := flags.String("plan", "ci/shards.json", "the shard plan")
+	inventoryFile := flags.String("inventory", "", "compare the merged files with this inventory (ci/testinventory) instead of merging")
 	if err := flags.Parse(args); err != nil || *dir == "" || flags.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>]")
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file>]")
 		return 2
+	}
+	if *inventoryFile != "" {
+		return runCheck(stdout, stderr, *dir, *planFile, *inventoryFile)
 	}
 	outcomes, err := merge(*dir, *planFile)
 	if err != nil {

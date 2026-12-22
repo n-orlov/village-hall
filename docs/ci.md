@@ -314,6 +314,48 @@ as missing. What an earlier merge of the directory wrote is removed first. It
 exits 0 when every shard passed and the legs agree, 1 when not, and 2 when the
 results could not be merged or compared.
 
+## The same tests as the commit: `ci/shard-check.sh`
+
+    ci/run.sh ci/shard-check.sh <results dir> [<plan>]
+
+A merged report can be green and still have lost a test, or ran one twice. This
+command lists the tests of the checkout it lies in, writes the list to
+`<results dir>/test-inventory.json` and compares the merged files of
+`ci/shard-merge.sh` with it. Run it on the build's own commit, after the merge.
+The reference is never the report of another commit. The pipeline does not call
+it yet.
+
+`ci/test-inventory.sh [-C <checkout>] <out file>` writes the list without running
+a test and without reading the shard plan, as names with their counts:
+
+- the top-level Go tests of each package (`Test` and `Fuzz` functions and the
+  examples that state their output, in the files `go list` picks for Linux, with
+  `-race` when `BOARD_CI_GO_EXTRA_FLAGS` has it), but not `TestFeatures`;
+- each database leg's scenarios by feature file, every outline row counted, the
+  `@postgres` ones on the Postgres leg alone;
+- the Playwright tests of each project, as `playwright test --list` names them;
+- the Vitest tests, as `vitest list` collects them.
+
+It runs `npm ci` in `e2e/` and `web/`. The tests of the Image unit (the build
+tags `imagedeploy` and `releasebuild`) and of Perf (`perf`) are no shard's and
+are not listed.
+
+A test is **missing** when the report has fewer of its name than the commit,
+**doubled** when it has more, a Go subtest included (the list holds no subtests,
+so one is doubled when two test cases name it), and **unexpected** when the
+commit has no such test. A test Playwright retried and a skipped test are one
+test case each. A test missing from, or unexpected in, a shard that did not pass
+is counted against that shard and not named, since the shard already fails the
+build; the plan is read only to tell which shard that is, of a split spec the
+part that runs the test. A doubled test is never explained so. Every other
+mismatch is named on a line of its own, and the last line counts them:
+
+    the same tests as the commit: 0 missing, 0 doubled, 0 unexpected
+
+It exits 0 when no mismatch is left, 1 when one is, and 2 when the comparison
+could not be made (the tests could not be listed, a kind of test has none, or a
+merged file cannot be read).
+
 ## Retrying a unit elsewhere: `ci/attempt-class.sh` and `ci/node-label.sh`
 
 Two scripts hold the retry rules of the distributed pipeline: what ended a try of

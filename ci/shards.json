@@ -35,7 +35,7 @@
       "id": "go-03",
       "kind": "go",
       "class": "light",
-      "seconds": 146.3,
+      "seconds": 206.3,
       "members": [
         "./api",
         "./ci/allureverify",
@@ -51,6 +51,7 @@
         "./ci/perf/judge",
         "./ci/pkgtime",
         "./ci/shardplan",
+        "./ci/testinventory",
         "./cmd/fake-oidc",
         "./cmd/vh",
         "./internal/attention",
