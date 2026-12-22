@@ -65,7 +65,8 @@
 // CancelledCause ("Superseded by #N"), terminates the steps of one still
 // running seconds later, then kills it; isSuperseded() knows the stop by a
 // newer build of the branch existing (only abortPrevious starts one while
-// this build runs), supersededBy() by that cause or that test. endStatus()
+// this build runs), supersededBy() by that cause, which it remembers for the
+// rest of the build, or by that test. endStatus()
 // lets the stop propagate, so no unit retries it, and no attempt it cut short
 // is rerun or judged; the attempt that sees it, or post { always }, sets
 // ABORTED (endSuperseded(): the worst result, so nothing later lowers it, and
@@ -248,6 +249,7 @@ import groovy.transform.Field
 // Groovy would read that field through isSuperseded(), its getter, which
 // reads the field again (a StackOverflowError on a superseded build).
 @Field boolean supersedeSeen = false
+@Field boolean supersedeNoted = false  // endSuperseded() has said so once
 // The default pool, when the site sets no BOARD_CI_POOL_LABEL (poolLabel()).
 @Field final String POOL_LABEL_DEFAULT = 'village-hall-test && docker'
 // The bound in minutes of a unit of a kind (R5), from the moment its node
@@ -347,21 +349,28 @@ boolean isSuperseded() {
 }
 
 // Whether an exception is that stop: an interruption with the CancelledCause,
-// or any interruption (the termination too) once a newer build exists.
+// or any interruption (the termination too) once a newer build exists. The
+// CancelledCause is remembered for the whole build: the termination that follows
+// it names no cause and may take its exception's place on the way out of a try,
+// and the newer build cannot always be read.
 boolean supersededBy(Throwable e) {
   if (!(e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException)) {
     return false
   }
   String causes = interruptionCauses(e)
-  return causes.contains('CancelledCause') || causes.contains('Superseded by') || isSuperseded()
+  if (causes.contains('CancelledCause') || causes.contains('Superseded by')) {
+    supersedeSeen = true
+  }
+  return isSuperseded()
 }
 
 // A superseded build ends ABORTED, not NOT_BUILT (Jenkins' result for it) or
 // FAILURE (R8). ABORTED is the worst result, so it holds whatever a catchError
 // or the interruption itself sets after it. The description says so once.
 def endSuperseded() {
-  if (!supersedeSeen) {
-    supersedeSeen = true
+  supersedeSeen = true
+  if (!supersedeNoted) {
+    supersedeNoted = true
     currentBuild.description = (currentBuild.description ?: '') + ' | superseded by a newer build of this branch'
     echo 'superseded by a newer build of this branch: this build ends ABORTED'
   }
@@ -692,7 +701,7 @@ def cleanUpTry(Map u, Map a, int bound) {
       }
     } catch (Throwable c) {
       if (stopsBuild(c, a)) {
-        stop = c
+        stop = stop ?: c
       } else {
         echo "unit ${u.name}: partial results on ${a.node} not kept: ${c}"
       }
@@ -733,19 +742,26 @@ boolean stopsBuild(Throwable e, Map a) {
 // whose checkout failed is judged like any other. here: the caller holds the
 // try's own node, so its logs are read.
 def judge(Map a, String pool, List failed, boolean here) {
-  timeout(time: 5, unit: 'MINUTES') {
-    String dir = "${env.WORKSPACE}@tmp/judge"
-    writeFile file: "${dir}/attempt-class.sh", text: readTrusted('ci/attempt-class.sh')
-    String logs = here ? "'${env.WORKSPACE}@tmp/unit'/*.log" : ''
-    a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
-    if (a.verdict.startsWith('retry:')) {
-      writeFile file: "${dir}/node-label.sh", text: readTrusted('ci/node-label.sh')
-      writeFile file: "${dir}/online", text: labelNodes(pool).join('\n')
-      String excluded = failed.collect { "'" + it + "'" }.join(' ')
-      withEnv(["BOARD_POOL=${pool}"]) {
-        a.next = sh(returnStdout: true, script: "sh '${dir}/node-label.sh' \"\$BOARD_POOL\" \"\$(cat '${dir}/online')\" ${excluded}").trim()
+  try {
+    timeout(time: 5, unit: 'MINUTES') {
+      String dir = "${env.WORKSPACE}@tmp/judge"
+      writeFile file: "${dir}/attempt-class.sh", text: readTrusted('ci/attempt-class.sh')
+      String logs = here ? "'${env.WORKSPACE}@tmp/unit'/*.log" : ''
+      a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
+      if (a.verdict.startsWith('retry:')) {
+        writeFile file: "${dir}/node-label.sh", text: readTrusted('ci/node-label.sh')
+        writeFile file: "${dir}/online", text: labelNodes(pool).join('\n')
+        String excluded = failed.collect { "'" + it + "'" }.join(' ')
+        withEnv(["BOARD_POOL=${pool}"]) {
+          a.next = sh(returnStdout: true, script: "sh '${dir}/node-label.sh' \"\$BOARD_POOL\" \"\$(cat '${dir}/online')\" ${excluded}").trim()
+        }
       }
     }
+  } catch (Throwable e) {
+    // Read here, before the caller's cleanup can throw in its place
+    // (supersededBy() remembers a newer build's stop).
+    endStatus(e, a)
+    throw e
   }
 }
 

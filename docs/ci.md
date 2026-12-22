@@ -809,9 +809,12 @@ abort unless every cause it names is a timeout or a lost agent
 (`interruptionStatus`). So a cause the pipeline does not know is an abort, and so
 is an interruption that names none: Jenkins terminates the steps of a build that
 still runs seconds after its abort that way ("Forcibly terminating running
-steps"), and that termination often lands in the cleanup. `ci/repocheck`
-(`rununit_test.go`) runs `runUnit` itself over these cases, under Groovy in a
-container.
+steps"), and that termination often lands in the cleanup. It may land there after
+the abort itself and take its place, so a newer build's stop is remembered from
+the first interruption that names it (`supersededBy`), in the command, the
+judging or the cleanup, and the build ends ABORTED whatever is thrown last.
+`ci/repocheck` (`rununit_test.go`) runs `runUnit` itself over these cases, under
+Groovy in a container.
 
 Each command of a unit runs under `ci/unit-step.sh <log> <command file>`, which
 shows its output, keeps it for the classifier and ends with its status. A unit
@@ -1468,7 +1471,8 @@ ever stopped by a push. A manual build (no push cause) is not stopped either. A 
 ABORTED, not FAILURE or NOT_BUILT. Jenkins stops it with the result NOT_BUILT and a `CancelledCause`
 ("Superseded by #N"); a build still running a few seconds later has its steps terminated, and is then
 killed. The pipeline knows the stop by that cause or by a newer build of the branch existing
-(`isSuperseded`: under `disableConcurrentBuilds` only abortPrevious starts one while a build runs).
+(`isSuperseded`: under `disableConcurrentBuilds` only abortPrevious starts one while a build runs), and
+`supersededBy` remembers the cause for the rest of the build.
 `classify` lets it propagate (no attempt is retried), an attempt it cut short is neither rerun nor
 judged, and the attempt that sees it, or `post { always }`, sets the result ABORTED (`endSuperseded`;
 ABORTED is the worst result, so nothing that runs after it lowers it, and the build's description says

@@ -23,7 +23,8 @@ def pipeline = new GroovyShell(loader).parse(source).getClass()
 
 // The causes as Jenkins prints them. The forced termination of a build that
 // still runs seconds after its abort (WorkflowRun.doTerm) names none: 'forced'
-// after a person's abort, 'termination' after a newer build's.
+// after a person's abort, 'termination' after a newer build's. 'cancelled' is
+// a newer build's stop while that build cannot be read: only its cause tells.
 def causes = [
   user       : 'jenkins.model.CauseOfInterruption$UserInterruption@1',
   forced     : [],
@@ -32,6 +33,7 @@ def causes = [
   userOnTimeout: ['org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout@1',
                   'jenkins.model.CauseOfInterruption$UserInterruption@1'],
   supersede  : 'org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty$CancelledCause@1',
+  cancelled  : 'org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty$CancelledCause@1',
   outer      : 'org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout@1',
   timeout    : 'org.jenkinsci.plugins.workflow.steps.TimeoutStepExecution$ExceededTimeout@1',
   offline    : 'org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeCause@1',
@@ -151,6 +153,8 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
           throw interrupt('gone')
         case 'userAbort':
           throw interrupt('user')
+        case 'cancelledAbort':
+          throw interrupt('cancelled')
         case 'forcedAbort':
           throw interrupt('forced')
         default:

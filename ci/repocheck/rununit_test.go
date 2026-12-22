@@ -119,7 +119,8 @@ func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
 // An abort that lands in a try's cleanup stops the unit: no further node is
 // asked for, however the try had ended, and a superseded build ends ABORTED.
 // The forced termination Jenkins sends after an abort names no cause and is
-// one too, as is any cause that is not a timeout or a lost agent. A
+// one too, as is any cause that is not a timeout or a lost agent; after a newer
+// build's stop it never hides that the build is superseded. A
 // cleanup step's own timeout, or a lost agent, costs only that step, and the
 // retries go on away from the failed node.
 func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
@@ -167,6 +168,36 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 	add("forced body abort then a failed wipe", "forcedAbort", map[string]string{"wipe": "io"}, true, false, "")
 	add("body abort then a forced termination", "userAbort", map[string]string{"containers": "forced"}, true, false, "")
 	add("body abort then a cleanup timeout", "userAbort", map[string]string{"containers": "timeout"}, true, false, "")
+	// A newer build's stop is known by its cause alone, and the termination that
+	// follows it, which names none, lands in a later step of the same try: the
+	// build is superseded whichever of the two leaves the try.
+	later := []string{"containers", "note", "stash", "archive", "wipe"}
+	for i, step := range later {
+		for _, body := range []string{"lost", "bound", "stashFails"} {
+			add(body+" then cancelled in "+step, body, map[string]string{step: "cancelled"}, true, false, "")
+			for _, last := range later[i+1:] {
+				// Of the three steps in one bounded block the first to throw is the last to run.
+				if i > 0 && last != "wipe" {
+					continue
+				}
+				add(body+" then cancelled in "+step+", terminated in "+last, body, map[string]string{step: "cancelled", last: "forced"}, true, false, "")
+				add(body+" then terminated in "+step+", cancelled in "+last, body, map[string]string{step: "forced", last: "cancelled"}, true, false, "")
+			}
+		}
+	}
+	for _, body := range []string{"pass", "fail"} {
+		add(body+" then cancelled in containers, terminated in wipe", body, map[string]string{"containers": "cancelled", "wipe": "forced"}, true, false, "")
+	}
+	for _, last := range later {
+		add("cancelled command, terminated in "+last, "cancelledAbort", map[string]string{last: "forced"}, true, false, "")
+	}
+	for _, last := range []string{"containers", "wipe"} {
+		add("cancelled judge, terminated in "+last, "fail", map[string]string{"judge": "cancelled", last: "forced"}, true, false, "")
+	}
+	add("cancelled judge, terminated in archive", "bound", map[string]string{"judge": "cancelled", "archive": "forced"}, true, false, "")
+	add("cancelled in containers, then a cleanup timeout", "bound", map[string]string{"containers": "cancelled", "archive": "timeout"}, true, false, "")
+	add("cancelled while another node judges, terminated in its wipe", "lost", map[string]string{"judge": "io", "judge elsewhere": "cancelled", "wipe elsewhere": "forced"}, true, false, "")
+	cases[len(cases)-1].nodes = 2
 	// A cleanup step's own failure changes nothing about the try.
 	add("pass, wipe io", "pass", map[string]string{"wipe": "io"}, false, false, "")
 	add("test failure, wipe io", "fail", map[string]string{"wipe": "io"}, false, false, "test failure")
@@ -202,12 +233,12 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 			if len(r.Labels) != max(c.nodes, 1) || !slices.Equal(r.Outcomes, []string{"aborted"}) {
 				t.Errorf("%s: asked for %q with outcomes %q, want %d node(s) and an aborted try", c.Name, r.Labels, r.Outcomes, max(c.nodes, 1))
 			}
-			superseded := false
+			superseded := c.Body == "cancelledAbort"
 			for _, kind := range c.Cleanup {
-				superseded = superseded || kind == "supersede" || kind == "termination"
+				superseded = superseded || kind == "supersede" || kind == "termination" || kind == "cancelled"
 			}
 			marked := r.Result != nil && *r.Result == "ABORTED" && strings.Contains(r.Description, "superseded")
-			if superseded && !marked {
+			if superseded && (!marked || strings.Count(r.Description, "superseded") != 1) {
 				t.Errorf("%s: a superseded build is not marked ABORTED: %+v", c.Name, r)
 			}
 			if !superseded && (r.Result != nil || strings.Contains(r.Description, "superseded")) {

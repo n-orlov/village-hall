@@ -54,7 +54,7 @@ func supersedeProblems(jf string) []string {
 // NOT_BUILT and a CancelledCause ("Superseded by #N"), terminates the steps of
 // one still running seconds later and then kills it, so the Jenkinsfile:
 // recognises the stop by that cause or by a newer build of the branch existing
-// (isSuperseded, supersededBy); lets it propagate from classify with no retry;
+// (isSuperseded, supersededBy), and remembers the cause; lets it propagate from classify with no retry;
 // ends the build ABORTED (endSuperseded) from the attempt that sees the stop,
 // from the check after every attempt (no rerun, no verdict) and from
 // post { always } before the report, which a superseded build skips so it ends
@@ -70,7 +70,7 @@ func supersededEndProblems(jf string) []string {
 		problems = append(problems, "isSuperseded() does not test for a newer build of the branch")
 	}
 	by, ok := groovyFunction(jf, "boolean supersededBy(Throwable e)")
-	if !ok || !strings.Contains(by, "String causes = interruptionCauses(e)\n  return causes.contains('CancelledCause') || causes.contains('Superseded by') || isSuperseded()") {
+	if !ok || !strings.Contains(by, "String causes = interruptionCauses(e)\n  if (causes.contains('CancelledCause') || causes.contains('Superseded by')) {\n    supersedeSeen = true\n  }\n  return isSuperseded()") {
 		problems = append(problems, "supersededBy() does not recognise abortPrevious's stop")
 	}
 	status, ok := groovyFunction(jf, "String endStatus(Throwable e, Map a)")
@@ -155,7 +155,8 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"an unknown build is stopped":    replaceOnce(t, jf, "} catch (Throwable e) {\n    return false\n  }", "} catch (Throwable e) {\n    return true\n  }"),
 		"no function":                    replaceOnce(t, jf, "boolean supersedable() {", "boolean supersedableNot() {"),
 		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || outerLimitReached()) {", "    if (outerLimitReached()) {"),
-		"the cause not recognised":       replaceOnce(t, jf, "return causes.contains('CancelledCause') || causes.contains('Superseded by') || isSuperseded()", "return false"),
+		"the cause not recognised":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "  }\n  return isSuperseded()"),
+		"the cause not remembered":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "    return true\n  }\n  return isSuperseded()"),
 		"the newer build not looked for": replaceOnce(t, jf, "return currentBuild.nextBuild != null", "return false"),
 		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "  if (supersededBy(e)) {\n    endSuperseded()\n  }\n", ""),
 		"an aborted attempt not ended":   replaceOnce(t, jf, "      if (status == null) {\n        endAborted(a, e)\n", "      if (status == null) {\n"),
