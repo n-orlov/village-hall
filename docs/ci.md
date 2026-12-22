@@ -46,9 +46,12 @@ repository:
 | `BOARD_CI_REGISTRY_USER` | the user that logs in |
 | `BOARD_CI_REGISTRY_CREDENTIALS_ID` | the ID of the Jenkins secret text credential holding that user's password |
 
-With no user or credential the pull is anonymous. The `Jenkinsfile` binds the
+With no user or no credential ID the pull is anonymous. The `Jenkinsfile` binds the
 credential as `REGISTRY_PASSWORD` around `ci/jenkins-image.sh` alone, and the script
-passes it to `docker login` on stdin, in a temporary docker config it removes.
+passes it to `docker login` on stdin. The login and the pull run in a temporary
+docker config that the script removes, so these settings are the only source of a
+login: one the node holds itself (its docker config, a keychain helper,
+`DOCKER_AUTH_CONFIG`) is never used, for an anonymous pull either.
 A credential ID that names no credential fails the unit. `ci/repocheck/ciimage_test.go`
 runs both scripts, the image one against a stub `docker`.
 

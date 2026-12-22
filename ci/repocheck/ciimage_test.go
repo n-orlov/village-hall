@@ -181,11 +181,14 @@ login)
     ;;
 pull)
     printf '%s\n' "${DOCKER_CONFIG-}" >"$STUB_DIR/pull-config"
+    cat "$DOCKER_CONFIG/config.json" >"$STUB_DIR/pull-config.json"
+    printf '%s\n' "${DOCKER_AUTH_CONFIG-unset}" >"$STUB_DIR/pull-auth-env"
     if [ -n "${STUB_PULL_ERROR:-}" ]; then
         echo "$STUB_PULL_ERROR" >&2
         exit 1
     fi
     ;;
+tag) printf '%s\n' "${DOCKER_CONFIG-}" >"$STUB_DIR/tag-config" ;;
 build) printf '%s\n' "${DOCKER_CONFIG-}" >"$STUB_DIR/build-config" ;;
 run) printf '%s\n' "$(id -u):$(id -g)" ;;
 esac
@@ -277,6 +280,7 @@ func TestJenkinsImageLogsInWithThePasswordOnStdin(t *testing.T) {
 	run := jenkinsImage(t, "x86_64", []string{
 		"BOARD_CI_REGISTRY=" + testRegistry,
 		"BOARD_CI_REGISTRY_USER=puller",
+		"BOARD_CI_REGISTRY_CREDENTIALS_ID=an-id",
 		"REGISTRY_PASSWORD=" + password,
 	}, nil)
 	ref := testRegistry + "/board-ci:" + mustTag(t, "") + "-amd64"
@@ -294,6 +298,56 @@ func TestJenkinsImageLogsInWithThePasswordOnStdin(t *testing.T) {
 	}
 	if _, err := os.Stat(config); !os.IsNotExist(err) {
 		t.Errorf("the docker config with the login is still there: %v", err)
+	}
+}
+
+// TestJenkinsImageNeverUsesALoginOfTheNode: without both login settings the pull
+// is anonymous, whatever login the node or its environment holds.
+func TestJenkinsImageNeverUsesALoginOfTheNode(t *testing.T) {
+	const nodeLogin = `{"auths":{"registry.invalid:5000":{"auth":"bm9kZTpub2Rl"}}}`
+	ref := testRegistry + "/board-ci:" + mustTag(t, "") + "-amd64"
+	for name, settings := range map[string][]string{
+		"neither setting":       nil,
+		"no credential ID":      {"BOARD_CI_REGISTRY_USER=puller"},
+		"no user":               {"BOARD_CI_REGISTRY_CREDENTIALS_ID=an-id"},
+		"both settings, log in": {"BOARD_CI_REGISTRY_USER=puller", "BOARD_CI_REGISTRY_CREDENTIALS_ID=an-id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := t.TempDir()
+			writeFiles(t, node, map[string]string{"config.json": nodeLogin})
+			run := jenkinsImage(t, "x86_64", append([]string{
+				"BOARD_CI_REGISTRY=" + testRegistry,
+				"REGISTRY_PASSWORD=from-the-environment",
+				"DOCKER_CONFIG=" + node,
+				"DOCKER_AUTH_CONFIG=" + nodeLogin,
+			}, settings...), nil)
+			want := []string{"pull " + ref, "tag " + ref + " board-ci:local"}
+			if len(settings) == 2 {
+				want = append([]string{"login registry.invalid:5000 --username puller --password-stdin"}, want...)
+			}
+			assertCalls(t, run, want...)
+			config := run.file("pull-config")
+			if config == "" || config == node {
+				t.Errorf("the pull read the node's docker config %q", config)
+			}
+			if _, err := os.Stat(config); !os.IsNotExist(err) {
+				t.Errorf("the pull's docker config is still there: %v", err)
+			}
+			// An entry without a login: a config with no entry makes the docker CLI
+			// look for a keychain helper on the node.
+			if got := run.file("pull-config.json"); got != `{"auths":{"none.invalid":{}}}` {
+				t.Errorf("the pull's docker config holds %s", got)
+			}
+			if got := run.file("pull-auth-env"); got != "unset" {
+				t.Errorf("the pull saw DOCKER_AUTH_CONFIG=%s", got)
+			}
+			if got := run.file("tag-config"); got != node {
+				t.Errorf("docker tag ran in the config %q, want the node's own", got)
+			}
+			if raw, err := os.ReadFile(filepath.Join(node, "config.json")); err != nil || string(raw) != nodeLogin {
+				t.Errorf("the node's own docker config changed: %s, %v", raw, err)
+			}
+		})
 	}
 }
 
@@ -321,7 +375,8 @@ func TestJenkinsImageFallsBackToTheLocalBuild(t *testing.T) {
 	})
 	t.Run("a refused login", func(t *testing.T) {
 		run := jenkinsImage(t, "x86_64", []string{
-			registry, "BOARD_CI_REGISTRY_USER=puller", "REGISTRY_PASSWORD=wrong", "STUB_LOGIN_RC=1",
+			registry, "BOARD_CI_REGISTRY_USER=puller", "BOARD_CI_REGISTRY_CREDENTIALS_ID=an-id",
+			"REGISTRY_PASSWORD=wrong", "STUB_LOGIN_RC=1",
 		}, nil)
 		assertCalls(t, run, "login registry.invalid:5000 --username puller --password-stdin", localImageBuild)
 		if got := run.file("build-config"); got != "" {
