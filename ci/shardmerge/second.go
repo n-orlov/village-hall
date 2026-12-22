@@ -136,7 +136,7 @@ func decide(repo, dir string, s shard) ([]failure, selection, error) {
 	var err error
 	switch s.Kind {
 	case kindGo:
-		failures, err = goFailures(dir, s.ID)
+		failures, err = goFailures(repo, dir, s.ID)
 	case kindE2E:
 		failures, err = e2eFailures(dir, s)
 	default:
@@ -266,49 +266,39 @@ func aTest(suite string, c junitCase) error {
 	return nil
 }
 
-// What ci/go-test-names.sh has a test say, on the line after its "--- FAIL:",
-// that failed by a call of its own as well as through a subtest.
-const failedByItselfToo = "failed by itself too, not only through a subtest"
-
-// byItself: the test failed by a call of its own, whatever its subtests did.
-func byItself(c junitCase) bool {
-	if c.Failure == nil {
-		return false
-	}
-	lines := strings.Split(c.Failure.Text, "\n")
-	for i, line := range lines[:len(lines)-1] {
-		if strings.HasPrefix(strings.TrimSpace(line), "--- FAIL: "+c.Name+" (") && strings.TrimSpace(lines[i+1]) == failedByItselfToo {
-			return true
-		}
-	}
-	return false
-}
-
 // under: the test is a subtest of the parent, at any depth. A "/" of a go
 // shard's names is a level and nothing else (ci/go-test-names.sh writes a "/" of
 // a subtest's own name "~s"), so the report's order does not matter.
 func under(name, parent string) bool { return strings.HasPrefix(name, parent+"/") }
 
-// independent leaves out a test that failed only because a subtest did.
-func independent(failed []junitCase) []failure {
+// independent leaves out a test that failed only because a subtest did: Go failed
+// it, or a call that it made on hearing of the failure (propagated.go).
+func independent(repo string, failed []junitCase) ([]failure, error) {
 	var out []failure
 	for _, c := range failed {
 		parent := slices.ContainsFunc(failed, func(o junitCase) bool {
 			return o.Classname == c.Classname && under(o.Name, c.Name)
 		})
-		if !parent || byItself(c) {
+		counts := !parent
+		if parent {
+			var err error
+			if counts, err = ownFailuresOf(c).byItself(repo, c.Classname); err != nil {
+				return nil, err
+			}
+		}
+		if counts {
 			out = append(out, failure{group: c.Classname, name: c.Name})
 		}
 	}
-	return out
+	return out, nil
 }
 
-func goFailures(dir, id string) ([]failure, error) {
+func goFailures(repo, dir, id string) ([]failure, error) {
 	failed, err := goCases(dir, "junit-"+id+".xml")
 	if err != nil {
 		return nil, err
 	}
-	return independent(failed), nil
+	return independent(repo, failed)
 }
 
 // goSelection is a line to each package: its import path, the -run pattern of

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -148,8 +147,9 @@ t.Error("no")
 
 // A "/" in a subtest's own name is no level: whichever sibling ran first, a
 // failed test counts once, and the second run holds the failed tests, their
-// parents and no other. A parent that failed only through its subtests does not
-// count; one that failed by a call of its own does, whatever its subtests did.
+// parents and no other. A parent that failed only because its subtests did does
+// not count, though it made the failing call itself; one that would have failed
+// anyway does.
 func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 	// Ten failed tests; TestP, TestQ and TestQ/m~sn fail through them.
 	ten := func(more ...sub) []sub {
@@ -179,7 +179,7 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 		},
 		"10": {
 			packages: map[string][]sub{"a": ten()},
-			failed:   prefixed("a ", tenFailed), parents: []string{"a TestP", "a TestQ", "a TestQ/m~sn"},
+			failed:   inA(tenFailed), parents: []string{"a TestP", "a TestQ", "a TestQ/m~sn"},
 		},
 		"11": {
 			packages: map[string][]sub{"a": ten(fails("z/"))},
@@ -198,7 +198,7 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 		},
 		"10: a parent that failed itself, and nine under it": {
 			packages: map[string][]sub{"a": {fails("TestP", nine()...)}},
-			failed:   prefixed("a ", append(nineFailed(), "TestP")), parents: []string{"a TestP/m"},
+			failed:   inA(append(nineFailed(), "TestP")), parents: []string{"a TestP/m"},
 		},
 		"11: a parent that failed itself before its subtests": {
 			packages: map[string][]sub{"a": {fails("TestP", append(nine(), fails("ten"))...)}},
@@ -210,6 +210,25 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 		},
 		"11: a parent whose cleanup failed": {
 			packages: map[string][]sub{"a": {{"TestP", `t.Cleanup(func() { t.Error("left over") })`, "", append(nine(), fails("ten"))}}},
+			refused:  "11 tests failed, more than 10",
+		},
+		"10: a parent that stops because a subtest failed": {
+			packages: map[string][]sub{"a": {after(`if !t.Run("ten", func(t *testing.T) { t.Error("no") }) { t.FailNow() }`, "TestP", nine()...)}},
+			failed:   inA(append(nineFailed(), "TestP/ten")), parents: []string{"a TestP", "a TestP/m"},
+		},
+		"10: parents at three levels that say a subtest failed": {
+			packages: map[string][]sub{"a": {after(`if t.Failed() { t.Fatal("no") }`, "TestP", append(nine(),
+				after(`if t.Failed() { t.Error("no") }`, "deep/er", after(`if t.Failed() { t.Fail() }`, "on", fails("ten"))))...)}},
+			failed:  inA(append(nineFailed(), "TestP/deep~ser/on/ten")),
+			parents: []string{"a TestP", "a TestP/m", "a TestP/deep~ser", "a TestP/deep~ser/on"},
+		},
+		"11: a parent that failed itself and says a subtest failed": {
+			packages: map[string][]sub{"a": {{"TestP", `t.Cleanup(func() { t.Error("left over") })`,
+				`if t.Failed() { t.Fatal("no") }`, append(nine(), fails("ten"))}}},
+			refused: "11 tests failed, more than 10",
+		},
+		"11: a parent that failed itself after it was told of a subtest": {
+			packages: map[string][]sub{"a": {after(`if t.Failed() { t.Log("no") }; t.Error("no")`, "TestP", append(nine(), fails("ten"))...)}},
 			refused:  "11 tests failed, more than 10",
 		},
 		"11: a parent under a parent": {
@@ -266,24 +285,8 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 				for p, tests := range c.packages {
 					write(t, dir, p+"/a_test.go", source(tests, backwards))
 				}
-				names := t.TempDir()
-				script, err := filepath.Abs("../go-test-names.sh")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if out, err := exec.Command("sh", script, names).CombinedOutput(); err != nil {
-					t.Fatalf("%s: %v\n%s", script, err, out)
-				}
-				overlay := "-overlay=" + filepath.Join(names, "overlay.json")
-				report := filepath.Join(names, "junit.xml")
-				// As ci/shard.sh runs a go shard.
-				failedRun(t, scratchGo(dir, "run", "gotest.tools/gotestsum@v1.13.0", "--junitfile", report,
-					"--packages", "./...", "--", "-count=1", overlay))
-				data, err := os.ReadFile(report)
-				if err != nil {
-					t.Fatal(err)
-				}
-				said, lines, _ := secondOf(t, ".", writePlan(t, "go-01"), "go-01",
+				data, overlay := realReport(t, dir)
+				said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01",
 					map[string]string{"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data)})
 				if c.refused != "" {
 					if lines != nil || !strings.Contains(said, c.refused) {
@@ -308,10 +311,11 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 	}
 }
 
-func prefixed(prefix string, names []string) []string {
+// inA names tests of the package a.
+func inA(names []string) []string {
 	out := make([]string, len(names))
 	for i, n := range names {
-		out[i] = prefix + n
+		out[i] = "a " + n
 	}
 	return out
 }

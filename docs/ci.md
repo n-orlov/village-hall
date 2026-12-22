@@ -292,7 +292,7 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
 - the shard is green, or did not end;
 - it has a `gate-<id>.txt`, or left no JUnit report;
 - no failed test is named, or more than 10 failed (a Go test that failed only
-  because of its subtests is not counted, one that failed by itself as well is);
+  because its subtests did is not counted, one that would have failed anyway is);
 - a Go package did not build or failed outside its tests, or a test ended its
   test binary (a panic, an exit, the alarm), so that later tests did not run;
 - a features shard's `go test` view shows a failure that Godog's report does not
@@ -312,13 +312,38 @@ starts another's, whichever of the two ran first. To run a test by hand under
 plain `go test`, write its `~s` as `/`.
 
 `go test` also fails every parent of a failed test and does not say which of them
-failed anyway. The same overlay has a test that failed both ways, through a
-subtest and by a call of its own, print `failed by itself too, not only through a
-subtest` after its `--- FAIL:` line. A call of its own is any that fails it:
-`t.Error`, `t.Fatal`, a bare `t.Fail` or `t.FailNow` (one made because a subtest
-failed included), one in a cleanup or in a `synctest` bubble, a call of a subtest
-on its parent's `t`, a data race. A parent with that line is a failed test and
-counts beside its failed subtests; a parent without it does not count.
+would have failed anyway. A parent counts beside its failed subtests when it made
+a failing call of its own (`t.Error`, `t.FailNow`, one in a cleanup, a deferred
+function or a `synctest` bubble, one of a subtest on its parent's `t`) that it
+would have made had those subtests passed, or when it had a data race. A failing
+call that it made because a subtest failed is that subtest's failure passed on,
+as Go itself passes it on, and does not count:
+
+    if !t.Run("setup", setup) {
+        t.FailNow()                 // passed on: does not count
+    }
+    if t.Failed() {
+        t.Fatal("see above")        // passed on: does not count
+    }
+    t.Run("a", testA)
+    if got != want {
+        t.Errorf("got %d", got)     // its own: counts, whether or not a failed
+    }
+
+To tell the two apart, the overlay has a test that failed both ways print, after
+its `--- FAIL:` line, the stack of each `failing call`, of each `failing call of a
+subtest`, and of each place where it was `told of a failure` (a `t.Run` that
+returned false, a `t.Failed` that returned true). `ci/shardmerge` reads the source
+at those places (`propagated.go`, `flow.go`) and follows what depends on the
+failure: the results of `t.Run` and `t.Failed`, the variables set from them, and
+the variables that a subtest set on its way to failing or did not get to set,
+through branches, loops, function literals and helpers. A call on a branch that is
+taken only because of these is passed on; so is one that a failed subtest and
+another reason lead to alike (`if !ok || got != want`). Any other call is the
+test's own. Code outside the checkout is not read: it is taken to change what it
+is given the address of or is a method of, and its result to depend on all it is
+given. The decision so needs the checkout of the shard's commit; without the
+source of such a test it exits 2.
 
 Each failed test therefore counts once, and the second run holds the failed
 tests, the parents they are reached through and no other. A toolchain whose
@@ -334,7 +359,7 @@ kind:
 | `features-*` | `features/x.feature:<line>` | the scenario, or the one example row of an outline, at that line |
 | `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
 
-A Go test that failed by itself runs again without its subtests that passed, so a
+A Go test that failed on its own account runs again without its subtests that passed, so a
 check it makes on what they did sees nothing done.
 
 Godog picks a scenario by its line but an outline only whole, so for a row's
