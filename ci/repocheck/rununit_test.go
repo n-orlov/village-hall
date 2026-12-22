@@ -21,11 +21,14 @@ const groovyImage = "groovy:2.4-jdk8@sha256:5e954fda0be19633f72372b56da32b6b0544
 // unitScenario is one run of runUnit over one unit: how the first try's command
 // ends, and what its later steps throw (judge, containers, note, stash,
 // archive, wipe: an interruption's kind, or io; "<step> elsewhere" on the node
-// that judges a try its own node could not). A later try passes.
+// that judges a try its own node could not). A later try passes. Link is how the
+// link to a newer build reads: "vanishes" or "unreadable" once it was seen,
+// "broken" never.
 type unitScenario struct {
 	Name    string            `json:"name"`
 	Body    string            `json:"body"`
 	Cleanup map[string]string `json:"cleanup"`
+	Link    string            `json:"link"`
 }
 
 type unitRun struct {
@@ -38,6 +41,7 @@ type unitRun struct {
 	Outcomes    []string `json:"outcomes"`
 	Result      *string  `json:"result"`
 	Description string   `json:"description"`
+	Superseded  bool     `json:"superseded"`
 }
 
 // runUnits runs testdata/rununit.groovy in a throwaway Groovy container over the
@@ -136,7 +140,7 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 	}
 	var cases []kase
 	add := func(name, body string, cleanup map[string]string, aborts, retried bool, ends string) {
-		cases = append(cases, kase{unitScenario{name, body, cleanup}, aborts, retried, ends, 0})
+		cases = append(cases, kase{unitScenario{Name: name, Body: body, Cleanup: cleanup}, aborts, retried, ends, 0})
 	}
 	// The container cleanup follows every try.
 	for _, body := range []string{"pass", "fail", "lost", "bound", "stashFails"} {
@@ -268,6 +272,77 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 			if r.Error != nil || len(r.Labels) != 1 || !slices.Equal(r.Outcomes, []string{"pass"}) {
 				t.Errorf("%s: want one passing try: %+v", c.Name, r)
 			}
+		}
+	}
+}
+
+// A newer build seen once stays seen, though its link is gone or unreadable
+// afterwards: the unit asks for no further node, the build ends ABORTED and the
+// report is skipped. Without a newer build an infrastructure failure is still
+// retried away from the failed node.
+func TestRunUnitRemembersANewerBuildWhoseLinkIsLost(t *testing.T) {
+	var lost, control []unitScenario
+	nodes := map[string]int{}
+	add := func(name, body string, cleanup map[string]string, asked int) {
+		for _, link := range []string{"vanishes", "unreadable"} {
+			sc := unitScenario{Name: name + ", link " + link, Body: body, Cleanup: cleanup, Link: link}
+			lost = append(lost, sc)
+			nodes[sc.Name] = asked
+		}
+	}
+	for _, stop := range []string{"termination", "newerTimeout", "newerOffline", "newerGone"} {
+		for _, body := range []string{"pass", "fail", "lost", "bound", "stashFails"} {
+			add(body+" then "+stop+" in containers", body, map[string]string{"containers": stop}, 1)
+			add(body+" then "+stop+" in the wipe", body, map[string]string{"wipe": stop}, 1)
+		}
+		for _, step := range []string{"note", "stash", "archive"} {
+			for _, body := range []string{"lost", "bound", "stashFails"} {
+				add(body+" then "+stop+" in "+step, body, map[string]string{step: stop}, 1)
+			}
+		}
+	}
+	// Seen before the cleanup, and then the cleanup's own failures.
+	add("command stopped", "newerTimeoutAbort", map[string]string{}, 1)
+	add("command stopped, then cleanup timeouts", "newerTimeoutAbort", map[string]string{"containers": "timeout", "wipe": "io"}, 1)
+	add("judge stopped", "fail", map[string]string{"judge": "newerTimeout"}, 1)
+	add("judge elsewhere stopped", "lost", map[string]string{"judge": "io", "judge elsewhere": "newerOffline"}, 2)
+
+	for _, body := range []string{"lost", "bound", "gone", "stashFails"} {
+		for _, step := range []string{"note", "stash", "archive"} {
+			for _, own := range []string{"timeout", "offline", "io"} {
+				control = append(control, unitScenario{
+					Name: "no newer build: " + body + ", " + step + " " + own, Body: body,
+					Cleanup: map[string]string{step: own}, Link: "broken",
+				})
+			}
+		}
+	}
+
+	runs := runUnits(t, append(slices.Clone(lost), control...))
+
+	for _, sc := range append(slices.Clone(lost), control...) {
+		for step := range sc.Cleanup {
+			if !slices.Contains(runs[sc.Name].Thrown, step) {
+				t.Errorf("%s: the %s step never threw, so the case tests nothing: %+v", sc.Name, step, runs[sc.Name])
+			}
+		}
+	}
+	for _, sc := range lost {
+		r := runs[sc.Name]
+		if r.Error == nil || len(r.Labels) != nodes[sc.Name] || !slices.Equal(r.Outcomes, []string{"aborted"}) {
+			t.Errorf("%s: want the unit aborted after %d node(s): %+v", sc.Name, nodes[sc.Name], r)
+		}
+		if r.Result == nil || *r.Result != "ABORTED" || strings.Count(r.Description, "superseded") != 1 || !r.Superseded {
+			t.Errorf("%s: want the build ABORTED as superseded, its report skipped: %+v", sc.Name, r)
+		}
+	}
+	for _, sc := range control {
+		r := runs[sc.Name]
+		if r.Error != nil || len(r.Labels) != 2 || r.Labels[1] != `(pool) && !"node-a"` {
+			t.Errorf("%s: want a second try away from node-a that passes: %+v", sc.Name, r)
+		}
+		if r.Result != nil || strings.Contains(r.Description, "superseded") || r.Superseded {
+			t.Errorf("%s: a build nothing superseded is marked so: %+v", sc.Name, r)
 		}
 	}
 }

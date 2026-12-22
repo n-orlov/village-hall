@@ -54,7 +54,7 @@ func supersedeProblems(jf string) []string {
 // NOT_BUILT and a CancelledCause ("Superseded by #N"), terminates the steps of
 // one still running seconds later and then kills it, so the Jenkinsfile:
 // recognises the stop by that cause or by a newer build of the branch existing
-// (isSuperseded, supersededBy), and remembers the cause; lets it propagate from classify with no retry;
+// (isSuperseded, supersededBy), and remembers either sighting; lets it propagate from classify with no retry;
 // ends the build ABORTED (endSuperseded) from the attempt that sees the stop,
 // from the check after every attempt (no rerun, no verdict) and from
 // post { always } before the report, which a superseded build skips so it ends
@@ -66,7 +66,7 @@ func supersedeProblems(jf string) []string {
 func supersededEndProblems(jf string) []string {
 	var problems []string
 	is, ok := groovyFunction(jf, "boolean isSuperseded()")
-	if !ok || !strings.Contains(is, "  try {\n    return currentBuild.nextBuild != null\n  } catch (Throwable e) {\n    return false\n  }") {
+	if !ok || !strings.Contains(is, "  if (!supersedeSeen) {\n    try {\n      supersedeSeen = currentBuild.nextBuild != null\n    } catch (Throwable e) {\n      return false\n    }\n  }\n  return supersedeSeen") {
 		problems = append(problems, "isSuperseded() does not test for a newer build of the branch")
 	}
 	by, ok := groovyFunction(jf, "boolean supersededBy(Throwable e)")
@@ -157,7 +157,8 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || outerLimitReached()) {", "    if (outerLimitReached()) {"),
 		"the cause not recognised":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "  }\n  return isSuperseded()"),
 		"the cause not remembered":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "    return true\n  }\n  return isSuperseded()"),
-		"the newer build not looked for": replaceOnce(t, jf, "return currentBuild.nextBuild != null", "return false"),
+		"the newer build not looked for": replaceOnce(t, jf, "supersedeSeen = currentBuild.nextBuild != null", "supersedeSeen = false"),
+		"the newer build not remembered": replaceOnce(t, jf, "supersedeSeen = currentBuild.nextBuild != null", "return currentBuild.nextBuild != null"),
 		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "  if (supersededBy(e)) {\n    endSuperseded()\n  }\n", ""),
 		"an aborted attempt not ended":   replaceOnce(t, jf, "      if (status == null) {\n        endAborted(a, e)\n", "      if (status == null) {\n"),
 		"a cut-short attempt rerun":      replaceOnce(t, jf, "    if (isSuperseded()) {\n      a.outcome = 'aborted'\n", "    if (false) {\n      a.outcome = 'aborted'\n"),

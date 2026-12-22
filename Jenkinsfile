@@ -65,8 +65,8 @@
 // CancelledCause ("Superseded by #N"), terminates the steps of one still
 // running seconds later, then kills it; isSuperseded() knows the stop by a
 // newer build of the branch existing (only abortPrevious starts one while
-// this build runs), supersededBy() by that cause, which it remembers for the
-// rest of the build, or by that test. endStatus()
+// this build runs), supersededBy() by that cause or by that test; whichever
+// is seen first is remembered for the rest of the build. endStatus()
 // lets the stop propagate, so no unit retries it, and no attempt it cut short
 // is rerun or judged; the attempt that sees it, or post { always }, sets
 // ABORTED (endSuperseded(): the worst result, so nothing later lowers it, and
@@ -337,22 +337,25 @@ String interruptionCauses(Throwable e) {
 // with the result NOT_BUILT and DisableConcurrentBuildsJobProperty's
 // CancelledCause ("Superseded by #N"); a build still running seconds later has
 // its steps terminated, then is killed. So a newer build existing is the test.
+// Once seen it holds for the whole build (supersedeSeen): the link to the newer
+// build cannot always be read afterwards.
 boolean isSuperseded() {
-  if (supersedeSeen) {
-    return true
+  if (!supersedeSeen) {
+    try {
+      supersedeSeen = currentBuild.nextBuild != null
+    } catch (Throwable e) {
+      return false
+    }
   }
-  try {
-    return currentBuild.nextBuild != null
-  } catch (Throwable e) {
-    return false
-  }
+  return supersedeSeen
 }
 
 // Whether an exception is that stop: an interruption with the CancelledCause,
 // or any interruption (the termination too) once a newer build exists. The
-// CancelledCause is remembered for the whole build: the termination that follows
-// it names no cause and may take its exception's place on the way out of a try,
-// and the newer build cannot always be read.
+// CancelledCause is remembered for the whole build, as a sighting of the newer
+// build is: the termination that follows it names no cause and may take its
+// exception's place on the way out of a try, and the newer build cannot always
+// be read.
 boolean supersededBy(Throwable e) {
   if (!(e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException)) {
     return false

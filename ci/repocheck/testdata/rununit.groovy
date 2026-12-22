@@ -20,11 +20,34 @@ class FlowInterruptedException extends Exception {
 }''')
 def interrupted = loader.loadClass('org.jenkinsci.plugins.workflow.steps.FlowInterruptedException')
 def pipeline = new GroovyShell(loader).parse(source).getClass()
+// currentBuild. link says how its nextBuild reads: 'vanishes' or 'unreadable'
+// once a read has seen the newer build, 'broken' never.
+def buildClass = loader.parseClass('''class Build {
+  String description = ''
+  String result
+  String link
+  long startTimeInMillis = System.currentTimeMillis()
+  Object newer
+  boolean seen
+  Object getNextBuild() {
+    if (link == 'broken' || (seen && link == 'unreadable')) {
+      throw new RuntimeException('nextBuild cannot be read')
+    }
+    if (seen && link == 'vanishes') {
+      return null
+    }
+    seen = newer != null
+    return newer
+  }
+  List getBuildCauses(String c) { [] }
+}''')
 
 // The causes as Jenkins prints them. The forced termination of a build that
 // still runs seconds after its abort (WorkflowRun.doTerm) names none: 'forced'
 // after a person's abort, 'termination' after a newer build's. 'cancelled' is
 // a newer build's stop while that build cannot be read: only its cause tells.
+// The 'newer…' ones name a timeout or a lost agent once a newer build exists:
+// only that build tells they are its stop.
 def causes = [
   user       : 'jenkins.model.CauseOfInterruption$UserInterruption@1',
   forced     : [],
@@ -39,21 +62,24 @@ def causes = [
   offline    : 'org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeCause@1',
   gone       : 'org.jenkinsci.plugins.workflow.support.steps.ExecutorStepExecution$RemovedNodeTimeoutCause@1',
 ]
+causes.newerTimeout = causes.timeout
+causes.newerOffline = causes.offline
+causes.newerGone = causes.gone
 
 new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   def online = ['node-a', 'node-b', 'node-c']
   def labels = [], archived = [], wiped = [], thrown = []
   boolean cutNoted = false
   def env = [JOB_NAME: 'job', BUILD_NUMBER: '1']
-  def build = new Expando(description: '', result: null, nextBuild: null,
-      startTimeInMillis: System.currentTimeMillis(), getBuildCauses: { String c -> [] })
+  def build = buildClass.newInstance()
+  build.link = sc.link
 
   def interrupt = { String kind ->
     if (kind == 'io') {
       return new IOException('channel closed')
     }
-    if (kind == 'supersede' || kind == 'termination') {
-      build.nextBuild = new Object()
+    if (kind == 'supersede' || kind == 'termination' || kind.startsWith('newer')) {
+      build.newer = new Object()
     }
     if (kind == 'outer') {
       build.startTimeInMillis = 0L
@@ -157,6 +183,8 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
           throw interrupt('cancelled')
         case 'forcedAbort':
           throw interrupt('forced')
+        case 'newerTimeoutAbort':
+          throw interrupt('newerTimeout')
         default:
           return 0
       }
@@ -168,5 +196,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     name: sc.name, error: error, labels: labels, thrown: thrown, wiped: wiped, archived: archived,
     outcomes: script.attemptLog['go-01'].collect { it.outcome },
     result: build.result, description: build.description,
+    // What post { always } asks before the report, which a superseded build skips.
+    superseded: script.isSuperseded(),
   ])
 }
