@@ -796,6 +796,18 @@ classifier afterwards, so nothing can tell a failed test from a full disk. No
 other node has that log, so the try is not judged elsewhere; it is retried as
 `log not read`. A command that failed keeps its status when a later step of the
 try (the stash) fails too.
+
+**Aborts in a try's cleanup.** After a try its containers are removed and, when
+it was cut off before its stash, its partial results are kept. An abort by a
+person or a newer build (or the build's outer limit) that lands in one of those
+steps ends the unit like one that lands in its command, whether the try had
+passed, failed or was about to be retried: the rest of the cleanup runs, no
+further node is asked for, and a superseded build is ABORTED. A cleanup step's
+own 3-minute timeout, a lost agent or any other error of it is logged and passed
+over, and the try keeps its own outcome and retry. `ci/repocheck`
+(`rununit_test.go`) runs `runUnit` itself over these cases, under Groovy in a
+container.
+
 Each command of a unit runs under `ci/unit-step.sh <log> <command file>`, which
 shows its output, keeps it for the classifier and ends with its status. A unit
 ends red with the cause: `test failure`, `timed out on 3 nodes` or

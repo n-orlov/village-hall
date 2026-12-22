@@ -27,7 +27,8 @@
 //     The unit ends red as "timed out on 3 nodes" or "infrastructure: <cause>
 //     on 3 nodes";
 //   - never retried: the unit's command fails (outcome fail:<exit status>), and
-//     an abort by a person or a newer build.
+//     an abort by a person or a newer build, one that lands in a try's cleanup
+//     included (stopsBuild(); the cleanup's own timeout is not an abort).
 // Each new try excludes every node the unit has failed on (ci/node-label.sh:
 // (<pool>) && !"<node>"), unless no other node of its pool is online
 // (labelNodes, from the homelab library). The two scripts are read from the
@@ -633,8 +634,12 @@ def tryUnit(Map u, Map a, int bound) {
 }
 
 // What a try leaves behind on its node: its containers go, a try cut off
-// before its stash keeps what it wrote, and the workspace is deleted.
+// before its stash keeps what it wrote, and the workspace is deleted. A cleanup
+// step's own failure (its 3 minutes, a lost agent) is logged and passed over;
+// an abort that lands in one (stopsBuild()) is thrown once the rest of the
+// cleanup is done, so it reaches runUnit's abort path however the try ended.
 def cleanUpTry(Map u, Map a, int bound) {
+  Throwable stop = null
   // Sibling and Testcontainers containers of this try, by exact ID. Bounded:
   // on a lost agent this would wait for it forever.
   try {
@@ -647,7 +652,11 @@ def cleanUpTry(Map u, Map a, int bound) {
       }
     }
   } catch (Throwable c) {
-    echo "unit ${u.name}: container cleanup on ${a.node} skipped: ${c}"
+    if (stopsBuild(c, a)) {
+      stop = c
+    } else {
+      echo "unit ${u.name}: container cleanup on ${a.node} skipped: ${c}"
+    }
   }
   // A try cut off before its stash (its bound fired, or the agent went away)
   // keeps what its command had written so far: it leaves unit-cut-<unit>.txt
@@ -668,12 +677,34 @@ def cleanUpTry(Map u, Map a, int bound) {
         archiveArtifacts artifacts: 'ci-results/*.log, ci-results/junit-*.xml, ci-results/flaky-*.txt, ci-results/unit-cut-*.txt, ci-results/mutation/*.json, ci-results/mutation-units/*/*.json', allowEmptyArchive: true
       }
     } catch (Throwable c) {
-      echo "unit ${u.name}: partial results on ${a.node} not kept: ${c}"
+      if (stopsBuild(c, a)) {
+        stop = c
+      } else {
+        echo "unit ${u.name}: partial results on ${a.node} not kept: ${c}"
+      }
     }
   }
   // Agents are ephemeral: the workspace goes with the try, after the results
   // are stashed (the stash is on the controller).
-  wipeWorkspace()
+  try {
+    wipeWorkspace()
+  } catch (Throwable c) {
+    // Never in the place of an abort: a failed wipe would be a retry.
+    if (!stop) {
+      throw c
+    }
+    echo "unit ${u.name}: workspace on ${a.node} not deleted: ${c}"
+  }
+  if (stop) {
+    throw stop
+  }
+}
+
+// Whether what a cleanup step threw stops more than that step: an abort by a
+// person or a newer build, or the build's outer limit (endStatus() null). Its
+// own timeout and a lost agent are not, nor is any other error.
+boolean stopsBuild(Throwable e, Map a) {
+  return e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException && endStatus(e, a) == null
 }
 
 // Whether a try that did not pass gets another one, and where: a.verdict is
