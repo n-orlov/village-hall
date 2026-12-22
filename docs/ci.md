@@ -141,8 +141,8 @@ project's spec added.
 
 A spec file whose recorded time is above 240 seconds is cut into parts, each an
 `e2e` shard with that file as its one member, by test title (the describes and
-the test's name, joined by ` › `, as Playwright's JUnit file names it). The tests are packed like members, their
-times scaled so that they add up to the file's time, hooks included. A test
+the test's name, joined by ` › `). The tests are packed like members, their times
+scaled so that they add up to the file's time, hooks included. A test
 the build gives no time above zero weighs the mean of the file's timed tests (a
 skipped one weighs nothing), so a file is split by its titles even when none of
 them is timed: each then weighs the same. A file with one title stays whole. The part
@@ -152,6 +152,16 @@ test `Checkout` and the tests of a describe `Checkout` may be in different parts
 and a test added or renamed after the plan was cut runs in the rest part alone,
 once, until the plan is regenerated. A part whose every test is gone fails, and
 asks for a new plan.
+
+Whole means to the character, the ends of lines included. Playwright's JUnit
+file cannot hold every title: it drops control characters. So the plan writes
+such a character, and a noncharacter or half a surrogate pair, as `\uXXXX` (and
+the backslash of a title that spells `\uXXXX` itself as `\u005c`), and
+`e2e/part-reporter.ts`, which is in every run of the config, leaves the title in
+that form in the JUnit file, as the test's property `shard-plan-title-id`, when
+it is not the test's name. The planner takes the property over the name. A
+report made with a `--reporter` flag has no such property: do not plan from one.
+
 `worker-isolation.spec.ts` is never split: its two tests meet in one run.
 `ci/repocheck` holds each split file to one rest part and to no title in two
 parts.

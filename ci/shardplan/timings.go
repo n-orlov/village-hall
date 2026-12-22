@@ -21,21 +21,51 @@ const (
 
 type junitFile struct {
 	Suites []struct {
-		Name  string  `xml:"name,attr"`
-		Time  float64 `xml:"time,attr"`
-		Cases []struct {
-			Name    string    `xml:"name,attr"`
-			Time    float64   `xml:"time,attr"`
-			Skipped *struct{} `xml:"skipped"`
-		} `xml:"testcase"`
+		Name  string      `xml:"name,attr"`
+		Time  float64     `xml:"time,attr"`
+		Cases []junitCase `xml:"testcase"`
 	} `xml:"testsuite"`
 }
+
+type junitCase struct {
+	Name       string    `xml:"name,attr"`
+	Time       float64   `xml:"time,attr"`
+	Skipped    *struct{} `xml:"skipped"`
+	Properties []struct {
+		Name  string `xml:"name,attr"`
+		Value string `xml:"value,attr"`
+	} `xml:"properties>property"`
+}
+
+// idProperty holds the id of a test whose name in the JUnit file is not its id
+// (e2e/part-reporter.ts).
+const idProperty = "shard-plan-title-id"
+
+// The start of a title's own text that reads like an escape in an id.
+var escapeLike = regexp.MustCompile(`\\(u[0-9a-f]{4})`)
+
+// titleID is the id of a spec's test: its title path, as e2e/part-reporter.ts
+// computes it from the test. A report made without that reporter has no
+// idProperty, and the name is all there is.
+func titleID(c junitCase) string {
+	for _, p := range c.Properties {
+		if p.Name == idProperty {
+			return p.Value
+		}
+	}
+	return escapeLike.ReplaceAllString(c.Name, `\u005c$1`)
+}
+
+// xmlExact is what a parser needs changed to read a JUnit file's titles as they
+// were written: XML turns a carriage return that is not a character reference
+// into a line feed, and refuses U+FFFE and U+FFFF, which Playwright writes.
+var xmlExact = strings.NewReplacer("\r", "&#xD;", "\ufffe", "\ufffd", "\uffff", "\ufffd")
 
 // timings are a build's recorded seconds.
 type timings struct {
 	goPackages map[string]float64 // by import path
 	specs      map[string]float64 // by spec file name
-	// Each test of a spec, by its title path.
+	// Each test of a spec, by its id (titleID).
 	specTests map[string]map[string]testTime
 	// The mean seconds of one run of a scenario, by its Go subtest name, on
 	// each database leg.
@@ -48,7 +78,7 @@ func readJUnit(path string) (junitFile, error) {
 	if err != nil {
 		return f, err
 	}
-	if err := xml.Unmarshal(data, &f); err != nil {
+	if err := xml.Unmarshal([]byte(xmlExact.Replace(string(data))), &f); err != nil {
 		return f, fmt.Errorf("%s: %w", path, err)
 	}
 	if len(f.Suites) == 0 {
@@ -72,7 +102,7 @@ type testTime struct {
 	skipped bool // on every case of its title
 }
 
-// caseTimes sums the time of each test of the suites of one name.
+// caseTimes sums the time of each test, by its id, of the suites of one name.
 func caseTimes(f junitFile) map[string]map[string]testTime {
 	times := map[string]map[string]testTime{}
 	for _, s := range f.Suites {
@@ -80,8 +110,9 @@ func caseTimes(f junitFile) map[string]map[string]testTime {
 			times[s.Name] = map[string]testTime{}
 		}
 		for _, c := range s.Cases {
-			t, seen := times[s.Name][c.Name]
-			times[s.Name][c.Name] = testTime{
+			id := titleID(c)
+			t, seen := times[s.Name][id]
+			times[s.Name][id] = testTime{
 				seconds: t.seconds + c.Time,
 				skipped: c.Skipped != nil && (t.skipped || !seen),
 			}

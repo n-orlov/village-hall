@@ -16,10 +16,10 @@ import (
 // added or renamed after the plan was cut still runs, in the rest part, once.
 
 // A partSelection is what e2e/part-reporter.ts reads to run one part: the tests
-// of the titles, or with Rest every test of the file but those. A title is the
-// test's name in Playwright's JUnit file, its describes and its own title joined
-// by " › ", and is compared whole. Playwright refuses two tests of a file with
-// one such name, so a test is in exactly one part.
+// of the titles, or with Rest every test of the file but those. A title is a
+// test's id (titleID), its describes and its own title joined by " › ", and is
+// compared whole. Playwright refuses two tests of a file with one title path,
+// and no two have one id, so a test is in exactly one part.
 type partSelection struct {
 	Tests []string `json:"tests"`
 	Rest  bool     `json:"rest"`

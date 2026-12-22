@@ -212,6 +212,33 @@ func TestSplitCutsByTitleWithoutUsableTestTimes(t *testing.T) {
 	}
 }
 
+// The parts name tests by the titles the spec gives them, where the JUnit file's
+// name attribute, or an XML parser's reading of it, is another string.
+func TestSplitKeepsTitlesTheReportAlters(t *testing.T) {
+	id := func(name, id string) string {
+		return `<testcase name="` + name + `"><properties><property name="other" value="x"></property>` +
+			`<property name="shard-plan-title-id" value="` + id + `"></property></properties></testcase>`
+	}
+	cases := "<testcase name=\"Alpha\r\nheading\"/><testcase name=\"Alpha\nheading\"/><testcase name=\"Alpha\rheading\"/>" +
+		"<testcase name=\"tab\there\"/>" + `<testcase name="spelt \u0007 out"/><testcase name="a \user"/>` +
+		id("Bell", `\u0007Bell`) + id("Bell", `Bell\u0007`) + id("Half \ufffe", `Half \ufffe`) +
+		id("Beta\r\nend", "Beta\r\nend\\u0000") + "<testcase name=\"zz no character \uffff\"/>"
+	p := untimedPlan(t, 2640, cases) // 11 tests of 240 s: a part each
+	titles := []string{
+		"Alpha\r\nheading", "Alpha\nheading", "Alpha\rheading", "tab\there", `spelt \u005cu0007 out`, `a \user`,
+		`\u0007Bell`, `Bell\u0007`, `Half \ufffe`, "Beta\r\nend\\u0000",
+	}
+	var listed []string
+	for _, s := range partsOf(p, "e2e/a11y.spec.ts") {
+		listed = append(listed, s.Tests...)
+	}
+	slices.Sort(titles)
+	slices.Sort(listed)
+	if !slices.Equal(listed, titles) {
+		t.Errorf("the parts list %q, want %q", listed, titles)
+	}
+}
+
 // The isolation spec is one shard with two workers, however long it took and
 // with no time for its tests.
 func TestSplitLeavesTheIsolationSpecWhole(t *testing.T) {

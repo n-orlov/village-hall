@@ -6,7 +6,6 @@ package repocheck
 
 import (
 	"encoding/json"
-	"encoding/xml"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,8 +218,14 @@ func copyCheckout(t *testing.T, root string) string {
 	return dir
 }
 
+// loneSurrogate stands in a title of splitSpec for one UTF-16 surrogate without
+// its pair, which a JavaScript string holds and a Go one does not.
+const loneSurrogate = "LONE"
+
 // splitSpec is a spec file whose tests have the given title paths: each path
-// but its last title is a describe.
+// but its last title is a describe. A test adds its title, joined as here and
+// quoted, to the file "ran" of the run's output directory: no reporter's view
+// of the title is in the way.
 func splitSpec(t *testing.T, paths [][]string) string {
 	t.Helper()
 	quote := func(s string) string {
@@ -230,12 +235,14 @@ func splitSpec(t *testing.T, paths [][]string) string {
 		}
 		return string(data)
 	}
-	spec := "import { test } from '@playwright/test';\n"
+	js := func(title string) string { return strings.ReplaceAll(quote(title), loneSurrogate, `\ud800`) }
+	spec := "import { appendFileSync } from 'node:fs';\nimport { test } from '@playwright/test';\n" +
+		"const ran = (title: string) => () => appendFileSync(`${process.env.E2E_OUT}/ran`, JSON.stringify(title) + '\\n');\n"
 	for _, p := range paths {
 		last := len(p) - 1
-		body := "test(" + quote(p[last]) + ", () => {});"
+		body := "test(" + js(p[last]) + ", ran(" + quote(strings.Join(p, " › ")) + "));"
 		for _, describe := range slices.Backward(p[:last]) {
-			body = "test.describe(" + quote(describe) + ", () => { " + body + " });"
+			body = "test.describe(" + js(describe) + ", () => { " + body + " });"
 		}
 		spec += body + "\n"
 	}
@@ -281,31 +288,40 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 		// Titles a line of a test list would not hold as they are.
 		{"sizes › small"}, {"sizes", "large"}, {"a>b"}, {" spaced  out "}, {"# not a comment"},
 		{"[lists] not a project"}, {`"quoted" & <tagged> 'title'`}, {"over\ntwo lines"},
+		// Titles the report's name attribute, or a parser of it, does not hold as
+		// they are: the ends of lines, the characters Playwright drops, those XML
+		// forbids and those Go's strings cannot hold.
+		{"Alpha\r\nheading"}, {"Beta\rheading"}, {"Beta\r\ndescribe", "a test"}, {"Bell\arings"}, {"Bell\brings"},
+		{"Del\u007fand C1\u009f"}, {"Nul\x00"}, {"Noncharacter\ufffe"}, {"Noncharacter\uffff"}, {"Half " + loneSurrogate},
+		{`Escaped \u0007`}, {"Escaped \\\a"},
 	}
 	added := [][]string{
 		{"Checkout", "refunds orders"}, {"pays by card", "in a describe named like a test"},
 		{"Cart", "Cart", "totals", "again", "deeper"}, {"empties the cart "}, {"empties"}, {"a new one"},
 		{"sizes › small", "nested"},
+		// Each differs from a recorded title only in what the report may lose.
+		// Not "Half \ufffd": Playwright gives it the id of the half surrogate's
+		// test, and runs no file that holds both.
+		{"Alpha\nheading"}, {"Alpha\rheading"}, {"Beta\nheading"}, {"Beta\ndescribe", "a test"}, {"Bellrings"},
+		{"Bell\x01rings"}, {`Bell\u0007rings`}, {"Deland C1"}, {"Nul"}, {"Noncharacter"}, {"Noncharacter\ufffd"},
+		{`Half \ud800`}, {"Escaped \a"}, {`Escaped \u005cu0007`},
 	}
 	title := func(path []string) string { return strings.Join(path, " › ") }
 	specFile := filepath.Join(dir, filepath.FromSlash(member))
-	ran := func(junit string) []string {
+	// ran is the titles of the tests that ran, from the file they write.
+	ran := func(out string) []string {
 		t.Helper()
-		var report struct {
-			Cases []struct {
-				Name string `xml:"name,attr"`
-			} `xml:"testsuite>testcase"`
-		}
-		data, err := os.ReadFile(filepath.Join(dir, junit))
+		data, err := os.ReadFile(filepath.Join(dir, out, "ran"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := xml.Unmarshal(data, &report); err != nil {
-			t.Fatal(err)
-		}
 		var names []string
-		for _, c := range report.Cases {
-			names = append(names, c.Name)
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			var name string
+			if err := json.Unmarshal([]byte(line), &name); err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, name)
 		}
 		return names
 	}
@@ -313,8 +329,8 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 	// The named build: a run of the whole file, with no time for any test and
 	// 960 s for the file.
 	writeShardFile(t, specFile, splitSpec(t, recorded), 0o644)
-	must(`cd e2e && E2E_OUT=../build npx playwright test --no-deps '/checkout\.spec\.ts$'`)
-	if got := ran("build/junit.xml"); len(got) != len(recorded) {
+	must(`mkdir build && cd e2e && E2E_OUT=../build npx playwright test --no-deps '/checkout\.spec\.ts$'`)
+	if got := ran("build"); len(got) != len(recorded) {
 		t.Fatalf("the whole file ran %q", got)
 	}
 	report, err := os.ReadFile(filepath.Join(dir, "build", "junit.xml"))
@@ -357,7 +373,8 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 		t.Helper()
 		dry := must("sh ci/shard.sh --dry-run " + id)
 		_, commands, _ := strings.Cut(dry, "\n")
-		return sh("mkdir -p ci-results/playwright-" + id + "\n" + commands)
+		out := "ci-results/playwright-" + id
+		return sh("mkdir -p " + out + "\nrm -f " + out + "/ran\n" + commands)
 	}
 	// runners is the parts that ran each title of the spec as it now is.
 	runners := func() map[string][]string {
@@ -367,7 +384,7 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 			if out, err := runPart(s.ID); err != nil {
 				t.Fatalf("part %s: %v\n%s", s.ID, err, out)
 			}
-			for _, name := range ran("ci-results/playwright-" + s.ID + "/junit.xml") {
+			for _, name := range ran("ci-results/playwright-" + s.ID) {
 				by[name] = append(by[name], s.ID)
 			}
 		}
@@ -382,6 +399,13 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 	// The case is there: other listed parts hold tests of the describe.
 	if test, inside := before["Checkout"], before["Checkout › takes cash"]; slices.Equal(test, inside) || slices.Contains(slices.Concat(test, inside), restID) {
 		t.Errorf("the test Checkout runs in %v and one of the describe Checkout in %v, want two parts that list titles", test, inside)
+	}
+	// So is that of an added test told only by what the report may lose: its like
+	// is in a part that lists titles.
+	for _, listed := range []string{"Alpha\r\nheading", "Beta\rheading", "Beta\r\ndescribe › a test", "Bell\arings", "Half " + loneSurrogate} {
+		if slices.Contains(before[listed], restID) {
+			t.Errorf("%q runs in the rest part, want one that lists it", listed)
+		}
 	}
 	if len(before) != len(recorded) {
 		t.Errorf("the parts ran %d tests, want %d: %v", len(before), len(recorded), before)
@@ -406,7 +430,7 @@ func TestSplitSpecRunsEachTestInOnePart(t *testing.T) {
 	for _, s := range parts {
 		out, err := runPart(s.ID)
 		if s.Rest {
-			if got := ran("ci-results/playwright-" + s.ID + "/junit.xml"); err != nil || len(got) != len(added) {
+			if got := ran("ci-results/playwright-" + s.ID); err != nil || len(got) != len(added) {
 				t.Errorf("the rest part ran %q (%v), want the %d added tests", got, err, len(added))
 			}
 		} else if err == nil || !strings.Contains(out, "regenerate ci/shards.json") {
