@@ -17,11 +17,18 @@ import (
 
 func writeFile(t *testing.T, root, name, body string) {
 	t.Helper()
-	path := filepath.Join(root, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// Through an os.Root: gosec's taint rule (G703) reports an os.WriteFile of
+	// this path in some runs and not in others, so no //nolint of it holds.
+	dir, err := os.OpenRoot(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil { //nolint:gosec // G703: a path under the test's own temp directory
+	defer func() { _ = dir.Close() }()
+	name = filepath.FromSlash(name)
+	if err := dir.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.WriteFile(name, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
