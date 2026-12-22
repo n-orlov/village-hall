@@ -213,8 +213,12 @@ for junit in "$junit_dir/junit-go.xml" "$junit_dir/junit-features.xml" "$outdir/
         # summary carries the name as text and its HTML render escapes once.
         name=$(printf '%s' "$line" | grep -oE 'name="[^"]*"' | head -1 | sed -E 's/^name="//; s/"$//' |
             sed -e 's/&#39;/'"'"'/g; s/&apos;/'"'"'/g; s/&quot;/"/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')
-        tm=$(printf '%s' "$line" | grep -oE 'time="[0-9.]+"' | head -1 | grep -oE '[0-9.]+')
-        [ -n "$name" ] && [ -n "$tm" ] && printf '%s %s\n' "$tm" "$name"
+        # A suite need not carry a time: the partial JUnit of a cut Playwright
+        # run (e2e/partial-junit-reporter.ts) has none, and is left out here.
+        tm=$(printf '%s' "$line" | sed -n -E 's/.*[[:space:]]time="([0-9.]+)".*/\1/p')
+        if [ -n "$name" ] && [ -n "$tm" ]; then
+            printf '%s %s\n' "$tm" "$name"
+        fi
     done
 done >> "$times"
 

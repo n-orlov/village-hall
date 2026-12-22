@@ -301,7 +301,9 @@ not counted.
   The `e2e` shards' counters are left out, as the gates' profile never held
   them; the thresholds of `ci/quality.json` apply as before.
 - `allure-results/`: the results of every shard but the Postgres leg's, whose
-  scenarios Allure would take for retries of the SQLite leg's.
+  scenarios Allure would take for retries of the SQLite leg's. Those of a spec
+  shard that was cut are still in its `playwright-<id>/allure-results`, and are
+  taken from there.
 - `leg-divergence.txt`: `ci/legcompare` over the two legs' merged files, so a
   scenario green on one and red on the other is named whichever shards ran it.
   `ci/flakygate.sh` fails on it.

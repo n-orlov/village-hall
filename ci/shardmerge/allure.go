@@ -23,7 +23,7 @@ func mergeAllure(dir string, shards []shard) error {
 		if s.Kind == kindPostgres {
 			continue
 		}
-		n, err := copyFiles(filepath.Join(dir, allureDir+"-"+s.ID), out)
+		n, err := copyFiles(resultsOf(dir, s), out)
 		if err != nil {
 			return err
 		}
@@ -33,6 +33,17 @@ func mergeAllure(dir string, shards []shard) error {
 		return nil
 	}
 	return describeRun(out)
+}
+
+// resultsOf is the directory of a shard's Allure results. ci/shard.sh moves a
+// spec shard's out of Playwright's own directory when the run ends, so a run
+// that was cut still has them there.
+func resultsOf(dir string, s shard) string {
+	moved := filepath.Join(dir, allureDir+"-"+s.ID)
+	if _, err := os.Stat(moved); s.Kind == kindE2E && errors.Is(err, fs.ErrNotExist) {
+		return filepath.Join(dir, "playwright-"+s.ID, allureDir)
+	}
+	return moved
 }
 
 // copyFiles copies the files of from into to and counts them. A shard with no

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -430,6 +431,88 @@ func TestSpecShardsMergeACutRunsPartialResultsAndWhatPlaywrightWrote(t *testing.
 	}
 }
 
+// partialSpecs is the JUnit file e2e/partial-junit-reporter.ts keeps while a
+// run goes on: one suite, with no time.
+func partialSpecs(tests, failures int, cases ...string) string {
+	counts := fmt.Sprintf(`tests="%d" failures="%d"`, tests, failures)
+	return `<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+		`<testsuites name="playwright (partial: tests finished so far)" ` + counts + ">\n" +
+		`<testsuite name="partial" ` + counts + ">\n" + strings.Join(cases, "\n") + "\n</testsuite>\n</testsuites>\n"
+}
+
+// jenkinsReport runs the real ci/jenkins-report.sh over dir, with an allure
+// that only makes the report directory, and returns counts.txt and summary.md.
+func jenkinsReport(t *testing.T, dir string) (counts, summary string) {
+	t.Helper()
+	script, err := filepath.Abs("../jenkins-report.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, bin := t.TempDir(), t.TempDir()
+	allure := "#!/bin/sh\n[ \"$1\" != generate ] || mkdir -p \"$5\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "allure"), []byte(allure), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", script, dir)
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "BUILD_URL=", "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ci/jenkins-report.sh: %v\n%s", err, out)
+	}
+	return read(t, work, "ci-summary/counts.txt"), read(t, work, "ci-summary/summary.md")
+}
+
+// A build with a cut spec shard still gets its report, whatever else is there:
+// each case is what one build may leave.
+func TestTheBuildReportReadsTheMergedFilesOfACutSpecShard(t *testing.T) {
+	cutOf := func(spec string) string {
+		return partialSpecs(2, 1,
+			`<testcase name="desktop › done" classname="`+spec+`" time="0.500"></testcase>`,
+			`<testcase name="desktop › bad" classname="`+spec+`" time="1.000"><failure message="boom" type="FAILURE">failed</failure></testcase>`)
+	}
+	cutA, cutB := cutOf("a.spec.ts"), cutOf("b.spec.ts")
+	for _, c := range []struct {
+		name          string
+		e2e01, e2e02  string // the JUnit of the shard, "" for none
+		counts, times string
+	}{
+		{"both ended", junit(suite("a.spec.ts", pass("one"))), junit(suite("b.spec.ts", pass("done"))), "pass=3\nfail=0\n", "| b.spec.ts | 1.5 |\n"},
+		{"the last was cut", junit(suite("a.spec.ts", pass("one"))), cutB, "pass=3\nfail=1\n", "| a.spec.ts | 1.5 |\n"},
+		{"the first was cut", cutA, junit(suite("b.spec.ts", pass("one"))), "pass=3\nfail=1\n", "| b.spec.ts | 1.5 |\n"},
+		{"both were cut", cutA, cutB, "pass=3\nfail=2\n", "| m/pkg1 | 1.5 |\n"},
+		{"one left nothing", "", cutB, "pass=2\nfail=1\n", "| m/pkg1 | 1.5 |\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			plan := writePlan(t, "go-01", "e2e-01", "e2e-02")
+			green(t, dir, "go-01", []string{"a"}, suite("m/pkg1", pass("TestOne")))
+			passed := 1
+			for id, body := range map[string]string{"e2e-01": c.e2e01, "e2e-02": c.e2e02} {
+				switch body {
+				case "":
+				case cutA, cutB:
+					write(t, dir, "junit-"+id+"-partial.xml", body)
+				default:
+					write(t, dir, "junit-"+id+".xml", body)
+					write(t, dir, "status-"+id+".txt", "green\n")
+					passed++
+				}
+			}
+			out, _ := shardMergeScript(t, dir, plan)
+			if want := fmt.Sprintf("%d/3 shards passed\n", passed); !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+			counts, summary := jenkinsReport(t, dir)
+			if !strings.HasPrefix(counts, c.counts) {
+				t.Errorf("counts.txt %q, want it to begin %q", counts, c.counts)
+			}
+			if !strings.Contains(summary, c.times) || strings.Contains(summary, "| partial |") {
+				t.Errorf("want %q and no untimed suite among the slowest:\n%s", c.times, summary)
+			}
+		})
+	}
+}
+
 func TestAllureResultsAreMergedWithoutThePostgresLegs(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"a build": {"BOARD_CI_SHA": "abc", "BOARD_CI_GO_EXTRA_FLAGS": "-race", "BOARD_CI_RUN_URL": "http://ci/1/", "BOARD_CI_BUILD_NAME": "board #1"},
@@ -440,7 +523,9 @@ func TestAllureResultsAreMergedWithoutThePostgresLegs(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			dir := t.TempDir()
-			plan := writePlan(t, "go-01", "features-sqlite-01", "features-postgres-01", "e2e-01")
+			plan := writePlan(t, "go-01", "features-sqlite-01", "features-postgres-01", "e2e-01", "e2e-02")
+			// What Playwright left of a run that was cut before ci/shard.sh moved it.
+			write(t, dir, "playwright-e2e-02/allure-results/e2e-02-result.json", "{}")
 			for _, id := range []string{"go-01", "features-sqlite-01", "features-postgres-01", "e2e-01"} {
 				write(t, dir, "allure-results-"+id+"/"+id+"-result.json", "{}")
 			}
@@ -455,7 +540,7 @@ func TestAllureResultsAreMergedWithoutThePostgresLegs(t *testing.T) {
 			for _, e := range entries {
 				names = append(names, e.Name())
 			}
-			want := []string{"e2e-01-result.json", "environment.properties", "executor.json", "features-sqlite-01-result.json", "go-01-result.json"}
+			want := []string{"e2e-01-result.json", "e2e-02-result.json", "environment.properties", "executor.json", "features-sqlite-01-result.json", "go-01-result.json"}
 			if !slices.Equal(names, want) {
 				t.Errorf("allure-results holds %v, want %v", names, want)
 			}
