@@ -49,7 +49,7 @@ func writeShardFile(t *testing.T, path, body string, mode os.FileMode) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+	if err := os.WriteFile(path, []byte(body), mode); err != nil { //nolint:gosec // G703: a path under the test's temp dirs
 		t.Fatal(err)
 	}
 }
@@ -129,9 +129,10 @@ func TestShardDryRun(t *testing.T) {
 // worker-isolation shard. No command sets a retry count.
 func TestShardDryRunE2E(t *testing.T) {
 	dir := shardFixture(t)
-	playwright := func(id, workers, files, part string) string {
+	playwright := func(id, workers, mode, files, part string) string {
 		return "env -C e2e E2E_WORKERS=" + workers + " E2E_OUT=../ci-results/playwright-" + id +
-			" E2E_PARTIAL_JUNIT=../ci-results/junit-" + id + "-partial.xml npx playwright test --no-deps " + files + part
+			" E2E_PARTIAL_JUNIT=../ci-results/junit-" + id + "-partial.xml GOCOVERDIR=../ci-results/covdata-" + id +
+			" E2E_COVERMODE=" + mode + " npx playwright test --no-deps " + files + part
 	}
 	part := func(id, flag string) (string, string) {
 		list := "ci-results/playwright-" + id + "/part.list"
@@ -143,16 +144,28 @@ func TestShardDryRunE2E(t *testing.T) {
 		stubs := cpuStubs(t, 8)
 		writeShardFile(t, filepath.Join(stubs, "uname"), "#!/bin/sh\necho "+arch+"\n", 0o755)
 		for _, tc := range []struct{ id, want string }{
-			{"e2e-01", playwright("e2e-01", "2", `'/worker-isolation\.spec\.ts$'`, "")},
-			{"e2e-02", playwright("e2e-02", "1", `'/wide\.spec\.ts$' '/timeline\.spec\.ts$'`, "")},
-			{"e2e-03", listCommand + playwright("e2e-03", "1", `'/a\.spec\.ts$'`, listFlag)},
-			{"e2e-04", restCommand + playwright("e2e-04", "1", `'/a\.spec\.ts$'`, restFlag)},
+			{"e2e-01", playwright("e2e-01", "2", "set", `'/worker-isolation\.spec\.ts$'`, "")},
+			{"e2e-02", playwright("e2e-02", "1", "set", `'/wide\.spec\.ts$' '/timeline\.spec\.ts$'`, "")},
+			{"e2e-03", listCommand + playwright("e2e-03", "1", "set", `'/a\.spec\.ts$'`, listFlag)},
+			{"e2e-04", restCommand + playwright("e2e-04", "1", "set", `'/a\.spec\.ts$'`, restFlag)},
 		} {
 			out, status := runShard(t, dir, stubs, nil, "--dry-run", tc.id)
 			want := "BOARD_CI_CPUS=4 BOARD_CI_MEMORY=3g ci/run.sh ci/shard.sh --inside " + tc.id + "\n" + tc.want + "\n"
 			if status != 0 || out != want {
 				t.Errorf("dry run of %s on %s: exit %d, printed\n%s\nwant\n%s", tc.id, arch, status, out, want)
 			}
+		}
+	}
+}
+
+// The e2e coverage counters take the mode of the build's other counters, which
+// `go tool covdata` needs to merge them: atomic under -race.
+func TestShardDryRunE2ECoverModeFollowsRace(t *testing.T) {
+	dir := shardFixture(t)
+	for _, id := range []string{"e2e-01", "e2e-02", "e2e-03", "e2e-04"} {
+		out, status := runShard(t, dir, cpuStubs(t, 8), []string{"BOARD_CI_GO_EXTRA_FLAGS=-race"}, "--dry-run", id)
+		if status != 0 || !strings.Contains(out, " E2E_COVERMODE=atomic ") {
+			t.Errorf("dry run of %s with -race: exit %d, want E2E_COVERMODE=atomic in\n%s", id, status, out)
 		}
 	}
 }
@@ -300,6 +313,7 @@ func TestShardRunWritesItsOwnNamesAndItsStatus(t *testing.T) {
 const shardStubNpx = `#!/bin/sh
 echo "npx $* in $(basename "$PWD") with $E2E_WORKERS workers"
 echo x > "$E2E_PARTIAL_JUNIT"
+[ -n "${STUB_NO_COVER:-}" ] || echo c > "$GOCOVERDIR/covcounters.1"
 [ -n "${STUB_CUT:-}" ] && exit 124
 mkdir -p "$E2E_OUT/allure-results"
 echo x > "$E2E_OUT/allure-results/a-result.json"
@@ -338,6 +352,9 @@ func TestShardRunE2EAndVitest(t *testing.T) {
 			}
 		}
 		out := filepath.Join(dir, "ci-results")
+		if id != "vitest" {
+			writeShardFile(t, filepath.Join(out, "covdata-"+id, "covcounters.old"), "old", 0o644)
+		}
 		console, status := runShard(t, dir, stubs, nil, "--inside", id)
 		if status != 0 || !strings.Contains(console, "shard "+id+" is green") {
 			t.Fatalf("%s: exit %d for a green run:\n%s", id, status, console)
@@ -356,7 +373,10 @@ func TestShardRunE2EAndVitest(t *testing.T) {
 		}
 		want := []string{"junit-vitest.xml", "web-coverage", "vitest.log"}
 		if id != "vitest" {
-			want = []string{"junit-" + id + ".xml", "allure-results-" + id, "playwright-" + id, id + ".log"}
+			want = []string{"junit-" + id + ".xml", "covdata-" + id, "allure-results-" + id, "playwright-" + id, id + ".log"}
+			if _, err := os.Stat(filepath.Join(out, "covdata-"+id, "covcounters.old")); err == nil {
+				t.Errorf("%s: an earlier run's coverage data was kept", id)
+			}
 			if slices.Contains(written, "junit-"+id+"-partial.xml") {
 				t.Errorf("%s kept the partial JUnit file of a run that ended", id)
 			}
@@ -374,6 +394,10 @@ func TestShardRunE2EAndVitest(t *testing.T) {
 				t.Errorf("vitest: exit %d when the run wrote no coverage, want 1", status)
 			}
 			continue
+		}
+		if console, status := runShard(t, dir, stubs, []string{"STUB_NO_COVER=1"}, "--inside", id); status != 1 ||
+			!strings.Contains(console, "wrote no coverage data") {
+			t.Errorf("%s: exit %d when the run wrote no coverage data, want 1:\n%s", id, status, console)
 		}
 		// A run cut before Playwright wrote its file keeps the partial one, and
 		// no earlier run's complete one.

@@ -184,8 +184,8 @@ embeds is the stashed build when its marker is there, else it is built first.
 the plan: `npm ci` in `web/`, then `npm run test`. It needs no web build.
 
 It exits 0 when the shard is green, 1 when it is not (a failed test, or a run
-that wrote no JUnit file or, except for an `e2e` shard, no coverage data) and 2
-on a usage error, an unknown id included. The results go to `$BOARD_CI_OUT` (`ci-results` when unset), a
+that wrote no JUnit file or no coverage data) and 2 on a usage error, an unknown
+id included. The results go to `$BOARD_CI_OUT` (`ci-results` when unset), a
 directory inside the checkout. Each name carries the shard id, so the results of
 all shards can be put in one directory:
 
@@ -194,7 +194,11 @@ all shards can be put in one directory:
   that run one at a time; of an `e2e` shard, Playwright's, and for a run that
   was cut before it ended, `junit-<id>-partial.xml` in its place;
 - `junit-<id>-gotestsum.xml`: a features shard's run as `go test` saw it;
-- `covdata-<id>/`: coverage counters, for `go tool covdata`;
+- `covdata-<id>/`: coverage counters, for `go tool covdata`, in `atomic` mode
+  under `-race` and `set` mode otherwise. An `e2e` shard's are those of the
+  board binary its specs ran against: `e2e/serve.sh` builds it with `-cover`
+  when `GOCOVERDIR` is set, and on stopping waits for the server to exit, which
+  is when the counters are written;
 - `allure-results-<id>/`: Allure results (a `go` shard's are converted from its
   JUnit file);
 - `playwright-<id>/`: an `e2e` shard's traces, screenshots and part list;

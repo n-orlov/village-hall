@@ -5,6 +5,8 @@
 # serve on $E2E_PORT, with browser login against the mock provider, until the
 # worker stops this script. The store holds no key: worker-server.ts mints one with
 # `vh admin keys create` once this server is up, and removes $E2E_WORK when it stops.
+# With GOCOVERDIR set (ci/shard.sh sets it), the binary is built with -cover, in
+# $E2E_COVERMODE when that is set too, and writes its coverage counters there.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,17 +20,31 @@ cleanup() {
     for p in "$pid" "$mockpid"; do
         if [ -n "$p" ]; then
             kill "$p" 2>/dev/null || true
+            # The server writes its coverage counters as it exits, so this waits for that.
+            wait "$p" 2>/dev/null || true
         fi
     done
 }
 trap cleanup EXIT
 trap 'exit 143' TERM INT
 
+cover=
+if [ -n "${GOCOVERDIR:-}" ]; then
+    # A relative one is from here, not from the checkout's root below.
+    case $GOCOVERDIR in
+        /*) ;;
+        *) GOCOVERDIR=$PWD/$GOCOVERDIR ;;
+    esac
+    export GOCOVERDIR
+    cover="-cover${E2E_COVERMODE:+ -covermode=$E2E_COVERMODE}"
+fi
+
 cd "$root"
 if [ ! -f internal/webui/dist/index.html ]; then
     (cd web && npm ci --no-audit --no-fund && npm run build) >&2
 fi
-go build -o "$work/vh" ./cmd/vh
+# shellcheck disable=SC2086 # cover is a space-separated flag list, or empty
+go build $cover -o "$work/vh" ./cmd/vh
 go build -o "$work/fake-oidc" ./cmd/fake-oidc
 
 # Only the variables this store needs: nothing from the caller's BOARD_* or VH_* leaks in.

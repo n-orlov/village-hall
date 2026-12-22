@@ -16,7 +16,8 @@
 # one shard"). BOARD_CI_GO_EXTRA_FLAGS (the nightly's -race) reaches `go test`.
 #
 # An e2e shard's Playwright worker count is the plan's: 1, on a phone as
-# anywhere, but 2 for the shard of worker-isolation.spec.ts.
+# anywhere, but 2 for the shard of worker-isolation.spec.ts. Its coverage data is
+# that of the board binary the specs run against (e2e/serve.sh).
 #
 # The shard's container is limited so that two shards of its class fit on the
 # smallest node the class may use: 2500m of memory for a light shard (a 6 GB
@@ -92,7 +93,7 @@ result_names() {
     case "$kind" in
         go) echo "junit-$id.xml covdata-$id allure-results-$id" ;;
         features-*) echo "junit-$id.xml junit-$id-serial.xml junit-$id-gotestsum.xml covdata-$id allure-results-$id" ;;
-        e2e) echo "junit-$id.xml junit-$id-partial.xml allure-results-$id playwright-$id e2e-install-$id.log" ;;
+        e2e) echo "junit-$id.xml junit-$id-partial.xml covdata-$id allure-results-$id playwright-$id e2e-install-$id.log" ;;
         vitest) echo "junit-vitest.xml web-coverage" ;;
     esac
     [ "$kind" = vitest ] || echo "web-build-$id.log"
@@ -196,9 +197,11 @@ test_command() {
                 set -- "$@" "/$(printf '%s' "${member#e2e/}" | sed 's/\./\\./g')\$"
             done
             [ -z "$part_flag" ] || set -- "$@" "$part_flag=$sub_outdir/playwright-$id/part.list"
-            # The config's one retry (retries: 1) is left as it is.
+            # The config's one retry (retries: 1) is left as it is. e2e/serve.sh
+            # builds the board binary with -cover for the GOCOVERDIR it is given.
             set -- env -C e2e "E2E_WORKERS=$workers" "E2E_OUT=$sub_outdir/playwright-$id" \
-                "E2E_PARTIAL_JUNIT=$sub_outdir/junit-$id-partial.xml" npx playwright test --no-deps "$@"
+                "E2E_PARTIAL_JUNIT=$sub_outdir/junit-$id-partial.xml" "GOCOVERDIR=$sub_outdir/covdata-$id" \
+                "E2E_COVERMODE=$covermode" npx playwright test --no-deps "$@"
             ;;
         vitest)
             from_sub
@@ -274,6 +277,14 @@ need_junit() {
     fi
 }
 
+# need_covdata: nor is a run that left no coverage counters.
+need_covdata() {
+    if [ -z "$(find "$outdir/covdata-$id" -type f -name 'covcounters.*' -size +0c)" ]; then
+        echo "ci/shard.sh: the run wrote no coverage data"
+        result=1
+    fi
+}
+
 # run_go: the go and features kinds.
 run_go() {
     mkdir -p "$outdir/covdata-$id" "$outdir/allure-results-$id"
@@ -287,10 +298,7 @@ run_go() {
         junit=$outdir/junit-$id-gotestsum.xml
     fi
     need_junit "$junit"
-    if [ -z "$(find "$outdir/covdata-$id" -type f -name 'covcounters.*' -size +0c)" ]; then
-        echo "ci/shard.sh: the run wrote no coverage data"
-        result=1
-    fi
+    need_covdata
 }
 
 run_e2e() {
@@ -299,7 +307,7 @@ run_e2e() {
         result=1
         return
     fi
-    mkdir -p "$outdir/playwright-$id"
+    mkdir -p "$outdir/playwright-$id" "$outdir/covdata-$id"
     if [ -n "$part_flag" ]; then
         # The planner writes the list; its flag is the one read from the plan.
         if ! written=$(part_command run_it) || [ "$written" != "$part_flag" ]; then
@@ -318,6 +326,7 @@ run_e2e() {
         mv "$outdir/playwright-$id/allure-results" "$outdir/allure-results-$id"
     fi
     need_junit "$outdir/junit-$id.xml"
+    need_covdata
 }
 
 run_vitest() {
