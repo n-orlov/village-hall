@@ -44,10 +44,20 @@ func recorded(seconds float64, ok bool) float64 {
 // The dependency that makes a package's tests start containers.
 const containerDependency = "github.com/testcontainers/testcontainers-go"
 
-const listFormat = "{{.ImportPath}}\t{{.ForTest}}\t{{if .Module}}{{.Module.Path}}{{end}}\t{{join .Deps \" \"}}"
+// What declares that a member runs a browser, which no dependency shows: a
+// comment line of one of a package's test files, or a tag of a feature file or
+// of one of its scenarios. ci/shard.sh leaves a light shard no browser, so an
+// undeclared one fails there.
+var browserMarker = regexp.MustCompile(`(?m)^//shardplan:browser\r?$`)
+
+const browserTag = "@browser"
+
+const listFormat = "{{.ImportPath}}\t{{.ForTest}}\t{{if .Module}}{{.Module.Path}}{{end}}\t{{join .Deps \" \"}}\t" +
+	"{{.Dir}}\t{{join .TestGoFiles \" \"}} {{join .XTestGoFiles \" \"}}"
 
 // goMembers lists the checkout's packages. A package is of the docker class
-// when its test binary depends on testcontainers.
+// when its test binary depends on testcontainers or one of its test files
+// declares a browser.
 func goMembers(repo string, times map[string]float64) ([]member, error) {
 	cmd := exec.Command("go", "list", "-test", "-f", listFormat, "./...")
 	cmd.Dir = repo
@@ -57,29 +67,48 @@ func goMembers(repo string, times map[string]float64) ([]member, error) {
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w: %s", err, stderr.String())
 	}
-	return parseGoList(string(out), times), nil
+	return parseGoList(string(out), times)
 }
 
-func parseGoList(out string, times map[string]float64) []member {
-	var packages [][2]string // import path, module path
+func parseGoList(out string, times map[string]float64) ([]member, error) {
+	type listed struct{ path, module, dir, testFiles string }
+	var packages []listed
 	docker := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 4 || f[1] != "" {
+		if len(f) != 6 || f[1] != "" {
 			continue // a package recompiled for a test
 		}
 		if tested, ok := strings.CutSuffix(f[0], ".test"); ok {
 			docker[tested] = slices.Contains(strings.Fields(f[3]), containerDependency)
 			continue
 		}
-		packages = append(packages, [2]string{f[0], f[2]})
+		packages = append(packages, listed{path: f[0], module: f[2], dir: f[4], testFiles: f[5]})
 	}
 	var list []member
 	for _, p := range packages {
-		seconds, ok := times[p[0]]
-		list = append(list, member{name: relativePackage(p[0], p[1]), seconds: recorded(seconds, ok), group: class(docker[p[0]])})
+		browser, err := declaresBrowser(p.dir, strings.Fields(p.testFiles))
+		if err != nil {
+			return nil, err
+		}
+		seconds, ok := times[p.path]
+		list = append(list, member{name: relativePackage(p.path, p.module), seconds: recorded(seconds, ok), group: class(docker[p.path] || browser)})
 	}
-	return list
+	return list, nil
+}
+
+// declaresBrowser reports whether a file of dir has the browser marker.
+func declaresBrowser(dir string, files []string) (bool, error) {
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: a test file go list names in the checkout being planned
+		if err != nil {
+			return false, err
+		}
+		if browserMarker.Match(data) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // relativePackage is a package as `go test` takes it from the module's root.
@@ -98,24 +127,28 @@ func class(docker bool) string {
 }
 
 // featureScenarios is the Go subtest name of every scenario of a feature file,
-// each outline row on its own.
-func featureScenarios(file string) ([]string, error) {
+// each outline row on its own; browser is true when one of them is tagged to
+// run a browser.
+func featureScenarios(file string) (names []string, browser bool, err error) {
 	f, err := os.Open(file) //nolint:gosec // G304: a feature file of the checkout being planned
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = f.Close() }() // read only
 	n := 0
 	id := func() string { n++; return strconv.Itoa(n) }
 	doc, err := gherkin.ParseGherkinDocument(f, id)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return nil, false, fmt.Errorf("%s: %w", file, err)
 	}
-	var names []string
+	// A scenario holds the tags of its feature, rule and examples too.
 	for _, p := range gherkin.Pickles(*doc, file, id) {
 		names = append(names, subtestName(p.Name))
+		for _, tag := range p.Tags {
+			browser = browser || tag.Name == browserTag
+		}
 	}
-	return names, nil
+	return names, browser, nil
 }
 
 // featureSeconds is the recorded time of a file's scenarios on one leg; ok is
@@ -135,12 +168,12 @@ func featureMembers(repo string, t timings) (sqlite, postgres []member, err erro
 		return nil, nil, err
 	}
 	for _, file := range files {
-		scenarios, err := featureScenarios(filepath.Join(repo, file))
+		scenarios, browser, err := featureScenarios(filepath.Join(repo, file))
 		if err != nil {
 			return nil, nil, err
 		}
 		s, ok := featureSeconds(scenarios, t.sqlite)
-		sqlite = append(sqlite, member{name: file, seconds: recorded(s, ok), group: classLight})
+		sqlite = append(sqlite, member{name: file, seconds: recorded(s, ok), group: class(browser)})
 		p, ok := featureSeconds(scenarios, t.postgres)
 		postgres = append(postgres, member{name: file, seconds: recorded(p, ok), group: classDocker})
 	}

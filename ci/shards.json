@@ -35,7 +35,7 @@
       "id": "go-03",
       "kind": "go",
       "class": "light",
-      "seconds": 125.7,
+      "seconds": 86.3,
       "members": [
         "./api",
         "./ci/allureverify",
@@ -50,7 +50,6 @@
         "./ci/perf",
         "./ci/perf/judge",
         "./ci/pkgtime",
-        "./ci/repocheck",
         "./cmd/fake-oidc",
         "./cmd/vh",
         "./internal/attention",
@@ -78,10 +77,9 @@
       "id": "go-04",
       "kind": "go",
       "class": "docker",
-      "seconds": 239.4,
+      "seconds": 229.1,
       "members": [
-        "./features",
-        "./internal/feed",
+        "./ci/repocheck",
         "./internal/store"
       ]
     },
@@ -89,8 +87,10 @@
       "id": "go-05",
       "kind": "go",
       "class": "docker",
-      "seconds": 113.8,
+      "seconds": 163.5,
       "members": [
+        "./features",
+        "./internal/feed",
         "./internal/leases",
         "./internal/server",
         "./internal/tasks"
@@ -129,7 +129,9 @@
         "features/cli_block.feature",
         "features/cli_leases.feature",
         "features/cli_notes.feature",
+        "features/cli_start.feature",
         "features/cli_task_move.feature",
+        "features/cli_task_transitions.feature",
         "features/cli_tasks.feature",
         "features/cli_update.feature",
         "features/events_api.feature",
@@ -150,15 +152,14 @@
         "features/task_tags.feature",
         "features/task_transitions.feature",
         "features/tasks_ready.feature",
-        "features/tasks_sort_rank.feature",
-        "features/ui_keys.feature"
+        "features/tasks_sort_rank.feature"
       ]
     },
     {
       "id": "features-sqlite-03",
       "kind": "features-sqlite",
       "class": "light",
-      "seconds": 143.3,
+      "seconds": 132,
       "members": [
         "features/actor_tags.feature",
         "features/actors_api.feature",
@@ -178,10 +179,8 @@
         "features/cli_note_ls.feature",
         "features/cli_output.feature",
         "features/cli_ping.feature",
-        "features/cli_start.feature",
         "features/cli_task_attention.feature",
         "features/cli_task_deps.feature",
-        "features/cli_task_transitions.feature",
         "features/close_acks_leases.feature",
         "features/done_active_exclusive.feature",
         "features/finish_api.feature",
@@ -210,6 +209,15 @@
         "features/task_rank.feature",
         "features/timeline_active.feature",
         "features/unauthenticated.feature"
+      ]
+    },
+    {
+      "id": "features-sqlite-04",
+      "kind": "features-sqlite",
+      "class": "docker",
+      "seconds": 11.3,
+      "members": [
+        "features/ui_keys.feature"
       ]
     },
     {

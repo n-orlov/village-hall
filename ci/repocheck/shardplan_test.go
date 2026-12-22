@@ -14,6 +14,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -52,17 +53,18 @@ type planPin struct {
 	Reason string `json:"reason"`
 }
 
-// planTree is what the checkout holds for the plan to run.
+// planTree is what the checkout holds for the plan to run; browser lists the
+// members that run one.
 type planTree struct {
-	packages, features, specs []string
+	packages, features, specs, browser []string
 }
 
 const pinnedMax = 10
 
 // planProblems: each member of the checkout is in exactly one shard of each
 // kind that runs it (a spec file split by test: in the parts of one split,
-// splitProblems), no shard lists anything else, and the pinned list is in order
-// (pinProblems).
+// splitProblems), no shard lists anything else, a shard that runs a browser is
+// of the docker class, and the pinned list is in order (pinProblems).
 func planProblems(p shardPlan, tree planTree) []string {
 	kinds := []struct {
 		name    string
@@ -93,6 +95,9 @@ func planProblems(p shardPlan, tree planTree) []string {
 		}
 		for _, m := range s.Members {
 			listed[s.Kind][m]++
+			if s.Class != "docker" && slices.Contains(tree.browser, m) {
+				problems = append(problems, fmt.Sprintf("shard %s runs a browser for %s and is of the class %q, not docker", s.ID, m, s.Class))
+			}
 		}
 	}
 	for _, k := range kinds {
@@ -189,6 +194,16 @@ func committedPlan(t *testing.T) shardPlan {
 
 func goList(t *testing.T, args ...string) []string {
 	t.Helper()
+	return strings.Fields(goListOutput(t, args...))
+}
+
+func goListLines(t *testing.T, args ...string) []string {
+	t.Helper()
+	return strings.Split(goListOutput(t, args...), "\n")
+}
+
+func goListOutput(t *testing.T, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("go", append([]string{"list"}, args...)...)
 	cmd.Dir = filepath.Join("..", "..")
 	var stderr bytes.Buffer
@@ -197,7 +212,7 @@ func goList(t *testing.T, args ...string) []string {
 	if err != nil {
 		t.Fatalf("go list %v: %v: %s", args, err, stderr.String())
 	}
-	return strings.Fields(string(out))
+	return string(out)
 }
 
 func checkoutFiles(t *testing.T, dir, pattern string) []string {
@@ -223,11 +238,45 @@ func checkoutTree(t *testing.T) planTree {
 		}
 		packages = append(packages, "./"+strings.TrimPrefix(pkg, module+"/"))
 	}
-	return planTree{
+	tree := planTree{
 		packages: packages,
 		features: checkoutFiles(t, "features", "*.feature"),
 		specs:    checkoutFiles(t, "e2e", "*.spec.ts"),
 	}
+	tree.browser = slices.Concat(tree.specs, browserPackages(t, module), browserFeatures(t, tree.features))
+	return tree
+}
+
+// browserPackages lists the packages with a test file that declares a browser
+// (ci/shardplan reads the same line).
+func browserPackages(t *testing.T, module string) []string {
+	t.Helper()
+	var packages []string
+	for _, line := range goListLines(t, "-f", `{{$p := .}}{{range .TestGoFiles}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}{{"\n"}}{{end}}`+
+		`{{range .XTestGoFiles}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}{{"\n"}}{{end}}`, "./...") {
+		pkg, file, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "./" + strings.TrimPrefix(pkg, module+"/")
+		if strings.Contains(string(body), "\n//shardplan:browser\n") && !slices.Contains(packages, name) {
+			packages = append(packages, name)
+		}
+	}
+	return packages
+}
+
+// browserFeatures lists the feature files with a @browser tag line.
+func browserFeatures(t *testing.T, features []string) []string {
+	t.Helper()
+	tag := regexp.MustCompile(`(?m)^\s*(@\S+\s+)*@browser(\s|$)`)
+	return slices.DeleteFunc(slices.Clone(features), func(f string) bool {
+		return !tag.MatchString(readRepoFile(t, filepath.FromSlash(f)))
+	})
 }
 
 func TestShardPlanHoldsEveryMemberOnce(t *testing.T) {
@@ -239,6 +288,37 @@ func TestShardPlanHoldsEveryMemberOnce(t *testing.T) {
 	}
 	for _, problem := range planProblems(plan, checkoutTree(t)) {
 		t.Errorf("ci/shards.json: %s (regenerate it: docs/ci.md \"The shard plan\")", problem)
+	}
+}
+
+// The browser work of the checkout is seen as such (the e2e specs, the package
+// whose tests run e2e shards for real and the feature whose step drives a
+// Chromium), so TestShardPlanHoldsEveryMemberOnce holds their shards to the
+// docker class.
+func TestShardPlanSeesTheBrowserWork(t *testing.T) {
+	tree := checkoutTree(t)
+	for _, probe := range []string{"./ci/repocheck", "features/ui_keys.feature", "e2e/worker-isolation.spec.ts"} {
+		if !slices.Contains(tree.browser, probe) {
+			t.Errorf("%s starts a browser and is not declared to (docs/ci.md \"The shard plan\")", probe)
+		}
+	}
+}
+
+func TestShardPlanCheckWantsTheDockerClassForABrowser(t *testing.T) {
+	good, tree := planFixture()
+	tree.browser = []string{"./a", "features/y.feature", "e2e/two.spec.ts"}
+	for i := range good.Shards {
+		good.Shards[i].Class = "docker"
+	}
+	wantProblems(t, "browser work in docker shards", planProblems(good, tree))
+	for i, member := range []string{"./a", "features/y.feature", "features/y.feature", "e2e/two.spec.ts"} {
+		bad, _ := planFixture()
+		for j := range bad.Shards {
+			bad.Shards[j].Class = "docker"
+		}
+		bad.Shards[i].Class = "light"
+		wantProblems(t, "browser work in "+bad.Shards[i].ID, planProblems(bad, tree),
+			fmt.Sprintf("shard %s runs a browser for %s and is of the class \"light\", not docker", bad.Shards[i].ID, member))
 	}
 }
 

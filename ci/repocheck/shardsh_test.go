@@ -307,6 +307,31 @@ func TestShardRunWritesItsOwnNamesAndItsStatus(t *testing.T) {
 	}
 }
 
+// A light shard's tests find no browser, whatever starts one; a docker shard's
+// find the image's.
+func TestShardLightHasNoBrowser(t *testing.T) {
+	stubs := cpuStubs(t, 8)
+	for _, name := range []string{"go", "npm", "npx"} {
+		writeShardFile(t, filepath.Join(stubs, name), "#!/bin/sh\necho \"browsers=$PLAYWRIGHT_BROWSERS_PATH\"\n", 0o755)
+	}
+	const image, none = "/ms-playwright", "/no-browser-in-a-light-shard"
+	for id, want := range map[string]string{
+		"go-01": none, "features-sqlite-01": none, "vitest": none,
+		"features-postgres-01": image, "e2e-02": image,
+	} {
+		dir := shardFixture(t)
+		for _, sub := range []string{"e2e", "web"} {
+			if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		console, _ := runShard(t, dir, stubs, []string{"PLAYWRIGHT_BROWSERS_PATH=" + image}, "--inside", id)
+		if !strings.Contains(console, "browsers="+want+"\n") {
+			t.Errorf("%s: the tests want browsers=%s:\n%s", id, want, console)
+		}
+	}
+}
+
 // shardStubNpx stands in for Playwright: it writes the JUnit and Allure files
 // under E2E_OUT and a partial JUnit file, and prints its arguments.
 const shardStubNpx = `#!/bin/sh

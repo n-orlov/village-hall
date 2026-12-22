@@ -90,8 +90,8 @@ one (below). Nothing in the pipeline runs them yet. Each shard has:
 
 - `id`: its kind and a number, such as `go-01`;
 - `kind`: `go`, `features-sqlite`, `features-postgres` or `e2e`;
-- `class`: `light` (starts no Docker sibling) or `docker` (needs Postgres or a
-  browser);
+- `class`: `light` (starts no Docker sibling and no browser) or `docker` (needs
+  Postgres or a browser);
 - `members`: Go packages (`./ci/cause`, every test but `TestFeatures`), or feature
   or spec files;
 - `seconds`: the members' recorded time;
@@ -132,10 +132,22 @@ shard all the same. Shards are cut to 240 recorded seconds, longest member first
 a member above that is a shard alone, except a spec file, which is split (below).
 A feature file's time on a leg is the sum
 over its scenarios of the mean time of the scenario's name there. Packages of the
-two classes are not mixed (a package is `docker` when its test binary depends on
-testcontainers), and neither are specs of different Playwright projects
+two classes are not mixed, and neither are specs of different Playwright projects
 (`e2e/playwright.config.ts`), so the `lists` specs' store holds nothing another
 project's spec added.
+
+A member is of the `docker` class when it needs Docker or runs a browser:
+
+- a Go package, when its test binary depends on testcontainers, or one of its
+  test files has the line `//shardplan:browser`;
+- a feature file, on the Postgres leg always, and on the SQLite leg when it or
+  one of its scenarios is tagged `@browser`;
+- a spec file, always.
+
+Whoever adds a test that starts a browser adds that line or tag and regenerates
+the plan. A light shard has no browser (`ci/shard.sh` points
+`PLAYWRIGHT_BROWSERS_PATH` at no directory), so work that is not declared fails
+in its shard, and `ci/repocheck` fails when a declared member is in a light one.
 
 ### Split spec files
 
@@ -241,6 +253,9 @@ node the class may use:
 |---|---|---|
 | `light` (and the Vitest lane) | 2500m | 6 GB |
 | `docker` | 3g | 8 GB, which also holds each shard's Postgres container, outside the limit |
+
+A `light` shard and the Vitest lane find no browser: `PLAYWRIGHT_BROWSERS_PATH`
+names no directory in their container.
 
 Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
 a `-race` `go` shard), longer than the bound of a test shard.

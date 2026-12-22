@@ -19,6 +19,11 @@
 # anywhere, but 2 for the shard of worker-isolation.spec.ts. Its coverage data is
 # that of the board binary the specs run against (e2e/serve.sh).
 #
+# A shard that needs Docker (Postgres) or a browser is of the docker class. A
+# light shard has no browser: PLAYWRIGHT_BROWSERS_PATH names no directory there,
+# so a test that starts one and is not declared (docs/ci.md "The shard plan")
+# fails.
+#
 # The shard's container is limited so that two shards of its class fit on the
 # smallest node the class may use: 2500m of memory for a light shard (a 6 GB
 # node), 3g for a docker one (an 8 GB node, which also holds each shard's
@@ -244,6 +249,9 @@ fi
 for name in $(env | sed -n -e 's/^\(BOARD_[A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(VH_[A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort -u); do
     unset "$name"
 done
+if [ "$class" = light ]; then
+    export PLAYWRIGHT_BROWSERS_PATH=/no-browser-in-a-light-shard
+fi
 
 mkdir -p "$out"
 # Absolute: the features test binary runs in features/, not here.

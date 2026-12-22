@@ -15,8 +15,9 @@ const (
 	kindE2E      = "e2e"
 )
 
-// The classes: a light shard starts no Docker sibling, a docker one needs
-// Postgres or a browser.
+// The classes: a light shard starts no Docker sibling and no browser, a docker
+// one needs Postgres or a browser, run directly or through a Go package or a
+// feature file (members.go).
 const (
 	classLight  = "light"
 	classDocker = "docker"

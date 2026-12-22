@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -231,12 +233,87 @@ func TestPlanCarriesThePinnedListOver(t *testing.T) {
 
 // A package whose test binary depends on testcontainers is of the docker class.
 func TestGoClassFollowsTheTestBinarysDependencies(t *testing.T) {
-	out := "m/a\t\tm\t\nm/a.test\t\t\tfmt " + containerDependency + "\nm/a [m/a.test]\tm/a\tm\t\n" +
-		"m\t\tm\t\nm.test\t\t\tfmt\n"
-	got := parseGoList(out, map[string]float64{"m/a": 3})
+	out := "m/a\t\tm\t\t\t \nm/a.test\t\t\tfmt " + containerDependency + "\t\t \nm/a [m/a.test]\tm/a\tm\t\t\t \n" +
+		"m\t\tm\t\t\t \nm.test\t\t\tfmt\t\t \n"
+	got, err := parseGoList(out, map[string]float64{"m/a": 3})
 	want := []member{{name: "./a", seconds: 3, group: classDocker}, {name: ".", seconds: defaultSeconds, group: classLight}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, %v, want %v", got, err, want)
+	}
+}
+
+// A package one of whose test files, of the package itself or of its external
+// test package, declares a browser is of the docker class; a marker quoted in a
+// line of code or of prose declares nothing.
+func TestGoClassFollowsTheBrowserMarker(t *testing.T) {
+	repo := t.TempDir()
+	writeFile(t, repo, "go.mod", "module m\n\ngo 1.26\n")
+	marker := "//shardplan:browser\n"
+	for pkg, files := range map[string]map[string]string{
+		"inside":  {"a_test.go": marker + "package inside\n"},
+		"outside": {"a_test.go": "package outside\n", "b_test.go": "package outside_test\n\n" + marker},
+		"crlf":    {"a_test.go": "//shardplan:browser\r\npackage crlf\r\n"},
+		"quoted":  {"a_test.go": "package quoted\n\nconst m = \"//shardplan:browser\" // not //shardplan:browser\n"},
+		"source":  {"a.go": marker + "package source\n"},
+	} {
+		for name, body := range files {
+			writeFile(t, repo, pkg+"/"+name, body)
+		}
+		if pkg != "source" {
+			writeFile(t, repo, pkg+"/doc.go", "package "+pkg+"\n")
+		}
+	}
+	got, err := goMembers(repo, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classes := map[string]string{}
+	for _, m := range got {
+		classes[m.name] = m.group
+	}
+	want := map[string]string{"./inside": classDocker, "./outside": classDocker, "./crlf": classDocker, "./quoted": classLight, "./source": classLight}
+	if !maps.Equal(classes, want) {
+		t.Errorf("got %v, want %v", classes, want)
+	}
+}
+
+// A test file go list names and that cannot be read ends the plan.
+func TestGoClassRefusesAnUnreadableTestFile(t *testing.T) {
+	out := "m\t\tm\t\t" + t.TempDir() + "\tgone_test.go \n"
+	if _, err := parseGoList(out, nil); err == nil || !strings.Contains(err.Error(), "gone_test.go") {
+		t.Errorf("got %v, want an error naming the file", err)
+	}
+}
+
+// On the SQLite leg a feature file is of the docker class when it, or one of its
+// scenarios, rules or examples, is tagged to run a browser; on the Postgres leg
+// every file is.
+func TestFeatureClassFollowsTheBrowserTag(t *testing.T) {
+	repo := t.TempDir()
+	scenario := "  Scenario: s\n    Given x\n"
+	for name, body := range map[string]string{
+		"feature":  "@browser\nFeature: f\n" + scenario,
+		"scenario": "Feature: f\n  Scenario: plain\n    Given x\n  @browser\n" + scenario,
+		"rule":     "Feature: f\n  @browser\n  Rule: r\n  " + scenario,
+		"examples": "Feature: f\n  Scenario Outline: o\n    Given <x>\n  @browser\n  Examples:\n    | x |\n    | 1 |\n",
+		"prose":    "@browsers\nFeature: f\n  A @browser is prose here.\n" + scenario,
+	} {
+		writeFile(t, repo, "features/"+name+".feature", body)
+	}
+	sqlite, postgres, err := featureMembers(repo, timings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	classes := map[string]string{}
+	for _, m := range sqlite {
+		classes[path.Base(m.name)] = m.group
+	}
+	want := map[string]string{"feature.feature": classDocker, "scenario.feature": classDocker, "rule.feature": classDocker, "examples.feature": classDocker, "prose.feature": classLight}
+	if !maps.Equal(classes, want) {
+		t.Errorf("sqlite: got %v, want %v", classes, want)
+	}
+	if len(postgres) != len(sqlite) || slices.ContainsFunc(postgres, func(m member) bool { return m.group != classDocker }) {
+		t.Errorf("postgres: %v", postgres)
 	}
 }
 

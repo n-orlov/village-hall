@@ -1,3 +1,4 @@
+@browser
 Feature: The Settings -> API keys page
   A person signed in through the OIDC provider revokes an API key with the
   page's Revoke button: the page calls the API with the session cookie and the

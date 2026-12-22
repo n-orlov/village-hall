@@ -4,6 +4,11 @@
 // e2e/serve.sh against stubs for the order in which it stops.
 package repocheck
 
+// The runs below start Chromium, so this package is of the plan's docker class:
+// ci/shardplan reads the next line.
+//
+//shardplan:browser
+
 import (
 	"encoding/json"
 	"math"
