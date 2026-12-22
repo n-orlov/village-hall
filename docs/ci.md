@@ -863,7 +863,11 @@ the abort itself and take its place, so a newer build's stop is remembered from
 its first sighting, an interruption that names it (`supersededBy`) or the newer
 build itself (`isSuperseded`), in the command, the judging or the cleanup. The
 build then ends ABORTED whatever is thrown last, even when the newer build can
-no longer be read.
+no longer be read. The units run side by side, so one may see that stop while
+another is judged, reads the pool's online nodes or has not started. Each
+therefore looks right before it asks for a node, for a try or to have one judged,
+and stops instead (`stopSuperseded`); a unit that gets a node it was queued for
+runs nothing on it.
 `ci/repocheck` (`rununit_test.go`) runs `runUnit` itself over these cases, under
 Groovy in a container.
 
@@ -1526,7 +1530,7 @@ killed. The pipeline knows the stop by that cause or by a newer build of the bra
 Whichever of the two is seen first is remembered for the rest of the build, so a newer build that can
 no longer be read later changes nothing.
 `classify` lets it propagate (no attempt is retried), an attempt it cut short is neither rerun nor
-judged, and the attempt that sees it, or `post { always }`, sets the result ABORTED (`endSuperseded`;
+judged, no other unit asks for a further node (`stopSuperseded`), and the attempt that sees it, or `post { always }`, sets the result ABORTED (`endSuperseded`;
 ABORTED is the worst result, so nothing that runs after it lowers it, and the build's description says
 "superseded by a newer build of this branch"). Each attempt's `finally` removes its containers by the
 attempt id; the superseded build then skips the report, so it ends at that point instead of being

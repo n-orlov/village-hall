@@ -68,7 +68,10 @@
 // this build runs), supersededBy() by that cause or by that test; whichever
 // is seen first is remembered for the rest of the build. endStatus()
 // lets the stop propagate, so no unit retries it, and no attempt it cut short
-// is rerun or judged; the attempt that sees it, or post { always }, sets
+// is rerun or judged. The units run side by side, so one may see the stop while
+// another judges a failed try, reads the online nodes or has not started yet:
+// each looks right before it asks for a node, and again when it gets one
+// (stopSuperseded()). The attempt that sees it, or post { always }, sets
 // ABORTED (endSuperseded(): the worst result, so nothing later lowers it, and
 // the description says superseded). Every attempt's finally removes its
 // containers by the attempt id, and a superseded build skips the report, so it
@@ -378,6 +381,22 @@ def endSuperseded() {
     echo 'superseded by a newer build of this branch: this build ends ABORTED'
   }
   currentBuild.result = 'ABORTED'
+}
+
+// Ends a unit of a superseded build (R8), whichever unit saw the stop: a, its
+// last try (null before the first), is neither rerun nor judged. runUnit calls
+// it right before each node() of a try, with no step between the two in which
+// another unit could see the stop.
+def stopSuperseded(Map u, Map a) {
+  if (!isSuperseded()) {
+    return
+  }
+  if (a) {
+    a.outcome = 'aborted'
+  }
+  endSuperseded()
+  results[u.name] = 'fail'
+  error("${u.name}: stopped, a newer build of this branch superseded this one")
 }
 
 // The newest completed build of this branch that ran the report, for the
@@ -844,16 +863,22 @@ def endAborted(Map a, Throwable e) {
 // A try whose own node could not judge it (the agent was lost) is judged on
 // another node of its pool, unless its log has to be read: no other node has
 // it, and without it a full disk would pass for a failed test. When no node
-// judged it, unjudgedVerdict does.
+// judged it, unjudgedVerdict does. In a superseded build it asks for no node and
+// judges nothing: runUnit then stops the unit.
 def judgeElsewhere(Map u, Map a, String pool, List failed) {
   if (unjudgedCause(a) != 'log not read') {
     try {
       String elsewhere = nextLabel(pool, failed)
+      if (isSuperseded()) {
+        return
+      }
       waiting[u.name] = 'a node'
       node(elsewhere) {
         waiting.remove(u.name)
         try {
-          judge(a, pool, failed, false)
+          if (!isSuperseded()) {
+            judge(a, pool, failed, false)
+          }
         } finally {
           try {
             wipeWorkspace()
@@ -906,8 +931,12 @@ def runUnit(Map u) {
   String label = pool
   int bound = boundMinutes(u)
   List failed = []
+  def a = null
   while (true) {
-    def a = [n: attempts.size() + 1, label: label, node: null, queued: nowMs(), start: 0L, end: 0L,
+    // Another unit may have seen the stop while this one waited to start, was
+    // judged or read the online nodes (R8).
+    stopSuperseded(u, a)
+    a = [n: attempts.size() + 1, label: label, node: null, queued: nowMs(), start: 0L, end: 0L,
              stage: 'docker', status: null, verdict: null, next: null, outcome: null]
     attempts << a
     try {
@@ -918,9 +947,12 @@ def runUnit(Map u) {
         a.start = nowMs()
         echo "unit ${u.name}: try ${a.n} on ${env.NODE_NAME}, bound ${bound} minutes"
         try {
-          tryUnit(u, a, bound)
-          if (a.status != '0') {
-            judge(a, pool, failed + [a.node], true)
+          // The build may have been superseded while the unit was queued.
+          if (!isSuperseded()) {
+            tryUnit(u, a, bound)
+            if (a.status != '0') {
+              judge(a, pool, failed + [a.node], true)
+            }
           }
         } finally {
           cleanUpTry(u, a, bound)
@@ -944,17 +976,13 @@ def runUnit(Map u) {
     }
     // Superseded (R8): a try the stop cut short (its command killed, its steps
     // terminated) is neither rerun nor judged; nothing more runs here.
-    if (isSuperseded()) {
-      a.outcome = 'aborted'
-      endSuperseded()
-      results[u.name] = 'fail'
-      error("${u.name}: stopped, a newer build of this branch superseded this one")
-    }
+    stopSuperseded(u, a)
     if (a.node) {
       failed << a.node
     }
     if (!a.verdict) {
       judgeElsewhere(u, a, pool, failed)
+      stopSuperseded(u, a)
     }
     a.outcome = outcomeOf(a)
     echo "unit ${u.name}: try ${a.n} on ${a.node ?: '(none)'}: ${a.verdict}"
@@ -962,7 +990,13 @@ def runUnit(Map u) {
       results[u.name] = 'fail'
       error("${u.name}: ${a.verdict.substring(a.verdict.indexOf(' ') + 1)} (" + attemptSummary(attempts) + ')')
     }
-    label = a.next ?: nextLabel(pool, failed)
+    try {
+      label = a.next ?: nextLabel(pool, failed)
+    } catch (Throwable e) {
+      // nextLabel throws only an abort.
+      endAborted(a, e)
+      throw e
+    }
   }
 }
 

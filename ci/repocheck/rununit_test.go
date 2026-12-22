@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,8 @@ const groovyImage = "groovy:2.4-jdk8@sha256:5e954fda0be19633f72372b56da32b6b0544
 // unitScenario is one run of runUnit over one unit: how the first try's command
 // ends, and what its later steps throw (judge, containers, note, stash,
 // archive, wipe: an interruption's kind, or io; "<step> elsewhere" on the node
-// that judges a try its own node could not). A later try passes. Link is how the
+// that judges a try its own node could not; "nodes <n>" is the nth reading of the
+// pool's online nodes). A later try passes. Link is how the
 // link to a newer build reads: "vanishes" or "unreadable" once it was seen,
 // "broken" never.
 type unitScenario struct {
@@ -29,6 +31,16 @@ type unitScenario struct {
 	Body    string            `json:"body"`
 	Cleanup map[string]string `json:"cleanup"`
 	Link    string            `json:"link"`
+	Other   *besideUnit       `json:"other"`
+}
+
+// besideUnit is another unit of the build, whose run falls into the step At of
+// the first: "start" (before it), "queue <n>" (its nth node not granted yet),
+// command, or a step as above. The agent of its first try is lost, and Stop
+// lands while the partial results of that try are archived.
+type besideUnit struct {
+	At   string `json:"at"`
+	Stop string `json:"stop"`
 }
 
 type unitRun struct {
@@ -42,6 +54,11 @@ type unitRun struct {
 	Result      *string  `json:"result"`
 	Description string   `json:"description"`
 	Superseded  bool     `json:"superseded"`
+	// Ran are the nodes, by number, the unit's command ran on.
+	Ran           []int    `json:"ran"`
+	OtherThrown   []string `json:"otherThrown"`
+	OtherLabels   []string `json:"otherLabels"`
+	OtherOutcomes []string `json:"otherOutcomes"`
 }
 
 // runUnits runs testdata/rununit.groovy in a throwaway Groovy container over the
@@ -344,5 +361,139 @@ func TestRunUnitRemembersANewerBuildWhoseLinkIsLost(t *testing.T) {
 		if r.Result != nil || strings.Contains(r.Description, "superseded") || r.Superseded {
 			t.Errorf("%s: a build nothing superseded is marked so: %+v", sc.Name, r)
 		}
+	}
+}
+
+// The units of a build run side by side, so one may recognize the stop in its
+// cleanup while another is anywhere in its own run. From then on no unit asks
+// for a node, whatever its try had come to and whether or not the newer build
+// can still be read; a node it was queued for runs nothing, and the build stays
+// ABORTED with its report skipped. When the other unit's cleanup only fails, the
+// first is retried away from its failed node.
+func TestRunUnitAsksForNoNodeAfterAnotherUnitSawTheStop(t *testing.T) {
+	points := []struct {
+		at, body string
+		cleanup  map[string]string
+		// asked is how many nodes the unit has asked for when the stop is seen;
+		// ran whether its command ran.
+		asked int
+		ran   bool
+	}{
+		{"start", "lost", nil, 0, false},
+		{"start", "pass", nil, 0, false},
+		{"queue 1", "lost", nil, 1, false},
+		{"queue 1", "pass", nil, 1, false},
+		{"command", "lost", nil, 1, true},
+		{"command", "bound", nil, 1, true},
+		{"command", "fail", nil, 1, true},
+		{"judge", "bound", nil, 1, true},
+		{"nodes 1", "bound", nil, 1, true},
+		{"containers", "lost", nil, 1, true},
+		{"archive", "bound", nil, 1, true},
+		{"wipe", "stashFails", nil, 1, true},
+		// The try's own node cannot judge it: the next node judges it.
+		{"nodes 1", "lost", map[string]string{"judge": "io"}, 1, true},
+		{"nodes 1", "bound", map[string]string{"judge": "io"}, 1, true},
+		{"queue 2", "lost", map[string]string{"judge": "io"}, 2, true},
+		{"judge elsewhere", "lost", map[string]string{"judge": "io"}, 2, true},
+		{"judge elsewhere", "bound", map[string]string{"judge": "io"}, 2, true},
+		{"nodes 2", "lost", map[string]string{"judge": "io"}, 2, true},
+		{"wipe elsewhere", "lost", map[string]string{"judge": "io"}, 2, true},
+		// No node can: the unit reads the online nodes for its next try.
+		{"judge elsewhere", "lost", map[string]string{"judge": "io", "judge elsewhere": "io"}, 2, true},
+		{"nodes 2", "bound", map[string]string{"judge": "io", "judge elsewhere": "io"}, 2, true},
+	}
+	stops := []struct {
+		stop, link string
+		superseded bool
+	}{
+		{"termination", "vanishes", true},
+		{"newerTimeout", "unreadable", true},
+		{"cancelled", "broken", true},
+		{"cancelled", "", true},
+		{"timeout", "broken", false},
+		{"io", "", false},
+	}
+	var scenarios []unitScenario
+	name := func(p, s int) string {
+		return points[p].body + " with " + strconv.Itoa(len(points[p].cleanup)) + " judges lost, " + stops[s].stop + " beside " + points[p].at + ", link " + stops[s].link
+	}
+	for p, point := range points {
+		for s, stop := range stops {
+			cleanup := point.cleanup
+			if cleanup == nil {
+				cleanup = map[string]string{}
+			}
+			scenarios = append(scenarios, unitScenario{
+				Name: name(p, s), Body: point.body, Cleanup: cleanup, Link: stop.link,
+				Other: &besideUnit{At: point.at, Stop: stop.stop},
+			})
+		}
+	}
+	// The unit's own reading of the online nodes is stopped.
+	for _, stop := range []string{"cancelled", "termination"} {
+		scenarios = append(scenarios, unitScenario{
+			Name: stop + " before the next try", Body: "lost", Link: "vanishes",
+			Cleanup: map[string]string{"judge": "io", "judge elsewhere": "io", "nodes 2": stop},
+		})
+	}
+	runs := runUnits(t, scenarios)
+
+	stopped := func(name string, r unitRun, asked int) {
+		if r.Error == nil || len(r.Labels) != asked {
+			t.Errorf("%s: want the unit stopped after asking for %d node(s): %+v", name, asked, r)
+		}
+		if len(r.Outcomes) != min(asked, 1) || (asked > 0 && r.Outcomes[0] != "aborted") {
+			t.Errorf("%s: outcomes %q, want one aborted try, none of a unit that had not started", name, r.Outcomes)
+		}
+		if r.Result == nil || *r.Result != "ABORTED" || strings.Count(r.Description, "superseded") != 1 || !r.Superseded {
+			t.Errorf("%s: want the build ABORTED as superseded, its report skipped: %+v", name, r)
+		}
+	}
+	for p, point := range points {
+		for s, stop := range stops {
+			r := runs[name(p, s)]
+			if !slices.Equal(r.OtherThrown, []string{"archive"}) {
+				t.Errorf("%s: the other unit's cleanup never threw, so the case tests nothing: %+v", name(p, s), r)
+			}
+			for step := range point.cleanup {
+				// The stop keeps the unit from a second judge.
+				if !slices.Contains(r.Thrown, step) && (!stop.superseded || step == "judge") {
+					t.Errorf("%s: the %s step never threw: %+v", name(p, s), step, r)
+				}
+			}
+			if stop.superseded {
+				stopped(name(p, s), r, point.asked)
+				if (len(r.Ran) == 1) != point.ran || len(r.Ran) > 1 {
+					t.Errorf("%s: the command ran on nodes %v", name(p, s), r.Ran)
+				}
+				if len(r.OtherLabels) != 1 || !slices.Equal(r.OtherOutcomes, []string{"aborted"}) {
+					t.Errorf("%s: the unit that saw the stop went on: %+v", name(p, s), r)
+				}
+				continue
+			}
+			if r.Result != nil || strings.Contains(r.Description, "superseded") || r.Superseded {
+				t.Errorf("%s: a build nothing superseded is marked so: %+v", name(p, s), r)
+			}
+			if !slices.Equal(r.OtherLabels, []string{"pool", `(pool) && !"node-a"`}) || !slices.Equal(r.OtherOutcomes, []string{"infra:agent-lost", "pass"}) {
+				t.Errorf("%s: the other unit was not retried away from node-a: %+v", name(p, s), r)
+			}
+			switch point.body {
+			case "pass", "fail":
+				if len(r.Labels) != 1 || (r.Error == nil) != (point.body == "pass") {
+					t.Errorf("%s: want one try that decides: %+v", name(p, s), r)
+				}
+			default:
+				if r.Error != nil || len(r.Labels) < 2 || r.Labels[len(r.Labels)-1] != `(pool) && !"node-a"` || r.Outcomes[len(r.Outcomes)-1] != "pass" {
+					t.Errorf("%s: want a second try away from node-a that passes: %+v", name(p, s), r)
+				}
+			}
+		}
+	}
+	for _, sc := range scenarios[len(points)*len(stops):] {
+		if !slices.Contains(runs[sc.Name].Thrown, "nodes 2") {
+			t.Errorf("%s: the reading of the online nodes was not stopped: %+v", sc.Name, runs[sc.Name])
+		}
+		stopped(sc.Name, runs[sc.Name], 2)
 	}
 }

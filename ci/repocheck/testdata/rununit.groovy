@@ -68,8 +68,17 @@ causes.newerGone = causes.gone
 
 new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   def online = ['node-a', 'node-b', 'node-c']
-  def labels = [], archived = [], wiped = [], thrown = []
-  boolean cutNoted = false
+  // What one unit did. The steps below act for the unit now: go-01, or, while a
+  // step of go-01 is out, the other unit of sc.other (beside).
+  def unitState = { String name, String body, Map cleanup ->
+    [name: name, body: body, cleanup: cleanup, labels: [], archived: [], wiped: [], thrown: [], ran: [],
+     online: 0, cutNoted: false, error: null]
+  }
+  def first = unitState('go-01', sc.body, sc.cleanup)
+  def other = unitState('go-02', 'lost', sc.other ? [archive: sc.other.stop] : [:])
+  def now = first
+  boolean besideRan = false
+  def script = pipeline.newInstance()
   def env = [JOB_NAME: 'job', BUILD_NUMBER: '1']
   def build = buildClass.newInstance()
   build.link = sc.link
@@ -88,11 +97,17 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   }
   // A step of the first try throws what the scenario names for it; a step on
   // the second node (the one that judges a lost try) as '<step> elsewhere'.
+  def beside
+  def reach = { String step ->
+    beside(step)
+    if (now.cleanup[step]) {
+      now.thrown << step
+      throw interrupt(now.cleanup[step])
+    }
+  }
   def cleanupStep = { String name ->
-    String step = labels.size() == 1 ? name : name + ' elsewhere'
-    if (labels.size() <= 2 && sc.cleanup[step]) {
-      thrown << step
-      throw interrupt(sc.cleanup[step])
+    if (now.labels.size() <= 2) {
+      reach(now.labels.size() == 1 ? name : name + ' elsewhere')
     }
   }
   def log = { String node, String text ->
@@ -112,25 +127,30 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     },
     writeFile: { Map m -> def f = new File(m.file.toString()); f.parentFile.mkdirs(); f.text = m.text.toString() },
     readTrusted: { String p -> new File(dir, p.replace('ci/', '')).text },
-    labelNodes: { String l -> online },
+    labelNodes: { String l ->
+      now.online++
+      reach('nodes ' + now.online)
+      online
+    },
     checkout: { }, unstash: { }, deleteDir: { }, dir: { String d, Closure c -> c() },
     stash: { Map m ->
-      if (cutNoted) {
+      if (now.cutNoted) {
         cleanupStep('stash')
-      } else if (labels.size() == 1 && sc.body == 'stashFails') {
+      } else if (now.labels.size() == 1 && now.body == 'stashFails') {
         throw new IOException('stash failed')
       }
     },
-    archiveArtifacts: { Map m -> cleanupStep('archive'); archived << labels.size() },
-    cleanWs: { Map m -> cleanupStep('wipe'); wiped << labels.size() },
+    archiveArtifacts: { Map m -> cleanupStep('archive'); now.archived << now.labels.size() },
+    cleanWs: { Map m -> cleanupStep('wipe'); now.wiped << now.labels.size() },
     error: { String s -> throw new RuntimeException(s) },
     node: { String label, Closure c ->
-      labels << label
+      now.labels << label
+      beside('queue ' + now.labels.size())
       def excluded = (label =~ /!"([^"]+)"/).collect { it[1] }
       env.NODE_NAME = online.find { !excluded.contains(it) }
-      env.WORKSPACE = "/tmp/ws/${sc.name.replaceAll('[^A-Za-z0-9]+', '-')}/${env.NODE_NAME}"
+      env.WORKSPACE = "/tmp/ws/${sc.name.replaceAll('[^A-Za-z0-9]+', '-')}/${now.name}/${env.NODE_NAME}"
       new File(env.WORKSPACE).mkdirs()
-      cutNoted = false
+      now.cutNoted = false
       c()
     },
     sh: { Object x ->
@@ -151,23 +171,24 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
         cleanupStep('containers')
       }
       if (s.contains('unit-cut-')) {
-        cutNoted = true
+        now.cutNoted = true
         cleanupStep('note')
       }
       return m.returnStatus ? 0 : m.returnStdout ? (s.contains('REGISTRY') ? '' : 'x') : null
     },
   ].each { k, v -> binding.setVariable(k, v) }
 
-  def script = pipeline.newInstance()
   script.binding = binding
   script.run()
-  def error = null
-  try {
-    script.runUnit([name: 'go-01', kind: 'shard', label: 'pool', body: {
-      if (labels.size() > 1) {
+  def run = {
+    def me = now
+    script.runUnit([name: me.name, kind: 'shard', label: 'pool', body: {
+      me.ran << me.labels.size()
+      if (me.labels.size() > 1) {
         return 0
       }
-      switch (sc.body) {
+      beside('command')
+      switch (me.body) {
         case 'fail':
           log(env.NODE_NAME, '--- FAIL: TestX\n')
           return 1
@@ -189,11 +210,34 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
           return 0
       }
     }])
-  } catch (Throwable e) {
-    error = e.message ?: e.toString()
   }
+  def attempt = {
+    try {
+      run()
+    } catch (Throwable e) {
+      now.error = e.message ?: e.toString()
+    }
+  }
+  // Another unit runs, on nodes of its own, while go-01 is at the step
+  // sc.other.at: parallel branches switch only while a step is out. Its agent is
+  // lost, and sc.other.stop lands while its partial results are archived.
+  beside = { String step ->
+    if (besideRan || sc.other?.at != step) {
+      return
+    }
+    besideRan = true
+    def held = [NODE_NAME: env.NODE_NAME, WORKSPACE: env.WORKSPACE, BOARD_POOL: env.BOARD_POOL]
+    now = other
+    attempt()
+    now = first
+    env.putAll(held)
+  }
+  beside('start')
+  attempt()
   println 'RESULT ' + JsonOutput.toJson([
-    name: sc.name, error: error, labels: labels, thrown: thrown, wiped: wiped, archived: archived,
+    name: sc.name, error: first.error, labels: first.labels, thrown: first.thrown, wiped: first.wiped,
+    archived: first.archived, ran: first.ran,
+    otherThrown: other.thrown, otherLabels: other.labels, otherOutcomes: script.attemptLog['go-02'].collect { it.outcome },
     outcomes: script.attemptLog['go-01'].collect { it.outcome },
     result: build.result, description: build.description,
     // What post { always } asks before the report, which a superseded build skips.

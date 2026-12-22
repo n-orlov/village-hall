@@ -87,8 +87,18 @@ func supersededEndProblems(jf string) []string {
 		!strings.Contains(aborted, "  a.outcome = 'aborted'\n") || !strings.Contains(aborted, "  if (supersededBy(e)) {\n    endSuperseded()\n  }") {
 		problems = append(problems, "an attempt stopped by a newer build does not end the build ABORTED")
 	}
-	if !strings.Contains(run, "    if (isSuperseded()) {\n      a.outcome = 'aborted'\n      endSuperseded()\n      results[u.name] = 'fail'\n      error(") {
+	stop, ok := groovyFunction(jf, "def stopSuperseded(Map u, Map a)")
+	if !ok || !strings.Contains(stop, "  if (!isSuperseded()) {\n    return\n  }\n  if (a) {\n    a.outcome = 'aborted'\n  }\n  endSuperseded()\n  results[u.name] = 'fail'\n  error(") ||
+		!strings.Contains(run, "    stopSuperseded(u, a)\n    if (a.node) {\n      failed << a.node\n") {
 		problems = append(problems, "an attempt a newer build cut short can be rerun or judged")
+	}
+	// The other units run beside this one: each node() of the wrapper has the
+	// check right before it.
+	elsewhere, ok := groovyFunction(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed)")
+	if !ok || !strings.Contains(run, "  while (true) {\n    // Another unit may have seen the stop while this one waited to start, was\n    // judged or read the online nodes (R8).\n    stopSuperseded(u, a)\n    a = [n:") ||
+		!strings.Contains(run, "      judgeElsewhere(u, a, pool, failed)\n      stopSuperseded(u, a)\n") ||
+		!strings.Contains(elsewhere, "      String elsewhere = nextLabel(pool, failed)\n      if (isSuperseded()) {\n        return\n      }\n      waiting[u.name] = 'a node'\n      node(elsewhere) {") {
+		problems = append(problems, "a unit asks for a node after another one saw that the build is superseded")
 	}
 	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")
 	skip := strings.Index(post, "        if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {\n          endSuperseded()\n          echo timingReport()\n          return\n        }\n")
@@ -161,7 +171,9 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"the newer build not remembered": replaceOnce(t, jf, "supersedeSeen = currentBuild.nextBuild != null", "return currentBuild.nextBuild != null"),
 		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "  if (supersededBy(e)) {\n    endSuperseded()\n  }\n", ""),
 		"an aborted attempt not ended":   replaceOnce(t, jf, "      if (status == null) {\n        endAborted(a, e)\n", "      if (status == null) {\n"),
-		"a cut-short attempt rerun":      replaceOnce(t, jf, "    if (isSuperseded()) {\n      a.outcome = 'aborted'\n", "    if (false) {\n      a.outcome = 'aborted'\n"),
+		"a cut-short attempt rerun":      replaceOnce(t, jf, "    stopSuperseded(u, a)\n    if (a.node) {", "    if (a.node) {"),
+		"a retry of a superseded build":  replaceOnce(t, jf, "    stopSuperseded(u, a)\n    a = [n:", "    a = [n:"),
+		"judged on a further node":       replaceOnce(t, jf, "      if (isSuperseded()) {\n        return\n      }\n      waiting", "      waiting"),
 		"ends NOT_BUILT outside a unit":  replaceOnce(t, jf, "        if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {\n", "        if (false) {\n"),
 		"the report runs, then a kill":   replaceOnce(t, jf, "          echo timingReport()\n          return\n", "          echo timingReport()\n"),
 		"never set ABORTED":              replaceOnce(t, jf, "  currentBuild.result = 'ABORTED'\n", ""),
