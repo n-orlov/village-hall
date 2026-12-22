@@ -27,7 +27,7 @@ const stageMark = "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')"
 
 var (
 	markedCoreUnits = []string{"Lint", "Web UI", "Suite", "E2E", "Image", "Allure smoke"}
-	markedFullUnits = []string{"Mutation logic", "Mutation ops+cli", "Mutation core+streams+cli-core", "Mutation base+Stryker"}
+	markedFullUnits = []string{"Mutation logic+streams", "Mutation logic-rest+cli-core", "Mutation ops+core", "Mutation cli", "Mutation base+Stryker"}
 	// Every catchError marks its stage FAILURE; buildResult varies by design
 	// (SUCCESS: Mutation plan, a Stability run; UNSTABLE: the Allure report).
 	markingCatchRE = regexp.MustCompile(`^catchError\(buildResult: '(FAILURE|SUCCESS|UNSTABLE)', stageResult: 'FAILURE'(, catchInterruptions: false)?\)$`)
@@ -556,7 +556,7 @@ func TestFailingUnitsMarkTheirStage(t *testing.T) {
 		"unitBranch routes Lint unmarked":                 {replaceOnce(t, jf, "def unitBranch(Map u) {\n", "def unitBranch(Map u) {\n  if (u.name == 'Lint') {\n    return { stage(u.name) { catchError(buildResult: 'FAILURE') { runUnit(u) } } }\n  }\n"), "Lint"},
 		"Core routes Lint unmarked by name":               {replaceOnce(t, jf, reg, "units.each { u -> branches[u.name] = u.name == 'Lint' ? "+unmarkedBranch("Lint")+" : unitBranch(u) }"), "Lint"},
 		"Core runs a unit outside unitBranch":             {replaceOnce(t, jf, reg, "units.each { u -> branches[u.name] = { runUnit(u) } }"), "Suite"},
-		"Core declares a unit twice":                      {replaceOnce(t, jf, "          def branches = [:]\n", "          units << [name: 'Lint', minutes: 30, cpus: 2, body: { sh(returnStatus: true, script: 'ci/run.sh ci/lint.sh') }]\n          def branches = [:]\n"), "Lint"},
+		"Core declares a unit twice":                      {replaceOnce(t, jf, "          def branches = [:]\n", "          units << [name: 'Lint', minutes: 30, cpus: 2, body: { unitStep('ci/run.sh ci/lint.sh') }]\n          def branches = [:]\n"), "Lint"},
 		"Perf in a stage of its own":                      {replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          unitBranch(perf).call()\n"), "Perf"},
 		"Perf in a nested stage":                          {replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          stage('Perf') {\n            unitMarkingStage(perf)\n          }\n"), "Perf"},
 		"Perf unmarked":                                   {replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          runUnit(perf)\n"), "Perf"},
@@ -570,8 +570,8 @@ func TestFailingUnitsMarkTheirStage(t *testing.T) {
 		"Quality unmarked":                                {replaceOnce(t, jf, "              "+stageMark+" {\n                env.QUALITY_RESULT = 'failing'", "              catchError(buildResult: 'FAILURE') {\n                env.QUALITY_RESULT = 'failing'"), "Quality"},
 		"flakygate unmarked":                              {replaceOnce(t, jf, stageMark+" {\n                  sh 'ci/flakygate.sh", "catchError(buildResult: 'FAILURE') {\n                  sh 'ci/flakygate.sh"), "flakygate"},
 		"flakygate outside its catchError":                {replaceOnce(t, jf, stageMark+" {\n                  sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'\n                }", "sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'"), "flakygate"},
-		"full mutation units outside unitBranch":          {replaceOnce(t, jf, "    branches[u.name] = unitBranch(u)\n  }\n  if (branches)", "    branches[u.name] = { runUnit(u) }\n  }\n  if (branches)"), "Mutation logic"},
-		"a full mutation unit routed unmarked":            {replaceOnce(t, jf, "  if (branches) {\n    parallel branches", "  branches['Mutation ops+cli'] = { stage('Mutation ops+cli') { catchError(buildResult: 'FAILURE') { runUnit(selected[1]) } } }\n  if (branches) {\n    parallel branches"), "Mutation ops+cli"},
+		"full mutation units outside unitBranch":          {replaceOnce(t, jf, "    branches[u.name] = unitBranch(u)\n  }\n  if (branches)", "    branches[u.name] = { runUnit(u) }\n  }\n  if (branches)"), "Mutation logic+streams"},
+		"a full mutation unit routed unmarked":            {replaceOnce(t, jf, "  if (branches) {\n    parallel branches", "  branches['Mutation ops+core'] = { stage('Mutation ops+core') { catchError(buildResult: 'FAILURE') { runUnit(selected[1]) } } }\n  if (branches) {\n    parallel branches"), "Mutation ops+core"},
 	}
 	// One unmarked branch per Core unit, run in place of its unitBranch: the
 	// shape of a single unit losing its mark while the registration stays.

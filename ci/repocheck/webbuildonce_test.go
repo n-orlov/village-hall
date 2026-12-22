@@ -68,17 +68,17 @@ func webBuildOnceProblems(jf string) []string {
 	// internal/server's UI tests fail without the real build, so the extended
 	// lane's units (Stability's three clones, every Mutation unit) get it too.
 	stability, _ := jenkinsStage(jf, "Stability")
-	if !strings.Contains(stability, "def u = [name: 'Stability runs', minutes: 40, signal: 'Stability',\n                       needs: ['web-dist'],") {
+	if !strings.Contains(stability, "def u = [name: 'Stability runs', kind: 'stability', signal: 'Stability',\n                       needs: ['web-dist'],") {
 		problems = append(problems, "Stability runs does not unstash web-dist")
 	}
 	if !strings.Contains(stability, `cp -a internal/webui/dist/. "stability-$i/internal/webui/dist/"`) {
 		problems = append(problems, "Stability's clones do not each get the web build")
 	}
 	mutation, _ := jenkinsStage(jf, "Mutation")
-	if !strings.Contains(functionBody(jf, "def runFullMutation(Map plan) {"), "maxAttempts: 1, waitFor: m.waitFor,\n             needs: ['web-dist'],") {
+	if !strings.Contains(functionBody(jf, "def runFullMutation(Map plan) {"), "kind: 'mutation', waitFor: m.waitFor,\n             needs: ['web-dist'],") {
 		problems = append(problems, "the full mutation units do not unstash web-dist")
 	}
-	if !strings.Contains(mutation, "name: 'Mutation diff', minutes: 45,\n                         needs: ['web-dist'],") {
+	if !strings.Contains(mutation, "name: 'Mutation diff', kind: 'mutation',\n                         needs: ['web-dist'],") {
 		problems = append(problems, "Mutation diff does not unstash web-dist")
 	}
 	branch := functionBody(jf, "def unitMarkingStage(Map u) {")
@@ -122,13 +122,13 @@ func TestWebUIIsBuiltOnceAndStashedForSuiteE2EAndQuality(t *testing.T) {
 		"a Quality that does not unstash the web build": replaceOnce(t, jf,
 			"'res-image', 'image', 'web-dist'],", "'res-image', 'image'],"),
 		"a Stability that does not unstash the web build": replaceOnce(t, jf,
-			"minutes: 40, signal: 'Stability',\n                       needs: ['web-dist'],", "minutes: 40, signal: 'Stability',"),
+			"kind: 'stability', signal: 'Stability',\n                       needs: ['web-dist'],", "kind: 'stability', signal: 'Stability',"),
 		"a Stability clone without the web build": replaceOnce(t, jf,
 			`cp -a internal/webui/dist/. "stability-$i/internal/webui/dist/"`, "true"),
 		"a full mutation unit that does not unstash the web build": replaceOnce(t, jf,
-			"maxAttempts: 1, waitFor: m.waitFor,\n             needs: ['web-dist'],", "maxAttempts: 1, waitFor: m.waitFor,"),
+			"kind: 'mutation', waitFor: m.waitFor,\n             needs: ['web-dist'],", "kind: 'mutation', waitFor: m.waitFor,"),
 		"a Mutation diff that does not unstash the web build": replaceOnce(t, jf,
-			"minutes: 45,\n                         needs: ['web-dist'],", "minutes: 45,"),
+			"kind: 'mutation',\n                         needs: ['web-dist'],", "kind: 'mutation',"),
 		"a Web UI unit that stashes nothing": replaceOnce(t, jf,
 			"stash name: 'web-dist', includes: 'internal/webui/dist/**'", "stash name: 'web-dist', includes: 'nothing/**'"),
 		"a second build in Suite": replaceOnce(t, jf,

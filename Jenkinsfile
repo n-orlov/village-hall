@@ -1,42 +1,48 @@
 // board CI on the homelab Jenkins: multibranch job village-hall/ci (see docs/ci.md).
 //
 // Distributed pipeline: every test stage is a "unit" that runs as its own
-// parallel branch with its own retry policy and timing, instead of one stage
-// after another. Every unit runs on int21h-ws
-// (amd64, 12 hardware threads, 4 executors): the arm64 phones of the village-hall-test pool
-// were too slow (#16 took 5 h, mutation lanes ran out of 105 minutes and
-// agents dropped under load 16-53), so no unit asks for them any more. Units
-// that find all 4 executors busy queue for one.
+// parallel branch with its own retries and timing, instead of one stage after
+// another. Every unit takes its node through one wrapper, runUnit, and
+// ci/repocheck fails on a unit that calls node() itself. Labels are settings of
+// the site with defaults, never literals inside a node(): BOARD_CI_POOL_LABEL
+// (default 'village-hall-test && docker') is the pool, BOARD_CI_AMD64_LABEL
+// (default the pool's amd64 nodes) where the lanes run that ask for no other:
+// today every one of them.
 //
-// Retry policy, per unit (on the same node: there is only one):
-//   - infrastructure failure (agent lost, Docker unavailable, checkout or CI
-//     image build failed, the attempt went silent, no executor free within
-//     the 30-minute queue cap): another attempt, up to 3 infrastructure
-//     failures;
-//   - the unit's command fails (an attempt outcome fail:<exit status>): the
-//     unit fails and is not rerun, and nothing marks a build UNSTABLE for a
-//     flake: a rerun that passed would only hide a test that cannot be
-//     trusted. ci/rerun-decision.sh makes the call: only infra:* outcomes
-//     rerun. A non-empty flaky list (ci-results/flaky-*.txt) or leg-divergence
-//     list (ci-results/leg-divergence.txt) fails the build in the report
-//     (ci/flakygate.sh);
-//   - the unit runs out its own time bound on a node (its minutes below): a
-//     failure, not an infrastructure failure, and never retried (operator
-//     ruling 001-WAVE: three 45-minute attempts of a Suite that cannot fit
-//     cost a push build 2 h 15 min). Only a queue wait stays infra.
-// A unit's wait for a node is capped at 30 minutes (QUEUE_CAP_MINUTES, which
-// ci/queue-cap.sh decides on, tested by ci/repocheck): an attempt still queued
-// then is cancelled, one that got its node after more than the cap fails on
-// it, either way as infra:queue-wait, and keeps its infrastructure retries. The
-// cap covers the wait only: the unit's own bound starts with its node. The
-// published summaries name every infrastructure attempt and each queue wait:
+// Bounds (R5). A unit's bound starts when its node starts it; time queued for
+// a node is not part of it, is not a failure and uses no try. By kind
+// (BOUND_MINUTES): a test shard 20 minutes, a Stability run 60, a Go mutation
+// unit 120; every other lane keeps the minutes it declares below. A push build
+// has an outer limit of 3 hours, an extended one (the nightly timer, or
+// EXTENDED, MUTATION or MUTATION_FULL) of 300 minutes; a build that reaches it
+// names the units still waiting in its description. Go's own test alarm in a
+// shard (ci/shard.sh, 25 minutes, 40 with -race) is longer than the shard
+// bound, so a slow node ends as a timed-out shard that moves, not as a failed
+// test.
+//
+// Retries (R5). ci/attempt-class.sh says what ended a try that did not pass and
+// whether the unit gets another, at most 3 in all:
+//   - retried: the agent lost or silent, Docker unavailable, the disk full,
+//     checkout, the toolchain image or an unstash failed, the bound reached.
+//     The unit ends red as "timed out on 3 nodes" or "infrastructure: <cause>
+//     on 3 nodes";
+//   - never retried: the unit's command fails (outcome fail:<exit status>), and
+//     an abort by a person or a newer build.
+// Each new try excludes every node the unit has failed on (ci/node-label.sh:
+// (<pool>) && !"<node>"), unless no other node of its pool is online
+// (labelNodes, from the homelab library). The two scripts are read from the
+// build's commit (readTrusted) and run on the try's own node, or on any node
+// of the pool when that one was lost. A command's output reaches the
+// classifier through ci/unit-step.sh. A non-empty flaky list
+// (ci-results/flaky-*.txt) or leg-divergence list
+// (ci-results/leg-divergence.txt) fails the build in the report
+// (ci/flakygate.sh).
+// The published summaries name every infrastructure try:
 // ci/attempts-summary.sh reads the timing table, ci/jenkins-report.sh puts its
-// "Unit attempts" section (unit, attempt, node, queue, outcome, "queue wait over
-// 30 min") on the CI summary page and its line ("3 infrastructure attempts (2
-// queue waits over 30 min)") in ci-summary/attempts.txt, which the build page's
-// "Distributed" line carries.
-// A unit may cap its attempts (maxAttempts: each full mutation unit has one).
-// Each attempt labels its containers with the id ci/attempt-id.sh prints (job,
+// "Unit attempts" section (unit, attempt, node, queue, outcome, reason) on the
+// CI summary page and its line ("3 infrastructure attempts") in
+// ci-summary/attempts.txt, which the build page's "Distributed" line carries.
+// Each try labels its containers with the id ci/attempt-id.sh prints (job,
 // build, unit, attempt) and removes them by it.
 // Superseded builds (R8): a newer push build of a branch stops the branch's
 // older build, so a branch never runs two builds at once. Pushes only queue
@@ -51,7 +57,7 @@
 // CancelledCause ("Superseded by #N"), terminates the steps of one still
 // running seconds later, then kills it; isSuperseded() knows the stop by a
 // newer build of the branch existing (only abortPrevious starts one while
-// this build runs), supersededBy() by that cause or that test. classify()
+// this build runs), supersededBy() by that cause or that test. endStatus()
 // lets the stop propagate, so no unit retries it, and no attempt it cut short
 // is rerun or judged; the attempt that sees it, or post { always }, sets
 // ABORTED (endSuperseded(): the worst result, so nothing later lowers it, and
@@ -62,7 +68,7 @@
 // ABORTED nor NOT_BUILT (historyBuild()). Nothing reads the interruption's
 // result, which the script sandbox refuses. (A queued nightly or parameterized
 // build does stop a push build running before it.)
-// Each attempt reports node, queue wait and run time; the build page gets a
+// Each try reports node, queue time and run time; the build page gets a
 // per-unit timing table (ci-results/distributed/timing.md).
 //
 // Each unit checks out the build's commit in its own workspace, provides
@@ -100,12 +106,12 @@
 // the package finishes, so a cut mutation unit keeps every finished package's;
 // the gate names only the unfinished ones as missing: "the package never ran").
 //
-// Unit runs: the Suite and E2E units and the three full mutation units run
+// Unit runs: the Suite and E2E units and the full mutation units run
 // their command through unitSh, which runs it under ci/unitrun.sh with a bound
-// a little inside the attempt's own limit (the limit less the time checkout
+// a little inside the try's own (the bound less the time checkout
 // and the image build used and 2 minutes). A command that outlives it is
-// killed by the script (exit 124, an attempt outcome fail:timeout, never
-// retried) instead of by the Jenkins timeout; one that fails or is cut keeps
+// killed by the script (exit 124, the bound reached: outcome fail:timeout,
+// retried on another node) instead of by the Jenkins timeout; one that fails or is cut keeps
 // every junit-*.xml, log, flaky list and finished report in ci-results, and
 // the script's failure summary (how the unit ended, then each failing test
 // read from the junit files: spec file and title, or package and test) goes
@@ -148,8 +154,8 @@
 //
 // Phases; each phase's units run in parallel:
 //   1. Core (every build): Lint, Web UI, Suite, E2E, Image, Allure smoke, then
-//      Quality (4 executors: Quality waits for Suite, E2E and Image without
-//      holding one). Suite is ci/suite.sh with BOARD_CI_PLAYWRIGHT=skip (45
+//      Quality (Quality waits for Suite, E2E and Image without holding an
+//      executor). Suite is ci/suite.sh with BOARD_CI_PLAYWRIGHT=skip (45
 //      minutes, 120 EXTENDED) and E2E is the same script with
 //      BOARD_CI_PLAYWRIGHT=only: the Playwright suite on E2E_WORKERS workers
 //      (2, R6: see Playwright workers below), run once (the script repeats
@@ -168,38 +174,25 @@
 //      - Mutation (MUTATION, MUTATION_FULL, or the nightly of main: the
 //        timer, or EXTENDED=true on main), in one of three modes:
 //        - full (MUTATION_FULL=true, MUTATION_MODE=full, Sunday's nightly,
-//          or a nightly that cannot be incremental): four units (FULL_MUTATION
+//          or a nightly that cannot be incremental): five units (FULL_MUTATION
 //          below), each ci/mutation.sh over its own lanes of ci/quality.json
 //          into its own outdir, every lane in exactly one unit and Stryker in
 //          the unit with lane base; then the Mutation gate unit merges their
 //          reports and judges every package once (ci/mutation-merge.sh, lane
-//          all). Three units start together, beside the Stability unit: 1 + 3
-//          units fit the 4 executors. The fourth (base+Stryker, waitFor
-//          Stability) waits for Stability's signal without holding an
-//          executor and then takes the one Stability freed, so no build asks
-//          for a fifth executor (the 30-minute queue cap would end it).
-//          Each gremlins runs nproc/4 workers at GOMAXPROCS 2 (nproc/3 with
-//          three units, nproc/2 with at most two), nproc workers in all on
-//          int21h-ws once Stability has ended; Stryker, at the end of the
-//          fourth unit, runs nproc/2 test processes. Each unit has one attempt
-//          under 145 minutes and a hard memory cap (MUTATION_MEMORY).
-//          History: #242 ran 12 workers at 81-99% CPU and its three units took
-//          72-85 minutes; #244 halved the workers and a unit hit the
-//          110-minute limit; #325's three units (65.8, 74.8 and 59.4 minutes)
-//          were balanced from a per-lane table. #638 (EXTENDED, 0c78522) was
-//          the first full run of the Backlog phase: the three units took 108
-//          (cut at the limit, internal/server#ops unfinished), 95 and 106
-//          minutes, the work having grown to about 320 unit-minutes
-//          (internal/tasks 27, Stryker 59), more than three units of 110. So
-//          the work is split in four units of at most 90 predicted minutes
-//          each (testdata/mutation_lane_minutes.json, re-measured from #638),
-//          with no bound or worker total raised. #55 (EXTENDED, 7ed6f22, the
-//          node shared with other builds) cut core+streams+cli-core at the
-//          110-minute bound 46 minutes into internal/cli#core, its report
-//          missing, with logic at 108 and ops+cli at 102: on #53's minutes
-//          (same sha) the units ran at 81 to 88 % of 110, and the work, 335
-//          unit-minutes, fits no four units at 70 % of 110. So the bound is
-//          145 minutes, every unit predicted at most 70 % of it (board-61).
+//          all). The last (base+Stryker, waitFor Stability) waits for
+//          Stability's signal without holding an executor. Each gremlins runs
+//          nproc/4 workers at GOMAXPROCS 2 (nproc/3 with three units, nproc/2
+//          with at most two), so the four int21h-ws executes at once run nproc
+//          workers in all; Stryker, at the end of the last unit, runs nproc/2
+//          test processes. Each unit is bound at 120 minutes (BOUND_MINUTES)
+//          under a hard memory cap (MUTATION_MEMORY), and predicted at most
+//          70 % of the bound from the minutes measured per package
+//          (ci/repocheck/testdata/mutation_lane_minutes.json). History: #242
+//          ran 12 workers at 81-99% CPU and its three units took 72-85
+//          minutes; #244 halved the workers; #55 (EXTENDED, 7ed6f22, the node
+//          shared with other builds) cut core+streams+cli-core at its
+//          110-minute bound 46 minutes into internal/cli#core, on #53's
+//          minutes at 81 to 88 % of the bound.
 //        - incremental (the nightly's default, MUTATION_MODE=incremental):
 //          the reference is the last successful build of this job whose
 //          description says mutation(full). The Mutation plan unit copies
@@ -214,7 +207,7 @@
 //          gremlins, mutation_go's packages, scopes or parts). The build's
 //          description says mutation(incremental: N run, M reused from #K).
 //        - diff (MUTATION=true on any other build): one unit, only the lines
-//          changed since a base, under 45 minutes (minutes when few packages
+//          changed since a base, bound at 120 minutes (minutes when few packages
 //          changed; a changed internal/server still pays its covered suite
 //          run once). A branch or PR build diffs against the merge base with
 //          its target (origin/main, or CHANGE_TARGET), fetched into the
@@ -247,10 +240,13 @@ import groovy.transform.Field
 // Groovy would read that field through isSuperseded(), its getter, which
 // reads the field again (a StackOverflowError on a superseded build).
 @Field boolean supersedeSeen = false
-@Field final String AMD = 'village-hall-test && amd64 && docker'
-// The longest an attempt waits for a node (see the header); ci/queue-cap.sh's
-// default cap is the same number (ci/repocheck pins both).
-@Field final int QUEUE_CAP_MINUTES = 30
+// The default pool, when the site sets no BOARD_CI_POOL_LABEL (poolLabel()).
+@Field final String POOL_LABEL_DEFAULT = 'village-hall-test && docker'
+// The bound in minutes of a unit of a kind (R5), from the moment its node
+// starts it; every other lane keeps the minutes it declares.
+@Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 120]
+@Field def waiting = [:]         // unit -> what it waits for while it runs on no node
+@Field boolean limitNoted = false
 // The E2E unit's Playwright worker count, the one place it is set (R6, task
 // 010; at most 3, ci/suitecheck pins that). It reaches e2e/playwright.config.ts
 // as BOARD_E2E_WORKERS, through ci/suite.sh (see its header). Why 2: header.
@@ -262,21 +258,14 @@ import groovy.transform.Field
 // ci/repocheck/testdata/mutation_lane_minutes.json (TestFullMutationUnitsAre
 // BalancedFromTheLaneTable and TestFullMutationUnitsKeepHeadroomUnderTheir
 // Bound sum it over these units by ci/quality.json's lanes and fail on a unit
-// predicted past 70 % of runFullMutation's 145-minute bound, 101.5 minutes).
-// Minutes per lane, measured in #53 (EXTENDED, 7ed6f22; three units side by
-// side beside Stability, each package its covered run plus gremlins'
-// elapsed_time): logic 92.3, server-ops 43.3, cli 45.0, server-core 35.5,
-// server-streams 18.8, cli-core 40.4, base 17.0, Stryker 43.2, plus 3.2 a
-// unit of overhead: 95.5, 91.5, 97.9 and 63.4 minutes in the four units
-// below (66, 63, 68 and 44 % of 145; #53 measured 95.5, 89.5, 96.3 and 61.6).
-// No other split does better: lane logic alone is 95.5, and server-streams in
-// the base+Stryker unit, which starts after Stability, would only end that
-// unit about 20 minutes later. Internal/server's parts are spread over the units (at
-// most two in one unit), so an incremental run with internal/server changed
-// runs them side by side where it can. The first three start together beside
-// the one Stability unit (4 executors); the fourth waits for Stability to end
-// (waitFor). dir is its outdir under ci-results/mutation-units/. The
-// prediction is re-measured by an EXTENDED build.
+// predicted past 70 % of the 120-minute bound, 84 minutes).
+// Minutes per lane, measured in #53 (EXTENDED, 7ed6f22), plus 3.2 a unit of
+// overhead: logic+streams 75.6, logic-rest+cli-core 82.3, ops+core 82.0, cli
+// 48.2, base+Stryker 63.4. Internal/server's parts are spread over the units
+// (at most two in one unit), so an incremental run with internal/server changed
+// runs them side by side where it can. The base+Stryker unit waits for
+// Stability to end (waitFor). dir is its outdir under
+// ci-results/mutation-units/.
 // Every mutation unit's hard memory cap (ci/run.sh's BOARD_CI_MEMORY, see the
 // header): its container's cgroup, swap included, so a mutant that runs away
 // is OOM-killed alone (go test exits 1: gremlins counts it KILLED) instead of
@@ -293,9 +282,10 @@ import groovy.transform.Field
 // global OOM on the host.
 @Field final String MUTATION_MEMORY = 'BOARD_CI_MEMORY=12g'
 @Field final List FULL_MUTATION = [
-  [name: 'Mutation logic', dir: 'logic', lanes: 'logic'],
-  [name: 'Mutation ops+cli', dir: 'server-ops', lanes: 'server-ops,cli'],
-  [name: 'Mutation core+streams+cli-core', dir: 'server-core', lanes: 'server-core,server-streams,cli-core'],
+  [name: 'Mutation logic+streams', dir: 'logic', lanes: 'logic,server-streams'],
+  [name: 'Mutation logic-rest+cli-core', dir: 'logic-rest', lanes: 'logic-rest,cli-core'],
+  [name: 'Mutation ops+core', dir: 'server-ops', lanes: 'server-ops,server-core'],
+  [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],
   [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base', waitFor: 'Stability'],
 ]
 
@@ -399,80 +389,116 @@ def wipeWorkspace() {
 @NonCPS
 String slug(String s) { s.toLowerCase().replaceAll('[^a-z0-9]+', '-') }
 
-// Runs body (the attempt's node block) beside a watcher that ends the wait for
-// a node at the cap: a still-queued attempt is cancelled (failFast interrupts
-// the branch waiting in the queue) and a.capped is set, so runUnit names it
-// infra:queue-wait. The watcher ends as soon as the node is taken or the body
-// ends. The cap covers the wait only, never the unit's run on its node.
-def queueCapped(Map a, Closure body) {
-  parallel([
-    failFast: true,
-    'run': {
-      try {
-        body()
-        a.runEnded = true
-      } catch (Throwable e) {
-        a.runEnded = true
-        throw e
-      }
-    },
-    'queue cap': {
-      while (!a.node && !a.runEnded) {
-        if (nowMs() - a.queued > QUEUE_CAP_MINUTES * 60000L) {
-          a.capped = true
-          error("queue wait: no node within ${QUEUE_CAP_MINUTES} minutes")
-        }
-        sleep time: 10, unit: 'SECONDS'
-      }
-    },
-  ])
+// The pool a unit's node comes from (R5): settings of the site, read from the
+// environment, with defaults. No node() holds a literal label.
+String poolLabel() {
+  return env.BOARD_CI_POOL_LABEL ?: POOL_LABEL_DEFAULT
 }
 
-// What ended an attempt that threw. Returns null for an abort of the whole
-// build, which must propagate; otherwise an 'infra:<why>' outcome, or
-// 'fail:timeout' for a unit that ran out its own time bound on a node.
-String classify(Throwable e, Map a) {
+String amd64Label() {
+  return env.BOARD_CI_AMD64_LABEL ?: '(' + poolLabel() + ') && amd64'
+}
+
+// A unit's time bound in minutes: its kind's (BOUND_MINUTES), else its lane's
+// own minutes.
+int boundMinutes(Map u) {
+  return u.kind ? BOUND_MINUTES[u.kind] : u.minutes
+}
+
+// The build's outer limit in minutes (R5): 3 hours for a push build, 300 for
+// an extended one (the nightly timer, or EXTENDED, MUTATION or MUTATION_FULL).
+int outerMinutes() {
+  boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
+  boolean extended = timer || params.EXTENDED == true || params.MUTATION == true || params.MUTATION_FULL == true
+  return extended ? 300 : 180
+}
+
+boolean outerLimitReached() {
+  return nowMs() - currentBuild.startTimeInMillis >= outerMinutes() * 60000L
+}
+
+@NonCPS
+String stillWaiting(int minutes) {
+  return "outer limit of ${minutes} minutes reached; still waiting: " +
+         waiting.keySet().sort().collect { it + ' (for ' + waiting[it] + ')' }.join(', ')
+}
+
+// Once, at the outer limit: the build names the units that never got to run.
+def noteOuterLimit() {
+  if (limitNoted || !waiting || !outerLimitReached()) {
+    return
+  }
+  limitNoted = true
+  String note = stillWaiting(outerMinutes())
+  currentBuild.description = (currentBuild.description ?: '') + ' | ' + note
+  echo note
+}
+
+// The exit status a failed sh step's exception carries, '' when it is none.
+@NonCPS
+String exitStatusOf(Throwable e) {
+  String said = 'script returned exit code '
+  String message = e.message ?: ''
+  return message.startsWith(said) ? message.substring(said.length()).trim() : ''
+}
+
+// How a try that threw ended, as ci/attempt-class.sh reads it: bound, lost or
+// an exit status. null: not the try's own end (an abort by a person or a newer
+// build, the build's outer limit, an error of the pipeline's code): it
+// propagates and nothing is retried.
+String endStatus(Throwable e, Map a) {
   if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
+    if (supersededBy(e) || outerLimitReached()) {
+      return null
+    }
     // getCauses needs a script approval; without it, treat as an abort.
     String causes = interruptionCauses(e)
-    // A newer push build stopped this one (abortPrevious, R8): an abort of the
-    // whole build, never an attempt to repeat.
-    if (supersededBy(e)) {
-      return null
-    }
     if (causes.contains('ExceededTimeout') || causes.contains('Timeout')) {
-      // On a node, the unit ran out its own bound: a failure that is not
-      // retried. No node yet is only a queue wait (infrastructure).
-      return a.node ? 'fail:timeout' : 'infra:no-node'
+      // Only a try on a node has a bound; no time queued is ever one.
+      return a.start ? 'bound' : null
     }
-    if (causes.contains('RemovedNode') || causes.contains('Offline') || causes.contains('QueueTaskCancelled')) {
-      return 'infra:agent-lost'
+    if (causes.contains('RemovedNode') || causes.contains('Offline')) {
+      return 'lost'
     }
-    if (causes.contains('UserInterruption') || causes == 'unknown') {
+    if (causes.contains('UserInterruption') || causes.contains('QueueTaskCancelled') || causes == 'unknown') {
       return null
     }
-    return 'infra:interrupted'
+    return 'lost'
   }
   // A pipeline-code error (serialization, sandbox) fails the same on any
-  // node: never worth another node.
+  // node: never worth another one.
   if (e instanceof java.io.NotSerializableException ||
       e.toString().contains('RejectedAccessException') ||
       e instanceof groovy.lang.MissingPropertyException ||
       e instanceof groovy.lang.MissingMethodException) {
     return null
   }
-  return 'infra:' + e.toString().take(80)
+  String status = exitStatusOf(e)
+  if (status) {
+    return status
+  }
+  // A step of the run that threw without a status is the agent's doing.
+  return a.stage == 'run' ? 'lost' : '1'
+}
+
+// One command of a unit's body: its output goes to the console and to the
+// try's log, which the classifier reads (ci/unit-step.sh). Returns the
+// command's exit status. name keeps the files of parallel steps apart.
+int unitStep(String script, String name = 'step') {
+  String dir = "${env.WORKSPACE}@tmp/unit"
+  writeFile file: "${dir}/${name}.sh", text: script + '\n'
+  return sh(returnStatus: true, script: "ci/unit-step.sh '${dir}/${name}.log' '${dir}/${name}.sh'")
 }
 
 // Runs a unit's command through ci/unitrun.sh (see the header): under a bound
-// a little inside the attempt's own limit, so a command that outlives it is
-// killed by the script, which then writes the failure summary, instead of by
-// the Jenkins timeout with nothing said. The command is written to a file
-// first, so quotes and newlines in it reach sh unchanged. A failed or cut
-// command's summary (the failing tests read from its junit-*.xml) goes to the
-// console and the build description; the results it wrote so far stay in
-// ci-results, which runUnit stashes and archives. Returns the command's exit
-// status (124: cut by the bound). Only runUnit's units call it.
+// a little inside the try's own, so a command that outlives it is killed by
+// the script, which then writes the failure summary, instead of by the Jenkins
+// timeout with nothing said. The command is written to a file first, so quotes
+// and newlines in it reach sh unchanged. A failed or cut command's summary
+// (the failing tests read from its junit-*.xml) goes to the console and the
+// build description; the results it wrote so far stay in ci-results, which the
+// try stashes and archives. Returns the command's exit status (124: cut by the
+// bound). Only runUnit's units call it.
 int unitSh(Map m) {
   writeFile file: '.unit-command', text: m.script + '\n'
   // A unit marked sample: true runs under ci/loadsample.sh, which appends a
@@ -481,8 +507,7 @@ int unitSh(Map m) {
   // into one ci-results/, so each unit has a file name of its own) for the
   // whole run of its command.
   String sampler = env.BOARD_UNIT_SAMPLE ? "ci/loadsample.sh \"\$BOARD_CI_OUT/${env.BOARD_UNIT_SAMPLES_FILE}\" -- " : ''
-  int rc = sh(returnStatus: true,
-              script: sampler + 'ci/unitrun.sh "$BOARD_UNIT_NAME" "$BOARD_UNIT_BOUND_SECONDS" "$BOARD_CI_OUT" -- sh -xe .unit-command')
+  int rc = unitStep(sampler + 'ci/unitrun.sh "$BOARD_UNIT_NAME" "$BOARD_UNIT_BOUND_SECONDS" "$BOARD_CI_OUT" -- sh -xe .unit-command')
   String summary = "${env.BOARD_CI_OUT}/unit-failure-${slug(env.BOARD_UNIT_NAME)}.txt"
   if (rc != 0 && fileExists(summary)) {
     String text = readFile(summary).trim()
@@ -518,189 +543,269 @@ def ciImage() {
   return rc
 }
 
-// Runs one unit on int21h-ws (AMD; every attempt asks for the same label,
-// which matches that one node). u: name, minutes (the attempt's hard limit),
-// body (closure on the node, returns the command's exit status), needs
-// (stash names to unstash first), extraStash (closure on the node, after a
-// run), maxAttempts (default 4).
+// One try of a unit on the node the caller holds, under the unit's bound: the
+// timeout starts here, on the node, so no time queued is part of it. Sets
+// a.stage to what the try was doing and a.status to how it ended: '0', or what
+// ci/attempt-class.sh reads (an exit status, bound or lost).
+def tryUnit(Map u, Map a, int bound) {
+  try {
+    // One hard limit per try, no inner activity timeout: when the hard limit
+    // fired first, the orphaned activity timer later found no thread and
+    // Jenkins force-killed the whole build (#12).
+    timeout(time: bound, unit: 'MINUTES') {
+      int rc = sh(returnStatus: true, script: 'docker info >/dev/null 2>&1')
+      if (rc != 0) {
+        a.status = "${rc}"
+        return
+      }
+      a.stage = 'checkout'
+      checkout scm
+      sh 'git clean -ffdxq'
+      if (!commitSha) {
+        commitSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
+        imageVersion = sh(returnStdout: true, script: 'git describe --tags --exact-match HEAD 2>/dev/null || git rev-parse --short=7 HEAD').trim()
+      }
+      a.stage = 'image'
+      rc = ciImage()
+      if (rc != 0) {
+        a.status = "${rc}"
+        return
+      }
+      // The cleanup id comes from ci/attempt-id.sh (tested by ci/repocheck): it
+      // names the job, because build numbers repeat across branches and PR-1
+      // #3's cleanup once removed PR-2 #3's running E2E container. Until the
+      // checkout has the script the try has started no container, so a null
+      // id means there is nothing to clean up.
+      a.runId = sh(returnStdout: true, script: "ci/attempt-id.sh '${env.JOB_NAME}' '${env.BUILD_NUMBER}' '${u.name}' '${a.n}'").trim()
+      a.stage = 'unstash'
+      (u.needs ?: []).each { unstash it }
+      if (u.prepare) {
+        u.prepare()
+      }
+      a.stage = 'run'
+      // The command's bound (unitSh): the try's bound less what checkout and
+      // the image build used and 2 minutes for the summary.
+      int left = bound * 60 - (int) ((nowMs() - a.start) / 1000) - 120
+      withEnv(["RALPHD_RUN_ID=${a.runId}", "BOARD_CI_SHA=${commitSha}",
+               "BOARD_IMAGE_REVISION=${commitSha}", "BOARD_IMAGE_VERSION=${imageVersion}",
+               "BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}", "BOARD_UNIT_SAMPLES_FILE=${u.sample ? u.samples : ''}", "BOARD_CI_CPUS=${u.cpus ?: ''}", "BOARD_UNIT_BOUND_SECONDS=${left > 60 ? left : 60}"]) {
+        a.status = "${u.body()}"
+      }
+      stash name: 'res-' + slug(u.name), includes: 'ci-results/**',
+            excludes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
+      stashedUnits[u.name] = true
+      a.stashed = true
+      if (u.extraStash) {
+        u.extraStash()
+      }
+    }
+  } catch (Throwable e) {
+    String status = endStatus(e, a)
+    if (status == null) {
+      throw e
+    }
+    a.status = status
+    echo "unit ${u.name}: try ${a.n} ended while at ${a.stage}: ${status} (${e})"
+  }
+}
+
+// What a try leaves behind on its node: its containers go, a try cut off
+// before its stash keeps what it wrote, and the workspace is deleted.
+def cleanUpTry(Map u, Map a, int bound) {
+  // Sibling and Testcontainers containers of this try, by exact ID. Bounded:
+  // on a lost agent this would wait for it forever.
+  try {
+    timeout(time: 3, unit: 'MINUTES') {
+      if (a.runId) {
+        sh(returnStatus: true, script: """
+          ids=\$(docker ps -aq --filter label=ralphd.run=${a.runId})
+          [ -z "\$ids" ] || { echo "removing leftover containers: \$ids"; docker rm -f \$ids; }
+        """)
+      }
+    }
+  } catch (Throwable c) {
+    echo "unit ${u.name}: container cleanup on ${a.node} skipped: ${c}"
+  }
+  // A try cut off before its stash (its bound fired, or the agent went away)
+  // keeps what its command had written so far: it leaves unit-cut-<unit>.txt
+  // (how it was cut), stashes ci-results so Quality and the report read the
+  // partial JUnit files and logs and name the unit (ci/qualitycheck's units
+  // gate), and archives them too (PR-1 #8 lost a cut E2E's playwright.log and
+  // JUnit files). The post report wipes ci-results in this workspace.
+  if (!a.stashed && (a.stage == 'run' || a.status == 'bound')) {
+    try {
+      timeout(time: 3, unit: 'MINUTES') {
+        sh(returnStatus: true, script: """
+          mkdir -p ci-results
+          echo "unit ${u.name}: try ${a.n} cut at ${bound} min (the unit's bound) or lost with its agent; the results it had written so far are kept" > ci-results/unit-cut-${slug(u.name)}.txt
+        """)
+        stash name: 'res-' + slug(u.name), includes: 'ci-results/**',
+              excludes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
+        stashedUnits[u.name] = true
+        archiveArtifacts artifacts: 'ci-results/*.log, ci-results/junit-*.xml, ci-results/flaky-*.txt, ci-results/unit-cut-*.txt, ci-results/mutation/*.json, ci-results/mutation-units/*/*.json', allowEmptyArchive: true
+      }
+    } catch (Throwable c) {
+      echo "unit ${u.name}: partial results on ${a.node} not kept: ${c}"
+    }
+  }
+  // Agents are ephemeral: the workspace goes with the try, after the results
+  // are stashed (the stash is on the controller).
+  wipeWorkspace()
+}
+
+// Whether a try that did not pass gets another one, and where: a.verdict is
+// ci/attempt-class.sh's line and a.next ci/node-label.sh's label, which
+// excludes the nodes the unit failed on. labelNodes (the homelab library) names
+// the pool's online nodes. The scripts are read from the build's commit
+// (readTrusted), so a try whose checkout failed is judged like any other. here:
+// the caller holds the try's own node, so its logs are read.
+def judge(Map a, String pool, List failed, boolean here) {
+  timeout(time: 5, unit: 'MINUTES') {
+    String dir = "${env.WORKSPACE}@tmp/judge"
+    writeFile file: "${dir}/attempt-class.sh", text: readTrusted('ci/attempt-class.sh')
+    writeFile file: "${dir}/node-label.sh", text: readTrusted('ci/node-label.sh')
+    writeFile file: "${dir}/online", text: labelNodes(pool).join('\n')
+    String logs = here ? "'${env.WORKSPACE}@tmp/unit'/*.log" : ''
+    String excluded = failed.collect { "'" + it + "'" }.join(' ')
+    withEnv(["BOARD_POOL=${pool}"]) {
+      a.verdict = sh(returnStdout: true, script: "sh '${dir}/attempt-class.sh' ${a.n} ${a.stage} '${a.status}' ${logs}").trim()
+      a.next = sh(returnStdout: true, script: "sh '${dir}/node-label.sh' \"\$BOARD_POOL\" \"\$(cat '${dir}/online')\" ${excluded}").trim()
+    }
+  }
+}
+
+// A try whose own node could not judge it (the agent was lost) is judged on any
+// node of its pool. When that fails too, a try whose command ran and failed
+// still ends the unit; any other counts as infrastructure.
+def judgeElsewhere(Map u, Map a, String pool, List failed) {
+  try {
+    waiting[u.name] = 'a node'
+    node(pool) {
+      waiting.remove(u.name)
+      try {
+        judge(a, pool, failed, false)
+      } finally {
+        wipeWorkspace()
+      }
+    }
+  } catch (Throwable e) {
+    if (endStatus(e, [start: 1L, stage: 'run']) == null) {
+      noteOuterLimit()
+      throw e
+    }
+    echo "unit ${u.name}: try ${a.n} not judged: ${e}"
+  }
+  if (!a.verdict || !a.next) {
+    boolean commandFailed = a.stage == 'run' && a.status != 'lost' && a.status != 'bound' && a.status != '-1'
+    a.verdict = commandFailed ? 'stop: not judged' : a.n < 3 ? 'retry: not judged' : 'stop: infrastructure: not judged on 3 nodes'
+    a.next = pool
+  }
+}
+
+// The outcome a judged try has in the timing table (ci/cause.sh and
+// ci/attempts-summary.sh read it): fail:<status>, fail:timeout or infra:<why>.
+@NonCPS
+String outcomeOf(Map a) {
+  String cause = a.verdict.substring(a.verdict.indexOf(' ') + 1)
+  if (cause == 'test failure') {
+    return "fail:${a.status}"
+  }
+  if (a.status == 'bound' || (a.stage == 'run' && a.status == '124')) {
+    return 'fail:timeout'
+  }
+  return 'infra:' + slug(cause.replaceFirst('^infrastructure: ', '').replaceFirst(' on [0-9]+ nodes$', ''))
+}
+
+// The one way a unit takes a node (R5, see the header). u: name, minutes (the
+// lane's own bound) or kind (BOUND_MINUTES), label (the pool its node comes
+// from, amd64Label() when unset), body (closure on the node, returns the
+// command's exit status), needs (stash names to unstash first), prepare
+// (closure that fetches further inputs), extraStash (closure on the node, after
+// a run).
 def runUnit(Map u) {
   def attempts = []
   attemptLog[u.name] = attempts
-  int infra = 0
-  int maxAttempts = u.maxAttempts ?: 4
+  String pool = u.label ?: amd64Label()
+  String label = pool
+  int bound = boundMinutes(u)
+  List failed = []
   while (true) {
-    def a = [n: attempts.size() + 1, label: AMD, node: null, queued: nowMs(), start: 0L, end: 0L, outcome: null]
+    def a = [n: attempts.size() + 1, label: label, node: null, queued: nowMs(), start: 0L, end: 0L,
+             stage: 'docker', status: null, verdict: null, next: null, outcome: null]
     attempts << a
-    // The cleanup id comes from ci/attempt-id.sh (tested by ci/repocheck): it
-    // names the job, because build numbers repeat across branches and PR-1 #3's
-    // cleanup once removed PR-2 #3's running E2E container. It is set on the node
-    // once the checkout has the script; until then the attempt has started no
-    // container, so a null id means there is nothing to clean up.
-    String runId = null
     try {
-      // Queue wait (no free executor) is capped: 30 minutes (queueCapped).
-      queueCapped(a) {
-        node(AMD) {
-          a.node = env.NODE_NAME
-          a.start = nowMs()
-          echo "unit ${u.name}: attempt ${a.n} of at most ${maxAttempts} on ${env.NODE_NAME}"
-          try {
-            // One hard limit per attempt, no inner activity timeout: when the
-            // hard limit fired first, the orphaned activity timer later found
-            // no thread and Jenkins force-killed the whole build (#12).
-            timeout(time: u.minutes, unit: 'MINUTES') {
-              if (sh(returnStatus: true, script: 'docker info >/dev/null 2>&1') != 0) {
-                a.outcome = 'infra:docker'
-                return
-              }
-              checkout scm
-              sh 'git clean -ffdxq'
-              // A node taken just past the cap (the watcher polls every 10 s):
-              // ci/queue-cap.sh decides, and the attempt is infrastructure.
-              int waited = (int) ((a.start - a.queued) / 1000)
-              if (sh(returnStatus: true, script: "ci/queue-cap.sh ${waited} ${QUEUE_CAP_MINUTES}") != 0) {
-                a.outcome = 'infra:queue-wait'
-                return
-              }
-              if (!commitSha) {
-                commitSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
-                imageVersion = sh(returnStdout: true, script: 'git describe --tags --exact-match HEAD 2>/dev/null || git rev-parse --short=7 HEAD').trim()
-              }
-              if (ciImage() != 0) {
-                a.outcome = 'infra:ci-image'
-                return
-              }
-              runId = sh(returnStdout: true, script: "ci/attempt-id.sh '${env.JOB_NAME}' '${env.BUILD_NUMBER}' '${u.name}' '${a.n}'").trim()
-              (u.needs ?: []).each { unstash it }
-              // The command's bound (unitSh): the attempt's limit less what
-              // checkout and the image build used and 2 minutes for the summary.
-              int left = u.minutes * 60 - (int) ((nowMs() - a.start) / 1000) - 120
-              withEnv(["RALPHD_RUN_ID=${runId}", "BOARD_CI_SHA=${commitSha}",
-                       "BOARD_IMAGE_REVISION=${commitSha}", "BOARD_IMAGE_VERSION=${imageVersion}",
-                       "BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_SAMPLE=${u.sample ? 'yes' : ''}", "BOARD_UNIT_SAMPLES_FILE=${u.sample ? u.samples : ''}", "BOARD_CI_CPUS=${u.cpus ?: ''}", "BOARD_UNIT_BOUND_SECONDS=${left > 60 ? left : 60}"]) {
-                int rc = u.body()
-                // -1: the durable-task wrapper died (agent restart killed its
-                // process group), so the command never finished. 124: the
-                // command outlived its bound and ci/unitrun.sh cut it: the
-                // unit's own timeout, with its results kept.
-                a.outcome = rc == 0 ? 'pass' : rc == -1 ? 'infra:process-lost' : rc == 124 ? 'fail:timeout' : "fail:${rc}"
-                if (a.outcome != 'pass') {
-                  // ci/rerun-decision.sh: exit 0 only for an infra:* outcome.
-                  a.rerun = sh(returnStatus: true, script: "ci/rerun-decision.sh '${a.outcome}'") == 0
-                }
-              }
-              stash name: 'res-' + slug(u.name), includes: 'ci-results/**',
-                    excludes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
-              stashedUnits[u.name] = true
-              a.stashed = true
-              if (u.extraStash) {
-                u.extraStash()
-              }
-            }
-          } finally {
-            // Sibling and Testcontainers containers of this attempt, by exact
-            // ID. Bounded: on a lost agent this would wait for it forever.
-            try {
-              timeout(time: 3, unit: 'MINUTES') {
-                if (runId) {
-                  sh(returnStatus: true, script: """
-                    ids=\$(docker ps -aq --filter label=ralphd.run=${runId})
-                    [ -z "\$ids" ] || { echo "removing leftover containers: \$ids"; docker rm -f \$ids; }
-                  """)
-                }
-              }
-            } catch (Throwable c) {
-              echo "unit ${u.name}: container cleanup on ${a.node} skipped: ${c}"
-            }
-            // An attempt cut off before its stash (its own limit fired, or the
-            // agent went away) keeps what its command had written so far: it
-            // leaves unit-cut-<unit>.txt (how it was cut), stashes ci-results so
-            // Quality and the report read the partial JUnit files and logs and
-            // name the unit (ci/qualitycheck's units gate), and archives them too
-            // (PR-1 #8 lost a cut E2E's playwright.log and JUnit files). The post
-            // report wipes ci-results in this workspace.
-            if (!a.stashed && a.outcome == null) {
-              try {
-                timeout(time: 3, unit: 'MINUTES') {
-                  sh(returnStatus: true, script: """
-                    mkdir -p ci-results
-                    echo "unit ${u.name}: attempt ${a.n} cut at ${u.minutes} min (the attempt's own limit) or lost with its agent; the results it had written so far are kept" > ci-results/unit-cut-${slug(u.name)}.txt
-                  """)
-                  stash name: 'res-' + slug(u.name), includes: 'ci-results/**',
-                        excludes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
-                  stashedUnits[u.name] = true
-                  archiveArtifacts artifacts: 'ci-results/*.log, ci-results/junit-*.xml, ci-results/flaky-*.txt, ci-results/unit-cut-*.txt, ci-results/mutation/*.json, ci-results/mutation-units/*/*.json', allowEmptyArchive: true
-                }
-              } catch (Throwable c) {
-                echo "unit ${u.name}: partial results on ${a.node} not kept: ${c}"
-              }
-            }
-            // Agents are ephemeral: the workspace goes with the attempt, after the
-            // results are stashed (the stash is on the controller).
-            wipeWorkspace()
+      waiting[u.name] = 'a node'
+      node(label) {
+        waiting.remove(u.name)
+        a.node = env.NODE_NAME
+        a.start = nowMs()
+        echo "unit ${u.name}: try ${a.n} on ${env.NODE_NAME}, bound ${bound} minutes"
+        try {
+          tryUnit(u, a, bound)
+          if (a.status != '0') {
+            judge(a, pool, failed + [a.node], true)
           }
+        } finally {
+          cleanUpTry(u, a, bound)
         }
       }
     } catch (Throwable e) {
-      String why = (a.capped && !isSuperseded()) ? 'infra:queue-wait' : classify(e, a)
-      if (why == null) {
+      String status = endStatus(e, a)
+      if (status == null) {
         a.outcome = 'aborted'
         a.end = nowMs()
+        noteOuterLimit()
         if (supersededBy(e)) {
           endSuperseded()
         }
         throw e
       }
-      a.outcome = why
-      echo "unit ${u.name}: attempt ${a.n} on ${a.node ?: '(none)'} failed: ${why} (${e})"
+      // A try that had already ended keeps its own status.
+      a.status = a.status ?: status
+      echo "unit ${u.name}: try ${a.n} on ${a.node ?: '(none)'}: ${e}"
     }
     a.end = nowMs()
-    if (a.outcome == 'pass') {
+    if (a.status == '0') {
+      a.outcome = 'pass'
       results[u.name] = 'pass'
       return
     }
-    // Superseded (R8): an attempt the stop cut short (its command killed, its
-    // steps terminated) is neither rerun nor judged; nothing more runs here.
+    // Superseded (R8): a try the stop cut short (its command killed, its steps
+    // terminated) is neither rerun nor judged; nothing more runs here.
     if (isSuperseded()) {
+      a.outcome = 'aborted'
       endSuperseded()
       results[u.name] = 'fail'
-      error("${u.name}: stopped, a newer build of this branch superseded this one (" + attemptSummary(attempts) + ')')
+      error("${u.name}: stopped, a newer build of this branch superseded this one")
     }
-    if (a.outcome == 'fail:timeout') {
-      // Its own bound: failing again would take the same time, so no rerun.
+    if (a.node) {
+      failed << a.node
+    }
+    if (!a.verdict || !a.next) {
+      judgeElsewhere(u, a, pool, failed)
+    }
+    a.outcome = outcomeOf(a)
+    echo "unit ${u.name}: try ${a.n} on ${a.node ?: '(none)'}: ${a.verdict}"
+    if (!a.verdict.startsWith('retry:')) {
       results[u.name] = 'fail'
-      error("${u.name}: timed out after ${u.minutes} minutes on ${a.node}, not retried (" + attemptSummary(attempts) + ')')
+      error("${u.name}: ${a.verdict.substring(a.verdict.indexOf(' ') + 1)} (" + attemptSummary(attempts) + ')')
     }
-    // ci/rerun-decision.sh already answered for an outcome reached on the
-    // node. One classified off a node (no node, agent lost: the exception
-    // path) has nothing to run it on, and is rerun only if infrastructure.
-    boolean again = a.rerun != null ? a.rerun : a.outcome.startsWith('infra')
-    if (!again) {
-      // A failed command is a result, not an accident: no rerun, no UNSTABLE.
-      results[u.name] = 'fail'
-      error("${u.name}: failed, not rerun (" + attemptSummary(attempts) + ')')
-    }
-    infra++
-    if (infra >= 3 || attempts.size() >= maxAttempts) {
-      results[u.name] = 'fail'
-      error("${u.name}: gave up after ${attempts.size()} attempt" + (attempts.size() == 1 ? '' : 's') + ' (' + attemptSummary(attempts) + ')')
-    }
+    label = a.next
   }
 }
 
-// "3 infrastructure failures, 1 test failure: int21h-ws infra:no-node, ..."
+// "2 infrastructure failures, 1 timeout: node-a infra:docker-unavailable, ..."
 @NonCPS
 String attemptSummary(List attempts) {
-  int fails = attempts.count { it.outcome?.startsWith('fail') }
+  int timeouts = attempts.count { it.outcome == 'fail:timeout' }
+  int fails = attempts.count { it.outcome?.startsWith('fail') } - timeouts
   int infras = attempts.count { it.outcome?.startsWith('infra') }
   def parts = []
   if (infras) {
-    String waits = ''
-    int queued = attempts.count { it.outcome == 'infra:queue-wait' }
-    if (queued) {
-      waits = " (${queued} queue wait over ${QUEUE_CAP_MINUTES} min)"
-    }
-    parts << "${infras} infrastructure failure" + (infras == 1 ? '' : 's') + waits
+    parts << "${infras} infrastructure failure" + (infras == 1 ? '' : 's')
+  }
+  if (timeouts) {
+    parts << "${timeouts} timeout" + (timeouts == 1 ? '' : 's')
   }
   if (fails) {
     parts << "${fails} test failure" + (fails == 1 ? '' : 's')
@@ -750,12 +855,14 @@ Map mutationPlan() {
   String groups = FULL_MUTATION.collect { "'" + it.dir + '=' + it.lanes + "'" }.join(' ')
   boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
   String weekly = timer ? 'BOARD_MUTATION_WEEKLY_FULL=yes ' : ''
-  def u = [name: 'Mutation plan', minutes: 15, maxAttempts: 2,
-           body: {
+  def u = [name: 'Mutation plan', minutes: 15,
+           prepare: {
              copyArtifacts projectName: env.JOB_NAME, selector: specific(env.CI_MUTATION_REF), optional: true,
                            filter: 'ci-results/mutation/*.json, ci-results/mutation/unit-verdict.txt, ci-results/mutation/stryker/mutation.json, ci-results/commit.txt, ci-results/release-candidate.json',
                            target: 'mutation-ref-raw', fingerprintArtifacts: false
-             int rc = sh(returnStatus: true, script: weekly + 'ci/run.sh ci/mutation-plan.sh mutation-ref-raw ci-results/mutation-ref ci/quality.json ci-results/mutation-plan.txt ' + groups)
+           },
+           body: {
+             int rc = unitStep(weekly + 'ci/run.sh ci/mutation-plan.sh mutation-ref-raw ci-results/mutation-ref ci/quality.json ci-results/mutation-plan.txt ' + groups)
              if (rc == 0) {
                mutationPlanText = readFile('ci-results/mutation-plan.txt')
              }
@@ -786,7 +893,7 @@ Map mutationPlan() {
 def runFullMutation(Map plan) {
   def selected = FULL_MUTATION.findAll { plan == null || plan['group.' + it.dir] }
   // Thread budget (see the header): nproc/4 workers per unit with four units
-  // (the whole host's workers stay nproc), nproc/3 with three, nproc/2 with
+  // or more (the four int21h-ws runs at once make nproc), nproc/3 with three, nproc/2 with
   // at most two. Stryker (lane base's unit, after its gremlins) gets half
   // the threads, beside the other units' gremlins.
   String share = selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'
@@ -795,11 +902,10 @@ def runFullMutation(Map plan) {
   def branches = [:]
   selected.each { m ->
     String lanes = plan == null ? m.lanes : plan['group.' + m.dir]
-    def u = [name: m.name, minutes: 145, maxAttempts: 1, waitFor: m.waitFor,
+    def u = [name: m.name, kind: 'mutation', waitFor: m.waitFor,
              needs: ['web-dist'],
              body: { unitSh(script: fullTune + " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") }]
-    // 4 executors: Stability holds one, the three units without waitFor the rest;
-    // the fourth unit waits for Stability's signal (no executor held) and takes its.
+    // The last unit waits for Stability's signal (no executor held).
     branches[u.name] = unitBranch(u)
   }
   if (branches) {
@@ -819,7 +925,7 @@ def runFullMutation(Map plan) {
                   }
                 }
                 def dirs = selected.collect { 'ci-results/mutation-units/' + it.dir } + (plan == null ? [] : ['ci-results/mutation-ref'])
-                sh(returnStatus: true, script: 'ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))
+                unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))
               }]
   // No stage of its own: it runs inside the declarative Mutation stage, and its
   // catchError marks that stage red (a stage nested in it would take the mark
@@ -849,17 +955,19 @@ def unitMarkingStage(Map u) {
     try {
       if (u.waitFor && env.CI_NIGHTLY == 'true') {
         // A unit that starts only once another has ended, pass or fail: it
-        // waits for the signal without holding an executor, so the node
-        // request it then makes is not queued behind the one it waits for
-        // (the queue cap would end it). Without that unit in the build
-        // (CI_NIGHTLY is not set) there is no signal and nothing to wait for.
+        // waits for the signal without holding an executor. Without that unit
+        // in the build (CI_NIGHTLY is not set) there is no signal and nothing
+        // to wait for.
+        waiting[u.name] = "the ${u.waitFor} unit"
         waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }
       }
       if (u.after) {
         // A unit that needs another's stash waits for it without holding an
         // executor, and does not run when that unit left no build to use.
+        waiting[u.name] = "the ${u.after} unit"
         waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }
         if (results[u.after] != 'pass') {
+          waiting.remove(u.name)
           results[u.name] = 'fail'
           error("${u.name}: not run, the ${u.after} unit it needs did not pass")
         }
@@ -898,11 +1006,10 @@ pipeline {
     // push build (it ends ABORTED, endSuperseded()), and waits behind a
     // nightly or parameterized one.
     disableConcurrentBuilds(abortPrevious: supersedable())
-    // A backstop only: every unit has its own bound. Core (Suite's 120 on a nightly or E2E's 60
-    // minutes on a push build at worst, then Quality), the mutation plan, a 145-minute
-    // mutation unit after a stability wait, the gate, and Perf; a nightly
-    // takes about an hour (incremental) to 130 minutes (full).
-    timeout(time: 300, unit: 'MINUTES')
+    // The outer limit (outerMinutes()): every unit has its own bound, and
+    // this one ends a build whose units are still waiting for a node, which it
+    // then names (noteOuterLimit()).
+    timeout(time: outerMinutes(), unit: 'MINUTES')
     copyArtifactPermission('/village-hall/release,/village-hall/ci/*')
   }
 
@@ -912,7 +1019,7 @@ pipeline {
     booleanParam(name: 'MUTATION', defaultValue: false,
                  description: 'Mutation testing in diff mode: only the lines changed since the merge base with main (on main: since HEAD~1), after Core (beside Stability if extended)')
     booleanParam(name: 'MUTATION_FULL', defaultValue: false,
-                 description: 'Full mutation testing: every package and Stryker in four parallel units and one gate (145-minute limit per unit), as the nightly build of main does on Sundays')
+                 description: 'Full mutation testing: every package and Stryker in five parallel units and one gate (120-minute bound per unit), as the nightly build of main does on Sundays')
     choice(name: 'MUTATION_MODE', choices: ['incremental', 'full'],
            description: 'Mutation of the nightly of main (the timer, or EXTENDED=true on main): incremental reuses the last full run\'s reports of every package no change since could reach and runs the rest (full on Sundays, with no full run to reuse, or when a shared input changed); full runs every package')
   }
@@ -935,6 +1042,7 @@ pipeline {
           boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
           boolean nightly = params.EXTENDED || timer
           env.CI_NIGHTLY = nightly ? 'true' : 'false'
+          echo "pool '${poolLabel()}', online: ${labelNodes(poolLabel()).join(', ')}"
           // Mutation's mode (see the header): MUTATION_FULL forces full, the
           // nightly of main runs MUTATION_MODE, MUTATION alone is diff mode.
           boolean nightlyMutation = timer || (params.EXTENDED && env.BRANCH_NAME == 'main')
@@ -954,7 +1062,7 @@ pipeline {
           currentBuild.description = 'int21h-ws: ' + lanes.join(' + ') + (nightly ? ' (-race)' : '')
           def units = []
           // gofmt, go vet, tidy drift, golangci-lint.
-          units << [name: 'Lint', minutes: 30, cpus: 2, body: { sh(returnStatus: true, script: 'ci/run.sh ci/lint.sh') }]
+          units << [name: 'Lint', minutes: 30, cpus: 2, body: { unitStep('ci/run.sh ci/lint.sh') }]
           // The web UI, built once per build (R9 l): ci/web-build.sh writes
           // internal/webui/dist, which the unit stashes as web-dist. Suite, E2E and
           // Quality (needs, below) wait for it and unstash it, and run no web build
@@ -962,7 +1070,7 @@ pipeline {
           // image embeds it too (ci/image-build.sh passes it as the Dockerfile's named
           // context `web`).
           units << [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
-                    body: { sh(returnStatus: true, script: 'ci/run.sh ci/web-build.sh') },
+                    body: { unitStep('ci/run.sh ci/web-build.sh') },
                     extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
           // Everything but Playwright: Vitest, the Go passes and the merged files
           // (BOARD_CI_PLAYWRIGHT=skip, ci/suite.sh header), on the stashed web build.
@@ -983,18 +1091,18 @@ pipeline {
           // (ci/release-build.sh).
           units << [name: 'Image', minutes: 30, cpus: 1, signal: 'Image', after: 'Web UI', needs: ['web-dist'],
                     body: {
-                      int rc = sh(returnStatus: true, script: 'ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"')
+                      int rc = unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"')
                       if (rc != 0) {
                         return rc
                       }
                       // The release dry run (SPEC 12.5): every asset built at this commit and
                       // checked, nothing published.
-                      sh(returnStatus: true, script: 'ci/release-check.sh "$BOARD_CI_OUT"')
+                      unitStep('ci/release-check.sh "$BOARD_CI_OUT"')
                     },
                     extraStash: { stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true }]
           units << [name: 'Allure smoke', minutes: 15, cpus: 1,
                     body: {
-                      sh(returnStatus: true, script: '''
+                      unitStep('''
                         set -e
                         mkdir -p allure-smoke/fixture/allure-results
                         BOARD_ALLURE_FIXTURE_OUT=/w/allure-smoke/fixture/allure-results \
@@ -1007,7 +1115,9 @@ pipeline {
           // The quality gates read Suite's coverage, E2E's results and Image's tar: wait for all three.
           branches['Quality'] = {
             stage('Quality') {
+              waiting['Quality'] = 'the Suite, E2E and Image units'
               waitUntil(initialRecurrencePeriod: 15000) { signals['Suite'] == true && signals['E2E'] == true && signals['Image'] == true }
+              waiting.remove('Quality')
               catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                 env.QUALITY_RESULT = 'failing'
                 // A unit that left no stash at all (it never got a node, or its
@@ -1025,17 +1135,20 @@ pipeline {
                            if (env.CI_NIGHTLY == 'true') {
                              // Nightly only (concurrent builds share the volume): fresh govulncheck
                              // data, and the Go build cache bounded by BOARD_CI_GOCACHE_MAX_MB.
-                             sh "ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'"
+                             int trim = unitStep("ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'", 'trim')
+                             if (trim != 0) {
+                               return trim
+                             }
                            }
                            // Quality builds no web UI: it unstashes the Web UI unit's dist
                            // (needs above). It runs `npm ci` only because crap-ts and the
                            // openapi gates read web/node_modules, which Suite installed in
                            // its own workspace, not this one.
-                           int rc = sh(returnStatus: true, script: "ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'")
+                           int rc = unitStep("ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'", 'npm')
                            if (rc != 0) {
                              return rc
                            }
-                           int gates = sh(returnStatus: true, script: 'ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred')
+                           int gates = unitStep('ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred', 'gates')
                            // The gates' own status, for ci/cause.sh: a unit failure that
                            // ci/pkgtime's trusted-load line explains is a timing cause only when
                            // the gates passed (quality-gates-rc.txt is 0).
@@ -1057,7 +1170,7 @@ pipeline {
                            // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
                            String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
                            String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
-                           int budgets = sh(returnStatus: true, script: "ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}")
+                           int budgets = unitStep("ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}", 'budgets')
                            gates != 0 ? gates : budgets
                          }])
                 env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
@@ -1084,10 +1197,10 @@ pipeline {
               // its own stage and log (ci-results/stability/run-<i>/). The
               // unit fails when any run fails, with no rerun of the three runs;
               // stability.sh prints only at the end (11 min each).
-              def u = [name: 'Stability runs', minutes: 40, signal: 'Stability',
+              def u = [name: 'Stability runs', kind: 'stability', signal: 'Stability',
                        needs: ['web-dist'],
                        body: {
-                         sh '''
+                         int clones = unitStep('''
                            set -e
                            for i in 1 2 3; do
                              rm -rf "stability-$i" "$BOARD_CI_OUT/stability/run-$i"
@@ -1105,7 +1218,10 @@ pipeline {
                              cp -a internal/webui/dist/. "stability-$i/internal/webui/dist/"
                              mkdir -p "$BOARD_CI_OUT/stability/run-$i"
                            done
-                         '''
+                         ''', 'clones')
+                         if (clones != 0) {
+                           return clones
+                         }
                          // Run 3 at go test -parallel 1 (ci/stability.sh, BOARD_STABILITY_PARALLEL):
                          // a test racing a wall-clock instant against its queue time fails there every time.
                          def rcs = [:]
@@ -1114,7 +1230,7 @@ pipeline {
                          [1, 2, 3].each { i ->
                            runs["Stability ${i}"] = {
                              stage("Stability ${i}") {
-                               rcs[i] = sh(returnStatus: true, script: "cd stability-${i} && ${i == 3 ? 'BOARD_STABILITY_PARALLEL=1 ' : ''}TMPDIR=\"\$WORKSPACE/\$BOARD_CI_OUT/stability/run-${i}\" ci/stability.sh 1")
+                               rcs[i] = unitStep("cd stability-${i} && ${i == 3 ? 'BOARD_STABILITY_PARALLEL=1 ' : ''}TMPDIR=\"\$WORKSPACE/\$BOARD_CI_OUT/stability/run-${i}\" ci/stability.sh 1", "stability-${i}")
                                if (rcs[i] != 0) {
                                  // The run's stage turns red; the unit judges the build.
                                  catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
@@ -1160,13 +1276,15 @@ pipeline {
               } else if (env.CI_MUTATION_MODE == 'full') {
                 runFullMutation(null)
               } else {
-                def u = [name: 'Mutation diff', minutes: 45,
+                def u = [name: 'Mutation diff', kind: 'mutation',
                          needs: ['web-dist'],
-                         body: {
+                         prepare: {
                            mutationBase = mutationDiffBase()
                            currentBuild.description = currentBuild.description.replaceAll('mutation\\(diff[^)]*\\)', "mutation(diff ${mutationBase.take(7)})")
-                           sh(returnStatus: true, script: "BOARD_MUTATION_DIFF=${mutationBase} " + tune +
-                                                          ' ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all')
+                         },
+                         body: {
+                           unitStep("BOARD_MUTATION_DIFF=${mutationBase} " + tune +
+                                    ' ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all')
                          }]
                 // The declarative Mutation stage is its stage: a red unit marks it.
                 catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
@@ -1210,7 +1328,7 @@ pipeline {
           // timing cause (with the harness's recorded status at 0); any other failure,
           // perf.json that cannot be written back among them, is 1.
           def perf = [name: 'Perf', minutes: 30,
-                      body: { sh(returnStatus: true, script: '''
+                      body: { unitStep('''
 rc=0
 ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?
 echo "$rc" > "$BOARD_CI_OUT/perf-harness-rc.txt"
@@ -1235,10 +1353,11 @@ exit $rc
           echo timingReport()
           return
         }
+        noteOuterLimit()
         // The report on one pool node over every unit's stash.
         try {
           timeout(time: 30, unit: 'MINUTES') {
-            node(AMD) {
+            node(amd64Label()) {
               try {
                 sh 'rm -rf ci-results ci-summary allure-report previous'
                 // The report runs the build's own scripts (ci/flakygate.sh, ci/cause.sh,
@@ -1332,7 +1451,7 @@ exit $rc
                   }
                 }
                 // ci/attempts-summary.sh's line, via ci/jenkins-report.sh: the
-                // infrastructure attempts, naming each queue wait past the cap.
+                // infrastructure attempts.
                 String infraAttempts = fileExists('ci-summary/attempts.txt') ? readFile('ci-summary/attempts.txt').trim() : ''
                 addSummary(icon: 'symbol-time-outline plugin-ionicons-api',
                            text: 'Distributed: ' + attemptLog.size() + ' units on ' +
@@ -1370,7 +1489,7 @@ exit $rc
         // agent none: notifyTelegram's sh needs a workspace.
         try {
           timeout(time: 10, unit: 'MINUTES') {
-            node(AMD) {
+            node(amd64Label()) {
               try {
                 notifyTelegram(notifyOn: 'ALL', silent: watched ? null : true,
                                extra: 'distributed' + (env.CI_NIGHTLY == 'true' ? ', extended lane' : '') +

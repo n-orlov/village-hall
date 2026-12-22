@@ -95,8 +95,8 @@ func TestMutationScriptWithoutAnAttemptLabelPassesNoOtherBoardVariable(t *testin
 func TestJenkinsfileMutationUnitRunsUnderTheAttemptRunID(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	for _, want := range []string{
-		`withEnv(["RALPHD_RUN_ID=${runId}"`,
-		"docker ps -aq --filter label=ralphd.run=${runId}",
+		`withEnv(["RALPHD_RUN_ID=${a.runId}"`,
+		"docker ps -aq --filter label=ralphd.run=${a.runId}",
 		"docker rm -f \\$ids",
 	} {
 		if !strings.Contains(jf, want) {

@@ -28,7 +28,7 @@ func causeProblems(jf string) []string {
 	}
 	// The report node runs the script from the build's own checkout: a report
 	// workspace no unit used has no ci/summary.sh.
-	node := strings.Index(tail, "node(AMD) {")
+	node := strings.Index(tail, "node(amd64Label()) {")
 	checkout := strings.Index(tail, "checkout scm")
 	if node < 0 || checkout < node || checkout > call || strings.Contains(tail[node:checkout], "}") {
 		problems = append(problems, "the report node does not check out the source before it runs ci/summary.sh --cause")

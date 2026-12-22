@@ -241,58 +241,6 @@ func TestE2EUnitKeepsHeadroomUnderItsBound(t *testing.T) {
 	}
 }
 
-// timeoutPolicyProblems: a unit that ran out its own bound on a node is a
-// failure that runUnit does not retry, before it reaches the branch that decides on a rerun;
-// a wait with no node is infrastructure and keeps its retries.
-func timeoutPolicyProblems(jf string) []string {
-	var problems []string
-	classify := functionBody(jf, "String classify(Throwable e, Map a) {")
-	if !strings.Contains(classify, "return a.node ? 'fail:timeout' : 'infra:no-node'") {
-		problems = append(problems, "classify does not make a timeout on a node a failure and one with no node an infrastructure failure")
-	}
-	if strings.Contains(classify, "infra:timeout") {
-		problems = append(problems, "classify still calls a unit's own timeout infrastructure")
-	}
-	run := functionBody(jf, "def runUnit(Map u) {")
-	own := strings.Index(run, "if (a.outcome == 'fail:timeout') {")
-	rerun := strings.Index(run, "if (!again) {")
-	if own < 0 {
-		problems = append(problems, "runUnit has no branch for a unit's own timeout")
-	} else {
-		branch := run[own:]
-		if end := strings.Index(branch, "\n    }\n"); end >= 0 {
-			branch = branch[:end]
-		}
-		if !strings.Contains(branch, "results[u.name] = 'fail'") || !strings.Contains(branch, "error(") {
-			problems = append(problems, "a unit's own timeout does not fail the unit")
-		}
-		if strings.Contains(branch, "continue") || strings.Contains(branch, "rerun = true") {
-			problems = append(problems, "a unit's own timeout is retried")
-		}
-		if rerun >= 0 && own > rerun {
-			problems = append(problems, "the own-timeout branch comes after the rerun branch, which would rerun it")
-		}
-	}
-	if strings.Contains(run, "45 + u.minutes") {
-		problems = append(problems, "queue wait is capped at the unit's bound plus 45 minutes again, not at 30 (queuecap_test.go pins the cap)")
-	}
-	if !strings.Contains(run, "infra++") || !strings.Contains(run, "if (infra >= 3 || attempts.size() >= maxAttempts) {") {
-		problems = append(problems, "infrastructure failures no longer keep their retries")
-	}
-	return problems
-}
-
-func TestJenkinsfileDoesNotRetryAUnitsOwnTimeout(t *testing.T) {
-	jf := readRepoFile(t, "Jenkinsfile")
-	expectProblems(t, jf, timeoutPolicyProblems, map[string]string{
-		"own timeout counted as infra": replaceOnce(t, jf, "return a.node ? 'fail:timeout' : 'infra:no-node'", "return a.node ? 'infra:timeout' : 'infra:no-node'"),
-		"no-node timeout not infra":    replaceOnce(t, jf, "return a.node ? 'fail:timeout' : 'infra:no-node'", "return 'fail:timeout'"),
-		"no own-timeout branch":        replaceOnce(t, jf, "if (a.outcome == 'fail:timeout') {", "if (a.outcome == 'fail:never') {"),
-		"own timeout rerun":            replaceOnce(t, jf, "      results[u.name] = 'fail'\n      error(\"${u.name}: timed out", "      rerun = true\n      continue\n      results[u.name] = 'fail'\n      error(\"${u.name}: timed out"),
-		"infra retries dropped":        replaceOnce(t, jf, "if (infra >= 3 || attempts.size() >= maxAttempts) {", "if (true) {"),
-	})
-}
-
 // qualityReadsBothUnitsProblems: Quality waits for and unstashes both Suite's
 // and E2E's results, and a unit that left no stash is named.
 func qualityReadsBothUnitsProblems(jf string) []string {
@@ -336,13 +284,13 @@ func TestJenkinsfileQualityReadsBothSuiteAndE2E(t *testing.T) {
 // run is otherwise the only record of which tests failed.
 func partialResultsProblems(jf string) []string {
 	var problems []string
-	run := functionBody(jf, "def runUnit(Map u) {")
-	if !strings.Contains(run, "a.stashed = true") {
-		problems = append(problems, "runUnit does not record that an attempt stashed")
+	if !strings.Contains(functionBody(jf, "def tryUnit(Map u, Map a, int bound) {"), "a.stashed = true") {
+		problems = append(problems, "tryUnit does not record that a try stashed")
 	}
-	i := strings.Index(run, "if (!a.stashed && a.outcome == null) {")
+	run := functionBody(jf, "def cleanUpTry(Map u, Map a, int bound) {")
+	i := strings.Index(run, "if (!a.stashed && (a.stage == 'run' || a.status == 'bound')) {")
 	if i < 0 {
-		return append(problems, "runUnit does not archive an attempt cut off before its stash")
+		return append(problems, "cleanUpTry does not archive a try cut off before its stash")
 	}
 	if !strings.Contains(run[i:], "archiveArtifacts artifacts: 'ci-results/*.log, ci-results/junit-*.xml") {
 		problems = append(problems, "a cut-off attempt does not archive its logs and JUnit files")
@@ -353,8 +301,8 @@ func partialResultsProblems(jf string) []string {
 func TestJenkinsfileArchivesACutOffUnitsPartialResults(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, partialResultsProblems, map[string]string{
-		"stash not recorded": replaceOnce(t, jf, "              a.stashed = true\n", ""),
-		"no archive branch":  replaceOnce(t, jf, "if (!a.stashed && a.outcome == null) {", "if (false) {"),
+		"stash not recorded": replaceOnce(t, jf, "      a.stashed = true\n", ""),
+		"no archive branch":  replaceOnce(t, jf, "if (!a.stashed && (a.stage == 'run' || a.status == 'bound')) {", "if (false) {"),
 		"logs not archived":  replaceOnce(t, jf, "archiveArtifacts artifacts: 'ci-results/*.log, ci-results/junit-*.xml", "archiveArtifacts artifacts: 'ci-results/none"),
 	})
 }
@@ -366,10 +314,10 @@ func TestJenkinsfileArchivesACutOffUnitsPartialResults(t *testing.T) {
 // own file only exists once its run ends.
 func cutUnitStashProblems(jf, config, suite string) []string {
 	var problems []string
-	run := functionBody(jf, "def runUnit(Map u) {")
-	i := strings.Index(run, "if (!a.stashed && a.outcome == null) {")
+	run := functionBody(jf, "def cleanUpTry(Map u, Map a, int bound) {")
+	i := strings.Index(run, "if (!a.stashed && (a.stage == 'run' || a.status == 'bound')) {")
 	if i < 0 {
-		return append(problems, "runUnit has no branch for an attempt cut off before its stash")
+		return append(problems, "cleanUpTry has no branch for a try cut off before its stash")
 	}
 	branch := run[i:]
 	for _, want := range []string{"unit-cut-${slug(u.name)}.txt", "stash name: 'res-' + slug(u.name)", "stashedUnits[u.name] = true"} {
@@ -395,7 +343,7 @@ func TestJenkinsfileStashesACutOffUnitsPartialResults(t *testing.T) {
 	}
 	for name, mutated := range map[string][3]string{
 		"no cut note":        {replaceOnce(t, jf, "ci-results/unit-cut-${slug(u.name)}.txt\n", "ci-results/none\n"), config, suite},
-		"no partial stash":   {replaceOnce(t, jf, "stash name: 'res-' + slug(u.name), includes: 'ci-results/**',\n                        excludes", "stash name: 'none', includes: 'x',\n                        excludes"), config, suite},
+		"no partial stash":   {replaceOnce(t, jf, "stash name: 'res-' + slug(u.name), includes: 'ci-results/**',\n              excludes", "stash name: 'none', includes: 'x',\n              excludes"), config, suite},
 		"no reporter":        {jf, replaceOnce(t, config, "'./partial-junit-reporter.ts'", "'./none.ts'"), suite},
 		"reporter not wired": {jf, config, replaceOnce(t, suite, `E2E_PARTIAL_JUNIT="$playwright_partial"`, "E2E_NONE=1")},
 	} {

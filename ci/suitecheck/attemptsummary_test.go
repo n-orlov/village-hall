@@ -9,22 +9,23 @@ import (
 	"testing"
 )
 
-// The published summaries name every infrastructure attempt and each queue wait
-// past the 30-minute cap (R8, task 016): ci/attempts-summary.sh reads the
-// Jenkinsfile's timing table, and ci/jenkins-report.sh puts its "Unit attempts"
-// section in ci-summary/summary.md and index.html and its count line in
-// ci-summary/attempts.txt (the build page's "Distributed" line).
+// The published summaries name every infrastructure try with its reason (R5):
+// ci/attempts-summary.sh reads the Jenkinsfile's timing table, and
+// ci/jenkins-report.sh puts its "Unit attempts" section in
+// ci-summary/summary.md and index.html and its count line in
+// ci-summary/attempts.txt (the build page's "Distributed" line). Time queued
+// for a node is no try and no failure.
 
 const timingHeader = "| unit | result | attempt | node | queue (min) | run (min) | outcome |\n" +
 	"|------|--------|---------|------|-------------|-----------|---------|\n"
 
-// threeQueueWaits: E2E's first attempt was cancelled still queued, its second
-// got a node past the cap, and Suite's first waited past it too; then both ran.
-const threeQueueWaits = timingHeader +
-	"| E2E | pass | 1 | - | 30.2 | - | infra:queue-wait |\n" +
-	"| E2E | pass | 2 | int21h-ws | 30.4 | 0.3 | infra:queue-wait |\n" +
+// threeInfraTries: E2E's first two tries and Suite's first failed on
+// infrastructure; then both ran.
+const threeInfraTries = timingHeader +
+	"| E2E | pass | 1 | node-a | 30.2 | 0.1 | infra:docker-unavailable |\n" +
+	"| E2E | pass | 2 | int21h-ws | 30.4 | 0.3 | infra:agent-lost |\n" +
 	"| E2E | pass | 3 | int21h-ws | 0.5 | 21.0 | pass |\n" +
-	"| Suite | pass | 1 | int21h-ws | 31.0 | 0.2 | infra:queue-wait |\n" +
+	"| Suite | pass | 1 | int21h-ws | 31.0 | 0.2 | infra:image-pull-failed |\n" +
 	"| Suite | pass | 2 | int21h-ws | 0.1 | 12.0 | pass |\n"
 
 // report is what one ci/jenkins-report.sh run published.
@@ -88,21 +89,21 @@ func publish(t *testing.T, timing string, doctor doctoring) report {
 	return report{markdown: string(markdown), html: string(html), line: strings.TrimSpace(string(line))}
 }
 
-// queueWaitProblems: the three queue waits of threeQueueWaits are named, one row
-// each, in every published summary.
-func queueWaitProblems(r report) []string {
+// infraTryProblems: the three tries of threeInfraTries are named, one row each,
+// in every published summary.
+func infraTryProblems(r report) []string {
 	var problems []string
-	const line = "3 infrastructure attempts (3 queue waits over 30 min)"
+	const line = "3 infrastructure attempts"
 	if r.line != line {
 		problems = append(problems, "attempts.txt is "+r.line+", want "+line)
 	}
 	rows := []string{
-		"| E2E | 1 | - | 30.2 | infra:queue-wait | queue wait over 30 min |",
-		"| E2E | 2 | int21h-ws | 30.4 | infra:queue-wait | queue wait over 30 min |",
-		"| Suite | 1 | int21h-ws | 31.0 | infra:queue-wait | queue wait over 30 min |",
+		"| E2E | 1 | node-a | 30.2 | infra:docker-unavailable | docker unavailable |",
+		"| E2E | 2 | int21h-ws | 30.4 | infra:agent-lost | agent lost |",
+		"| Suite | 1 | int21h-ws | 31.0 | infra:image-pull-failed | image pull failed |",
 	}
 	if !strings.Contains(r.markdown, "### Unit attempts") || !strings.Contains(r.markdown, line) {
-		problems = append(problems, "summary.md has no Unit attempts section naming the queue waits")
+		problems = append(problems, "summary.md has no Unit attempts section naming the infrastructure tries")
 	}
 	for _, row := range rows {
 		if !strings.Contains(r.markdown, row) {
@@ -113,46 +114,47 @@ func queueWaitProblems(r report) []string {
 		problems = append(problems, "summary.md lists a passing attempt as infrastructure")
 	}
 	if !strings.Contains(r.html, "<h3>Unit attempts</h3>") || !strings.Contains(r.html, line) {
-		problems = append(problems, "index.html has no Unit attempts section naming the queue waits")
+		problems = append(problems, "index.html has no Unit attempts section naming the infrastructure tries")
 	}
-	if n := strings.Count(r.html, "<td>queue wait over 30 min</td>"); n != 3 {
-		problems = append(problems, fmt.Sprintf("index.html names %d queue waits, want 3", n))
+	if n := strings.Count(r.html, "<td>agent lost</td>"); n != 1 {
+		problems = append(problems, fmt.Sprintf("index.html names the lost agent %d times, want 1", n))
 	}
 	return problems
 }
 
-func TestPublishedSummariesNameEveryQueueWait(t *testing.T) {
-	for _, p := range queueWaitProblems(publish(t, threeQueueWaits, doctoring{})) {
+func TestPublishedSummariesNameEveryInfrastructureTry(t *testing.T) {
+	for _, p := range infraTryProblems(publish(t, threeInfraTries, doctoring{})) {
 		t.Error(p)
 	}
 }
 
-func TestQueueWaitCheckFailsForAReportThatDropsTheAttempts(t *testing.T) {
+func TestInfrastructureTryCheckFailsForAReportThatDropsTheAttempts(t *testing.T) {
 	for name, doctor := range map[string]doctoring{
 		"no Unit attempts section": {`sh "$here/attempts-summary.sh" "$timing" >> "$summary"`, `true`},
 		"no attempts.txt line":     {`sh "$here/attempts-summary.sh" --line "$timing" > ci-summary/attempts.txt`, `: > ci-summary/attempts.txt`},
 		"another timing file":      {`timing="$outdir/distributed/timing.md"`, `timing="$outdir/timing.md"`},
 	} {
-		if len(queueWaitProblems(publish(t, threeQueueWaits, doctor))) == 0 {
+		if len(infraTryProblems(publish(t, threeInfraTries, doctor))) == 0 {
 			t.Errorf("a report with %s was not caught", name)
 		}
 	}
 }
 
-func TestPublishedSummariesNameOtherInfrastructureAttemptsWithoutAQueueWait(t *testing.T) {
+// A long queue, a failed command and a timeout are no infrastructure try.
+func TestPublishedSummariesCountOnlyInfrastructureTries(t *testing.T) {
 	r := publish(t, timingHeader+
 		"| Image | pass | 1 | int21h-ws | 0.1 | 0.5 | infra:agent-lost |\n"+
-		"| Image | pass | 2 | int21h-ws | 0.1 | 4.0 | pass |\n"+
+		"| Image | pass | 2 | int21h-ws | 95.0 | 4.0 | pass |\n"+
+		"| go-01 | pass | 1 | node-a | 29.9 | 20.0 | fail:timeout |\n"+
 		"| Suite | fail | 1 | int21h-ws | 29.9 | 12.0 | fail:1 |\n", doctoring{})
 	if r.line != "1 infrastructure attempt" {
 		t.Errorf("attempts.txt is %q, want %q", r.line, "1 infrastructure attempt")
 	}
-	if !strings.Contains(r.markdown, "| Image | 1 | int21h-ws | 0.1 | infra:agent-lost | infrastructure |") {
+	if !strings.Contains(r.markdown, "| Image | 1 | int21h-ws | 0.1 | infra:agent-lost | agent lost |") {
 		t.Errorf("summary.md does not list the lost agent:\n%s", r.markdown)
 	}
-	// A wait within the cap (29.9 min) and a test failure are no queue wait.
-	if strings.Contains(r.markdown+r.html+r.line, "queue wait") || strings.Contains(r.markdown, "| Suite |") {
-		t.Errorf("a wait within the cap or a failed command is named as infrastructure:\n%s", r.markdown)
+	if strings.Contains(r.markdown+r.html+r.line, "queue wait") || strings.Contains(r.markdown, "| Suite |") || strings.Contains(r.markdown, "| go-01 |") {
+		t.Errorf("a queue wait, a timeout or a failed command is named as infrastructure:\n%s", r.markdown)
 	}
 }
 

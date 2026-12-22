@@ -45,7 +45,7 @@ func pkgtimeProblems(jf string) []string {
 	if gates < 0 || gates > i {
 		problems = append(problems, "ci/pkgtime does not run after ci/quality.sh")
 	}
-	if !strings.Contains(quality, `returnStatus: true, script: "ci/run.sh `+call+`"`) {
+	if !strings.Contains(quality, `int budgets = unitStep("ci/run.sh `+call+`", 'budgets')`) {
 		problems = append(problems, "ci/pkgtime's status is not read")
 	}
 	if !strings.Contains(quality, "gates != 0 ? gates : budgets") {
@@ -64,13 +64,13 @@ func TestQualityRunsThePackageTimeBudgetAfterTheGates(t *testing.T) {
 		"no load flag":                   replaceOnce(t, jf, ` -load \"\$BOARD_CI_OUT/load-samples-suite.txt\"`, ""),
 		"the E2E samples":                replaceOnce(t, jf, `-load \"\$BOARD_CI_OUT/load-samples-suite.txt\"`, `-load \"\$BOARD_CI_OUT/load-samples.txt\"`),
 		"race flag dropped":              replaceOnce(t, jf, "contains('-race') ? '-race' : ''", "contains('-race') ? '' : ''"),
-		"hard mode asked for":            replaceOnce(t, jf, "${raceFlag}\")", "${raceFlag} -advisory\")"),
+		"hard mode asked for":            replaceOnce(t, jf, "${raceFlag}\",", "${raceFlag} -advisory\","),
 		"race build on the plain budget": replaceOnce(t, jf, "? 'ci/pkgtime/budgets-race.json' :", "? 'ci/pkgtime/budgets.json' :"),
 		"plain build on the race budget": replaceOnce(t, jf, ": 'ci/pkgtime/budgets.json'\n", ": 'ci/pkgtime/budgets-race.json'\n"),
 		"status dropped": replaceOnce(t, jf, "gates != 0 ? gates : budgets",
 			"gates"),
-		"status not read": replaceOnce(t, jf, "int budgets = sh(returnStatus: true, script: ",
-			"int budgets = sh(script: "),
+		"status not read": replaceOnce(t, jf, "int budgets = unitStep(",
+			"unitStep("),
 		// go run makes pkgtime's budget status (3) a 1, so ci/cause.sh would
 		// never see the Quality unit's fail:3.
 		"pkgtime through go run": replaceOnce(t, jf, "ci/run.sh ci/goexec.sh ./ci/pkgtime -junit", "ci/run.sh go run ./ci/pkgtime -junit"),

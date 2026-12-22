@@ -355,10 +355,10 @@ func TestImageUnitBuildsTheImageOnce(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, imageUnitBuildsOnceProblems, map[string]string{
 		"an Image unit that builds twice": replaceOnce(t, jf,
-			`script: 'ci/release-check.sh "$BOARD_CI_OUT"')`,
-			`script: 'ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/release-check.sh "$BOARD_CI_OUT"')`),
+			`unitStep('ci/release-check.sh "$BOARD_CI_OUT"')`,
+			`unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/release-check.sh "$BOARD_CI_OUT"')`),
 		"an Image unit whose dry run builds its own image": replaceOnce(t, jf,
-			`script: 'ci/release-check.sh "$BOARD_CI_OUT"')`,
-			`script: 'ci/release-build.sh v0.0.0-dryrun "$BOARD_CI_OUT/release-dryrun"')`),
+			`unitStep('ci/release-check.sh "$BOARD_CI_OUT"')`,
+			`unitStep('ci/release-build.sh v0.0.0-dryrun "$BOARD_CI_OUT/release-dryrun"')`),
 	})
 }

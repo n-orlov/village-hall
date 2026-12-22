@@ -116,7 +116,7 @@ func imageVersionJenkinsProblems(jf string) []string {
 			problems = append(problems, "the Jenkinsfile lacks "+want)
 		}
 	}
-	set, body := strings.Index(jf, "imageVersion = sh("), strings.Index(jf, "int rc = u.body()")
+	set, body := strings.Index(jf, "imageVersion = sh("), strings.Index(jf, `a.status = "${u.body()}"`)
 	if set < 0 || body < 0 || set > body {
 		problems = append(problems, "the Jenkinsfile sets the image version after running the unit that builds the image")
 	}
@@ -144,6 +144,6 @@ func TestImageBuildAndJenkinsfilePassTheVersionArgs(t *testing.T) {
 		"no revision":                   replaceOnce(t, jf, `"BOARD_IMAGE_REVISION=${commitSha}", `, ""),
 		"a version without a tag":       replaceOnce(t, jf, "git describe --tags --exact-match HEAD 2>/dev/null || ", ""),
 		"no commit":                     replaceOnce(t, jf, "commitSha = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()", "commitSha = 'unknown'"),
-		"a version set after the build": replaceOnce(t, replaceOnce(t, jf, "imageVersion = sh(", "imageVersion = xsh("), "int rc = u.body()", "int rc = u.body()\n imageVersion = sh("),
+		"a version set after the build": replaceOnce(t, replaceOnce(t, jf, "imageVersion = sh(", "imageVersion = xsh("), `a.status = "${u.body()}"`, "a.status = \"${u.body()}\"\n imageVersion = sh("),
 	})
 }

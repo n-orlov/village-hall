@@ -1,13 +1,14 @@
 // mutationlanes_test.go pins the balance of the Jenkinsfile's full-mutation
-// units against their bound (task 012, R2; four units since task 035, after
-// #638's third unit hit its bound; per-package minutes and a headroom rule
-// since board-61, after #55's core+streams+cli-core unit was cut at its
-// 110-minute bound inside internal/cli#core). The four FULL_MUTATION units,
+// units against their bound (per-package minutes and a headroom rule since
+// board-61, after #55's core+streams+cli-core unit was cut at its 110-minute
+// bound inside internal/cli#core; five units since the bound of a mutation unit
+// is 120 minutes, R5, which four cannot keep headroom under). The five
+// FULL_MUTATION units,
 // summed over the per-package minutes measured in a full run
 // (testdata/mutation_lane_minutes.json, #53) by ci/quality.json's
 // mutation_go.lanes, plus a unit's own overhead, each predict at most the
-// table's headroom fraction (70 %) of the unit's bound, read from
-// runFullMutation in the Jenkinsfile. Every package or part is in exactly one
+// table's headroom fraction (70 %) of the unit's bound, the mutation entry of
+// the Jenkinsfile's BOUND_MINUTES. Every package or part is in exactly one
 // lane and has exactly one row, every lane sits in exactly one unit, Stryker
 // rides with lane base, and the three parts of internal/server are not all in
 // one unit. The prediction is a pure function of the Jenkinsfile text, the
@@ -73,13 +74,17 @@ func (tb laneTable) unitMinutes(lanes map[string][]string, unit []string) float6
 }
 
 // fullMutationBoundRE is runFullMutation's per-unit limit in minutes.
-var fullMutationBoundRE = regexp.MustCompile(`def u = \[name: m\.name, minutes: (\d+), maxAttempts: 1, waitFor: m\.waitFor,`)
+var fullMutationBoundRE = regexp.MustCompile(`@Field final Map BOUND_MINUTES = \[shard: \d+, stability: \d+, mutation: (\d+)\]`)
+
+// fullMutationUnit is what makes a full-mode unit a mutation unit, bound by
+// that entry.
+const fullMutationUnit = "def u = [name: m.name, kind: 'mutation', waitFor: m.waitFor,"
 
 // fullMutationBound is the full-mode units' bound in minutes, 0 when the
 // Jenkinsfile states none.
 func fullMutationBound(jf string) float64 {
 	m := fullMutationBoundRE.FindStringSubmatch(jf)
-	if m == nil {
+	if m == nil || !strings.Contains(jf, fullMutationUnit) {
 		return 0
 	}
 	n, _ := strconv.Atoi(m[1])
@@ -123,7 +128,7 @@ func tableProblems(lanes map[string][]string, tb laneTable) []string {
 	return problems
 }
 
-// laneBalanceProblems: exactly 4 units, every lane of quality.json in exactly
+// laneBalanceProblems: exactly 5 units, every lane of quality.json in exactly
 // one of them, the table well formed (tableProblems), the units' bound read
 // from the Jenkinsfile, each unit's predicted minutes at most the headroom
 // fraction of that bound, and no three internal/server parts in one unit.
@@ -215,17 +220,17 @@ func TestFullMutationUnitsAreBalancedFromTheLaneTable(t *testing.T) {
 	}
 
 	merged := replaceOnce(t,
-		replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,server-core,server-streams,cli'"),
-		"lanes: 'server-core,server-streams,cli-core'", "lanes: 'cli-core'")
+		replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,server-streams'"),
+		"lanes: 'logic,server-streams'", "lanes: 'logic'")
 	if got := laneBalanceProblems(merged, lanes, tb); len(got) == 0 {
 		t.Error("all three internal/server parts in one unit pass the balance check")
 	} else if !strings.Contains(strings.Join(got, "\n"), "parts of internal/server") {
 		t.Errorf("three server parts in one unit are not named as such: %v", got)
 	}
 	overloaded := replaceOnce(t,
-		replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,cli-core'"),
-		"lanes: 'server-core,server-streams,cli-core'", "lanes: 'server-core,server-streams'")
-	if got := laneBalanceProblems(overloaded, lanes, tb); !strings.Contains(strings.Join(got, "\n"), "unit 2 (server-ops,cli,cli-core) is predicted at") {
+		replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,cli-core'"),
+		"lanes: 'logic-rest,cli-core'", "lanes: 'logic-rest'")
+	if got := laneBalanceProblems(overloaded, lanes, tb); !strings.Contains(strings.Join(got, "\n"), "unit 3 (server-ops,server-core,cli-core) is predicted at") {
 		t.Errorf("a unit over its headroom is not named: %v", got)
 	}
 	for name, doctored := range map[string]func(laneTable) laneTable{
@@ -270,9 +275,9 @@ func TestFullMutationUnitsAreBalancedFromTheLaneTable(t *testing.T) {
 		t.Errorf("a package in two lanes is not named: %v", got)
 	}
 	for name, doctored := range map[string]string{
-		"a lane left out": replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"),
-		"a fifth unit":    replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],\n  [name: 'Mutation base+Stryker',"),
-		"no bound":        replaceOnce(t, jf, "def u = [name: m.name, minutes: ", "def u = [name: m.name, limit: "),
+		"a lane left out": replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops'"),
+		"a sixth unit":    replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation core', dir: 'core', lanes: 'server-core'],\n  [name: 'Mutation base+Stryker',"),
+		"no bound":        replaceOnce(t, jf, "def u = [name: m.name, kind: 'mutation',", "def u = [name: m.name, limit: 120,"),
 	} {
 		if len(laneBalanceProblems(doctored, lanes, tb)) == 0 {
 			t.Errorf("%s passes the balance check", name)
@@ -297,20 +302,20 @@ func TestFullMutationUnitsKeepHeadroomUnderTheirBound(t *testing.T) {
 			t.Errorf("unit %v is predicted at %.1f minutes, over %.0f %% of its %.0f-minute bound", u, m, 100*tb.Headroom, bound)
 		}
 	}
-	old := fullMutationBoundRE.ReplaceAllString(jf, "def u = [name: m.name, minutes: 110, maxAttempts: 1, waitFor: m.waitFor,")
-	if got := strings.Join(laneBalanceProblems(old, lanes, tb), "\n"); !strings.Contains(got, "(server-core,server-streams,cli-core) is predicted at") || !strings.Contains(got, "of its 110-minute bound") {
-		t.Errorf("the 110-minute bound #55 overran passes for the core+streams+cli-core unit: %q", got)
+	old := fullMutationBoundRE.ReplaceAllString(jf, "@Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 110]")
+	if got := strings.Join(laneBalanceProblems(old, lanes, tb), "\n"); !strings.Contains(got, "(logic-rest,cli-core) is predicted at") || !strings.Contains(got, "of its 110-minute bound") {
+		t.Errorf("the 110-minute bound #55 overran passes for the unit holding internal/cli#core: %q", got)
 	}
 	for name, doctored := range map[string]string{
 		"internal/cli#core with logic": replaceOnce(t,
-			replaceOnce(t, jf, "lanes: 'logic'", "lanes: 'logic,cli-core'"),
-			"lanes: 'server-core,server-streams,cli-core'", "lanes: 'server-core,server-streams'"),
-		"internal/cli#core with ops+cli": replaceOnce(t,
-			replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,cli-core'"),
-			"lanes: 'server-core,server-streams,cli-core'", "lanes: 'server-core,server-streams'"),
+			replaceOnce(t, jf, "lanes: 'logic,server-streams'", "lanes: 'logic,server-streams,cli-core'"),
+			"lanes: 'logic-rest,cli-core'", "lanes: 'logic-rest'"),
+		"internal/cli#core with ops+core": replaceOnce(t,
+			replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,cli-core'"),
+			"lanes: 'logic-rest,cli-core'", "lanes: 'logic-rest'"),
 		"internal/cli#core with base and Stryker": replaceOnce(t,
 			replaceOnce(t, jf, "lanes: 'base', waitFor", "lanes: 'base,cli-core', waitFor"),
-			"lanes: 'server-core,server-streams,cli-core'", "lanes: 'server-core,server-streams'"),
+			"lanes: 'logic-rest,cli-core'", "lanes: 'logic-rest'"),
 	} {
 		if got := strings.Join(laneBalanceProblems(doctored, lanes, tb), "\n"); !strings.Contains(got, "cli-core") || !strings.Contains(got, "is predicted at") {
 			t.Errorf("%s keeps its headroom: %q", name, got)
@@ -320,7 +325,7 @@ func TestFullMutationUnitsKeepHeadroomUnderTheirBound(t *testing.T) {
 	slow := tb.copyTable()
 	slow.Packages["internal/cli#core"] = laneMinutes{Minutes: 1.3 * tb.Packages["internal/cli#core"].Minutes, Basis: "x"}
 	slow.Packages["internal/server#streams"] = laneMinutes{Minutes: 1.3 * tb.Packages["internal/server#streams"].Minutes, Basis: "x"}
-	if got := strings.Join(laneBalanceProblems(jf, lanes, slow), "\n"); !strings.Contains(got, "(server-core,server-streams,cli-core) is predicted at") {
+	if got := strings.Join(laneBalanceProblems(jf, lanes, slow), "\n"); !strings.Contains(got, "(logic-rest,cli-core) is predicted at") {
 		t.Errorf("internal/cli#core and #streams at 1.3 times #53's minutes keep their headroom: %q", got)
 	}
 }

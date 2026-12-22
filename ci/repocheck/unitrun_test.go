@@ -256,14 +256,18 @@ func unitRunWiringProblems(jf string) []string {
 	if arrayTakeRE.MatchString(jf) {
 		problems = append(problems, "the Jenkinsfile calls take() on a split array, which the sandbox rejects")
 	}
-	run := functionBody(jf, "def runUnit(Map u) {")
-	for _, want := range []string{"BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_BOUND_SECONDS=", "rc == 124 ? 'fail:timeout'"} {
+	run := functionBody(jf, "def tryUnit(Map u, Map a, int bound) {")
+	for _, want := range []string{"BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_BOUND_SECONDS="} {
 		if !strings.Contains(run, want) {
-			problems = append(problems, "runUnit lacks "+want)
+			problems = append(problems, "tryUnit lacks "+want)
 		}
 	}
-	// The bound stays inside the attempt's own limit.
-	if !strings.Contains(run, "u.minutes * 60 - ") {
+	// A command cut by its bound (exit 124) is the unit's own timeout.
+	if !strings.Contains(functionBody(jf, "String outcomeOf(Map a) {"), "(a.stage == 'run' && a.status == '124')) {\n    return 'fail:timeout'") {
+		problems = append(problems, "an exit status of 124 is not the unit's own timeout")
+	}
+	// The bound stays inside the try's own limit.
+	if !strings.Contains(run, "bound * 60 - ") {
 		problems = append(problems, "the command's bound is not taken from the unit's limit")
 	}
 	return problems
@@ -276,10 +280,10 @@ func TestJenkinsfileRunsTheHeavyUnitsThroughUnitRun(t *testing.T) {
 		"E2E bare":             replaceOnce(t, jf, "unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh')", "sh(returnStatus: true, script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh')"),
 		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: fullTune + ", "body: { sh(returnStatus: true, script: fullTune + "),
 		"no console text":      replaceOnce(t, jf, "    echo text\n", ""),
-		"no description":       replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | '", "def ignored = ' | '"),
+		"no description":       replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + lines", "def ignored = ' | ' + lines"),
 		"array take":           replaceOnce(t, jf, "' | ' + lines.join('; ')", "' | ' + text.split('\\n').take(5).join('; ')"),
 		"array take elsewhere": replaceOnce(t, jf, "mutationPlanText.split('\\n').each { line ->", "mutationPlanText.split('\\n').take(50).each { line ->"),
-		"no 124 timeout":       replaceOnce(t, jf, "rc == 124 ? 'fail:timeout' : ", ""),
+		"no 124 timeout":       replaceOnce(t, jf, "a.status == '124'", "a.status == '125'"),
 		"no bound":             replaceOnce(t, jf, "BOARD_UNIT_BOUND_SECONDS=${left > 60 ? left : 60}", "BOARD_UNIT_X=1"),
 	})
 }

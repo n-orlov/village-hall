@@ -422,7 +422,7 @@ func ciImageProblems(jf string) []string {
 			problems = append(problems, "ciImage() lacks "+want)
 		}
 	}
-	if !strings.Contains(jf, "if (ciImage() != 0) {") {
+	if !strings.Contains(jf, "rc = ciImage()\n      if (rc != 0) {\n        a.status = \"${rc}\"") {
 		problems = append(problems, "a unit does not get its image from ciImage()")
 	}
 	if strings.Count(jf, "script: 'ci/jenkins-image.sh'") != 2 {
@@ -435,7 +435,7 @@ func TestJenkinsfileTakesTheRegistryFromTheSitesSettings(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, ciImageProblems, map[string]string{
 		"a literal credential":    replaceOnce(t, jf, "credentialsId: id, variable: 'REGISTRY_PASSWORD'", "credentialsId: 'some-credential', variable: 'REGISTRY_PASSWORD'"),
-		"a unit that goes around": replaceOnce(t, jf, "if (ciImage() != 0) {", "if (sh(returnStatus: true, script: 'ci/jenkins-image.sh') != 0) {"),
+		"a unit that goes around": replaceOnce(t, jf, "rc = ciImage()", "rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')"),
 	})
 	docs := readRepoFile(t, "docs", "ci.md")
 	for _, setting := range []string{"BOARD_CI_REGISTRY", "BOARD_CI_REGISTRY_USER", "BOARD_CI_REGISTRY_CREDENTIALS_ID"} {

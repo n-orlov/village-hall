@@ -167,7 +167,7 @@ func phaseProblems(jf string) []string {
 	}
 	mutation, _ := jenkinsStage(jf, "Mutation")
 	problems = append(problems, mutationGateProblems(mutation)...)
-	if !strings.Contains(stability, "def u = [name: 'Stability runs', minutes: 40,") || !strings.Contains(stability, "unitMarkingStage(u)") ||
+	if !strings.Contains(stability, "def u = [name: 'Stability runs', kind: 'stability',") || !strings.Contains(stability, "unitMarkingStage(u)") ||
 		strings.Count(stability, "unitMarkingStage(") != 1 || strings.Contains(stability, "unitBranch(") || strings.Count(stability, "runUnit(") != 0 {
 		problems = append(problems, "Stability is not one unit (one executor)")
 	}
@@ -240,13 +240,12 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 	}
 }
 
-var nodeCallRE = regexp.MustCompile(`\bnode\(([^)]*)\)`)
+var nodeCallRE = regexp.MustCompile(`\bnode\((\w+(?:\(\))?)\)`)
 
-// shapeProblems: the library, one agent label for every unit (the AMD
-// constant, which resolves to agent int21h-ws; no arm64 or other label),
-// serial builds, a clean workspace, the three booleanParams, the 300-minute
-// pipeline timeout (a backstop: every unit has its own bound), and the per-attempt cleanup of sibling containers by exact
-// ID.
+// shapeProblems: the library, no agent but the ones runUnit takes (agent none;
+// which label each asks for is wrapperProblems'), serial builds, a clean
+// workspace, the three booleanParams, the outer limit, and the per-try cleanup
+// of sibling containers by exact ID.
 func shapeProblems(jf string) []string {
 	var problems []string
 	lib := strings.Index(jf, "@Library('homelab') _")
@@ -254,32 +253,17 @@ func shapeProblems(jf string) []string {
 		problems = append(problems, "the library is not loaded before the pipeline")
 	}
 	lines := jenkinsfileLines(jf)
-	if !anyLineContains(lines, "@Field final String AMD = 'village-hall-test && amd64 && docker'") {
-		problems = append(problems, "the AMD label constant is not 'village-hall-test && amd64 && docker'")
-	}
 	if !anyLineContains(lines, "agent none") {
 		problems = append(problems, "the pipeline is not `agent none`: every unit must pick its node itself")
 	}
-	nodes := nodeCallRE.FindAllStringSubmatch(strings.Join(lines, "\n"), -1)
-	if len(nodes) < 3 {
-		problems = append(problems, "fewer than three node() calls (a unit, the report, the notification)")
-	}
-	for _, m := range nodes {
-		if m[1] != "AMD" {
-			problems = append(problems, "node("+m[1]+") does not use the AMD label constant")
-		}
-	}
 	for _, l := range lines {
-		if strings.Contains(l, "arm64") || strings.Contains(l, "agent {") || strings.Contains(l, "label '") {
-			problems = append(problems, "line "+l+" names another agent or label")
+		if strings.Contains(l, "agent {") {
+			problems = append(problems, "line "+l+" names another agent")
 		}
-	}
-	if !anyLineContains(lines, "def a = [n: attempts.size() + 1, label: AMD,") {
-		problems = append(problems, "an attempt does not record the AMD label")
 	}
 	for _, want := range []string{
 		"disableConcurrentBuilds(abortPrevious: supersedable())",
-		"timeout(time: 300, unit: 'MINUTES')",
+		"timeout(time: outerMinutes(), unit: 'MINUTES')",
 		"git clean -ffdxq",
 		"booleanParam(name: 'EXTENDED', defaultValue: false",
 		"booleanParam(name: 'MUTATION', defaultValue: false",
@@ -291,9 +275,9 @@ func shapeProblems(jf string) []string {
 		// The id names the job: build numbers repeat across branches, so without it
 		// one branch's cleanup removes another branch's containers.
 		// ci/attempt-id.sh (tested by attemptid_test.go) computes it from the job, build, unit and attempt.
-		`runId = sh(returnStdout: true, script: "ci/attempt-id.sh '${env.JOB_NAME}' '${env.BUILD_NUMBER}' '${u.name}' '${a.n}'").trim()`,
-		`withEnv(["RALPHD_RUN_ID=${runId}"`,
-		`ids=\$(docker ps -aq --filter label=ralphd.run=${runId})`,
+		`a.runId = sh(returnStdout: true, script: "ci/attempt-id.sh '${env.JOB_NAME}' '${env.BUILD_NUMBER}' '${u.name}' '${a.n}'").trim()`,
+		`withEnv(["RALPHD_RUN_ID=${a.runId}"`,
+		`ids=\$(docker ps -aq --filter label=ralphd.run=${a.runId})`,
 		`docker rm -f \$ids`,
 	} {
 		if !anyLineContains(lines, want) {
@@ -304,7 +288,7 @@ func shapeProblems(jf string) []string {
 		problems = append(problems, "declares "+strconv.Itoa(n)+" booleanParams, want EXTENDED, MUTATION and MUTATION_FULL")
 	}
 	// Agents are ephemeral: every node block ends by deleting its own workspace.
-	if n, m := strings.Count(jf, "node(AMD) {"), strings.Count(jf, "wipeWorkspace()"); m < n+1 {
+	if n, m := len(nodeCallRE.FindAllString(strings.Join(lines, "\n"), -1)), strings.Count(jf, "wipeWorkspace()"); n < 4 || m < n+1 {
 		problems = append(problems, "a node block does not end with wipeWorkspace() ("+strconv.Itoa(n)+" node blocks, "+strconv.Itoa(m)+" wipes counting the definition's caller sites)")
 	}
 	if !strings.Contains(jf, "cleanWs(deleteDirs: true, disableDeferredWipeout: true, notFailBuild: true)") {
@@ -316,36 +300,31 @@ func shapeProblems(jf string) []string {
 	if nonCPSWipeRE.MatchString(jf) {
 		problems = append(problems, "wipeWorkspace() is @NonCPS, so its cleanWs and deleteDir steps do not run as CPS steps")
 	}
-	if i, j := strings.Index(jf, "} finally {"), strings.Index(jf, "docker rm -f"); i < 0 || j < i {
+	if !strings.Contains(jf, "} finally {\n          cleanUpTry(u, a, bound)") || !strings.Contains(functionBody(jf, "def cleanUpTry(Map u, Map a, int bound) {"), "docker rm -f") {
 		problems = append(problems, "the container cleanup does not run in a finally")
 	}
 	return problems
 }
 
-// TestJenkinsfileDeclaresTheJobShape: the library, the one agent label every
-// unit uses, serial builds, a clean workspace, the three parameters, the
+// TestJenkinsfileDeclaresTheJobShape: the library, agent none, serial builds, a clean workspace, the three parameters, the
 // pipeline timeout, and the per-attempt cleanup of sibling containers.
 func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, shapeProblems, map[string]string{
 		"no library":                   replaceOnce(t, jf, "@Library('homelab') _", ""),
-		"an arm64 unit":                replaceOnce(t, jf, "        node(AMD) {\n          a.node", "        node('village-hall-test && arm64') {\n          a.node"),
-		"a literal label in a unit":    replaceOnce(t, jf, "            node(AMD) {\n              try {\n                sh 'rm -rf", "            node('linux') {\n                sh 'rm -rf"),
-		"the notification elsewhere":   replaceOnce(t, jf, "            node(AMD) {\n              try {\n                notifyTelegram", "            node('other') {\n              notifyTelegram"),
-		"another AMD constant":         replaceOnce(t, jf, "'village-hall-test && amd64 && docker'", "'village-hall-test && arm64 && docker'"),
 		"a pipeline-level agent":       replaceOnce(t, jf, "  agent none", "  agent { label 'linux' }"),
 		"concurrent builds":            replaceOnce(t, jf, "    disableConcurrentBuilds(abortPrevious: supersedable())\n", ""),
-		"a shorter pipeline timeout":   replaceOnce(t, jf, "timeout(time: 300, unit: 'MINUTES')", "timeout(time: 120, unit: 'MINUTES')"),
-		"the old 8-hour timeout":       replaceOnce(t, jf, "timeout(time: 300, unit: 'MINUTES')", "timeout(time: 480, unit: 'MINUTES')"),
+		"a shorter pipeline timeout":   replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 120, unit: 'MINUTES')"),
+		"the old 8-hour timeout":       replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 480, unit: 'MINUTES')"),
 		"no clean workspace":           replaceOnce(t, jf, "sh 'git clean -ffdxq'", "sh 'true'"),
 		"no EXTENDED parameter":        replaceOnce(t, jf, "booleanParam(name: 'EXTENDED'", "booleanParam(name: 'WIDER'"),
 		"no MUTATION parameter":        replaceOnce(t, jf, "booleanParam(name: 'MUTATION',", "booleanParam(name: 'MUTATE',"),
 		"no MUTATION_FULL parameter":   replaceOnce(t, jf, "booleanParam(name: 'MUTATION_FULL'", "booleanParam(name: 'MUTATE_ALL'"),
 		"a fourth parameter":           replaceOnce(t, jf, "  parameters {", "  parameters {\n    booleanParam(name: 'MORE', defaultValue: false, description: 'x')"),
-		"an attempt id nobody reads":   replaceOnce(t, jf, `withEnv(["RALPHD_RUN_ID=${runId}"`, `withEnv(["RALPHD_RUN=${runId}"`),
-		"cleanup of every container":   replaceOnce(t, jf, "docker ps -aq --filter label=ralphd.run=${runId}", "docker ps -aq"),
+		"an attempt id nobody reads":   replaceOnce(t, jf, `withEnv(["RALPHD_RUN_ID=${a.runId}"`, `withEnv(["RALPHD_RUN=${a.runId}"`),
+		"cleanup of every container":   replaceOnce(t, jf, "docker ps -aq --filter label=ralphd.run=${a.runId}", "docker ps -aq"),
 		"cleanup that removes nothing": replaceOnce(t, jf, `docker rm -f \$ids`, `echo \$ids`),
-		"cleanup outside the finally":  replaceOnce(t, jf, "} finally {", "} catch (Throwable never) {"),
+		"cleanup outside the finally":  replaceOnce(t, jf, "} finally {\n          cleanUpTry(u, a, bound)", "} catch (Throwable never) {\n          cleanUpTry(u, a, bound)"),
 		"a @NonCPS workspace wipe":     replaceOnce(t, jf, "\ndef wipeWorkspace() {", "\n@NonCPS\ndef wipeWorkspace() {"),
 	})
 }
@@ -756,10 +735,10 @@ func mutationModeProblems(jf string) []string {
 		"env.CI_MUTATION_MODE = mode ?: 'diff'",
 		"} else if (env.CI_MUTATION_MODE == 'full') {\n                runFullMutation(null)",
 		"ci-results/*.cdx.json, ci-results/mutation/*.json,",
-		// Diff mode: one 45-minute unit over the lines changed since the base.
-		"u = [name: 'Mutation diff', minutes: 45,",
+		// Diff mode: one mutation unit over the lines changed since the base.
+		"u = [name: 'Mutation diff', kind: 'mutation',",
 		"mutationBase = mutationDiffBase()",
-		`"BOARD_MUTATION_DIFF=${mutationBase} " + tune +`,
+		`unitStep("BOARD_MUTATION_DIFF=${mutationBase} " + tune +`,
 		" ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all'",
 		"catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                  runUnit(u)",
 	} {
@@ -791,7 +770,7 @@ func mutationModeProblems(jf string) []string {
 // TestJenkinsfileMutationStageRunsTheMutationGate: the Mutation stage runs
 // after Core (Quality), beside Stability, is gated on CI_MUTATION and on
 // nothing else, picks full, incremental or diff mode from MUTATION_FULL,
-// MUTATION_MODE, MUTATION, EXTENDED on main and the timer, runs diff mode as one 45-minute unit over the lines changed since the
+// MUTATION_MODE, MUTATION, EXTENDED on main and the timer, runs diff mode as one mutation unit over the lines changed since the
 // merge base with origin/<CHANGE_TARGET or main> (HEAD~1 on main), runs
 // `ci/run.sh ci/mutation.sh` as its command, and lets a red gate fail the build.
 func TestJenkinsfileMutationStageRunsTheMutationGate(t *testing.T) {
@@ -811,7 +790,7 @@ func TestJenkinsfileMutationStageRunsTheMutationGate(t *testing.T) {
 		"incremental with no reference":     replaceOnce(t, jf, "if (!env.CI_MUTATION_REF) {", "if (false) {"),
 		"every mutation run full":           replaceOnce(t, jf, "env.CI_MUTATION_MODE = mode ?: 'diff'", "env.CI_MUTATION_MODE = 'full'"),
 		"mutation on every build":           replaceOnce(t, jf, "env.CI_MUTATION = mode ? 'true' : 'false'", "env.CI_MUTATION = 'true'"),
-		"a diff unit with another limit":    replaceOnce(t, jf, "name: 'Mutation diff', minutes: 45,", "name: 'Mutation diff', minutes: 90,"),
+		"a diff unit with another limit":    replaceOnce(t, jf, "name: 'Mutation diff', kind: 'mutation',", "name: 'Mutation diff', kind: 'stability',"),
 		"a diff run over every line":        replaceOnce(t, jf, `"BOARD_MUTATION_DIFF=${mutationBase} " + tune +`, `"" + tune +`),
 		"a diff run with no base":           replaceOnce(t, jf, "mutationBase = mutationDiffBase()", "mutationBase = 'HEAD'"),
 		"a main build diffing from itself":  replaceOnce(t, jf, "git rev-parse HEAD~1", "git rev-parse HEAD"),
@@ -875,8 +854,8 @@ func fullMutationLanes(jf string) [][]string {
 // base, whose unit runs Stryker, is one of them.
 func fullLaneProblems(units [][]string, lanes map[string][]string) []string {
 	var problems []string
-	if len(units) != 4 {
-		problems = append(problems, "full mode has "+strconv.Itoa(len(units))+" units, want 4")
+	if len(units) != 5 {
+		problems = append(problems, "full mode has "+strconv.Itoa(len(units))+" units, want 5")
 	}
 	seen := map[string]int{}
 	for _, u := range units {
@@ -918,7 +897,7 @@ func groovyFunction(jf, decl string) (string, bool) {
 // fullMutationProblems: full mode (MUTATION_FULL, MUTATION_MODE=full, or a
 // nightly that cannot be incremental) is runFullMutation(null): the
 // FULL_MUTATION units side by side, each `ci/mutation.sh` over its lanes into
-// its own outdir, 145 minutes and a single attempt, nproc/4 gremlins workers
+// its own outdir, a unit of kind mutation (bound at 120 minutes), nproc/4 gremlins workers
 // (nproc/3 with three units, nproc/2 when at most two run) at GOMAXPROCS 2 (nice 10 is
 // ci/mutation.sh's) under the hard memory cap MUTATION_MEMORY, then the
 // Mutation gate unit that merges and judges them with ci/mutation-merge.sh and
@@ -940,12 +919,12 @@ func fullMutationProblems(jf string) []string {
 		"String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +\n                    ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'",
 		"selected.each { m ->",
 		"String lanes = plan == null ? m.lanes : plan['group.' + m.dir]",
-		"def u = [name: m.name, minutes: 145, maxAttempts: 1, waitFor: m.waitFor,",
+		"def u = [name: m.name, kind: 'mutation', waitFor: m.waitFor,",
 		"body: { unitSh(script: fullTune + \" ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'\") }]",
 		"parallel branches",
 		"def gate = [name: 'Mutation gate', minutes: 15,",
 		"unstash 'res-' + slug(name)",
-		"sh(returnStatus: true, script: 'ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))",
+		"unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))",
 		"catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)",
 	} {
 		if !strings.Contains(fn, want) {
@@ -955,7 +934,7 @@ func fullMutationProblems(jf string) []string {
 	if p, g := strings.Index(fn, "parallel branches"), strings.Index(fn, "def gate ="); p < 0 || g < p {
 		problems = append(problems, "the Mutation gate does not run after the full-mode units")
 	}
-	// The fourth unit starts after Stability: it waits for Stability's
+	// The last unit starts after Stability: it waits for Stability's
 	// signal, without an executor, only in a build that runs Stability.
 	if mark, ok := groovyFunction(jf, "def unitMarkingStage(Map u)"); !ok {
 		problems = append(problems, "there is no unitMarkingStage(Map u)")
@@ -963,11 +942,14 @@ func fullMutationProblems(jf string) []string {
 		!strings.Contains(mark, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }") {
 		problems = append(problems, "unitMarkingStage does not wait for u.waitFor's signal when Stability runs")
 	}
-	if !strings.Contains(jf, "def u = [name: 'Stability runs', minutes: 40, signal: 'Stability',") {
-		problems = append(problems, "the Stability unit sends no signal for the fourth mutation unit to wait for")
+	if !strings.Contains(jf, "def u = [name: 'Stability runs', kind: 'stability', signal: 'Stability',") {
+		problems = append(problems, "the Stability unit sends no signal for the last mutation unit to wait for")
 	}
 	if n := strings.Count(jf, "waitFor: 'Stability']"); n != 1 || !strings.Contains(jf, "dir: 'base', lanes: 'base', waitFor: 'Stability']") {
 		problems = append(problems, "exactly the unit of lane base (Stryker) must wait for Stability, found "+strconv.Itoa(n)+" waiting units")
+	}
+	if !strings.Contains(jf, "@Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 120]") {
+		problems = append(problems, "a mutation unit is not bound at 120 minutes")
 	}
 	if !mutationMemoryRE.MatchString(jf) {
 		problems = append(problems, "MUTATION_MEMORY sets no BOARD_CI_MEMORY cap in gigabytes")
@@ -984,16 +966,16 @@ func fullMutationProblems(jf string) []string {
 	return problems
 }
 
-// TestFullMutationIsFourUnitsOverEveryPackage: full mode is four parallel
+// TestFullMutationIsFiveUnitsOverEveryPackage: full mode is five parallel
 // units whose lanes cover ci/quality.json's mutation_go.lanes exactly once,
 // Stryker (lane base) included, judged together by one gate over lane all;
 // the lanes in turn cover every package, so the union is every package.
-func TestFullMutationIsFourUnitsOverEveryPackage(t *testing.T) {
+func TestFullMutationIsFiveUnitsOverEveryPackage(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, fullMutationProblems, map[string]string{
-		"a shorter limit":            replaceOnce(t, jf, "minutes: 145, maxAttempts: 1, waitFor", "minutes: 30, maxAttempts: 1, waitFor"),
-		"a longer limit":             replaceOnce(t, jf, "minutes: 145, maxAttempts: 1, waitFor", "minutes: 360, maxAttempts: 1, waitFor"),
-		"more attempts":              replaceOnce(t, jf, "minutes: 145, maxAttempts: 1, waitFor", "minutes: 145, maxAttempts: 3, waitFor"),
+		"a shorter limit":            replaceOnce(t, jf, "stability: 60, mutation: 120]", "stability: 60, mutation: 30]"),
+		"a longer limit":             replaceOnce(t, jf, "stability: 60, mutation: 120]", "stability: 60, mutation: 360]"),
+		"a unit of no mutation kind": replaceOnce(t, jf, "def u = [name: m.name, kind: 'mutation',", "def u = [name: m.name, minutes: 145,"),
 		"a different worker split":   replaceOnce(t, jf, "selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'", "selected.size() > 3 ? '6' : selected.size() > 2 ? '3' : '2'"),
 		"Stryker on every thread":    replaceOnce(t, jf, "STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'", "STRYKER_CONCURRENCY=$(( $(nproc) / 1 ))'"),
 		"no memory cap":              replaceOnce(t, jf, "String fullTune = MUTATION_MEMORY + ' BOARD", "String fullTune = ' BOARD"),
@@ -1002,8 +984,8 @@ func TestFullMutationIsFourUnitsOverEveryPackage(t *testing.T) {
 		"a different per-worker CPU": replaceOnce(t, jf, "+ share + ' )) BOARD_MUTATION_TEST_CPU=2'", "+ share + ' )) BOARD_MUTATION_TEST_CPU=1'"),
 		"no wait for Stability":      replaceOnce(t, jf, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }", "echo 'no wait'"),
 		"a wait without Stability":   replaceOnce(t, jf, "if (u.waitFor && env.CI_NIGHTLY == 'true') {", "if (u.waitFor) {"),
-		"Stability sends no signal":  replaceOnce(t, jf, "minutes: 40, signal: 'Stability',", "minutes: 40,"),
-		"the wrong unit waits":       replaceOnce(t, replaceOnce(t, jf, "lanes: 'base', waitFor: 'Stability']", "lanes: 'base']"), "lanes: 'logic']", "lanes: 'logic', waitFor: 'Stability']"),
+		"Stability sends no signal":  replaceOnce(t, jf, "kind: 'stability', signal: 'Stability',", "kind: 'stability',"),
+		"the wrong unit waits":       replaceOnce(t, replaceOnce(t, jf, "lanes: 'base', waitFor: 'Stability']", "lanes: 'base']"), "lanes: 'logic,server-streams']", "lanes: 'logic,server-streams', waitFor: 'Stability']"),
 		"units in series":            replaceOnce(t, jf, "    parallel branches\n", "    branches.each { k, v -> v.call() }\n"),
 		"no gate":                    replaceOnce(t, jf, "ci/run.sh ci/mutation-merge.sh ci-results/mutation", "ci/run.sh true ci-results/mutation"),
 		"a red gate that passes":     replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    runUnit(gate)"),
@@ -1025,11 +1007,11 @@ func TestFullMutationIsFourUnitsOverEveryPackage(t *testing.T) {
 		t.Error(p)
 	}
 	for name, doctored := range map[string]string{
-		"a lane left out":       replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"),
-		"a lane twice":          replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,base'"),
+		"a lane left out":       replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops'"),
+		"a lane twice":          replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,base'"),
 		"Stryker skipped":       replaceOnce(t, jf, "dir: 'base', lanes: 'base'", "dir: 'base', lanes: 'nope'"),
-		"an unknown lane":       replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops,cli,extra'"),
-		"a fifth unit":          replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,cli'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],\n  [name: 'Mutation base+Stryker',"),
+		"an unknown lane":       replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,extra'"),
+		"a sixth unit":          replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation core', dir: 'core', lanes: 'server-core'],\n  [name: 'Mutation base+Stryker',"),
 		"no FULL_MUTATION list": replaceOnce(t, jf, "@Field final List FULL_MUTATION = [", "@Field final List OTHER = ["),
 	} {
 		if len(fullLaneProblems(fullMutationLanes(doctored), lanes)) == 0 {
