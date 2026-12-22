@@ -6,10 +6,12 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,7 +36,7 @@ func releaseStub(t *testing.T, tag, immutable string) *httptest.Server {
 	_ = zw.Close()
 	archive := buf.Bytes()
 	sum := sha256.Sum256(archive)
-	asset := upd.AssetName("linux", "amd64")
+	asset := upd.AssetName(runtime.GOOS, runtime.GOARCH)
 	if immutable == "bad" {
 		sum = [32]byte{}
 	}
@@ -58,6 +60,32 @@ func releaseStub(t *testing.T, tag, immutable string) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// vh update asks for the archive of the platform it runs on, so a stub that
+// serves another one fails every install test on any other architecture.
+func TestUpdateReleaseStubServesTheRunningPlatformsAsset(t *testing.T) {
+	srv := releaseStub(t, "v1.1.0", "true")
+	want := upd.AssetName(runtime.GOOS, runtime.GOARCH)
+	get := func(file string) (int, string) {
+		t.Helper()
+		res, err := http.Get(srv.URL + "/example/board/releases/download/v1.1.0/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(body)
+	}
+	if code, sums := get("checksums.txt"); code != http.StatusOK || len(strings.Fields(sums)) != 2 || strings.Fields(sums)[1] != want {
+		t.Errorf("checksums.txt: status %d, %q, want one sum of %s", code, sums, want)
+	}
+	if code, _ := get(want); code != http.StatusOK {
+		t.Errorf("%s: status %d, want 200", want, code)
+	}
 }
 
 // updateEnv installs an old binary in a temporary directory, makes the running
