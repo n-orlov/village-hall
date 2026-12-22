@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -185,14 +186,14 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 	if len(plan.Shards) == 0 {
 		t.Fatal("ci/shards.json lists no shard")
 	}
-	// A plan with a pinned member, in the form ci/shardplan writes.
-	pinnedPlan := plan
+	// A plan with one more pinned member, in the form ci/shardplan writes.
+	var pinnedPlan mapPlan
 	light := slices.IndexFunc(plan.Shards, func(s mapShard) bool { return s.Class == "light" })
 	if light < 0 {
 		t.Fatal("ci/shards.json has no light shard")
 	}
-	pinnedText := replaceOnce(t, text, `"pinned": []`, "\"pinned\": [\n    {\n      \"member\": \""+plan.Shards[light].Members[0]+
-		"\",\n      \"limit\": \"40s\",\n      \"reason\": \"a 40s limit\"\n    }\n  ]")
+	pinnedText := replaceOnce(t, text, "\"pinned\": [\n", "\"pinned\": [\n    {\n      \"member\": \""+plan.Shards[light].Members[0]+
+		"\",\n      \"limit\": \"40s\",\n      \"reason\": \"a 40s limit\"\n    },\n")
 	if err := json.Unmarshal([]byte(pinnedText), &pinnedPlan); err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +314,34 @@ func TestJenkinsfilePassesPlaywrightNoFlag(t *testing.T) {
 		"a sharded Playwright": replaceOnce(t, jf, "'ci/shard.sh ' + id", "'ci/shard.sh ' + id + ' --shard=1/2'"),
 		"a retried one":        replaceOnce(t, jf, "'ci/shard.sh ' + id", "'ci/shard.sh ' + id + ' --retries=2'"),
 	})
+}
+
+// A package with a test time budget is pinned to amd64, the node its budget was
+// set on: a phone takes more than twice as long, so the same budget there would
+// judge the node and not the package.
+func TestBudgetedPackagesArePinnedToAMD64(t *testing.T) {
+	var budgets map[string]float64
+	if err := json.Unmarshal([]byte(readRepoFile(t, "ci", "pkgtime", "budgets.json")), &budgets); err != nil {
+		t.Fatal(err)
+	}
+	var plan struct {
+		Pinned []struct {
+			Member string `json:"member"`
+			Limit  string `json:"limit"`
+		} `json:"pinned"`
+	}
+	if err := json.Unmarshal([]byte(readRepoFile(t, "ci", "shards.json")), &plan); err != nil {
+		t.Fatal(err)
+	}
+	limits := map[string]string{}
+	for _, p := range plan.Pinned {
+		limits[p.Member] = p.Limit
+	}
+	for pkg, seconds := range budgets {
+		if want := strconv.FormatFloat(seconds, 'f', -1, 64) + "s"; limits["./"+pkg] != want {
+			t.Errorf("%s has a budget of %s and is pinned to amd64 with the limit %q", pkg, want, limits["./"+pkg])
+		}
+	}
 }
 
 // A shard of the plan keeps headroom under its 20-minute bound: its recorded

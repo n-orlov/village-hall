@@ -105,7 +105,10 @@ The plan also has a list, `pinned`, of the members that run on amd64 only,
 because their subject is a real-time limit that a phone cannot keep steady.
 Each entry names a `member`, its `limit` as a duration (`40s`, `115ms`) and a
 `reason` that quotes that limit. The list holds at most 10 entries. The pipeline's
-map places a shard with a pinned member on amd64.
+map places a shard with a pinned member on amd64. `internal/server` is pinned: its
+test time budget (`ci/pkgtime`, "Quality gates") was set on the amd64 node, and a
+phone takes more than twice as long (`ci/repocheck`
+`TestBudgetedPackagesArePinnedToAMD64` holds every budgeted package to that).
 
 `ci/repocheck` fails when the plan and the checkout differ: when a package of
 `go list ./...` or an `e2e/*.spec.ts` is in no shard of its kind or in two, when
