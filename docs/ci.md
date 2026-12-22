@@ -83,6 +83,43 @@ pulls, serves both.
 The pipeline does not run this step yet. `ci/repocheck/imagepublish_test.go` runs
 the script against a stub `docker`.
 
+## The shard plan
+
+`ci/shards.json` lists the shards the test suite is cut into. Nothing in the
+pipeline runs them yet. Each shard has:
+
+- `id`: its kind and a number, such as `go-01`;
+- `kind`: `go`, `features-sqlite`, `features-postgres` or `e2e`;
+- `class`: `light` (starts no Docker sibling) or `docker` (needs Postgres or a
+  browser);
+- `members`: Go packages (`./ci/cause`, every test but `TestFeatures`), or feature
+  or spec files;
+- `seconds`: the members' recorded time;
+- `workers`: of an `e2e` shard, its Playwright worker count: 1, but 2 for the
+  shard of `worker-isolation.spec.ts`.
+
+The plan is generated; do not edit it. Regenerate it from the JUnit files of a
+build of `village-hall/ci`, given its number (the branch is `main` unless named):
+
+    JENKINS_URL=<the Jenkins site> ci/shard-plan.sh <build number> [branch]
+
+With `JENKINS_USER` and `JENKINS_TOKEN` set the download logs in; the token goes
+to `curl` on stdin. The script keeps the four files it reads (`junit-go.xml`,
+the two `junit-features-*gotestsum.xml` and `junit-playwright.xml`) under
+`ci-results/shardplan/`, and runs `go run ./ci/shardplan` on them in `ci/run.sh`.
+Take a green build: a test a build did not run has no time there.
+
+The planner plans what the checkout holds: every package `go list ./...` names,
+every `features/*.feature` once for each database leg, and every
+`e2e/*.spec.ts`. A member the build has no time for gets 60 seconds and is in a
+shard all the same. Shards are cut to 240 recorded seconds, longest member first;
+a member above that is a shard alone. A feature file's time on a leg is the sum
+over its scenarios of the mean time of the scenario's name there. Packages of the
+two classes are not mixed (a package is `docker` when its test binary depends on
+testcontainers), and neither are specs of different Playwright projects
+(`e2e/playwright.config.ts`), so the `lists` specs' store holds nothing another
+project's spec added.
+
 ## Running a command: `ci/run.sh`
 
 `ci/run.sh <command...>` runs the command in a throwaway sibling container of

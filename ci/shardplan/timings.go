@@ -1,0 +1,115 @@
+package main
+
+import (
+	"encoding/xml"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+// The JUnit files of a build the planner reads, as the pipeline archives them
+// under ci-results/.
+const (
+	goJUnit       = "junit-go.xml"
+	sqliteJUnit   = "junit-features-gotestsum.xml"
+	postgresJUnit = "junit-features-postgres-gotestsum.xml"
+	e2eJUnit      = "junit-playwright.xml"
+)
+
+type junitFile struct {
+	Suites []struct {
+		Name  string  `xml:"name,attr"`
+		Time  float64 `xml:"time,attr"`
+		Cases []struct {
+			Name string  `xml:"name,attr"`
+			Time float64 `xml:"time,attr"`
+		} `xml:"testcase"`
+	} `xml:"testsuite"`
+}
+
+// timings are a build's recorded seconds.
+type timings struct {
+	goPackages map[string]float64 // by import path
+	specs      map[string]float64 // by spec file name
+	// The mean seconds of one run of a scenario, by its Go subtest name, on
+	// each database leg.
+	sqlite, postgres map[string]float64
+}
+
+func readJUnit(path string) (junitFile, error) {
+	var f junitFile
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the JUnit directory is the tool's own command-line argument
+	if err != nil {
+		return f, err
+	}
+	if err := xml.Unmarshal(data, &f); err != nil {
+		return f, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(f.Suites) == 0 {
+		return f, fmt.Errorf("%s: no testsuite in it", path)
+	}
+	return f, nil
+}
+
+// suiteTimes sums the time of the suites of one name.
+func suiteTimes(f junitFile) map[string]float64 {
+	times := map[string]float64{}
+	for _, s := range f.Suites {
+		times[s.Name] += s.Time
+	}
+	return times
+}
+
+var repeatSuffix = regexp.MustCompile(`#\d+$`)
+
+// scenarioTimes is the mean time of each scenario name among the TestFeatures
+// subtests. Several scenarios (and outline rows) share a name, and Go numbers
+// the repeats "#01", which is taken off.
+func scenarioTimes(f junitFile) map[string]float64 {
+	sum, count := map[string]float64{}, map[string]float64{}
+	for _, s := range f.Suites {
+		for _, c := range s.Cases {
+			name, ok := strings.CutPrefix(c.Name, "TestFeatures/")
+			if !ok {
+				continue
+			}
+			name = repeatSuffix.ReplaceAllString(name, "")
+			sum[name] += c.Time
+			count[name]++
+		}
+	}
+	for name := range sum {
+		sum[name] /= count[name]
+	}
+	return sum
+}
+
+// subtestName is a scenario name as `go test` writes it in a subtest's name.
+func subtestName(scenario string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return '_'
+		}
+		return r
+	}, scenario)
+}
+
+func readTimings(dir string) (timings, error) {
+	files := map[string]junitFile{}
+	for _, name := range []string{goJUnit, sqliteJUnit, postgresJUnit, e2eJUnit} {
+		f, err := readJUnit(filepath.Join(dir, name))
+		if err != nil {
+			return timings{}, err
+		}
+		files[name] = f
+	}
+	return timings{
+		goPackages: suiteTimes(files[goJUnit]),
+		specs:      suiteTimes(files[e2eJUnit]),
+		sqlite:     scenarioTimes(files[sqliteJUnit]),
+		postgres:   scenarioTimes(files[postgresJUnit]),
+	}, nil
+}

@@ -1,0 +1,117 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+)
+
+// The kinds of shard.
+const (
+	kindGo       = "go"
+	kindSQLite   = "features-sqlite"
+	kindPostgres = "features-postgres"
+	kindE2E      = "e2e"
+)
+
+// The classes: a light shard starts no Docker sibling, a docker one needs
+// Postgres or a browser.
+const (
+	classLight  = "light"
+	classDocker = "docker"
+)
+
+// Plan is ci/shards.json.
+type Plan struct {
+	Build          string  `json:"build"`
+	TargetSeconds  float64 `json:"target_seconds"`
+	DefaultSeconds float64 `json:"default_seconds"`
+	Shards         []Shard `json:"shards"`
+}
+
+// Shard is one unit of test work. Members are Go packages ("./ci/cause") or
+// feature and spec files, relative to the repository root.
+type Shard struct {
+	ID      string  `json:"id"`
+	Kind    string  `json:"kind"`
+	Class   string  `json:"class"`
+	Seconds float64 `json:"seconds"`
+	// Workers is the Playwright worker count of an e2e shard.
+	Workers int      `json:"workers,omitempty"`
+	Members []string `json:"members"`
+}
+
+type bin struct {
+	seconds float64
+	members []string
+}
+
+// pack puts the members, longest first, each into the first bin it fits in
+// without passing the target. A member above the target fits in none, so it is
+// alone.
+func pack(list []member) []bin {
+	list = slices.Clone(list)
+	slices.SortFunc(list, func(a, b member) int {
+		return cmp.Or(cmp.Compare(b.seconds, a.seconds), cmp.Compare(a.name, b.name))
+	})
+	var bins []bin
+	for _, m := range list {
+		i := slices.IndexFunc(bins, func(b bin) bool { return b.seconds+m.seconds <= targetSeconds })
+		if i < 0 {
+			i = len(bins)
+			bins = append(bins, bin{})
+		}
+		bins[i].seconds += m.seconds
+		bins[i].members = append(bins[i].members, m.name)
+	}
+	return bins
+}
+
+// shards packs each group of the list apart, in the order of the groups given.
+func shards(kind string, list []member, groups []string, shape func(group string) Shard) []Shard {
+	var out []Shard
+	for _, group := range groups {
+		of := slices.DeleteFunc(slices.Clone(list), func(m member) bool { return m.group != group })
+		for _, b := range pack(of) {
+			s := shape(group)
+			s.ID = fmt.Sprintf("%s-%02d", kind, len(out)+1)
+			s.Kind = kind
+			s.Seconds = math.Round(b.seconds*10) / 10
+			slices.Sort(b.members)
+			s.Members = b.members
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func classShard(group string) Shard { return Shard{Class: group} }
+
+// specShard is the shape of an e2e shard: a browser, and one worker but for the
+// spec that compares two.
+func specShard(project string) Shard {
+	s := Shard{Class: classDocker, Workers: 1}
+	if project == projectIsolation {
+		s.Workers = 2
+	}
+	return s
+}
+
+// cutPlan cuts every member into shards. The Playwright projects stay apart, so
+// that the lists specs' store is never one another spec has filled.
+func cutPlan(build string, m members) Plan {
+	classes := []string{classLight, classDocker}
+	projects := []string{projectIsolation, projectLists, projectChromium}
+	return Plan{
+		Build:          build,
+		TargetSeconds:  targetSeconds,
+		DefaultSeconds: defaultSeconds,
+		Shards: slices.Concat(
+			shards(kindGo, m.goPackages, classes, classShard),
+			shards(kindSQLite, m.sqlite, classes, classShard),
+			shards(kindPostgres, m.postgres, classes, classShard),
+			shards(kindE2E, m.specs, projects, specShard),
+		),
+	}
+}

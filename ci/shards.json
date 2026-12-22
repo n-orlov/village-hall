@@ -1,0 +1,622 @@
+{
+  "build": "main #142",
+  "target_seconds": 240,
+  "default_seconds": 60,
+  "shards": [
+    {
+      "id": "go-01",
+      "kind": "go",
+      "class": "light",
+      "seconds": 240,
+      "members": [
+        "./ci/suitecheck",
+        "./internal/actors",
+        "./internal/cli",
+        "./internal/domain",
+        "./internal/testport"
+      ]
+    },
+    {
+      "id": "go-02",
+      "kind": "go",
+      "class": "light",
+      "seconds": 240,
+      "members": [
+        "./ci/junitflaky",
+        "./ci/lintcheck",
+        "./ci/qualitycheck",
+        "./ci/shardplan",
+        "./internal/asks",
+        "./internal/checkin",
+        "./internal/oidc"
+      ]
+    },
+    {
+      "id": "go-03",
+      "kind": "go",
+      "class": "light",
+      "seconds": 125.7,
+      "members": [
+        "./api",
+        "./ci/allureverify",
+        "./ci/cause",
+        "./ci/covgate",
+        "./ci/crapgate",
+        "./ci/imagecheck",
+        "./ci/installcheck",
+        "./ci/junit2allure",
+        "./ci/legcompare",
+        "./ci/mutationgate",
+        "./ci/perf",
+        "./ci/perf/judge",
+        "./ci/pkgtime",
+        "./ci/repocheck",
+        "./cmd/fake-oidc",
+        "./cmd/vh",
+        "./internal/attention",
+        "./internal/audit",
+        "./internal/auth",
+        "./internal/cursors",
+        "./internal/envvar",
+        "./internal/events",
+        "./internal/idempotency",
+        "./internal/initiatives",
+        "./internal/notes",
+        "./internal/notify",
+        "./internal/oidc/oidctest",
+        "./internal/roster",
+        "./internal/store/storetest",
+        "./internal/swaggerui",
+        "./internal/sweep",
+        "./internal/timeline",
+        "./internal/update",
+        "./internal/version",
+        "./internal/webui"
+      ]
+    },
+    {
+      "id": "go-04",
+      "kind": "go",
+      "class": "docker",
+      "seconds": 239.4,
+      "members": [
+        "./features",
+        "./internal/feed",
+        "./internal/store"
+      ]
+    },
+    {
+      "id": "go-05",
+      "kind": "go",
+      "class": "docker",
+      "seconds": 113.8,
+      "members": [
+        "./internal/leases",
+        "./internal/server",
+        "./internal/tasks"
+      ]
+    },
+    {
+      "id": "features-sqlite-01",
+      "kind": "features-sqlite",
+      "class": "light",
+      "seconds": 240,
+      "members": [
+        "features/asks_api.feature",
+        "features/cli_basics.feature",
+        "features/cli_now.feature",
+        "features/cli_task_close_refs.feature",
+        "features/cursors_api.feature",
+        "features/lease_conflicts.feature",
+        "features/leases_api.feature",
+        "features/notes_api.feature",
+        "features/task_if_match.feature",
+        "features/task_move.feature",
+        "features/tasks_api.feature",
+        "features/tasks_list.feature",
+        "features/timeline_api.feature"
+      ]
+    },
+    {
+      "id": "features-sqlite-02",
+      "kind": "features-sqlite",
+      "class": "light",
+      "seconds": 240,
+      "members": [
+        "features/asks_wait.feature",
+        "features/attention_api.feature",
+        "features/cli_asks.feature",
+        "features/cli_block.feature",
+        "features/cli_leases.feature",
+        "features/cli_notes.feature",
+        "features/cli_task_move.feature",
+        "features/cli_tasks.feature",
+        "features/cli_update.feature",
+        "features/events_api.feature",
+        "features/idempotency_api.feature",
+        "features/initiatives_api.feature",
+        "features/initiatives_edit.feature",
+        "features/initiatives_list.feature",
+        "features/key_origin.feature",
+        "features/lease_refusals.feature",
+        "features/lease_refusals_session.feature",
+        "features/notifications_api.feature",
+        "features/now_api.feature",
+        "features/start_api.feature",
+        "features/tag_filter.feature",
+        "features/task_attention.feature",
+        "features/task_events.feature",
+        "features/task_move_quiet.feature",
+        "features/task_tags.feature",
+        "features/task_transitions.feature",
+        "features/tasks_ready.feature",
+        "features/tasks_sort_rank.feature",
+        "features/ui_keys.feature"
+      ]
+    },
+    {
+      "id": "features-sqlite-03",
+      "kind": "features-sqlite",
+      "class": "light",
+      "seconds": 143.3,
+      "members": [
+        "features/actor_tags.feature",
+        "features/actors_api.feature",
+        "features/admin_keys.feature",
+        "features/api_keys.feature",
+        "features/ask_lease_action_api.feature",
+        "features/asks_blocking.feature",
+        "features/catchup_api.feature",
+        "features/cli_attention.feature",
+        "features/cli_catchup.feature",
+        "features/cli_events.feature",
+        "features/cli_finish.feature",
+        "features/cli_healthcheck.feature",
+        "features/cli_initiative_edit.feature",
+        "features/cli_initiatives.feature",
+        "features/cli_new.feature",
+        "features/cli_note_ls.feature",
+        "features/cli_output.feature",
+        "features/cli_ping.feature",
+        "features/cli_start.feature",
+        "features/cli_task_attention.feature",
+        "features/cli_task_deps.feature",
+        "features/cli_task_transitions.feature",
+        "features/close_acks_leases.feature",
+        "features/done_active_exclusive.feature",
+        "features/finish_api.feature",
+        "features/health.feature",
+        "features/help_agent.feature",
+        "features/initiative_attention_count.feature",
+        "features/initiative_inbox.feature",
+        "features/initiatives_close.feature",
+        "features/lease_expiry.feature",
+        "features/many_operators.feature",
+        "features/meta.feature",
+        "features/migrate.feature",
+        "features/notices.feature",
+        "features/now.feature",
+        "features/oidc_login.feature",
+        "features/oidc_session.feature",
+        "features/oidc_unauthenticated.feature",
+        "features/phase2_upgrade.feature",
+        "features/phase3_upgrade.feature",
+        "features/ping_api.feature",
+        "features/serve_upgrade.feature",
+        "features/store.feature",
+        "features/task_attention_filter.feature",
+        "features/task_backlog_rank_upgrade.feature",
+        "features/task_deps.feature",
+        "features/task_rank.feature",
+        "features/timeline_active.feature",
+        "features/unauthenticated.feature"
+      ]
+    },
+    {
+      "id": "features-postgres-01",
+      "kind": "features-postgres",
+      "class": "docker",
+      "seconds": 239.9,
+      "members": [
+        "features/asks_api.feature",
+        "features/cli_now.feature",
+        "features/meta.feature",
+        "features/notes_api.feature",
+        "features/task_move.feature",
+        "features/tasks_api.feature",
+        "features/timeline_api.feature"
+      ]
+    },
+    {
+      "id": "features-postgres-02",
+      "kind": "features-postgres",
+      "class": "docker",
+      "seconds": 240,
+      "members": [
+        "features/cli_asks.feature",
+        "features/cli_task_close_refs.feature",
+        "features/cli_task_move.feature",
+        "features/cursors_api.feature",
+        "features/events_api.feature",
+        "features/lease_conflicts.feature",
+        "features/lease_refusals.feature",
+        "features/leases_api.feature",
+        "features/task_if_match.feature",
+        "features/task_rank.feature",
+        "features/tasks_list.feature"
+      ]
+    },
+    {
+      "id": "features-postgres-03",
+      "kind": "features-postgres",
+      "class": "docker",
+      "seconds": 240,
+      "members": [
+        "features/attention_api.feature",
+        "features/cli_block.feature",
+        "features/cli_events.feature",
+        "features/cli_leases.feature",
+        "features/cli_notes.feature",
+        "features/cli_task_transitions.feature",
+        "features/cli_tasks.feature",
+        "features/cli_update.feature",
+        "features/finish_api.feature",
+        "features/health.feature",
+        "features/initiative_inbox.feature",
+        "features/lease_refusals_session.feature",
+        "features/notifications_api.feature",
+        "features/now.feature",
+        "features/now_api.feature",
+        "features/task_events.feature",
+        "features/task_move_quiet.feature",
+        "features/task_transitions.feature",
+        "features/tasks_ready.feature"
+      ]
+    },
+    {
+      "id": "features-postgres-04",
+      "kind": "features-postgres",
+      "class": "docker",
+      "seconds": 240,
+      "members": [
+        "features/actors_api.feature",
+        "features/api_keys.feature",
+        "features/ask_lease_action_api.feature",
+        "features/asks_blocking.feature",
+        "features/asks_wait.feature",
+        "features/catchup_api.feature",
+        "features/cli_attention.feature",
+        "features/cli_catchup.feature",
+        "features/cli_finish.feature",
+        "features/cli_healthcheck.feature",
+        "features/cli_new.feature",
+        "features/cli_note_ls.feature",
+        "features/cli_ping.feature",
+        "features/cli_start.feature",
+        "features/cli_task_attention.feature",
+        "features/cli_task_deps.feature",
+        "features/close_acks_leases.feature",
+        "features/idempotency_api.feature",
+        "features/initiative_attention_count.feature",
+        "features/initiatives_api.feature",
+        "features/initiatives_close.feature",
+        "features/initiatives_edit.feature",
+        "features/initiatives_list.feature",
+        "features/key_origin.feature",
+        "features/ping_api.feature",
+        "features/start_api.feature",
+        "features/tag_filter.feature",
+        "features/task_attention.feature",
+        "features/task_attention_filter.feature",
+        "features/task_deps.feature",
+        "features/task_tags.feature",
+        "features/tasks_sort_rank.feature",
+        "features/timeline_active.feature",
+        "features/ui_keys.feature"
+      ]
+    },
+    {
+      "id": "features-postgres-05",
+      "kind": "features-postgres",
+      "class": "docker",
+      "seconds": 41,
+      "members": [
+        "features/actor_tags.feature",
+        "features/admin_keys.feature",
+        "features/cli_basics.feature",
+        "features/cli_initiative_edit.feature",
+        "features/cli_initiatives.feature",
+        "features/cli_output.feature",
+        "features/done_active_exclusive.feature",
+        "features/help_agent.feature",
+        "features/lease_expiry.feature",
+        "features/many_operators.feature",
+        "features/migrate.feature",
+        "features/notices.feature",
+        "features/oidc_login.feature",
+        "features/oidc_session.feature",
+        "features/oidc_unauthenticated.feature",
+        "features/phase2_upgrade.feature",
+        "features/phase3_upgrade.feature",
+        "features/serve_upgrade.feature",
+        "features/store.feature",
+        "features/task_backlog_rank_upgrade.feature",
+        "features/unauthenticated.feature"
+      ]
+    },
+    {
+      "id": "e2e-01",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 1.2,
+      "workers": 2,
+      "members": [
+        "e2e/worker-isolation.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-02",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 1372.8,
+      "workers": 1,
+      "members": [
+        "e2e/a11y.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-03",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.1,
+      "workers": 1,
+      "members": [
+        "e2e/shell.spec.ts",
+        "e2e/timeline-active.spec.ts",
+        "e2e/timeline-leases.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-04",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.5,
+      "workers": 1,
+      "members": [
+        "e2e/dialogs.spec.ts",
+        "e2e/timeline-collapse.spec.ts",
+        "e2e/wide.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-05",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 238.2,
+      "workers": 1,
+      "members": [
+        "e2e/timeline-preview-history.spec.ts",
+        "e2e/timeline-taps.spec.ts",
+        "e2e/timeline-view.spec.ts",
+        "e2e/timeline.spec.ts",
+        "e2e/timeline_filters.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-06",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 105.5,
+      "workers": 1,
+      "members": [
+        "e2e/timeline-chips.spec.ts",
+        "e2e/timeline-colours.spec.ts",
+        "e2e/timeline-entry-state.spec.ts",
+        "e2e/timeline-equivalent.spec.ts",
+        "e2e/timeline-history-prefs.spec.ts",
+        "e2e/timeline-keyboard.spec.ts",
+        "e2e/timeline-label-width.spec.ts",
+        "e2e/timeline-phone.spec.ts",
+        "e2e/timeline-rows.spec.ts",
+        "e2e/timeline-window.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-07",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 676.6,
+      "workers": 1,
+      "members": [
+        "e2e/overflow.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-08",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 245.1,
+      "workers": 1,
+      "members": [
+        "e2e/task-dialog-edit.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-09",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.7,
+      "workers": 1,
+      "members": [
+        "e2e/now-bulk-close.spec.ts",
+        "e2e/now.spec.ts",
+        "e2e/smoke.spec.ts",
+        "e2e/worker-port.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-10",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.6,
+      "workers": 1,
+      "members": [
+        "e2e/asker-waiting.spec.ts",
+        "e2e/backlog-bulk.spec.ts",
+        "e2e/table-sort-breakpoint.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-11",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.7,
+      "workers": 1,
+      "members": [
+        "e2e/backlog-order.spec.ts",
+        "e2e/tasks-bulk.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-12",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.7,
+      "workers": 1,
+      "members": [
+        "e2e/actors-view.spec.ts",
+        "e2e/backlog.spec.ts",
+        "e2e/chip-source-owner.spec.ts",
+        "e2e/live.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-13",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239,
+      "workers": 1,
+      "members": [
+        "e2e/chip-sources.spec.ts",
+        "e2e/density-lists.spec.ts",
+        "e2e/needs-me.spec.ts",
+        "e2e/tasks.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-14",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.5,
+      "workers": 1,
+      "members": [
+        "e2e/density.spec.ts",
+        "e2e/history_restore.spec.ts",
+        "e2e/notices.spec.ts",
+        "e2e/origin.spec.ts",
+        "e2e/task_page.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-15",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.8,
+      "workers": 1,
+      "members": [
+        "e2e/initiatives-chips.spec.ts",
+        "e2e/initiatives.spec.ts",
+        "e2e/needs_attention.spec.ts",
+        "e2e/now-bulk-ack.spec.ts",
+        "e2e/sameorigin.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-16",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.2,
+      "workers": 1,
+      "members": [
+        "e2e/backlog-quickadd-offline.spec.ts",
+        "e2e/initiative_page.spec.ts",
+        "e2e/initiatives-view.spec.ts",
+        "e2e/task-wide.spec.ts",
+        "e2e/tasks-view.spec.ts",
+        "e2e/touch.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-17",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.8,
+      "workers": 1,
+      "members": [
+        "e2e/backlog-quickadd.spec.ts",
+        "e2e/chip-restore-superseded.spec.ts",
+        "e2e/history_entry_prefs.spec.ts",
+        "e2e/initiative-view.spec.ts",
+        "e2e/keys.spec.ts",
+        "e2e/needs-me-view.spec.ts",
+        "e2e/now-live-sources.spec.ts",
+        "e2e/stranded_panel.spec.ts",
+        "e2e/task-tags.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-18",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 239.9,
+      "workers": 1,
+      "members": [
+        "e2e/archive-view.spec.ts",
+        "e2e/chip-change-superseded.spec.ts",
+        "e2e/chip-fresh-sources.spec.ts",
+        "e2e/chip-list-owner.spec.ts",
+        "e2e/initiative_attention.spec.ts",
+        "e2e/keys-view.spec.ts",
+        "e2e/notes-view.spec.ts",
+        "e2e/now-catalog-order.spec.ts",
+        "e2e/now-exclude-closed.spec.ts",
+        "e2e/now-wide.spec.ts",
+        "e2e/session.spec.ts",
+        "e2e/tasks-chips.spec.ts"
+      ]
+    },
+    {
+      "id": "e2e-19",
+      "kind": "e2e",
+      "class": "docker",
+      "seconds": 183.1,
+      "workers": 1,
+      "members": [
+        "e2e/actors-chips.spec.ts",
+        "e2e/actors.spec.ts",
+        "e2e/archive-chips.spec.ts",
+        "e2e/archive-sources.spec.ts",
+        "e2e/archive.spec.ts",
+        "e2e/chip-late-filter.spec.ts",
+        "e2e/chip-source-order.spec.ts",
+        "e2e/conflicts.spec.ts",
+        "e2e/force_done.spec.ts",
+        "e2e/initiative-wide.spec.ts",
+        "e2e/login.spec.ts",
+        "e2e/manifest.spec.ts",
+        "e2e/nav-badges.spec.ts",
+        "e2e/notes.spec.ts",
+        "e2e/now-board-sources.spec.ts",
+        "e2e/now-folds.spec.ts",
+        "e2e/now-live-catalog.spec.ts",
+        "e2e/now-live-note.spec.ts",
+        "e2e/origin-all.spec.ts",
+        "e2e/origin-recent.spec.ts",
+        "e2e/storage-migration.spec.ts",
+        "e2e/swagger.spec.ts",
+        "e2e/tasks-wide.spec.ts",
+        "e2e/theme.spec.ts"
+      ]
+    }
+  ]
+}
