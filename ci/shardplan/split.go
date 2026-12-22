@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -26,23 +27,77 @@ const (
 const titleSeparator = " › "
 
 // specParts is the parts of a spec above the target, or nil when it stays
-// whole. The tests' times are scaled to the file's, whose hooks no test's time
-// holds. The part with the least time takes the rest.
+// whole. The tests' weights are scaled to the file's time, which also holds the
+// hooks that no test's time does. The part with the least time takes the rest.
 func specParts(m member) []bin {
-	var sum float64
-	for _, t := range m.tests {
-		sum += t.seconds
-	}
-	if m.seconds <= targetSeconds || sum <= 0 {
+	if m.seconds <= targetSeconds || len(m.tests) < 2 {
 		return nil
 	}
-	parts := pack(scaled(m.tests, m.seconds/sum))
+	tests := weighted(m.tests)
+	var sum float64
+	for _, t := range tests {
+		sum += t.seconds
+	}
+	parts := pack(scaled(tests, m.seconds/sum))
 	if len(parts) < 2 {
 		return nil
 	}
 	asParts(parts, m.name)
 	return parts
 }
+
+// weighted is a copy of the recorded tests of a spec with the weight each is
+// packed by. That is its recorded time, when that is above zero. A skipped test
+// without one weighs nothing. Any other test without one (the build gives no
+// time, or zero) weighs the mean of those with one, or defaultSeconds when no
+// test has one. When that leaves no weight at all, every test being skipped,
+// each weighs defaultSeconds.
+func weighted(tests []member) []member {
+	mean := meanTime(tests)
+	out := slices.Clone(tests)
+	total := 0.0
+	for i := range out {
+		out[i].seconds = weight(out[i], mean)
+		total += out[i].seconds
+	}
+	if total == 0 {
+		for i := range out {
+			out[i].seconds = defaultSeconds
+		}
+	}
+	return out
+}
+
+// meanTime is the mean of the tests' usable times, or defaultSeconds when
+// there is none.
+func meanTime(tests []member) float64 {
+	var sum, timed float64
+	for _, t := range tests {
+		if usable(t.seconds) {
+			sum += t.seconds
+			timed++
+		}
+	}
+	if timed == 0 {
+		return defaultSeconds
+	}
+	return sum / timed
+}
+
+// weight is the weight of one test, where mean is the mean of the timed ones.
+func weight(t member, mean float64) float64 {
+	switch {
+	case usable(t.seconds):
+		return t.seconds
+	case t.skipped:
+		return 0
+	default:
+		return mean
+	}
+}
+
+// usable says whether a recorded duration can weigh a test.
+func usable(seconds float64) bool { return seconds > 0 && !math.IsInf(seconds, 1) }
 
 // scaled is a copy of tests with each time multiplied by factor.
 func scaled(tests []member, factor float64) []member {
@@ -74,10 +129,10 @@ func asParts(parts []bin, spec string) {
 }
 
 // testsOf is a spec's recorded tests, in the order of their titles.
-func testsOf(times map[string]float64) []member {
+func testsOf(times map[string]testTime) []member {
 	var list []member
-	for title, seconds := range times {
-		list = append(list, member{name: title, seconds: seconds})
+	for title, t := range times {
+		list = append(list, member{name: title, seconds: t.seconds, skipped: t.skipped})
 	}
 	slices.SortFunc(list, func(a, b member) int { return cmp.Compare(a.name, b.name) })
 	return list

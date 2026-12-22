@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -22,7 +24,10 @@ func splitFixture(t *testing.T) (Plan, string) {
 	t.Helper()
 	repo, results := fixture(t)
 	writeFile(t, repo, "ci/keep", "")
-	writeFile(t, results, e2eJUnit, junit([]timed{{"a11y.spec.ts", 880}}, splitTests...))
+	// The skipped test as Playwright's JUnit writes one.
+	xml := strings.Replace(junit([]timed{{"a11y.spec.ts", 880}}, splitTests...),
+		`name="skipped" time="0"/>`, `name="skipped" time="0"><skipped/></testcase>`, 1)
+	writeFile(t, results, e2eJUnit, xml)
 	if err := run([]string{"-repo", repo, "-junit", results, "-build", "b"}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -118,14 +123,128 @@ func TestSplitRunsATestAddedLaterOnce(t *testing.T) {
 	}
 }
 
-// Only a spec above the target is split: not one at it, not one whose tests
-// have no time or are one test, and not the isolation spec.
+// untimedPlan is the plan of a checkout whose a11y.spec.ts took seconds and
+// whose JUnit holds the testcases given, verbatim.
+func untimedPlan(t *testing.T, seconds int, cases string) Plan {
+	t.Helper()
+	repo, results := fixture(t)
+	writeFile(t, repo, "ci/keep", "")
+	writeFile(t, results, e2eJUnit, fmt.Sprintf(
+		`<testsuites><testsuite name="a11y.spec.ts" time="%d">%s</testsuite></testsuites>`, seconds, cases))
+	if err := run([]string{"-repo", repo, "-junit", results, "-build", "main #7"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return readPlan(t, filepath.Join(repo, "ci", "shards.json"))
+}
+
+// A spec above the target with several titles is split whatever the JUnit says
+// of each test's duration: the parts keep the file's time and hold each test
+// once, the rest part among them.
+func TestSplitCutsByTitleWithoutUsableTestTimes(t *testing.T) {
+	const skip = `<skipped/>`
+	tc := func(name, attr, body string) string {
+		return fmt.Sprintf(`<testcase name="%s" %s>%s</testcase>`, name, attr, body)
+	}
+	for name, c := range map[string]struct {
+		seconds int
+		cases   string
+		titles  []string
+		// The seconds of the parts, the largest first.
+		parts []float64
+	}{
+		"no time attribute": {
+			480, tc("first title", "", "") + tc("second title", "", ""),
+			[]string{"first title", "second title"},
+			[]float64{240, 240},
+		},
+		"every time zero": {
+			600, tc("a", `time="0"`, "") + tc("b", `time="0"`, "") + tc("c", `time="0.000"`, "") + tc("d", `time=""`, ""),
+			[]string{"a", "b", "c", "d"},
+			[]float64{150, 150, 150, 150},
+		},
+		// b, c and d weigh the mean of a's 4 s, not nothing and not 60 s.
+		"one time of four": {
+			600, tc("a", `time="4"`, "") + tc("b", "", "") + tc("c", `time="0"`, "") + tc("d", `time="-3"`, ""),
+			[]string{"a", "b", "c", "d"},
+			[]float64{150, 150, 150, 150},
+		},
+		// The mean of 10 s and 30 s: weights 10, 30, 20 of a 600 s file.
+		"a mean of two": {
+			600, tc("a", `time="10"`, "") + tc("b", `time="30"`, "") + tc("c", "", ""),
+			[]string{"a", "b", "c"},
+			[]float64{300, 200, 100},
+		},
+		"not a number": {
+			480, tc("a", `time="NaN"`, "") + tc("b", `time="+Inf"`, ""),
+			[]string{"a", "b"},
+			[]float64{240, 240},
+		},
+		"all skipped": {
+			480, tc("a", `time="0"`, skip) + tc("b", `time="0"`, skip),
+			[]string{"a", "b"},
+			[]float64{240, 240},
+		},
+		"skipped beside untimed": {
+			480, tc("a", "", "") + tc("b", "", "") + tc("s", `time="0"`, skip),
+			[]string{"a", "b", "s"},
+			[]float64{240, 240},
+		},
+		// s is skipped in one suite and ran untimed in another: it ran.
+		"skipped once, run once": {
+			720, tc("a", "", "") + tc("b", "", "") + tc("s", "", skip) + tc("s", "", ""),
+			[]string{"a", "b", "s"},
+			[]float64{240, 240, 240},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := untimedPlan(t, c.seconds, c.cases)
+			var seconds []float64
+			rest := 0
+			for _, s := range partsOf(p, "e2e/a11y.spec.ts") {
+				seconds = append(seconds, s.Seconds)
+				if s.Rest {
+					rest++
+				} else if len(s.Tests) == 0 {
+					t.Errorf("%s is neither the rest nor lists a test", s.ID)
+				}
+			}
+			slices.SortFunc(seconds, func(a, b float64) int { return cmp.Compare(b, a) })
+			if !slices.Equal(seconds, c.parts) || rest != 1 {
+				t.Errorf("parts of %v s with %d rest parts, want %v with one", seconds, rest, c.parts)
+			}
+			for _, title := range append(c.titles, "added later") {
+				if got := runners(t, p, title); len(got) != 1 {
+					t.Errorf("%q runs in %v, want one part", title, got)
+				}
+			}
+		})
+	}
+}
+
+// The isolation spec is one shard with two workers, however long it took and
+// with no time for its tests.
+func TestSplitLeavesTheIsolationSpecWhole(t *testing.T) {
+	repo, results := fixture(t)
+	writeFile(t, repo, "ci/keep", "")
+	writeFile(t, results, e2eJUnit, `<testsuites><testsuite name="worker-isolation.spec.ts" time="500">`+
+		`<testcase name="a"/><testcase name="b"/></testsuite></testsuites>`)
+	if err := run([]string{"-repo", repo, "-junit", results, "-build", "b"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	p := readPlan(t, filepath.Join(repo, "ci", "shards.json"))
+	parts := partsOf(p, "e2e/"+isolationSpec)
+	if len(parts) != 1 || parts[0].Workers != 2 || parts[0].Seconds != 500 || parts[0].Rest || parts[0].Tests != nil {
+		t.Errorf("the isolation spec's shards: %+v", parts)
+	}
+}
+
+// Only a spec above the target is split: not one at it, not one of one test or
+// none, and not the isolation spec.
 func TestSplitLeavesWholeWhatItCannotCut(t *testing.T) {
 	two := []member{{name: "a", seconds: 200}, {name: "b", seconds: 200}}
 	for name, m := range map[string]member{
 		"at the target": {name: "x", seconds: targetSeconds, tests: two},
 		"no tests":      {name: "x", seconds: 500},
-		"no time":       {name: "x", seconds: 500, tests: []member{{name: "a"}, {name: "b"}}},
 		"one test":      {name: "x", seconds: 500, tests: two[:1]},
 	} {
 		if got := specParts(m); got != nil {

@@ -142,7 +142,10 @@ project's spec added.
 A spec file whose recorded time is above 240 seconds is cut into parts, each an
 `e2e` shard with that file as its one member, by test title (the describes and
 the test's name, joined by ` › `). The tests are packed like members, their
-times scaled so that they add up to the file's time, hooks included. The part
+times scaled so that they add up to the file's time, hooks included. A test
+the build gives no time above zero weighs the mean of the file's timed tests (a
+skipped one weighs nothing), so a file is split by its titles even when none of
+them is timed: each then weighs the same. A file with one title stays whole. The part
 with the least time takes the rest: it has `rest` and lists no test, and runs
 every test of the file that no other part lists. So a test added or renamed
 after the plan was cut runs in that part, once, until the plan is regenerated.

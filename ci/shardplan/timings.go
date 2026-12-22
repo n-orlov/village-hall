@@ -24,8 +24,9 @@ type junitFile struct {
 		Name  string  `xml:"name,attr"`
 		Time  float64 `xml:"time,attr"`
 		Cases []struct {
-			Name string  `xml:"name,attr"`
-			Time float64 `xml:"time,attr"`
+			Name    string    `xml:"name,attr"`
+			Time    float64   `xml:"time,attr"`
+			Skipped *struct{} `xml:"skipped"`
 		} `xml:"testcase"`
 	} `xml:"testsuite"`
 }
@@ -34,8 +35,8 @@ type junitFile struct {
 type timings struct {
 	goPackages map[string]float64 // by import path
 	specs      map[string]float64 // by spec file name
-	// The seconds of each test of a spec, by its title path.
-	specTests map[string]map[string]float64
+	// Each test of a spec, by its title path.
+	specTests map[string]map[string]testTime
 	// The mean seconds of one run of a scenario, by its Go subtest name, on
 	// each database leg.
 	sqlite, postgres map[string]float64
@@ -65,15 +66,25 @@ func suiteTimes(f junitFile) map[string]float64 {
 	return times
 }
 
+// testTime is what a build recorded of one test of a spec.
+type testTime struct {
+	seconds float64
+	skipped bool // on every case of its title
+}
+
 // caseTimes sums the time of each test of the suites of one name.
-func caseTimes(f junitFile) map[string]map[string]float64 {
-	times := map[string]map[string]float64{}
+func caseTimes(f junitFile) map[string]map[string]testTime {
+	times := map[string]map[string]testTime{}
 	for _, s := range f.Suites {
 		if times[s.Name] == nil {
-			times[s.Name] = map[string]float64{}
+			times[s.Name] = map[string]testTime{}
 		}
 		for _, c := range s.Cases {
-			times[s.Name][c.Name] += c.Time
+			t, seen := times[s.Name][c.Name]
+			times[s.Name][c.Name] = testTime{
+				seconds: t.seconds + c.Time,
+				skipped: c.Skipped != nil && (t.skipped || !seen),
+			}
 		}
 	}
 	return times

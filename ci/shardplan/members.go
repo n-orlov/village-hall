@@ -25,6 +25,8 @@ type member struct {
 	group string
 	// tests are the recorded tests of a spec that may be split.
 	tests []member
+	// skipped is of a recorded test that did not run.
+	skipped bool
 }
 
 type members struct {
@@ -190,7 +192,7 @@ func specProject(spec string, lists []string) string {
 	return projectChromium
 }
 
-func specMembers(repo string, times map[string]float64, tests map[string]map[string]float64) ([]member, error) {
+func specMembers(repo string, times map[string]float64, tests map[string]map[string]testTime) ([]member, error) {
 	lists, err := listSpecPatterns(repo)
 	if err != nil {
 		return nil, err
