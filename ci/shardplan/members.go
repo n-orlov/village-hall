@@ -55,19 +55,85 @@ const browserTag = "@browser"
 const listFormat = "{{.ImportPath}}\t{{.ForTest}}\t{{if .Module}}{{.Module.Path}}{{end}}\t{{join .Deps \" \"}}\t" +
 	"{{.Dir}}\t{{join .TestGoFiles \" \"}} {{join .XTestGoFiles \" \"}}"
 
-// goMembers lists the checkout's packages. A package is of the docker class
-// when its test binary depends on testcontainers or one of its test files
-// declares a browser.
-func goMembers(repo string, times map[string]float64) ([]member, error) {
-	cmd := exec.Command("go", "list", "-test", "-f", listFormat, "./...")
+// A goBuild is one way ci/shard.sh may build the Go tests: its container is
+// Linux with cgo, on a node of either architecture, and the nightly adds -race.
+// Each picks its own files (browser_arm64_test.go, `//go:build race`).
+type goBuild struct {
+	arch string
+	race bool
+}
+
+func (b goBuild) String() string {
+	if b.race {
+		return "linux/" + b.arch + " -race"
+	}
+	return "linux/" + b.arch
+}
+
+var goBuilds = []goBuild{{arch: "amd64"}, {arch: "arm64"}, {arch: "amd64", race: true}, {arch: "arm64", race: true}}
+
+// list is what `go list` prints of the checkout's packages in this build.
+func (b goBuild) list(repo string) (string, error) {
+	args := []string{"list", "-test", "-f", listFormat}
+	if b.race {
+		args = append(args, "-race")
+	}
+	cmd := exec.Command("go", append(args, "./...")...) //nolint:gosec // G204: every argument is a constant of this file
 	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+b.arch, "CGO_ENABLED=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list: %w: %s", err, stderr.String())
+		return "", fmt.Errorf("go list (%s): %w: %s", b, err, stderr.String())
 	}
-	return parseGoList(string(out), times)
+	return string(out), nil
+}
+
+// goMembers lists the checkout's packages, the same from whichever machine
+// plans. A package is of the docker class when, in one of the builds, its test
+// binary depends on testcontainers or one of its test files declares a browser:
+// the plan is one for all nodes, and a shard may run on any of them.
+func goMembers(repo string, times map[string]float64) ([]member, error) {
+	lists := make([][]member, len(goBuilds))
+	for i, b := range goBuilds {
+		out, err := b.list(repo)
+		if err != nil {
+			return nil, err
+		}
+		if lists[i], err = parseGoList(out, times); err != nil {
+			return nil, err
+		}
+	}
+	return mergeBuilds(lists)
+}
+
+// mergeBuilds is each package of the lists, one list for each of goBuilds, once.
+// It refuses a package that a build leaves out: `go test` fails on a package
+// with no file for its build, so the package's shard would fail on some nodes.
+func mergeBuilds(lists [][]member) ([]member, error) {
+	var merged []member
+	at := map[string]int{}
+	in := map[string][]string{} // the builds that hold a package
+	for i, list := range lists {
+		for _, m := range list {
+			if _, ok := at[m.name]; !ok {
+				at[m.name] = len(merged)
+				merged = append(merged, m)
+			}
+			if m.group == classDocker {
+				merged[at[m.name]].group = classDocker
+			}
+			in[m.name] = append(in[m.name], goBuilds[i].String())
+		}
+	}
+	for _, m := range merged {
+		if builds := in[m.name]; len(builds) != len(goBuilds) {
+			return nil, fmt.Errorf("%s has Go files only for %s, and its shard runs in every build: give it a file with no constraint (a doc.go)",
+				m.name, strings.Join(builds, ", "))
+		}
+	}
+	return merged, nil
 }
 
 func parseGoList(out string, times map[string]float64) ([]member, error) {

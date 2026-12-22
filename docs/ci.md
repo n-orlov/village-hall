@@ -139,7 +139,8 @@ project's spec added.
 A member is of the `docker` class when it needs Docker or runs a browser:
 
 - a Go package, when its test binary depends on testcontainers, or one of its
-  test files has the line `//shardplan:browser`;
+  test files has the line `//shardplan:browser`, in any build a shard may run
+  (below);
 - a feature file, on the Postgres leg always, and on the SQLite leg when it or
   one of its scenarios is tagged `@browser`;
 - a spec file, always.
@@ -148,6 +149,15 @@ Whoever adds a test that starts a browser adds that line or tag and regenerates
 the plan. A light shard has no browser (`ci/shard.sh` points
 `PLAYWRIGHT_BROWSERS_PATH` at no directory), so work that is not declared fails
 in its shard, and `ci/repocheck` fails when a declared member is in a light one.
+
+A shard runs on a node of either architecture, and the nightly adds `-race`, so
+the planner and `ci/repocheck` ask `go list` for all four of these builds (Linux,
+`amd64` and `arm64`, with and without `-race`). A browser declared in
+`login_arm64_test.go` or under `//go:build race` puts its package in the `docker`
+class on every node, and the plan is the same from whichever machine it is made
+on. A package with no Go file at all for one of the builds is refused, because
+`go test` would fail on it there: give it a file with no constraint, such as a
+`doc.go`.
 
 ### Split spec files
 

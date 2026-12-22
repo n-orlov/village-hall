@@ -192,27 +192,28 @@ func committedPlan(t *testing.T) shardPlan {
 	return p
 }
 
-func goList(t *testing.T, args ...string) []string {
-	t.Helper()
-	return strings.Fields(goListOutput(t, args...))
+// A shardBuild is a build a shard may run its Go tests in: on a node of either
+// architecture, with -race in the nightly (ci/shardplan lists the same four).
+type shardBuild struct {
+	arch string
+	args []string
 }
 
-func goListLines(t *testing.T, args ...string) []string {
-	t.Helper()
-	return strings.Split(goListOutput(t, args...), "\n")
-}
+var shardBuilds = []shardBuild{{"amd64", nil}, {"arm64", nil}, {"amd64", []string{"-race"}}, {"arm64", []string{"-race"}}}
 
-func goListOutput(t *testing.T, args ...string) string {
+// goList is the lines `go list` prints in dir for a build.
+func goList(t *testing.T, dir string, build shardBuild, args ...string) []string {
 	t.Helper()
-	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	cmd.Dir = filepath.Join("..", "..")
+	cmd := exec.Command("go", slices.Concat([]string{"list"}, build.args, args)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+build.arch, "CGO_ENABLED=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list %v: %v: %s", args, err, stderr.String())
 	}
-	return string(out)
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' })
 }
 
 func checkoutFiles(t *testing.T, dir, pattern string) []string {
@@ -229,45 +230,49 @@ func checkoutFiles(t *testing.T, dir, pattern string) []string {
 
 func checkoutTree(t *testing.T) planTree {
 	t.Helper()
-	module := goList(t, "-m")[0]
-	var packages []string
-	for _, pkg := range goList(t, "./...") {
-		if pkg == module {
-			packages = append(packages, ".")
-			continue
-		}
-		packages = append(packages, "./"+strings.TrimPrefix(pkg, module+"/"))
-	}
+	packages, browsers := checkoutPackages(t, filepath.Join("..", ".."))
 	tree := planTree{
 		packages: packages,
 		features: checkoutFiles(t, "features", "*.feature"),
 		specs:    checkoutFiles(t, "e2e", "*.spec.ts"),
 	}
-	tree.browser = slices.Concat(tree.specs, browserPackages(t, module), browserFeatures(t, tree.features))
+	tree.browser = slices.Concat(tree.specs, browsers, browserFeatures(t, tree.features))
 	return tree
 }
 
-// browserPackages lists the packages with a test file that declares a browser
-// (ci/shardplan reads the same line).
-func browserPackages(t *testing.T, module string) []string {
+var browserLine = regexp.MustCompile(`(?m)^//shardplan:browser\r?$`)
+
+// checkoutPackages lists the packages of dir that a shard has to run, those of
+// any of its builds, and the ones with a test file that declares a browser in
+// one of them (ci/shardplan reads the same line).
+func checkoutPackages(t *testing.T, dir string) (packages, browsers []string) {
 	t.Helper()
-	var packages []string
-	for _, line := range goListLines(t, "-f", `{{$p := .}}{{range .TestGoFiles}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}{{"\n"}}{{end}}`+
-		`{{range .XTestGoFiles}}{{$p.ImportPath}} {{$p.Dir}}/{{.}}{{"\n"}}{{end}}`, "./...") {
-		pkg, file, ok := strings.Cut(line, " ")
-		if !ok {
-			continue
-		}
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		name := "./" + strings.TrimPrefix(pkg, module+"/")
-		if strings.Contains(string(body), "\n//shardplan:browser\n") && !slices.Contains(packages, name) {
+	const format = `{{.ImportPath}}|{{.Module.Path}}|{{.Dir}}|{{join .TestGoFiles "|"}}|{{join .XTestGoFiles "|"}}`
+	for _, build := range shardBuilds {
+		for _, line := range goList(t, dir, build, "-f", format, "./...") {
+			f := strings.Split(line, "|")
+			name := "."
+			if f[0] != f[1] {
+				name = "./" + strings.TrimPrefix(f[0], f[1]+"/")
+			}
 			packages = append(packages, name)
+			for _, file := range f[3:] {
+				if file == "" {
+					continue
+				}
+				body, err := os.ReadFile(filepath.Join(f[2], file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if browserLine.Match(body) {
+					browsers = append(browsers, name)
+				}
+			}
 		}
 	}
-	return packages
+	slices.Sort(packages)
+	slices.Sort(browsers)
+	return slices.Compact(packages), slices.Compact(browsers)
 }
 
 // browserFeatures lists the feature files with a @browser tag line.
@@ -300,6 +305,42 @@ func TestShardPlanSeesTheBrowserWork(t *testing.T) {
 	for _, probe := range []string{"./ci/repocheck", "features/ui_keys.feature", "e2e/worker-isolation.spec.ts"} {
 		if !slices.Contains(tree.browser, probe) {
 			t.Errorf("%s starts a browser and is not declared to (docs/ci.md \"The shard plan\")", probe)
+		}
+	}
+}
+
+// The check sees a browser declared in a file that only one architecture, or
+// only -race, compiles, from whichever machine it runs on.
+func TestShardPlanSeesTheBrowserWorkOfEveryBuild(t *testing.T) {
+	dir := t.TempDir()
+	for file, body := range map[string]string{
+		"go.mod":                "module m\n\ngo 1.26\n",
+		"doc.go":                "package m\n",
+		"b_arm64_test.go":       "//shardplan:browser\npackage m\n",
+		"amd/doc.go":            "package amd\n",
+		"amd/b_amd64_test.go":   "package amd_test\n\n//shardplan:browser\r\n",
+		"race/doc.go":           "package race\n",
+		"race/b_test.go":        "//go:build race\n\n//shardplan:browser\n\npackage race\n",
+		"plain/p_arm64_test.go": "package plain\n",
+		"mac/doc.go":            "package mac\n",
+		"mac/b_darwin_test.go":  "//shardplan:browser\npackage mac\n",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		t.Setenv("GOARCH", arch)
+		packages, browsers := checkoutPackages(t, dir)
+		if want := []string{".", "./amd", "./mac", "./plain", "./race"}; !slices.Equal(packages, want) {
+			t.Errorf("from %s: packages %v, want %v", arch, packages, want)
+		}
+		if want := []string{".", "./amd", "./race"}; !slices.Equal(browsers, want) {
+			t.Errorf("from %s: browser packages %v, want %v", arch, browsers, want)
 		}
 	}
 }

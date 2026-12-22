@@ -277,6 +277,88 @@ func TestGoClassFollowsTheBrowserMarker(t *testing.T) {
 	}
 }
 
+// buildFixture is a checkout whose packages declare a browser, or import
+// testcontainers, in a file that only some of a shard's builds compile.
+func buildFixture(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	marker := "//shardplan:browser\n"
+	writeFile(t, repo, "go.mod", "module m\n\ngo 1.26\n\nrequire "+containerDependency+" v0.0.0\n\nreplace "+containerDependency+" => ./tc\n")
+	writeFile(t, repo, "tc/go.mod", "module "+containerDependency+"\n\ngo 1.26\n")
+	writeFile(t, repo, "tc/tc.go", "package testcontainers\n")
+	for name, body := range map[string]string{
+		"suffixarm/browser_arm64_test.go": marker + "package suffixarm\n",
+		"suffixamd/browser_amd64_test.go": marker + "package suffixamd\n",
+		"linuxarm/b_linux_arm64_test.go":  marker + "package linuxarm_test\n",
+		"tagarm/b_test.go":                "//go:build arm64\n\n" + marker + "package tagarm\n",
+		"notarm/b_test.go":                "//go:build !arm64\n\n" + marker + "package notarm\n",
+		"race/b_test.go":                  "//go:build race\n\n" + marker + "package race\n",
+		"racearm/b_arm64_test.go":         "//go:build race\n\n" + marker + "package racearm\n",
+		"norace/b_test.go":                "//go:build !race && amd64\n\n" + marker + "package norace\n",
+		"cgoarm/b_arm64_test.go":          "//go:build cgo\n\n" + marker + "package cgoarm\n",
+		"containerarm/c_arm64_test.go":    "package containerarm\n\nimport _ \"" + containerDependency + "\"\n",
+		"containeramd/c_amd64_test.go":    "package containeramd\n\nimport _ \"" + containerDependency + "\"\n",
+		"otheros/b_darwin_test.go":        marker + "package otheros\n",
+		"othertag/b_test.go":              "//go:build perf\n\n" + marker + "package othertag\n",
+		"plain/p_arm64_test.go":           "package plain\n",
+	} {
+		writeFile(t, repo, name, body)
+		pkg := path.Dir(name)
+		writeFile(t, repo, pkg+"/doc.go", "package "+pkg+"\n")
+	}
+	return repo
+}
+
+// The plan is one for both architectures and for the nightly's -race: a package
+// is of the docker class when any of these builds of it runs a browser or
+// containers, whichever machine plans, and it is listed once. A file no shard
+// compiles declares nothing.
+func TestGoClassIsTheSameFromEveryMachine(t *testing.T) {
+	repo := buildFixture(t)
+	want := map[string]string{
+		"./suffixarm": classDocker, "./suffixamd": classDocker, "./linuxarm": classDocker, "./tagarm": classDocker, "./notarm": classDocker,
+		"./race": classDocker, "./racearm": classDocker, "./norace": classDocker, "./cgoarm": classDocker,
+		"./containerarm": classDocker, "./containeramd": classDocker,
+		"./otheros": classLight, "./othertag": classLight, "./plain": classLight,
+	}
+	for _, env := range [][]string{{"linux", "amd64", "1"}, {"linux", "arm64", "0"}, {"darwin", "arm64", "0"}} {
+		t.Setenv("GOOS", env[0])
+		t.Setenv("GOARCH", env[1])
+		t.Setenv("CGO_ENABLED", env[2])
+		got, err := goMembers(repo, nil)
+		if err != nil {
+			t.Fatalf("%v: %v", env, err)
+		}
+		classes := map[string]string{}
+		for _, m := range got {
+			classes[m.name] = m.group
+		}
+		if len(got) != len(want) || !maps.Equal(classes, want) {
+			t.Errorf("%v: got %v, want %v", env, got, want)
+		}
+	}
+}
+
+// `go test ./x` fails where x has no file for the build, so a package that a
+// build leaves out is refused, from every machine, rather than left out.
+func TestGoMembersRefuseAPackageMissingFromABuild(t *testing.T) {
+	for file, want := range map[string]string{
+		"only/x_arm64_test.go": "./only has Go files only for linux/arm64, linux/arm64 -race,",
+		"only/x_amd64.go":      "./only has Go files only for linux/amd64, linux/amd64 -race,",
+	} {
+		repo := t.TempDir()
+		writeFile(t, repo, "go.mod", "module m\n\ngo 1.26\n")
+		writeFile(t, repo, "whole/x.go", "package whole\n")
+		writeFile(t, repo, file, "package only\n")
+		for _, arch := range []string{"amd64", "arm64"} {
+			t.Setenv("GOARCH", arch)
+			if _, err := goMembers(repo, nil); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s from %s: got %v, want an error with %q", file, arch, err, want)
+			}
+		}
+	}
+}
+
 // A test file go list names and that cannot be read ends the plan.
 func TestGoClassRefusesAnUnreadableTestFile(t *testing.T) {
 	out := "m\t\tm\t\t" + t.TempDir() + "\tgone_test.go \n"
