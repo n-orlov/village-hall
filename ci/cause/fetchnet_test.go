@@ -57,20 +57,23 @@ func goFetch(lines ...string) string {
 const okLines = "ok  \tgithub.com/n-orlov/village-hall/ci/cause\t12.301s\n" +
 	"?   \tgithub.com/n-orlov/village-hall/cmd/board\t[no test files]\n"
 
-// stability is the records of the Stability runs unit, its row fail:1, with one
-// run directory per log as ci/stability.sh leaves it under
+// stability is the records of the units Stability 1 to <n>, one a log, each with
+// the run directory ci/stability.sh leaves it under
 // ci-results/stability/run-<i>/ (TMPDIR there): run-1.log, go test's output,
 // and summary.log with the verdict and the tally. An empty log is a run that
-// passed.
+// passed, its unit's row too.
 func stability(logs ...string) map[string]string {
 	files := map[string]string{
-		"distributed/timing.md": timingHead + row("Suite", "pass", 1, "pass") + row("Stability runs", "fail", 1, "fail:1"),
+		"distributed/timing.md": timingHead + row("Suite", "pass", 1, "pass"),
 	}
 	for i, log := range logs {
 		d := "stability/run-" + strconv.Itoa(i+1) + "/board-stability.Ab3xQ" + strconv.Itoa(i) + "/"
 		verdict, tally := "PASS (exit 0)", "1/1 passed"
 		if log != "" {
 			verdict, tally = "FAIL (exit 1)", "0/1 passed"
+			files["distributed/timing.md"] += row("Stability "+strconv.Itoa(i+1), "fail", 1, "fail:1")
+		} else {
+			files["distributed/timing.md"] += row("Stability "+strconv.Itoa(i+1), "pass", 1, "pass")
 		}
 		run := okLines + log
 		files[d+"run-1.log"] = run
@@ -131,16 +134,24 @@ func TestCauseFetchFailureInAStabilityRun(t *testing.T) {
 		"a run directory with no summary": {func() map[string]string {
 			f := stability(npmReset)
 			f["stability/run-2/.keep"] = ""
+			f["distributed/timing.md"] += row("Stability 2", "fail", 1, "fail:1")
 			return f
 		}(), "test, infra"},
 		"a summary with no tally": {func() map[string]string {
 			f := stability(npmReset)
 			f["stability/run-2/board-stability.cut/summary.log"] = "=== RUN 1 ===\n"
+			f["distributed/timing.md"] += row("Stability 2", "fail", 1, "fail:1")
 			return f
 		}(), "test, infra"},
 		"no stability records": {map[string]string{
-			"distributed/timing.md": timingHead + row("Stability runs", "fail", 1, "fail:1"),
+			"distributed/timing.md": timingHead + row("Stability 1", "fail", 1, "fail:1"),
 		}, "test"},
+		// Each unit is explained by its own run's records alone.
+		"another run's records explain nothing": {func() map[string]string {
+			f := stability(npmReset)
+			f["distributed/timing.md"] += row("Stability 2", "fail", 1, "fail:1")
+			return f
+		}(), "test, infra"},
 		"a fetch failure beside a flaky list": {func() map[string]string {
 			f := stability(npmReset)
 			f["flaky-go.txt"] = "TestSomething\n"

@@ -173,23 +173,11 @@ func phaseProblems(jf string) []string {
 	}
 	mutation, _ := jenkinsStage(jf, "Mutation")
 	problems = append(problems, mutationGateProblems(mutation)...)
-	if !strings.Contains(stability, "def u = [name: 'Stability runs', kind: 'stability',") || !strings.Contains(stability, "unitMarkingStage(u)") ||
-		strings.Count(stability, "unitMarkingStage(") != 1 || strings.Contains(stability, "unitBranch(") || strings.Count(stability, "runUnit(") != 0 {
-		problems = append(problems, "Stability is not one unit (one executor)")
-	}
-	if !strings.Contains(stability, "[1, 2, 3].each { i ->") || strings.Count(stability, "ci/stability.sh 1") != 1 ||
-		!strings.Contains(stability, "parallel runs") || !strings.Contains(stability, `stage("Stability ${i}")`) {
-		problems = append(problems, "Stability's unit does not run ci/stability.sh 1 three times side by side, each in a stage of its own")
-	}
-	if !strings.Contains(stability, `git clone -q --local --no-checkout . "stability-$i"`) || !strings.Contains(stability, "cd stability-${i} && ") ||
-		!strings.Contains(stability, `$BOARD_CI_OUT/stability/run-${i}`) {
-		problems = append(problems, "Stability's runs do not each run in a clone of their own with their own TMPDIR")
-	}
-	if !strings.Contains(stability, "${i == 3 ? 'BOARD_STABILITY_PARALLEL=1 ' : ''}") {
-		problems = append(problems, "no stability run is at go test -parallel 1 (BOARD_STABILITY_PARALLEL=1)")
-	}
-	if !strings.Contains(stability, "return failed ? 1 : 0") {
-		problems = append(problems, "Stability's unit does not fail when one of its runs fails")
+	// The stage runs the three units (extendedlane_test.go runs runStability)
+	// and no unit of its own.
+	if !strings.Contains(stability, "List ran = runStability()") || strings.Contains(stability, "runUnit(") ||
+		strings.Contains(stability, "unitMarkingStage(") || strings.Contains(stability, "unitBranch(") {
+		problems = append(problems, "Stability does not run its units through runStability alone")
 	}
 	return problems
 }
@@ -200,35 +188,29 @@ func phaseProblems(jf string) []string {
 func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, phaseProblems, map[string]string{
-		"Stability before Core":            replaceOnce(t, jf, "    stage('Core') {", "    stage('Stability') {\n      steps { echo 'x' }\n    }\n    stage('Core') {"),
-		"Mutation after Stability":         replaceOnce(t, jf, "    stage('Stability and Mutation') {\n      parallel {", "    stage('Stability and Mutation') {\n      stages {"),
-		"Mutation outside the phase":       replaceOnce(t, jf, "        stage('Mutation') {", "        stage('Mutations') {"),
-		"a fourth phase":                   replaceOnce(t, jf, "    stage('Perf') {", "    stage('Extra') {\n      steps { echo 'x' }\n    }\n    stage('Perf') {"),
-		"Perf before Mutation":             replaceOnce(t, replaceOnce(t, jf, "    stage('Perf') {", "    stage('Late') {"), "    stage('Stability and Mutation') {", "    stage('Perf') {\n      steps { echo 'x' }\n    }\n    stage('Stability and Mutation') {"),
-		"no Lint unit":                     replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"),
-		"no Vitest unit":                   replaceOnce(t, jf, "units << [name: 'Vitest'", "units << [name: 'Unit'"),
-		"no Allure smoke unit":             replaceOnce(t, jf, "units << [name: 'Allure smoke'", "units << [name: 'Smoke'"),
-		"no Image build lane":              replaceOnce(t, jf, "units << [name: 'Image build'", "units << [name: 'Picture'"),
-		"no Deployed check lane":           replaceOnce(t, jf, "units << [name: 'Deployed check'", "units << [name: 'Picture'"),
-		"no Release dry run lane":          replaceOnce(t, jf, "units << [name: 'Release dry run'", "units << [name: 'Picture'"),
-		"no Web UI unit":                   replaceOnce(t, jf, "def webUI = [name: 'Web UI',", "def webUI = [name: 'UI',"),
-		"Quality beside the map":           replaceOnce(t, jf, "            stage('Quality') {", "            stage('Gates') {"),
-		"Vitest not run":                   replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
-		"Image not checked":                replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"`, "true"),
-		"smoke not running the fixture":    replaceOnce(t, jf, "TestAllureFormatterWritesResultsForAFixtureRun", "TestNothing"),
-		"Stability on every build":         replaceOnce(t, jf, "expression { env.CI_NIGHTLY == 'true' && currentBuild", "expression { currentBuild"),
-		"Stability after a failed Core":    replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_NIGHTLY == 'true'"),
-		"Mutation on every build":          replaceOnce(t, jf, "expression { env.CI_MUTATION == 'true' && currentBuild", "expression { currentBuild"),
-		"Mutation after a failed phase":    replaceOnce(t, jf, "env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_MUTATION == 'true'"),
-		"Mutation on EXTENDED alone":       replaceOnce(t, jf, "expression { env.CI_MUTATION == 'true'", "expression { env.CI_NIGHTLY == 'true'"),
-		"Mutation on a push of main":       replaceOnce(t, jf, "        stage('Mutation') {\n          when {", "        stage('Mutation') {\n          when {\n            branch 'main'"),
-		"two stability runs":               replaceOnce(t, jf, "[1, 2, 3].each { i ->", "[1, 2].each { i ->"),
-		"stability running three in a row": replaceOnce(t, jf, "ci/stability.sh 1", "ci/stability.sh 3"),
-		"stability runs in series":         replaceOnce(t, jf, "parallel runs\n", "runs.each { k, v -> v.call() }\n"),
-		"stability runs in one tree":       replaceOnce(t, jf, "cd stability-${i} && ", ""),
-		"no run at -parallel 1":            replaceOnce(t, jf, "${i == 3 ? 'BOARD_STABILITY_PARALLEL=1 ' : ''}", ""),
-		"a failed run that passes":         replaceOnce(t, jf, "return failed ? 1 : 0", "return 0"),
-		"a unit per stability run":         replaceOnce(t, jf, "              unitMarkingStage(u)\n              env.STABILITY_RESULT", "              parallel([1, 2, 3].collectEntries { [(\"Stability ${it}\"): unitBranch(u + [name: \"Stability ${it}\"])] })\n              env.STABILITY_RESULT"),
+		"Stability before Core":         replaceOnce(t, jf, "    stage('Core') {", "    stage('Stability') {\n      steps { echo 'x' }\n    }\n    stage('Core') {"),
+		"Mutation after Stability":      replaceOnce(t, jf, "    stage('Stability and Mutation') {\n      parallel {", "    stage('Stability and Mutation') {\n      stages {"),
+		"Mutation outside the phase":    replaceOnce(t, jf, "        stage('Mutation') {", "        stage('Mutations') {"),
+		"a fourth phase":                replaceOnce(t, jf, "    stage('Perf') {", "    stage('Extra') {\n      steps { echo 'x' }\n    }\n    stage('Perf') {"),
+		"Perf before Mutation":          replaceOnce(t, replaceOnce(t, jf, "    stage('Perf') {", "    stage('Late') {"), "    stage('Stability and Mutation') {", "    stage('Perf') {\n      steps { echo 'x' }\n    }\n    stage('Stability and Mutation') {"),
+		"no Lint unit":                  replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"),
+		"no Vitest unit":                replaceOnce(t, jf, "units << [name: 'Vitest'", "units << [name: 'Unit'"),
+		"no Allure smoke unit":          replaceOnce(t, jf, "units << [name: 'Allure smoke'", "units << [name: 'Smoke'"),
+		"no Image build lane":           replaceOnce(t, jf, "units << [name: 'Image build'", "units << [name: 'Picture'"),
+		"no Deployed check lane":        replaceOnce(t, jf, "units << [name: 'Deployed check'", "units << [name: 'Picture'"),
+		"no Release dry run lane":       replaceOnce(t, jf, "units << [name: 'Release dry run'", "units << [name: 'Picture'"),
+		"no Web UI unit":                replaceOnce(t, jf, "def webUI = [name: 'Web UI',", "def webUI = [name: 'UI',"),
+		"Quality beside the map":        replaceOnce(t, jf, "            stage('Quality') {", "            stage('Gates') {"),
+		"Vitest not run":                replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
+		"Image not checked":             replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"`, "true"),
+		"smoke not running the fixture": replaceOnce(t, jf, "TestAllureFormatterWritesResultsForAFixtureRun", "TestNothing"),
+		"Stability on every build":      replaceOnce(t, jf, "expression { env.CI_NIGHTLY == 'true' && currentBuild", "expression { currentBuild"),
+		"Stability after a failed Core": replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_NIGHTLY == 'true'"),
+		"Mutation on every build":       replaceOnce(t, jf, "expression { env.CI_MUTATION == 'true' && currentBuild", "expression { currentBuild"),
+		"Mutation after a failed phase": replaceOnce(t, jf, "env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_MUTATION == 'true'"),
+		"Mutation on EXTENDED alone":    replaceOnce(t, jf, "expression { env.CI_MUTATION == 'true'", "expression { env.CI_NIGHTLY == 'true'"),
+		"Mutation on a push of main":    replaceOnce(t, jf, "        stage('Mutation') {\n          when {", "        stage('Mutation') {\n          when {\n            branch 'main'"),
+		"no stability runs":             replaceOnce(t, jf, "List ran = runStability()", "List ran = []"),
 	})
 	script := readRepoFile(t, "ci", "jenkins-image.sh")
 	if !strings.Contains(script, `fix_volume "$BOARD_CI_CACHE_VOLUME"`) {
@@ -856,7 +838,7 @@ func TestMutationGateProblemsRejectsWrongGating(t *testing.T) {
 
 // fullMutationLanes reads the lane lists of the Jenkinsfile's FULL_MUTATION
 // units, in order: each `lanes: '<lane>,<lane>'` entry, split on commas.
-var fullMutationLaneRE = regexp.MustCompile(`\[name: '([^']+)', dir: '([^']+)', lanes: '([^']+)'(?:, waitFor: '[^']+')?\]`)
+var fullMutationLaneRE = regexp.MustCompile(`\[name: '([^']+)', dir: '([^']+)', lanes: '([^']+)'\]`)
 
 func fullMutationLanes(jf string) [][]string {
 	start := strings.Index(jf, "@Field final List FULL_MUTATION = [")
@@ -945,7 +927,7 @@ func fullMutationProblems(jf string) []string {
 		"String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +\n                    ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'",
 		"selected.each { m ->",
 		"String lanes = plan == null ? m.lanes : plan['group.' + m.dir]",
-		"def u = [name: m.name, kind: 'mutation', waitFor: m.waitFor,",
+		"def u = [name: m.name, kind: 'mutation',\n",
 		"body: { unitSh(script: fullTune + \" ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'\") }]",
 		"parallel branches",
 		"def gate = [name: 'Mutation gate', minutes: 15,",
@@ -959,20 +941,6 @@ func fullMutationProblems(jf string) []string {
 	}
 	if p, g := strings.Index(fn, "parallel branches"), strings.Index(fn, "def gate ="); p < 0 || g < p {
 		problems = append(problems, "the Mutation gate does not run after the full-mode units")
-	}
-	// The last unit starts after Stability: it waits for Stability's
-	// signal, without an executor, only in a build that runs Stability.
-	if mark, ok := groovyFunction(jf, "def unitMarkingStage(Map u)"); !ok {
-		problems = append(problems, "there is no unitMarkingStage(Map u)")
-	} else if !strings.Contains(mark, "if (u.waitFor && env.CI_NIGHTLY == 'true') {") ||
-		!strings.Contains(mark, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }") {
-		problems = append(problems, "unitMarkingStage does not wait for u.waitFor's signal when Stability runs")
-	}
-	if !strings.Contains(jf, "def u = [name: 'Stability runs', kind: 'stability', signal: 'Stability',") {
-		problems = append(problems, "the Stability unit sends no signal for the last mutation unit to wait for")
-	}
-	if n := strings.Count(jf, "waitFor: 'Stability']"); n != 1 || !strings.Contains(jf, "dir: 'base', lanes: 'base', waitFor: 'Stability']") {
-		problems = append(problems, "exactly the unit of lane base (Stryker) must wait for Stability, found "+strconv.Itoa(n)+" waiting units")
 	}
 	if !strings.Contains(jf, "@Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 120]") {
 		problems = append(problems, "a mutation unit is not bound at 120 minutes")
@@ -1008,10 +976,6 @@ func TestFullMutationIsFiveUnitsOverEveryPackage(t *testing.T) {
 		"an empty memory cap":        replaceOnce(t, jf, "MUTATION_MEMORY = 'BOARD_CI_MEMORY=", "MUTATION_MEMORY = 'BOARD_CI_NOTHING="),
 		"diff mode uncapped":         replaceOnce(t, jf, "String tune = MUTATION_MEMORY + ' BOARD", "String tune = ' BOARD"),
 		"a different per-worker CPU": replaceOnce(t, jf, "+ share + ' )) BOARD_MUTATION_TEST_CPU=2'", "+ share + ' )) BOARD_MUTATION_TEST_CPU=1'"),
-		"no wait for Stability":      replaceOnce(t, jf, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }", "echo 'no wait'"),
-		"a wait without Stability":   replaceOnce(t, jf, "if (u.waitFor && env.CI_NIGHTLY == 'true') {", "if (u.waitFor) {"),
-		"Stability sends no signal":  replaceOnce(t, jf, "kind: 'stability', signal: 'Stability',", "kind: 'stability',"),
-		"the wrong unit waits":       replaceOnce(t, replaceOnce(t, jf, "lanes: 'base', waitFor: 'Stability']", "lanes: 'base']"), "lanes: 'logic,server-streams']", "lanes: 'logic,server-streams', waitFor: 'Stability']"),
 		"units in series":            replaceOnce(t, jf, "    parallel branches\n", "    branches.each { k, v -> v.call() }\n"),
 		"no gate":                    replaceOnce(t, jf, "ci/run.sh ci/mutation-merge.sh ci-results/mutation", "ci/run.sh true ci-results/mutation"),
 		"a red gate that passes":     replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    runUnit(gate)"),
@@ -1188,8 +1152,8 @@ func perfUnitProblems(jf string) []string {
 		problems = append(problems, "the Perf unit runs beside other units")
 	}
 	stability, _ := jenkinsStage(jf, "Stability")
-	if !strings.Contains(stability, "env.STABILITY_RESULT = ") {
-		problems = append(problems, "Stability does not record its result for Perf")
+	if !strings.Contains(stability, "env.STABILITY_RESULT = ran.every { results[it] == 'pass' } ? 'passing' : 'failing'") {
+		problems = append(problems, "Stability does not record for Perf whether all its units passed")
 	}
 	if !strings.Contains(jf, "ci-results/perf.json") {
 		problems = append(problems, "perf.json is not archived")
@@ -1210,6 +1174,7 @@ func TestJenkinsfileStabilityRunsThePerfUnit(t *testing.T) {
 		"Perf outside unitMarkingStage": replaceOnce(t, jf, "unitMarkingStage(perf)", "runUnit(perf)"),
 		"Perf after failed stability":   replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing'", "env.CI_NIGHTLY == 'true'"),
 		"no stability result":           replaceOnce(t, jf, "env.STABILITY_RESULT = ", "env.STABILITY = "),
+		"Perf after one passing run":    replaceOnce(t, jf, "ran.every { results[it] == 'pass' }", "ran.any { results[it] == 'pass' }"),
 		"Perf beside the stability":     replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          parallel(['Perf': unitBranch(perf)])\n"),
 		"perf.json not archived":        replaceOnce(t, jf, " ci-results/perf.json,", ""),
 	})

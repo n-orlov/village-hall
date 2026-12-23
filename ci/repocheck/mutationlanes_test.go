@@ -78,7 +78,7 @@ var fullMutationBoundRE = regexp.MustCompile(`@Field final Map BOUND_MINUTES = \
 
 // fullMutationUnit is what makes a full-mode unit a mutation unit, bound by
 // that entry.
-const fullMutationUnit = "def u = [name: m.name, kind: 'mutation', waitFor: m.waitFor,"
+const fullMutationUnit = "def u = [name: m.name, kind: 'mutation',"
 
 // fullMutationBound is the full-mode units' bound in minutes, 0 when the
 // Jenkinsfile states none.
@@ -314,7 +314,7 @@ func TestFullMutationUnitsKeepHeadroomUnderTheirBound(t *testing.T) {
 			replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,cli-core'"),
 			"lanes: 'logic-rest,cli-core'", "lanes: 'logic-rest'"),
 		"internal/cli#core with base and Stryker": replaceOnce(t,
-			replaceOnce(t, jf, "lanes: 'base', waitFor", "lanes: 'base,cli-core', waitFor"),
+			replaceOnce(t, jf, "lanes: 'base'", "lanes: 'base,cli-core'"),
 			"lanes: 'logic-rest,cli-core'", "lanes: 'logic-rest'"),
 	} {
 		if got := strings.Join(laneBalanceProblems(doctored, lanes, tb), "\n"); !strings.Contains(got, "cli-core") || !strings.Contains(got, "is predicted at") {

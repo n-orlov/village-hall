@@ -352,7 +352,7 @@ func outerLimitProblems(jf string) []string {
 		"      waiting[u.name] = 'a node'\n      node(elsewhere) {\n        waiting.remove(u.name)\n",
 		"        endAborted(a, e)\n        throw e\n")
 	want("unitMarkingStage", functionBody(jf, "def unitMarkingStage(Map u) {"),
-		`waiting[u.name] = "the ${u.waitFor} unit"`, `waiting[u.name] = "the ${u.after} unit"`)
+		`waiting[u.name] = "the ${u.after} unit"`)
 	want("Core", jf, "waiting['Quality'] = 'the map to end'\n            List mapped = runMap(", "waiting.remove('Quality')\n            stage('Quality') {")
 	post := cutFrom(jf, "  post {")
 	note, report := strings.Index(post, "noteOuterLimit()"), strings.Index(post, "node(amd64Label())")

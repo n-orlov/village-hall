@@ -183,13 +183,14 @@
 //   1. Core (every build): the toolchain publish units and Web UI, then the map
 //      (Lint, Vitest, the three image lanes, Allure smoke and every shard of the plan), then
 //      Quality. EXTENDED runs the shards and Vitest with -race where Go has it.
-//   2. Stability and Mutation, side by side, once Core passed:
-//      - Stability (EXTENDED=true, or nightly on main): one unit (one
-//        executor) running the three stability runs side by side, each in its
-//        own clone of the checkout and its own stage (about 11 minutes; until
-//        #238 one unit each, which kept mutation units waiting for an
-//        executor); EXTENDED also adds -race and fresh vulnerability
-//        databases to Core.
+//   2. Stability and Mutation, side by side, once Core passed; neither waits
+//      for the other:
+//      - Stability (EXTENDED=true, or nightly on main): three units,
+//        Stability 1 to 3, each ci/stability.sh 1 in its own checkout on any
+//        pool node, bound at 60 minutes and retried like any unit
+//        (runStability; 21-22 minutes a run on a phone, 17 on int21h-ws);
+//        run 3 at go test -parallel 1. EXTENDED also adds -race and fresh
+//        vulnerability databases to Core.
 //      - Mutation (MUTATION, MUTATION_FULL, or the nightly of main: the
 //        timer, or EXTENDED=true on main), in one of three modes:
 //        - full (MUTATION_FULL=true, MUTATION_MODE=full, Sunday's nightly,
@@ -198,12 +199,11 @@
 //          into its own outdir, every lane in exactly one unit and Stryker in
 //          the unit with lane base; then the Mutation gate unit merges their
 //          reports and judges every package once (ci/mutation-merge.sh, lane
-//          all). The last (base+Stryker, waitFor Stability) waits for
-//          Stability's signal without holding an executor. Each gremlins runs
-//          nproc/4 workers at GOMAXPROCS 2 (nproc/3 with three units, nproc/2
-//          with at most two), so the four int21h-ws executes at once run nproc
-//          workers in all; Stryker, at the end of the last unit, runs nproc/2
-//          test processes. Each unit is bound at 120 minutes (BOUND_MINUTES)
+//          all). Each gremlins runs nproc/4
+//          workers at GOMAXPROCS 2 (nproc/3 with three units, nproc/2 with at
+//          most two), so the four int21h-ws executes at once run nproc workers
+//          in all; Stryker, at the end of the last unit, runs nproc/2 test
+//          processes. Each unit is bound at 120 minutes (BOUND_MINUTES)
 //          under a hard memory cap (MUTATION_MEMORY), and predicted at most
 //          70 % of the bound from the minutes measured per package
 //          (ci/repocheck/testdata/mutation_lane_minutes.json). History: #242
@@ -237,8 +237,8 @@
 //          ci/mutationgate -diff: a package with no mutant passes, one with
 //          mutants keeps the 80 efficacy floor; Stryker runs only if
 //          web/src/lib changed.
-//   3. Perf (with Stability): the SPEC 14 harness, 30 minutes, after phase 2,
-//      alone on the agent, when the Stability unit passed (a red
+//   3. Perf (with Stability): the SPEC 14 harness, 30 minutes, after every
+//      other unit of the build, when all three Stability units passed (a red
 //      mutation gate does not cost the build its perf numbers).
 // A phase runs only if every earlier one passed (UNSTABLE counts as passed).
 // Nightly with full mutation: about 130 minutes (Core about 33); incremental
@@ -249,7 +249,7 @@ import groovy.transform.Field
 // Units' results and attempts, shared by the parallel branches.
 @Field def results = [:]        // unit -> 'pass' | 'fail'
 @Field def attemptLog = [:]     // unit -> [attempt maps]
-@Field def signals = [:]        // 'Web UI' / 'Stability' -> true once the unit ended (pass or fail)
+@Field def signals = [:]        // 'Web UI' / 'Image build' -> true once the unit ended (pass or fail)
 @Field def stashedUnits = [:]   // unit -> true once an attempt stashed its results
 @Field String commitSha = ''
 @Field String imageVersion = ''
@@ -286,8 +286,7 @@ import groovy.transform.Field
 // overhead: logic+streams 75.6, logic-rest+cli-core 82.3, ops+core 82.0, cli
 // 48.2, base+Stryker 63.4. Internal/server's parts are spread over the units
 // (at most two in one unit), so an incremental run with internal/server changed
-// runs them side by side where it can. The base+Stryker unit waits for
-// Stability to end (waitFor). dir is its outdir under
+// runs them side by side where it can. dir is its outdir under
 // ci-results/mutation-units/.
 // Every mutation unit's hard memory cap (ci/run.sh's BOARD_CI_MEMORY, see the
 // header): its container's cgroup, swap included, so a mutant that runs away
@@ -296,10 +295,10 @@ import groovy.transform.Field
 // cli.test of #242 reached 54 GB (about 20 global OOMs since 10 Nov, every
 // full cli run). A normal unit peaks near 5.5 GB with 2 workers, nearly all
 // of it page cache of gremlins' work copies (anonymous memory under 0.5 GB,
-// and the cgroup reclaims page cache before it kills); 4 x 12 GB beside
-// Stability and the Postgres testcontainers (outside the cap) leave the 64 GB
-// host headroom. A probe of internal/cli under 12g reproduced the runaway:
-// the cgroup OOM killer took that cli.test alone within 15 s
+// and the cgroup reclaims page cache before it kills); 4 x 12 GB and the
+// Postgres testcontainers (outside the cap) leave the 64 GB host headroom.
+// A probe of internal/cli under 12g reproduced the runaway: the cgroup OOM
+// killer took that cli.test alone within 15 s
 // (CONSTRAINT_MEMCG) and gremlins went on, every mutant judged; in #244 a
 // runaway cli.test (12.3 GB anonymous) was killed the same way, with no
 // global OOM on the host.
@@ -309,7 +308,7 @@ import groovy.transform.Field
   [name: 'Mutation logic-rest+cli-core', dir: 'logic-rest', lanes: 'logic-rest,cli-core'],
   [name: 'Mutation ops+core', dir: 'server-ops', lanes: 'server-ops,server-core'],
   [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],
-  [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base', waitFor: 'Stability'],
+  [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base'],
 ]
 
 // @NonCPS: timingReport (@NonCPS) calls it for an attempt still running, and a
@@ -1214,10 +1213,9 @@ def runFullMutation(Map plan) {
   def branches = [:]
   selected.each { m ->
     String lanes = plan == null ? m.lanes : plan['group.' + m.dir]
-    def u = [name: m.name, kind: 'mutation', waitFor: m.waitFor,
+    def u = [name: m.name, kind: 'mutation',
              needs: ['web-dist'],
              body: { unitSh(script: fullTune + " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") }]
-    // The last unit waits for Stability's signal (no executor held).
     branches[u.name] = unitBranch(u)
   }
   if (branches) {
@@ -1258,21 +1256,13 @@ def unitBranch(Map u) {
 }
 
 // A unit that marks the stage it runs in FAILURE when it fails. A unit run
-// straight inside a declarative stage (Stability runs, Perf) uses this and no
+// straight inside a declarative stage (Perf) uses this and no
 // stage of its own: catchError's stageResult marks the nearest enclosing stage,
 // so a stage opened inside the declarative one takes the mark and the
 // declarative stage the stage view shows stays green (build 463's Perf).
 def unitMarkingStage(Map u) {
   catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
     try {
-      if (u.waitFor && env.CI_NIGHTLY == 'true') {
-        // A unit that starts only once another has ended, pass or fail: it
-        // waits for the signal without holding an executor. Without that unit
-        // in the build (CI_NIGHTLY is not set) there is no signal and nothing
-        // to wait for.
-        waiting[u.name] = "the ${u.waitFor} unit"
-        waitUntil(initialRecurrencePeriod: 5000) { signals[u.waitFor] == true }
-      }
       if (u.after) {
         // A unit that needs another's stash waits for it without holding an
         // executor, and does not run when that unit left no build to use.
@@ -1417,6 +1407,29 @@ List runMap(Map plan) {
   for (shard in plan.shards) {
     units << shardUnit(shard, plan.pinned)
   }
+  def branches = [:]
+  units.each { u -> branches[u.name] = unitBranch(u) }
+  parallel branches
+  return units.collect { it.name }
+}
+
+// One run of the extended lane's stability runs (R4): ci/stability.sh 1 in a
+// unit of its own, so in a checkout of its own, on any pool node, under the
+// bound of a Stability run. Its log and summary stay under
+// ci-results/stability/run-<i>/ (the script's TMPDIR), where ci/cause.sh reads
+// them. settings are variables set in front of the script.
+Map stabilityUnit(int i, String settings) {
+  String run = '"$BOARD_CI_OUT/stability/run-' + i + '"'
+  return [name: 'Stability ' + i, kind: 'stability', label: poolLabel(), needs: ['web-dist'],
+          body: { unitStep('mkdir -p ' + run + ' && ' + settings + 'TMPDIR="$WORKSPACE/$BOARD_CI_OUT/stability/run-' + i + '" ci/stability.sh 1') }]
+}
+
+// The three stability runs, started together. Run 3 is at go test -parallel 1
+// (ci/stability.sh, BOARD_STABILITY_PARALLEL): a test racing a wall-clock
+// instant against its queue time fails there every time. Returns the units'
+// names.
+List runStability() {
+  def units = [stabilityUnit(1, ''), stabilityUnit(2, ''), stabilityUnit(3, 'BOARD_STABILITY_PARALLEL=1 ')]
   def branches = [:]
   units.each { u -> branches[u.name] = unitBranch(u) }
   parallel branches
@@ -1615,62 +1628,8 @@ pipeline {
           }
           steps {
             script {
-              // One unit, so one executor: the three runs side by side in it,
-              // each in its own clone of the checkout (its own tree and
-              // TMPDIR; Postgres testcontainers get random host ports), each
-              // its own stage and log (ci-results/stability/run-<i>/). The
-              // unit fails when any run fails, with no rerun of the three runs;
-              // stability.sh prints only at the end (11 min each).
-              def u = [name: 'Stability runs', kind: 'stability', signal: 'Stability',
-                       needs: ['web-dist'],
-                       body: {
-                         int clones = unitStep('''
-                           set -e
-                           for i in 1 2 3; do
-                             rm -rf "stability-$i" "$BOARD_CI_OUT/stability/run-$i"
-                             git clone -q --local --no-checkout . "stability-$i"
-                             git -C "stability-$i" checkout -q --detach "$BOARD_CI_SHA"
-                             # As the checkout: its remote URL and origin/* refs.
-                             git -C "stability-$i" fetch -q --no-tags .. '+refs/remotes/*:refs/remotes/*'
-                             git -C "stability-$i" remote set-url origin "$(git remote get-url origin)"
-                             # The web build the Web UI unit stashed (unstashed into this
-                             # workspace by `needs`): internal/server's UI tests read it, and
-                             # a clone carries only tracked files.
-                             # The clone already holds dist/ (the tracked .gitkeep), so copy the
-                             # directory's contents: `cp -a dist dist` would nest it as dist/dist.
-                             mkdir -p "stability-$i/internal/webui/dist"
-                             cp -a internal/webui/dist/. "stability-$i/internal/webui/dist/"
-                             mkdir -p "$BOARD_CI_OUT/stability/run-$i"
-                           done
-                         ''', 'clones')
-                         if (clones != 0) {
-                           return clones
-                         }
-                         // Run 3 at go test -parallel 1 (ci/stability.sh, BOARD_STABILITY_PARALLEL):
-                         // a test racing a wall-clock instant against its queue time fails there every time.
-                         def rcs = [:]
-                         def runs = [:]
-                         // A list, not 1..3: an IntRange is not serializable in CPS.
-                         [1, 2, 3].each { i ->
-                           runs["Stability ${i}"] = {
-                             stage("Stability ${i}") {
-                               rcs[i] = unitStep("cd stability-${i} && ${i == 3 ? 'BOARD_STABILITY_PARALLEL=1 ' : ''}TMPDIR=\"\$WORKSPACE/\$BOARD_CI_OUT/stability/run-${i}\" ci/stability.sh 1", "stability-${i}")
-                               if (rcs[i] != 0) {
-                                 // The run's stage turns red; the unit judges the build.
-                                 catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
-                                   error("Stability ${i}: ci/stability.sh exited ${rcs[i]}")
-                                 }
-                               }
-                             }
-                           }
-                         }
-                         parallel runs
-                         def failed = [1, 2, 3].findAll { rcs[it] != 0 }
-                         echo(failed ? "stability: run ${failed.join(', ')} failed" : 'stability: all three runs passed')
-                         return failed ? 1 : 0
-                       }]
-              unitMarkingStage(u)
-              env.STABILITY_RESULT = results['Stability runs'] == 'pass' ? 'passing' : 'failing'
+              List ran = runStability()
+              env.STABILITY_RESULT = ran.every { results[it] == 'pass' } ? 'passing' : 'failing'
             }
           }
         }

@@ -929,11 +929,10 @@ still runs both legs.
 A unit that fails the build also draws the stage it runs in red (FAILURE) in the
 stage view: `catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')` marks the
 nearest enclosing stage. The toolchain publish units, Web UI, every lane and shard of
-the map and the full Mutation units run in a stage of their own that `unitBranch` opens around
+the map, the three Stability runs and the full Mutation units run in a stage of their own that `unitBranch` opens around
 `unitMarkingStage`, which holds that `catchError`; Quality and the report's
 `ci/flakygate.sh` step have their own `catchError`. A unit run straight in a
-declarative stage (Stability runs in Stability, Mutation diff and Mutation gate in
-Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
+declarative stage (Mutation diff and Mutation gate in Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
 no stage of its own: a stage nested in the declarative one took the mark and left the
 declarative stage green, so Perf's failure in build 463 drew every stage green.
 `ci/repocheck` `TestFailingUnitsMarkTheirStage` names each of these units and fails when
@@ -1076,7 +1075,7 @@ The four are derived from records the units already write:
 | `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and neither the timing records, the flaky lists nor a dependency fetch that failed on the network (`infra`, below) explain it |
 | `timing` | a pkgtime or perf budget gate failed under trusted load and that verdict explains the unit's recorded failure: the Quality unit's last attempt is `fail:3` (pkgtime's own status for trusted overruns alone; a missing testsuite or an unknown load is `1`, and a usage or input error, a JUnit or budgets file it cannot read or parse among them, is `2`), `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line and no other `FAIL` line (a package with no testsuite and an unknown load are not budget verdicts); or the Perf unit's last attempt is `fail:3` (the judge's status for the trusted budget verdict alone, returned after it wrote `perf.json` back; any other judge failure, a `perf.json` it cannot read or write back among them, is `1`, and a usage error is `2`), `ci-results/perf-harness-rc.txt` is `0` (the harness finished) and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check). Both tools run through `ci/goexec.sh`, which builds the package and exits with the program's own status (`go run` would make `3` a `1`). A budget record beside an attempt timeout (`fail:timeout`), another exit status (the tool's own `1` or `2` among them) or a failing harness or gate is not that verdict: the unit stays a `test` cause |
 | `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. In records of `ci/suite.sh` (a Suite or E2E unit), a unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too), its outcome is `fail:<status>`, and, for the Suite, every reason in `suite-failures.txt` is `divergence` or `scenarios <leg>`. `ci/suite.sh` writes that file on every run but the E2E unit's, one line per reason it fails: `divergence` (`ci/legcompare` found the legs disagree), `scenarios <leg>` (a `features/` leg failed on scenarios Godog named) or `error: <what>` (the Go package matrix, Vitest, Playwright, an install or web build, a `ci/junit2allure` conversion, `ci/legcompare` unable to compare, a leg with no scenario location, missing coverage). An `error:` line is a command error no list explains, so a converter that failed beside a leg divergence in the one Suite unit is `test, flaky`; results with no such file are read as before. A list names a test only by its exact name, compared byte for byte (never folded: `a-b`, `a b`, `a.b` and `A b` are four scenarios), never by a title that contains or is contained in it, with the records read as plain text (a literal backslash in a title stays a backslash), and under the same classname when both carry one, with each JUnit name's XML references decoded exactly once, by `ci/legcompare` and `ci/unitrun.sh`, and never again by `ci/cause.sh` (gotestsum's `&#39;` is the apostrophe in both records, and a title that spells out `&#39;` is another scenario); the aggregate `TestFeatures` is named by a divergence of its own package. A failing scenario in Godog's own JUnit (`junit-features.xml`, `junit-features-<suite>.xml`: written on the SQLite leg, the title with no classname, ` #k` after it when its feature repeats the title) is listed when it pairs with its own divergent `TestFeatures/<name>` subtest red on the SQLite leg, one Go could have named it: the title (or the title before its ` #k`) rewritten exactly as Go 1.26's `testing/match.go` `rewrite` does: each rune its `isSpace` holds (a tab among them) an underscore, each rune `strconv.IsPrint` rejects its `strconv.QuoteRune` escape without the quotes (`\u200b`, `\u00ad`, `\x01`, `\U000e0001`), every other rune itself, alone or followed by the `#01`, `#02`, ... Go appends to a name already taken anywhere in `TestFeatures`, in the order scenarios start (`review allocation` after `review_allocation` is `review_allocation#01`; the row Godog calls `publish draft #2` after a `publish_draft` is `publish_draft#02`). gotestsum's record of the same run names each subtest exactly. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
-| `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for the Stability runs unit from each run `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), for a `go` shard from the `<failure>` text of its `junit-<id>.xml` (a `gate-<id>.txt` line beside it is a failure of its own), and for a Suite record from `junit-go.xml`'s. A unit (`fail:<status>`) whose every failure is such a fetch is `infra`, not `test` (village-hall #53: three stability runs failed on `npm ci` ending `npm error code ECONNRESET`, `cause: infra`); any other failure beside it (another test's assertion, a panic, a package that did not build, a stability run with no summary or tally, a Suite `suite-failures.txt` reason other than `error: Go package matrix`) keeps `test`, with `infra` added (`cause: test, infra`); `fail:timeout` stays `test` |
+| `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for a `Stability <i>` unit from each run of `run-<i>` `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), for a `go` shard from the `<failure>` text of its `junit-<id>.xml` (a `gate-<id>.txt` line beside it is a failure of its own), and for a Suite record from `junit-go.xml`'s. A unit (`fail:<status>`) whose every failure is such a fetch is `infra`, not `test` (village-hall #53: three stability runs failed on `npm ci` ending `npm error code ECONNRESET`, `cause: infra`); any other failure beside it (another test's assertion, a panic, a package that did not build, a stability run with no summary or tally, a Suite `suite-failures.txt` reason other than `error: Go package matrix`) keeps `test`, with `infra` added (`cause: test, infra`); `fail:timeout` stays `test` |
 
 An overrun under untrusted or unknown load, a failure of the gates
 themselves, a perf gate with no measurement (`measured` false) or a breached
@@ -1163,15 +1162,16 @@ test are named.
 
 The pipeline runs Core, then Stability and Mutation side by side, then Perf; the
 units of a phase run in parallel, and a phase runs only if every earlier one
-passed (UNSTABLE counts as passed; Perf needs only the Stability unit to pass).
+passed (UNSTABLE counts as passed; Perf needs only the three Stability units to
+pass). Neither Stability nor Mutation waits for the other.
 How long a build takes depends on how many of the pool's executors are free:
 
 | phase | units | runs |
 |---|---|---|
 | Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
-| Stability | one unit (one executor) running `ci/stability.sh 1` three times side by side, each run in its own clone of the checkout and its own stage (`Stability 1` to `3`), beside Mutation | `EXTENDED=true` or the nightly timer |
+| Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, beside Mutation | `EXTENDED=true` or the nightly timer |
 | Mutation | one unit (diff), five units and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
-| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), alone, when the Stability unit passed | `EXTENDED=true` or the nightly timer |
+| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when all three Stability units passed | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
@@ -1200,7 +1200,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   identity.
   The shards, Image build, Release dry run and Quality unstash it (`needs:
   ['web-dist']`); the shards and the image lanes do not run when it did not pass (Quality then names their missing results). The extended lane's units
-  (Stability runs, which copies its contents into the `dist/` each of its three clones already holds, Mutation diff and every full
+  (the three Stability runs, Mutation diff and every full
   mutation unit) unstash it too, because `internal/server`'s UI tests fail without the real
   build; they run after Core, so no signal is needed. With the marker and
   an `index.html` present, `ci/shard.sh`, `ci/suite.sh` and the Release dry run lane
@@ -1227,21 +1227,23 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   against a stub `npm`; `ci/suitecheck` `webstash_test.go` runs `ci/suite.sh` with
   a stub `npm` and asserts no build with the stash present and one without it.
 - **Stability** is the extended lane: `EXTENDED=true` or the nightly timer.
-  Its one unit holds a single executor and runs the three `ci/stability.sh 1`
-  runs side by side (about 11 minutes), each in a local clone of the checkout
-  (`stability-<i>`, at the build's commit, with the checkout's `origin` URL and
-  refs) with its own `TMPDIR` and log (`ci-results/stability/run-<i>/`); their
-  Postgres testcontainers publish random host ports, so the runs share
-  nothing but the Go build cache on `/go-cache`: each run's `ci/run.sh` starts
-  its own sibling, whose Go module cache and npm cache (`/tmp/gomod`,
-  `/tmp/npm-cache`) are its own and go with it. The third runs at `go test -parallel 1`
+  Each of the three runs is a unit of its own (`runStability`), so it has its
+  own node, checkout and stage (`Stability 1` to `3`): any node of the pool,
+  `ci/stability.sh 1` under the 60-minute bound of a Stability run, retried on
+  another node like any unit ("The node wrapper"). A run takes 21 to 22 minutes
+  on a phone and 17 on `int21h-ws`. Its log and summary are under
+  `ci-results/stability/run-<i>/` (the script's `TMPDIR`), and two runs on one
+  node share nothing but the Go build cache on `/go-cache`: each run's
+  `ci/run.sh` starts its own sibling, whose Go module cache and npm cache
+  (`/tmp/gomod`, `/tmp/npm-cache`) are its own and go with it, and Postgres
+  testcontainers publish random host ports. The third runs at `go test -parallel 1`
   (`BOARD_STABILITY_PARALLEL=1`): there a `t.Parallel` subtest waits behind
   every other parallel test of its package, so a test that takes a wall-clock
   instant before it queues sees it pass (the race in `askwait_test.go` that
   failed #240's `streams+cli` mutation unit, which runs at `-parallel 2` under
-  load, and failed every `-parallel 1` run of `internal/server`). Any run failing fails the unit, which is
-  not rerun. Until #238 each run was a unit of its own, and the
-  three executors they held kept the mutation units waiting.
+  load, and failed every `-parallel 1` run of `internal/server`). A failed run
+  fails its unit, which is not rerun; the other two run to their end. No Go
+  mutation unit waits for a Stability run, nor a Stability run for one.
   - The **Perf** unit runs the SPEC 14 harness (`ci/perf.sh`, build tag `perf`) after
     the stability and mutation units, alone on the agent so their load is not part of what it
     measures, under a 30-minute bound (about 4 minutes on `int21h-ws`). It seeds 1 M
@@ -1290,10 +1292,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     <lane>,<lane>` over its own lanes of `mutation_go.lanes` (every lane in exactly
     one unit, Stryker with lane `base`), then the Mutation gate unit,
     `ci/mutation-merge.sh`, which merges their reports into `ci-results/mutation`
-    and judges every package once. The last (`base`, with
-    Stryker) has `waitFor: 'Stability'`: it waits for the Stability unit's
-    signal without holding an executor; a build without Stability (`CI_NIGHTLY`
-    not set) does not wait. The split is `logic,server-streams`,
+    and judges every package once. The split is `logic,server-streams`,
     `logic-rest,cli-core`, `server-ops,server-core`, `cli` and `base` (with
     Stryker), predicted at about 76, 82, 82, 48 and 63 minutes, each at most
     70 % of the 120-minute bound of a mutation unit (84 minutes); no unit holds
@@ -1528,7 +1527,7 @@ interruption's result: the script sandbox refuses `FlowInterruptedException.getR
 the Jenkinsfile's own functions and its `cleanup` block under Groovy over who stops whom, and when.
 
 `ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Stability and
-Mutation side by side, then Perf, with the map's lanes and Quality after the map; the Perf unit (30 minutes, after the stability and mutation units, `perf.json` archived); the job shape (`agent none`, the three
+Mutation side by side, then Perf, with the map's lanes and Quality after the map; the Perf unit (30 minutes, after the stability and mutation units, only when all three Stability runs passed, `perf.json` archived); the job shape (`agent none`, the three
 booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: one mutation
@@ -1542,6 +1541,12 @@ a case that feeds the check a copy of the Jenkinsfile with it removed or
 altered, so a test fails if it is lost. `ci/repocheck/lintgate_test.go` pins that
 Lint is the first lane of the map and runs `ci/lint.sh`, and that a red unit fails the
 build.
+
+`ci/repocheck/extendedlane_test.go` runs the `Jenkinsfile`'s own `runStability`
+and `runFullMutation`: the three Stability runs are units of their own on the
+pool under the 60-minute bound, the third at `-parallel 1`, and neither they nor
+the mutation units wait for another; it also runs each unit's command line
+against a stub `ci/stability.sh`.
 
 ## Release
 

@@ -1,6 +1,7 @@
-// Runs the Jenkinsfile's own runMap and publishBranches, with runUnit and the
-// commands of a unit's body replaced by recorders, over the plans of
-// shardmap_test.go, and prints one JSON result per scenario.
+// Runs the Jenkinsfile's own runMap and publishBranches, and for an extended
+// scenario runStability and runFullMutation, with runUnit and the commands of
+// a unit's body replaced by recorders, over the scenarios of shardmap_test.go
+// and extendedlane_test.go, and prints one JSON result per scenario.
 // Arguments: the directory holding Jenkinsfile and scenarios.json. Groovy 2.4,
 // as on the Jenkins controller.
 import groovy.json.JsonOutput
@@ -42,6 +43,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     },
     labelNodes: { String l -> l in (sc.offline ?: []) ? [] : ['node-a'] },
     stash: { Map m -> },
+    unstash: { String s -> },
   ].each { k, v -> binding.setVariable(k, v) }
   script.binding = binding
   script.run()
@@ -53,7 +55,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.metaClass.publishImage = { -> current.commands << 'publishImage'; 0 }
   script.metaClass.runUnit = { Map u ->
     current = [name: u.name.toString(), kind: u.kind, label: u.label?.toString(), after: u.after,
-               waitFor: u.waitFor, signal: u.signal, needs: u.needs ?: [], sample: u.sample ? u.samples : null, publishes: u.publishes ?: false, commands: []]
+               signal: u.signal, bound: script.boundMinutes(u), needs: u.needs ?: [], sample: u.sample ? u.samples : null, publishes: u.publishes ?: false, commands: []]
     started << current
     u.body()
     script.results[u.name] = u.name in (sc.failed ?: []) ? 'fail' : 'pass'
@@ -63,7 +65,10 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.results['Web UI'] = 'pass'
   def names = []
   def pinned = []
-  if (sc.plan != null) {
+  if (sc.extended) {
+    names = script.runStability().collect { it.toString() }
+    script.runFullMutation(null)
+  } else if (sc.plan != null) {
     def plan = script.readShardPlan(sc.plan)
     pinned = plan.pinned.collect { it.toString() }
     names = script.runMap(plan).collect { it.toString() }

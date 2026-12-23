@@ -94,8 +94,8 @@
 #           wording, so prose that says "network" is no match. The output is
 #           read where a unit keeps it: each stability run ci/stability.sh
 #           labelled FAIL (its run-<k>.log under ci-results/stability/run-<i>/,
-#           one "--- FAIL:" block per failing test) for the Stability runs
-#           unit, and the <failure> text of junit-go.xml's testcases for the
+#           one "--- FAIL:" block per failing test) for the unit Stability
+#           <i>, and the <failure> text of junit-go.xml's testcases for the
 #           Suite unit when "error: Go package matrix" is the only reason its
 #           suite-failures.txt holds. A unit (fail:<status>, not fail:timeout)
 #           whose every failure is such a fetch is infra and not test; one with
@@ -148,20 +148,12 @@ if [ -f "$dir/leg-divergence.txt" ] && grep -q '[^[:space:]]' "$dir/leg-divergen
 fi
 
 # The stability runs' summaries (ci/stability.sh, run with TMPDIR at
-# ci-results/stability/run-<i>), one path a line: "-" for a run directory that
-# holds none.
+# ci-results/stability/run-<i>), one path a line.
 stab=
-for run in "$dir"/stability/run-*; do
-    [ -d "$run" ] || continue
-    one=-
-    for s in "$run"/board-stability.*/summary.log; do
-        if [ -f "$s" ]; then
-            if [ "$one" = - ]; then one=$s; else one="$one
-$s"; fi
-        fi
-    done
+for s in "$dir"/stability/run-*/board-stability.*/summary.log; do
+    [ -f "$s" ] || continue
     stab="$stab
-$one"
+$s"
 done
 
 # test, timing or infra from timing.md's rows:
@@ -572,22 +564,23 @@ if [ -f "$dir/distributed/timing.md" ]; then
         }
         # Whether unit u failed only because a dependency fetch failed on
         # the network, every failing test explained by one; nnet says
-        # whether any was. The Stability runs unit reads each run that
-        # ci/stability.sh labelled FAIL (a run directory with no summary, or
-        # a summary with no final tally, is a failure of its own); a go shard
+        # whether any was. The unit Stability <i> reads each run that
+        # ci/stability.sh labelled FAIL in run-<i> (no summary there, or a
+        # summary with no final tally, is a failure of its own); a go shard
         # reads its own junit-<id>.xml, and a gate-<id>.txt line is a failure
         # of its own; the Suite unit (ci/suite.sh) reads junit-go.xml when the
         # Go package matrix is the only reason it recorded. No other unit
         # records the output of its tests.
-        function fetchonly(u,   m, i, s, line, done, d, k, ok, seen) {
+        function fetchonly(u,   m, i, s, line, done, d, k, ok, seen, own) {
             nnet = 0; ngen = 0
             if (last[u] !~ /^fail:[0-9]+$/) return 0
-            if (u == "Stability runs") {
+            if (u ~ /^Stability [0-9]+$/) {
+                own = dir "/stability/run-" substr(u, 11) "/"
                 m = split(ENVIRON["CAUSE_STAB"], stabs, "\n")
                 for (i = 1; i <= m; i++) {
                     s = stabs[i]
-                    if (s == "") continue
-                    if (s == "-") { ngen++; continue }
+                    if (index(s, own) != 1) continue
+                    seen++
                     d = substr(s, 1, length(s) - length("summary.log"))
                     done = 0
                     while ((getline line < s) > 0) {
@@ -600,6 +593,7 @@ if [ -f "$dir/distributed/timing.md" ]; then
                     close(s)
                     if (!done) ngen++
                 }
+                if (!seen) ngen++
             } else if (u == "Suite") {
                 ok = 1; seen = 0
                 while ((getline line < (dir "/suite-failures.txt")) > 0) {
