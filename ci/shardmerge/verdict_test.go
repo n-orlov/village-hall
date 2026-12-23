@@ -102,6 +102,9 @@ func TestASecondRunThatPassesListsEachTestAndMakesTheShardGreen(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "1/1 shards passed") {
 		t.Errorf("exit %d: %s", code, out)
 	}
+	if got := read(t, dir, passedAgainFile); got != "go-01\n" {
+		t.Errorf("%s holds %q, want the shard", passedAgainFile, got)
+	}
 	// Each test once, the parent too, none failed, and the passed subtests the
 	// first run did not report are not added.
 	got := tests(t, dir, "junit-go.xml")
@@ -175,6 +178,9 @@ func TestOnlyAGreenSecondRunThatPassedEveryTestPassesTheShard(t *testing.T) {
 		}
 		if out, code := merged(t, dir, plan); code != 1 || !strings.Contains(out, "0/1 shards passed") {
 			t.Errorf("%s: the merge says %d: %s", name, code, out)
+		}
+		if anyExists(dir, []string{passedAgainFile}) {
+			t.Errorf("%s: the shard is listed as passed on a second node", name)
 		}
 	}
 }

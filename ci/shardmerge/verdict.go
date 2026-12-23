@@ -32,6 +32,24 @@ const (
 	failedOutcome = "failed again"
 )
 
+// passedAgainFile names the shards that failed and then passed on a second node,
+// one to a line; there is none without such a shard. ci/qualitycheck's units
+// gate reads it: what the first run left is no failure then.
+const passedAgainFile = "passed-again.txt"
+
+func writePassedAgain(dir string, outcomes []outcome) error {
+	ids := ""
+	for _, o := range outcomes {
+		if o.problem == "" && status(dir, o.id) == "failed" {
+			ids += o.id + "\n"
+		}
+	}
+	if ids == "" {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(dir, passedAgainFile), []byte(ids), 0o644) //nolint:gosec // G306: a report the build publishes
+}
+
 func secondDir(dir, id string) string { return filepath.Join(dir, "second", id) }
 
 // firstFailure is a test that failed in the first run of a shard.

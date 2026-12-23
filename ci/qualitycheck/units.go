@@ -24,7 +24,8 @@ var unitResultsDir string
 // results and says which unit failed, how, and which tests had failed, so a Quality
 // section about a missing coverage profile or JUnit file is never the only account of
 // a unit's failure. It appears only when there is something to report, and a section
-// that appears fails: Quality judged results that are not a whole run.
+// that appears fails: Quality judged results that are not a whole run. What the first
+// run of a shard left is no failure when its tests passed on a second node (R6).
 
 // shardRE matches a shard's id, which names its unit, and shardJUnitRE a JUnit
 // file ci/shard.sh writes, which carries it.
@@ -171,18 +172,30 @@ func runUnitsGate(dir string) (res gateResult, found bool) {
 	return gateResult{name: "units", ok: false, output: b.String()}, true
 }
 
+// passedAgain are the shards ci/shardmerge found to have passed on a second node, by
+// slug (a shard's id is its slug): it lists them in passed-again.txt.
+func passedAgain(dir string) map[string]bool {
+	ids := map[string]bool{}
+	for _, id := range strings.Fields(readTrimmed(filepath.Join(dir, "passed-again.txt"))) {
+		ids[id] = true
+	}
+	return ids
+}
+
 // readSummaries writes every non-empty unit-failure-<slug>.txt of dir to b and
-// returns the slugs it wrote.
+// returns the slugs that need no further word: those it wrote, and the shards that
+// passed on a second node, of which it writes nothing.
 func readSummaries(dir string, b *strings.Builder) map[string]bool {
-	summarised := map[string]bool{}
+	summarised := passedAgain(dir)
 	summaries, _ := filepath.Glob(filepath.Join(dir, "unit-failure-*.txt"))
 	sort.Strings(summaries)
 	for _, path := range summaries {
 		text := readTrimmed(path)
-		if text == "" {
+		slug := slugOf(path, "unit-failure-")
+		if text == "" || summarised[slug] {
 			continue
 		}
-		summarised[slugOf(path, "unit-failure-")] = true
+		summarised[slug] = true
 		b.WriteString(text + "\n")
 	}
 	return summarised

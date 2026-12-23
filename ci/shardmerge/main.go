@@ -132,7 +132,7 @@ func merge(dir, planFile string) ([]outcome, error) {
 	for i, s := range shards {
 		outcomes[i] = outcome{s.ID, problemOf(dir, s, unreadable[s.ID])}
 	}
-	return outcomes, nil
+	return outcomes, writePassedAgain(dir, outcomes)
 }
 
 // writeMerged replaces dir's merged files with those of the shards' results.
@@ -188,7 +188,7 @@ func removeMerged(dir string) error {
 		sqliteGotestsum, postgresGotestsum,
 		e2eReport,
 		unitProfile, featuresProfile, mergedProfile, coverageSummary, coverageLost,
-		allureDir,
+		passedAgainFile, allureDir,
 	}
 	for _, name := range names {
 		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {

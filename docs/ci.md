@@ -399,6 +399,9 @@ not counted.
   leg as `go test` saw it, which `ci/shard-plan.sh` takes times from.
 - `junit-playwright.xml`: the `e2e` shards', the partial file of a cut run among
   them.
+- `passed-again.txt`: the shards that failed and then passed on a second node,
+  one to a line; no file when there are none. The gates' units section leaves
+  them out.
 - `coverage-missing.txt`: the `go` and features shards that left no counters or
   never ended, one to a line; no file when there are none. The crap and coverage
   gates fail naming them.
@@ -1228,8 +1231,9 @@ failing cases from its JUnit files: a shard's by its id (`junit-<id>*.xml`), the
 Vitest lane's from `junit-vitest.xml`; the merged files repeat the shards' cases
 and are not read. In a `ci/suite.sh` directory, which has no shard's file, the
 units are E2E (`junit-playwright*.xml`) and Suite (the others). A JUnit file cut off
-mid-write yields the cases before the cut. The CI summary page shows the section
-like any gate.
+mid-write yields the cases before the cut. A shard whose failed tests passed on
+a second node (`passed-again.txt`, from the merge) is no failure and is left
+out. The CI summary page shows the section like any gate.
 
 Playwright writes its own JUnit file only when its run ends, so a cut spec shard
 would leave none. `e2e/partial-junit-reporter.ts` rewrites

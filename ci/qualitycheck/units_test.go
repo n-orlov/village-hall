@@ -202,6 +202,27 @@ func TestUnitsGateNamesAShardByItsID(t *testing.T) {
 	}
 }
 
+// TestUnitsGatePassesAShardWhoseTestsPassedOnASecondNode: the first run's summary and
+// failing cases stay in the results directory, and a second opinion that passed makes
+// the build green (R6, R7). Another shard's failure beside it is still reported.
+func TestUnitsGatePassesAShardWhoseTestsPassedOnASecondNode(t *testing.T) {
+	files := map[string]string{
+		"passed-again.txt":                       strings.Join([]string{"features-sqlite-04", "go-02", ""}, "\n"),
+		"unit-failure-features-sqlite-04.txt":    "unit features-sqlite-04: failed with exit status 1 after 1 min 53 s",
+		"junit-features-sqlite-04.xml":           `<testsuites><testsuite><testcase name="a scenario" classname="a feature"><failure/></testcase></testsuite></testsuites>`,
+		"junit-features-sqlite-04-gotestsum.xml": `<testsuites><testsuite><testcase name="TestFeatures" classname="features"><failure/></testcase></testsuite></testsuites>`,
+		"junit-go-02.xml":                        `<testsuites><testsuite><testcase name="TestStore" classname="store"><failure/></testcase></testsuite></testsuites>`,
+	}
+	if report, code := runUnits(t, files); code != 0 || strings.Contains(report, "units gate") {
+		t.Errorf("exit %d, report:\n%s\nwant exit 0 and no units gate", code, report)
+	}
+	files["unit-failure-go-03.txt"] = "unit go-03: failed with exit status 1 after 9 min 2 s"
+	report, code := runUnits(t, files)
+	if code != 1 || !strings.Contains(report, "unit go-03: failed") || strings.Contains(report, "features-sqlite-04") || strings.Contains(report, "go-02") {
+		t.Errorf("exit %d, want 1 naming go-03 alone:\n%s", code, report)
+	}
+}
+
 // The units gate's helpers, each by the cases it tells apart.
 
 func TestUnitOfSlugNamesTheUnitsThatWriteJUnitFilesAndNoOther(t *testing.T) {
