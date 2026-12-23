@@ -170,6 +170,7 @@ func TestSecondOpinionSelectors(t *testing.T) {
 			"junit-go-01.xml": junit(suite(pkg,
 				goFail(pkg, "TestParent/bad_one_(x|y)"), goFail(pkg, "TestParent"), goFail(pkg, "TestTop"),
 				goCase(pkg, "TestParent/good", ""))),
+			"alone-go-01.xml": junit(suite(pkg, goCase(pkg, "TestParent", ""))),
 		})
 		want := []string{pkg + "\t" + `^TestParent$/^bad_one_\(x\|y\)$|^TestTop$` +
 			"\t" + `^TestParent$/^bad_one_\(x\|y\)$/.*|^TestTop$/.*`}

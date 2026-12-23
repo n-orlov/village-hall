@@ -23,9 +23,9 @@
 # A failure that is no test's is written to gate-<id>.txt: such a shard gets no
 # second opinion.
 #
-# A go shard that failed runs its failed parents once more, each subtest's
-# failure kept to itself, into alone-<id>.xml, which ci/shardmerge -second judges
-# them by (docs/ci.md "The second opinion").
+# A go shard that failed runs its failed parents once more, as if their subtests
+# passed, into alone-<id>.xml, which ci/shardmerge -second judges them by
+# (docs/ci.md "The second opinion").
 #
 # This runs every kind of the plan: go, features-sqlite, features-postgres and
 # e2e. An e2e shard runs its spec files, or its part of one, without the
@@ -225,29 +225,28 @@ part_command() {
 # The `go test` runs of a Go selection, one to a package, as gotestsum's raw
 # command: $1 is the selection, $2 the coverage directory, the rest the flags.
 # An empty -skip alternative would skip every test, so a line without one adds
-# none. An empty $2 is a run without coverage: such a binary takes no
-# -test.gocoverdir.
+# none.
 # shellcheck disable=SC2016 # expanded by the shell it is handed to
 go_selected='file=$1; covdir=$2; shift 2; tab=$(printf "\t"); result=0
 while IFS="$tab" read -r pkg pattern skip; do
-    go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" ${covdir:+-args "-test.gocoverdir=$covdir"} < /dev/null || result=1
+    go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
 done < "$file"
 exit "$result"'
 
 # Go fails a parent with its subtests, and the source does not always tell whether
 # it would have failed anyway. The failed parents that made a failing call of
-# their own run once more with each subtest's failure kept to itself
-# (ci/go-test-names.sh): alone-<id>.xml is what ci/shardmerge -second judges them
-# by. Its failures are no results of the shard. It takes no coverage: go test
-# -coverpkg builds a package from its file of the checkout, overlay or not.
+# their own run once more as if their subtests passed (ci/go-test-alone.sh):
+# alone-<id>.xml is what ci/shardmerge -second judges them by. Its failures are no
+# results of the shard. It takes no coverage: go test -coverpkg builds a package
+# from its file of the checkout, overlay or not.
 judge_alone() {
     go run ./ci/shardmerge -dir "$outdir" -alone "$id" -select "$names_dir/alone" -overlay "$names_dir/overlay.json" || return 0
     [ -s "$names_dir/alone" ] || return 0
-    echo "ci/shard.sh: running the failed parents once more, each subtest's failure kept to itself"
+    echo "ci/shard.sh: running the failed parents once more, as if their subtests passed"
     # shellcheck disable=SC2086
-    env GOTEST_SUBTESTS_ALONE=1 go run "$gotestsum_pkg" --format testname --junitfile "$outdir/alone-$id.xml" --raw-command \
-        -- sh -c "$go_selected" go-selected "$names_dir/alone" "" \
-        -p=2 -count=1 "-timeout=$unit_test_timeout" -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
+    go run "$gotestsum_pkg" --format testname --junitfile "$outdir/alone-$id.xml" --raw-command \
+        -- ci/go-test-alone.sh "$names_dir/alone" \
+        -p=2 -count=1 -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
 }
 
 # test_command <function>: hands the shard's test command, under $outdir, to it.

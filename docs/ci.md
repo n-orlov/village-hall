@@ -246,9 +246,9 @@ all shards can be put in one directory:
   one test case per scenario, with `junit-<id>-serial.xml` for the scenarios
   that run one at a time; of an `e2e` shard, Playwright's, and for a run that
   was cut before it ended, `junit-<id>-partial.xml` in its place;
-- `alone-<id>.xml`: of a failed `go` shard, the run of its failed parents with
-  each subtest's failure kept to itself (see "The second opinion"); its failures
-  are no results of the shard;
+- `alone-<id>.xml`: of a failed `go` shard, the runs of its failed parents as if
+  their subtests had passed (see "The second opinion"); its failures are no
+  results of the shard;
 - `junit-<id>-gotestsum.xml`: a features shard's run as `go test` saw it;
 - `covdata-<id>/`: coverage counters, for `go tool covdata`, in `atomic` mode
   under `-race` and `set` mode otherwise. An `e2e` shard's are those of the
@@ -304,7 +304,8 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
   test binary (a panic, an exit, the alarm), so that later tests did not run;
 - a features shard's `go test` view shows a failure that Godog's report does not
   name (a data race, a crash, a timeout);
-- a parent that has to be judged by the run of the parents alone is not in it.
+- a failed parent is not in the runs of the parents alone (below), or its run did
+  not end.
 
 In the results of a `go` shard, and so in a selection and in what the first
 command prints, a `/` of a Go test's name is a level of the test tree and
@@ -320,66 +321,66 @@ starts another's, whichever of the two ran first. To run a test by hand under
 plain `go test`, write its `~s` as `/`.
 
 `go test` also fails every parent of a failed test and does not say which of them
-would have failed anyway. A parent counts beside its failed subtests when it made
-a failing call of its own (`t.Error`, `t.FailNow`, one in a cleanup, a deferred
-function or a `synctest` bubble, one of a subtest on its parent's `t`) that it
-would have made had those subtests passed, or when it had a data race. A failing
-call that it made because a subtest failed is that subtest's failure passed on,
-as Go itself passes it on, and does not count:
+would have failed anyway. A parent counts beside its failed subtests when it would
+have failed had they passed, or when it had a data race of its own. One that failed
+only because a subtest did is not counted, whether Go failed it or a call that it
+made for that reason:
 
-    if !t.Run("setup", setup) {
+    ready := false
+    ok := t.Run("setup", func(t *testing.T) {
+        if err := prepare(); err != nil {
+            t.Fatal(err)
+        }
+        ready = true
+    })
+    if !ok {
         t.FailNow()                 // passed on: does not count
     }
     if t.Failed() {
         t.Fatal("see above")        // passed on: does not count
     }
-    t.Run("a", testA)
-    if got != want {
-        t.Errorf("got %d", got)     // its own: counts, whether or not a failed
+    if !ok || got != want {
+        t.Error("guard")            // counts when got != want
+    }
+    if ready && got != want {
+        t.Error("not as prepared")  // counts when got != want
     }
 
-To tell the two apart, the overlay has a test that failed both ways print, after
-its `--- FAIL:` line, the stack of each `failing call`, of each `failing call of a
-subtest`, and of each place where it was `told of a failure` (a `t.Run` that
-returned false, a `t.Failed` that returned true). `ci/shardmerge` reads the source
-at those places (`propagated.go`, `flow.go`) and follows what depends on the
-failure: the results of `t.Run` and `t.Failed`, the variables set from them, and
-the variables that a subtest set on its way to failing or did not get to set,
-through branches, loops, function literals and helpers. A call on a branch that is
-taken only because of these is passed on. Any other call is the test's own. Code outside the checkout is not read: it is taken to change what it
-is given the address of or is a method of, and its result to depend on all it is
-given. The decision so needs the checkout of the shard's commit; without the
-source of such a test it exits 2.
+The run that was does not tell these apart: it never asked `got != want` where a
+subtest's failure had decided already. So `ci/shard.sh`, after a `go` shard failed,
+runs each failed parent once more as if the subtests under it had passed
+(`ci/go-test-alone.sh`, one process to a parent, whose name is in
+`GOTEST_SUBTESTS_ALONE`; `ci/shardmerge -alone` names them, unless more than 10
+tests failed without them). A parent counts when it fails there. In that run:
 
-The source does not settle a check that joins what the subtests did with a
-condition of the parent's own, for the run that was never asked that condition:
+- A failure of a subtest under the parent does nothing: `t.Fatal` returns, `t.Run`
+  returns true and the parent is not failed. This is in the overlay of
+  `ci/go-test-names.sh`.
+- `ci/shardmerge` changes the test files and test helpers (files that import
+  `testing`) of the packages and of what they are built from, in the overlay: a
+  check of a subtest, that is a condition on which it fails, comes to what it comes
+  to when it holds (`held.go`). `setup` above goes past its `t.Fatal` and sets
+  `ready`; what stands in the branch that fails is not done. The parent's own checks
+  are as they are.
+- What such a check looked at is not what a passing subtest would have had: the
+  value that came with the error, the wrong result. The changed files keep account
+  of the variables that hold such a value or one made from it, through assignments,
+  fields, parameters and results (`doubts.go`). A condition on one of them comes to
+  a guess (`neutral.go`): a side that would fail the parent by itself does not fail
+  it (`n != 3 || got != want` is left to `got != want`), and beside a side that has
+  to hold too the value is one that a subtest which did its work leaves, so not
+  zero, no error and equal to what it is compared with (`n == 3 && got != want` is
+  left to `got != want` as well).
+- A subtest that cannot go on past a check, because it panics, ends there, and so
+  does one that waits in a loop for more than 5 seconds; what it would still have
+  written is in doubt. When the run crashes or takes more than a minute and twice
+  the time the test took, it is made again with `GOTEST_SUBTESTS_STOP=1`: each
+  failing subtest ends where it fails, and what it writes from there on is in doubt.
 
-    ok := t.Run("a", testA)
-    if !ok || got != want {         // counts when got != want
-        t.Error("guard")
-    }
-
-So `ci/shard.sh`, after a `go` shard failed, runs once more the failed parents
-that made a failing call of their own (`ci/shardmerge -alone` names them), with
-`GOTEST_SUBTESTS_ALONE=1`. Under it the overlay keeps a subtest's failure to
-itself: `t.Run` returns true, `t.Failed` of the parent says nothing of it, and a
-parent fails only by its own calls. What a subtest that still fails leaves undone
-(`ok = true` after a `t.Fatal`) would still fail such a check, so in this run
-`ci/shardmerge` also changes the test files and test helpers (files that import
-`testing`) of those packages and of what they are built from (`neutral.go`): in a
-condition that joins a variable which a function literal or a subtest writes
-where its own failing can change that (after the first place where it may fail,
-or in a branching that holds one), or one set from it or given it, with anything
-else, that side takes the value of a check that passed, and the other side
-decides. No file of the checkout changes and no line moves. The run takes no
-coverage, since `go test -coverpkg` builds a package from its file of the
-checkout. A parent that the source left out counts after all when this run made
-a failing call of it that the source says the passing run can come to, by no
-branch but on a condition it knows the value of, or on one side of a `||` whose
-other side decides. So in the example it counts with `got != want`, and does not
-when only the subtests failed. The second opinion is refused, red at once, when
-such a parent has no `alone-<id>.xml` to be judged by, or did not run to its end
-there.
+No file of the checkout changes and no line moves. The run takes no coverage, since
+`go test -coverpkg` builds a package from its file of the checkout. The second
+opinion is refused, red at once, when a failed parent has no `alone-<id>.xml` to be
+judged by, or its run did not end there.
 
 Each failed test therefore counts once, and the second run holds the failed
 tests, the parents they are reached through and no other. A toolchain whose

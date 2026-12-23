@@ -11,15 +11,15 @@ import (
 )
 
 // shardAloneGo stands in for go. ci/shardmerge -alone selects a parent unless
-// STUB_NONE is set; a test run says what it was given and whether subtests were
-// alone in it.
+// STUB_NONE is set; a test run says what it was given and which parent it is made
+// for. That of TestP/sub crashes, but for one with its failing subtests stopped.
 const shardAloneGo = `#!/bin/sh
 if [ "$2" = ./ci/junit2allure ]; then exit 0; fi
 if [ "$2" = ./ci/shardmerge ]; then
     echo "shardmerge $*"
     [ -z "${STUB_NONE:-}" ] || exit 0
     while [ "$1" != -select ]; do shift; done
-    printf 'm/a\t^TestP$\t\n' > "$2"
+    printf 'm/a\t^TestP$\tTestP\t61\nm/a\t^TestP$\tTestP/sub\t61\n' > "$2"
     exit 0
 fi
 case "$1 $2" in
@@ -36,7 +36,10 @@ case "$1 $2" in
         exit "${STUB_STATUS:-0}"
         ;;
     "test -json")
-        echo "go $* alone=${GOTEST_SUBTESTS_ALONE:-no}"
+        echo "go $* alone=${GOTEST_SUBTESTS_ALONE:-no} stop=${GOTEST_SUBTESTS_STOP:-no}"
+        if [ "${GOTEST_SUBTESTS_ALONE:-no} ${GOTEST_SUBTESTS_STOP:-no}" = "TestP/sub 0" ]; then
+            echo '{"Action":"output","Output":"panic: gone on too far\n"}'
+        fi
         exit 1
         ;;
 esac
@@ -59,6 +62,7 @@ func TestShardRunJudgesFailedParentsAlone(t *testing.T) {
 		dir := shardFixture(t)
 		// The overlay's script makes the directory that the selection goes into.
 		writeShardFile(t, filepath.Join(dir, "ci", "go-test-names.sh"), "#!/bin/sh\nmkdir -p \"$1\"\n", 0o755)
+		writeShardFile(t, filepath.Join(dir, "ci", "go-test-alone.sh"), readRepoFile(t, "ci", "go-test-alone.sh"), 0o755)
 		args := []string{"--inside", "go-01"}
 		if c.only {
 			writeShardFile(t, filepath.Join(dir, "sel"), "m/a\t^TestOne$\t\n", 0o644)
@@ -69,7 +73,7 @@ func TestShardRunJudgesFailedParentsAlone(t *testing.T) {
 		if status != c.status {
 			t.Errorf("%s: exit %d, want %d:\n%s", name, status, c.status, console)
 		}
-		ran := strings.Contains(console, "alone=1")
+		ran := strings.Contains(console, "alone=TestP")
 		if ran != c.alone {
 			t.Errorf("%s: parents run alone %v, want %v:\n%s", name, ran, c.alone, console)
 		}
@@ -84,11 +88,16 @@ func TestShardRunJudgesFailedParentsAlone(t *testing.T) {
 			"first run, alone=no",
 			"shardmerge run ./ci/shardmerge -dir " + filepath.Join(dir, "ci-results") + " -alone go-01 -select " + names + "/alone -overlay " + names + "/overlay.json",
 			// No coverage: go test -coverpkg would not build the changed helpers.
-			"go test -json -p=2 -count=1 -timeout=25m -vet=off -overlay=" + names + "/alone.overlay.json -run ^TestP$ -skip ^TestFeatures$ m/a alone=1",
+			"go test -json -p=2 -count=1 -vet=off -overlay=" + names + "/alone.overlay.json -timeout=61s -run ^TestP$ -skip ^TestFeatures$ m/a alone=TestP stop=0",
+			// A crashed run says nothing: the one after it stands for it.
+			"m/a alone=TestP/sub stop=1",
 		} {
 			if !strings.Contains(console, want) {
 				t.Errorf("%s: no %q in\n%s", name, want, console)
 			}
+		}
+		if strings.Contains(console, "m/a alone=TestP stop=1") || strings.Contains(console, "gone on too far") {
+			t.Errorf("%s: a run that ended was made again, or one that crashed is reported:\n%s", name, console)
 		}
 		shardVerdict(t, filepath.Join(dir, "ci-results"), "go-01", "failed")
 	}

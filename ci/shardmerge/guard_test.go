@@ -13,16 +13,23 @@ import (
 
 // guardTest is a test package whose TestParent has ten failing subtests, one of
 // them named like a level of another and one like a path below it, and then the
-// check. got is "wanted" unless the environment says otherwise.
+// check. The last one leaves ready unset. got is "wanted" unless the environment
+// says otherwise.
 func guardTest(check, more string, backwards bool) string {
 	children := []string{
 		`ok = t.Run("a/b", func(t *testing.T) { t.Error("no") })`,
 		`t.Run("a", func(t *testing.T) { t.Error("no") })`,
 		`t.Run("a/b/pass", func(t *testing.T) {})`,
 	}
-	for i := range 8 {
+	for i := range 7 {
 		children = append(children, fmt.Sprintf(`t.Run("child-%d", func(t *testing.T) { t.Error("no") })`, i))
 	}
+	children = append(children, `t.Run("child-7", func(t *testing.T) {
+		if os.Getenv("CHILD") == "" {
+			t.Fatal("no")
+		}
+		ready = true
+	})`)
 	if backwards {
 		slices.Reverse(children)
 	}
@@ -42,9 +49,9 @@ import (
 var _ = strings.TrimSpace
 
 func TestParent(t *testing.T) {
-	var ok bool
+	var ok, ready bool
 	got, want := os.Getenv("GUARD_GOT"), "wanted"
-	_, _, _ = ok, got, want
+	_, _, _, _ = ok, ready, got, want
 ` + strings.Join(children, "\n") + "\n" + check + "\n}\n" + more
 }
 
@@ -57,41 +64,51 @@ func tenFailedChildren() []string {
 	return names
 }
 
-const guard = `if !ok || got != want {
-	t.Error("parent guard")
-}`
-
 // The decision and the second run, whichever order the siblings ran in: eleven
 // failures and no second run when the parent's own condition holds, ten and only
 // they and their parent run again when it does not.
 func TestMixedGuardAtTheLimit(t *testing.T) {
-	for _, got := range []string{"wanted", "different"} {
-		for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
-			t.Run(got+" "+order, func(t *testing.T) {
-				t.Setenv("GUARD_GOT", got)
-				dir := t.TempDir()
-				write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
-				write(t, dir, "a/a_test.go", guardTest(guard, "", backwards))
-				data, alone, overlay := judgedReport(t, dir)
-				said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01", map[string]string{
-					"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data), "alone-go-01.xml": string(alone),
+	for name, guard := range map[string]string{
+		"a result":            `if !ok || got != want { t.Error("parent guard") }`,
+		"what was got ready":  `if !ok || (ready && got != want) { t.Error("parent guard") }`,
+		"ready last":          `if (got != want && ready) || !ok { t.Error("parent guard") }`,
+		"not ready":           `if !ready || got != want { t.Error("parent guard") }`,
+		"ready, by branches":  "if !ok { t.Error(\"a subtest\") }\nif ready {\nif got != want { t.Error(\"parent guard\") }\n}",
+		"never come to":       `if ready && got != want { t.Error("parent guard") }`,
+		"ready, by a literal": "isReady := func() bool { return ready }\nif !ok || isReady() && got != want { t.Fatal(\"parent guard\") }",
+	} {
+		for _, got := range []string{"wanted", "different"} {
+			for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
+				t.Run(name+" "+got+" "+order, func(t *testing.T) {
+					t.Parallel()
+					atTheLimit(t, guard, got, backwards)
 				})
-				if got != "wanted" {
-					if lines != nil || !strings.Contains(said, "11 tests failed, more than 10") {
-						t.Fatalf("want red at once for 11 failures, got %q and the selection %q", said, lines)
-					}
-					return
-				}
-				if len(lines) != 1 || !strings.Contains(said, ": 10 failed test(s)\n") {
-					t.Fatalf("want a second run of 10 failures, got %q and %q", said, lines)
-				}
-				ran, failedAgain := rerun(t, dir, overlay, lines)
-				want := inA(append([]string{"TestParent"}, tenFailedChildren()...))
-				if !slices.Equal(ran, want) || !slices.Equal(failedAgain, want) {
-					t.Errorf("ran %q, failed %q; want %q", ran, failedAgain, want)
-				}
-			})
+			}
 		}
+	}
+}
+
+func atTheLimit(t *testing.T, guard, got string, backwards bool) {
+	dir := t.TempDir()
+	write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+	write(t, dir, "a/a_test.go", strings.Replace(guardTest(guard, "", backwards), `os.Getenv("GUARD_GOT")`, strconv.Quote(got), 1))
+	data, alone, overlay := judgedReport(t, dir)
+	said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01", map[string]string{
+		"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data), "alone-go-01.xml": string(alone),
+	})
+	if got != "wanted" {
+		if lines != nil || !strings.Contains(said, "11 tests failed, more than 10") {
+			t.Fatalf("want red at once for 11 failures, got %q and the selection %q", said, lines)
+		}
+		return
+	}
+	if len(lines) != 1 || !strings.Contains(said, ": 10 failed test(s)\n") {
+		t.Fatalf("want a second run of 10 failures, got %q and %q", said, lines)
+	}
+	ran, failedAgain := rerun(t, dir, overlay, lines)
+	want := inA(append([]string{"TestParent"}, tenFailedChildren()...))
+	if !slices.Equal(ran, want) || !slices.Equal(failedAgain, want) {
+		t.Errorf("ran %q, failed %q; want %q", ran, failedAgain, want)
 	}
 }
 
@@ -233,7 +250,7 @@ func TestGuardsOfManyShapes(t *testing.T) {
 					continue
 				}
 				delete(packages, suite.Name)
-				failures, err := independent(dir, slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
+				failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
 					func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
@@ -253,36 +270,42 @@ func TestGuardsOfManyShapes(t *testing.T) {
 // The run of the parents alone holds each failed parent that made a failing call
 // of its own, and a second opinion that cannot find it there is not given.
 func TestAloneRunSelectsAndIsRequired(t *testing.T) {
-	said := "--- FAIL: TestP/sub (0.00s)\n    failing call: scratch/a.TestP.func1 /x/a_test.go:3 > Error\n" +
-		"    failing call of a subtest: scratch/a.TestP.func1.1 /x/a_test.go:2 > Error\n"
+	said := "--- FAIL: TestP/sub (0.00s)\n    " + failedByCall + "\n"
 	red := func(name, output string) string {
 		return `<testcase classname="scratch/a" name="` + name + `"><failure><![CDATA[` + output + `]]></failure></testcase>`
 	}
 	bare := func(name string) string { return red(name, "--- FAIL: "+name+" (0.00s)\n") }
 	green := func(name string) string { return `<testcase classname="scratch/a" name="` + name + `"></testcase>` }
 	cases := junit(suite("scratch/a",
-		bare("TestP"), red("TestP/sub", said), bare("TestP/sub/x"), bare("TestQ"), bare("TestQ/x")))
+		strings.Replace(bare("TestP"), "<testcase", `<testcase time="1.9"`, 1), red("TestP/sub", said), bare("TestP/sub/x"), bare("TestQ"), bare("TestQ/x")))
 	dir := t.TempDir()
 	write(t, dir, "junit-go-01.xml", cases)
 	s, err := aloneSelection(dir, "go-01")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"scratch/a\t^TestP$\t"}; !slices.Equal(s.lines, want) {
+	if want := []string{"scratch/a\t^TestP$\tTestP\t63", "scratch/a\t^TestP$\tTestP/sub\t63", "scratch/a\t^TestQ$\tTestQ\t60"}; !slices.Equal(s.lines, want) {
 		t.Errorf("selected %q, want %q", s.lines, want)
 	}
 	c := junitCase{Classname: "scratch/a", Name: "TestP/sub"}
+	crash := "panic: no\n--- FAIL: TestP/sub/x (0.00s)\n"
 	for name, c2 := range map[string]struct {
 		report string
+		fails  bool
 		say    string
 	}{
-		"not there": {junit(suite("scratch/a", green("TestP"))), "was not judged"},
-		"crashed":   {junit(suite("scratch/a", red("TestP/sub", "panic: no\n--- FAIL: TestP/sub (0.00s)\n"))), "ended its test binary"},
-		"passed":    {junit(suite("scratch/a", green("TestP/sub"))), ""},
+		"not there":                  {report: junit(suite("scratch/a", green("TestP"))), say: "was not judged"},
+		"crashed":                    {report: junit(suite("scratch/a", red("TestP/sub", "panic: no\n--- FAIL: TestP/sub (0.00s)\n"))), say: "ended its test binary"},
+		"a subtest crashed":          {report: junit(suite("scratch/a", green("TestP/sub"), red("TestP/sub/x", crash))), say: "ended its test binary"},
+		"passed":                     {report: junit(suite("scratch/a", green("TestP/sub")))},
+		"failed by a subtest of its": {report: junit(suite("scratch/a", bare("TestP/sub")))},
+		"failed":                     {report: junit(suite("scratch/a", red("TestP/sub", said))), fails: true},
+		"passed in another's run":    {report: junit(suite("scratch/a", red("TestP/sub", said), green("TestP/sub"))), fails: true},
+		"another package's of name":  {report: junit(suite("scratch/b", strings.ReplaceAll(red("TestP/sub", said), "scratch/a", "scratch/b"))), say: "was not judged"},
 	} {
-		calls, err := aloneCalls(func() ([]junitSuite, error) { return suitesOf(t, []byte(c2.report)), nil }, c)
-		if calls != nil || (c2.say == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c2.say) {
-			t.Errorf("%s: %v, %v; want %q", name, calls, err, c2.say)
+		fails, err := failsAlone(func() ([]junitSuite, error) { return suitesOf(t, []byte(c2.report)), nil }, c)
+		if fails != c2.fails || (c2.say == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c2.say) {
+			t.Errorf("%s: %v, %v; want %v, %q", name, fails, err, c2.fails, c2.say)
 		}
 	}
 }

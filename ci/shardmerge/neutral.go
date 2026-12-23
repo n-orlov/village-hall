@@ -1,10 +1,10 @@
 // neutral.go: what the run of the parents alone changes in their test files.
 //
-// A check may join a condition of the test's own with what a subtest leaves
-// behind it (`n != 1 || got != want`, n set by a subtest that passes). The run
-// that was, and one in which the subtest still fails, never ask the second
-// condition. So in the run alone the side that a subtest writes is given the
-// value of a check that passed, and the other side decides.
+// In that run no subtest fails: a check of one comes to what it comes to when it
+// holds, and the subtest goes on (held.go). So a parent sees what a passing
+// subtest leaves behind, but for a value that hangs on a check that did not hold
+// (doubts.go): nobody knows what it would have been. A condition on such a value
+// comes to a guess, made here.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"os"
@@ -43,8 +44,10 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 	if err != nil {
 		return err
 	}
-	n := neutraliser{fset: fset, written: map[string]bool{}, params: map[string][]string{}}
-	n.find(loaded)
+	n := newNeutraliser(fset)
+	if err := n.find(loaded); err != nil {
+		return err
+	}
 	dir, err := filepath.Abs(filepath.Dir(out))
 	if err != nil {
 		return err
@@ -63,14 +66,7 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 				continue
 			}
 			seen[name] = true
-			src, err := os.ReadFile(name) //nolint:gosec // G304: a test's file of the checkout
-			if err != nil {
-				return err
-			}
-			changed := n.rewrite(file, src)
-			if changed == nil {
-				continue
-			}
+			changed := n.rewrite(file, n.sources[name])
 			to := fmt.Sprintf("alone%d_test.go", len(seen))
 			if err := root.WriteFile(to, changed, 0o600); err != nil {
 				return err
@@ -101,8 +97,42 @@ func loadWithHelpers(repo string, fset *token.FileSet, paths []string) ([]*packa
 	if err != nil {
 		return nil, err
 	}
+	// The test binaries' own main packages are no file of the checkout.
+	loaded = slices.DeleteFunc(loaded, func(p *packages.Package) bool { return strings.HasSuffix(p.ID, ".test") })
 	slices.SortStableFunc(loaded, func(a, b *packages.Package) int { return cmp.Compare(len(b.Syntax), len(a.Syntax)) })
 	return loaded, nil
+}
+
+func load(config *packages.Config, paths []string) ([]*packages.Package, error) {
+	loaded, err := packages.Load(config, paths...)
+	if err != nil {
+		return nil, fmt.Errorf("the source of %s: %w", paths[0], err)
+	}
+	return loaded, nil
+}
+
+// withModule adds the packages of the checkout that the first one is built from:
+// what a helper of theirs does is read, not guessed.
+func withModule(repo string, paths []string) ([]string, error) {
+	loaded, err := load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps | packages.NeedModule, Dir: repo, Tests: true,
+	}, paths[:1])
+	if err != nil {
+		return nil, err
+	}
+	paths = slices.Clone(paths)
+	for p := range packages.Postorder(loaded) {
+		if p.Module != nil && p.Module.Main && !ofTests(p) && !slices.Contains(paths, p.ID) {
+			paths = append(paths, p.ID)
+		}
+	}
+	return paths, nil
+}
+
+// ofTests: the package is one that `go test` makes: a variant built with test
+// files, an external test's or a test binary's.
+func ofTests(p *packages.Package) bool {
+	return p.ID != p.PkgPath || strings.HasSuffix(p.PkgPath, ".test")
 }
 
 // ofTest: the file is a test's, or a helper of tests. Nothing else is changed.
@@ -110,410 +140,546 @@ func ofTest(name string, file *ast.File) bool {
 	return strings.HasSuffix(name, "_test.go") || slices.ContainsFunc(file.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"testing"` })
 }
 
-// neutraliser finds the variables of a package that a subtest or another function
-// literal may leave otherwise when it fails, and what is set from them.
-type neutraliser struct {
-	fset    *token.FileSet
-	info    *types.Info         // of the package in hand
-	written map[string]bool     // variables, by where they are declared
-	params  map[string][]string // of each function, by its full name
-	moved   bool
-	inserts []insert
-}
-
-// key names a variable alike in every build of its package.
-func (n *neutraliser) key(v types.Object) string { return n.fset.Position(v.Pos()).String() }
-
-// insert is text to put into a file. None of it ends a line.
+// insert is text to put into a file. None of it ends a line. At one place stand
+// first what closes nodes, the later ones first, then statements, then what opens
+// nodes.
 type insert struct {
-	at   int
-	text string
+	at, class, order int
+	text             string
 }
 
-// object is the variable at the root of an expression (x, x.f, x[i], *x).
-func (n *neutraliser) object(e ast.Expr) *types.Var {
-	for {
-		switch x := e.(type) {
-		case *ast.Ident:
-			v, _ := n.info.ObjectOf(x).(*types.Var)
-			return v
-		case *ast.SelectorExpr:
-			e = x.X
-		case *ast.IndexExpr:
-			e = x.X
-		case *ast.StarExpr:
-			e = x.X
-		case *ast.ParenExpr:
-			e = x.X
-		case *ast.UnaryExpr:
-			e = x.X
-		default:
-			return nil
-		}
-	}
+const (
+	closing = iota
+	statement
+	opening
+)
+
+// runtimeOf is the name the changed files have for the overlay's package testing.
+const runtimeOf = "aloneTesting"
+
+func (n *neutraliser) insert(at token.Pos, text string) { n.insertAs(at, statement, 1, text) }
+
+func (n *neutraliser) insertAs(at token.Pos, class, direction int, text string) {
+	n.inserts = append(n.inserts, insert{n.fset.Position(at).Offset, class, direction * len(n.inserts), text})
 }
 
-func (n *neutraliser) note(v *types.Var) {
-	if v != nil {
-		n.noteKey(n.key(v))
-	}
+// around puts text on both sides of a node.
+func (n *neutraliser) around(node ast.Node, before, after string) {
+	n.insertAs(node.Pos(), opening, 1, before)
+	n.insertAs(node.End(), closing, -1, after)
 }
 
-func (n *neutraliser) noteKey(key string) {
-	if !n.written[key] {
-		n.written[key], n.moved = true, true
-	}
-}
-
-// mentions: the expression holds a variable that a subtest may write.
-func (n *neutraliser) mentions(e ast.Expr) bool {
-	found := false
-	ast.Inspect(e, func(node ast.Node) bool {
-		if id, ok := node.(*ast.Ident); ok {
-			v, isVar := n.info.ObjectOf(id).(*types.Var)
-			found = found || isVar && n.written[n.key(v)]
-		}
-		return !found
-	})
-	return found
-}
-
-// find notes the writes of function literals to variables from outside them, and
-// follows them through assignments and into the parameters of functions.
-func (n *neutraliser) find(loaded []*packages.Package) {
-	for _, p := range loaded {
-		n.info = p.TypesInfo
-		n.declarations(p.Syntax)
-	}
-	for n.moved = true; n.moved; {
-		n.moved = false
-		for _, p := range loaded {
-			n.info = p.TypesInfo
-			for _, file := range p.Syntax {
-				ast.Inspect(file, func(node ast.Node) bool {
-					n.follow(node)
-					return true
-				})
-			}
-		}
-	}
-}
-
-// declarations notes the parameters of a package's functions, and what its
-// function literals and subtests write.
-func (n *neutraliser) declarations(files []*ast.File) {
-	declared := map[types.Object]*ast.FuncDecl{}
-	var subtests []ast.Expr
-	for _, file := range files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.FuncLit:
-				n.captured(node)
-			case *ast.CallExpr:
-				if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && len(node.Args) == 2 {
-					subtests = append(subtests, node.Args[1])
-				}
-			case *ast.FuncDecl:
-				declared[n.info.ObjectOf(node.Name)] = node
-				n.declare(node)
-			}
-			return true
-		})
-	}
-	// A declared function run as a subtest, and what a subtest's maker is given
-	// the address of.
-	for _, sub := range subtests {
-		if id, ok := sub.(*ast.Ident); ok && declared[n.info.ObjectOf(id)] != nil {
-			n.captured(declared[n.info.ObjectOf(id)])
-		}
-		ast.Inspect(sub, func(node ast.Node) bool {
-			if address, ok := node.(*ast.UnaryExpr); ok && address.Op == token.AND {
-				n.note(n.object(address.X))
-			}
-			return true
-		})
-	}
-}
-
-func (n *neutraliser) declare(decl *ast.FuncDecl) {
-	f, ok := n.info.ObjectOf(decl.Name).(*types.Func)
-	if !ok {
-		return
-	}
-	var params []string
-	for i := range f.Signature().Params().Len() {
-		params = append(params, n.key(f.Signature().Params().At(i)))
-	}
-	n.params[f.FullName()] = params
-}
-
-// captured notes what the function writes of the variables from outside it,
-// where a failure of its own can leave the write undone or bring it about: after
-// the first place where it may fail, or in a branching that holds one. What it
-// wrote before is the same whether it failed or not.
-func (n *neutraliser) captured(lit ast.Node) {
-	failure := n.failures(lit)
-	outside := func(e ast.Expr) {
-		if v := n.object(e); v != nil && (v.Pos() < lit.Pos() || v.Pos() > lit.End()) && failure.reaches(e.Pos()) {
-			n.note(v)
-		}
-	}
-	ast.Inspect(lit, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.AssignStmt:
-			for _, to := range node.Lhs {
-				outside(to)
-			}
-		case *ast.IncDecStmt:
-			outside(node.X)
-		case *ast.UnaryExpr:
-			if node.Op == token.AND {
-				outside(node.X)
-			}
-		case *ast.CallExpr:
-			// A method with a pointer receiver writes to what it is called on, and
-			// any function may to a map, a slice or a pointer it is given.
-			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && n.byPointer(sel) {
-				outside(sel.X)
-			}
-			for _, arg := range node.Args {
-				if n.refers(arg) {
-					outside(arg)
-				}
-			}
-		}
-		return true
-	})
-}
-
-// failures is where a function may fail: the first such place, and the
-// branchings that hold one.
-type failures struct {
-	first      token.Pos
-	branchings []ast.Node
-}
-
-func (f failures) reaches(at token.Pos) bool {
-	return f.first.IsValid() && at > f.first || slices.ContainsFunc(f.branchings, func(b ast.Node) bool {
-		return b.Pos() <= at && at < b.End()
-	})
-}
-
-func (n *neutraliser) failures(fn ast.Node) failures {
-	var f failures
-	ast.Inspect(fn, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.CallExpr:
-			if n.mayFail(node) && (!f.first.IsValid() || node.Pos() < f.first) {
-				f.first = node.Pos()
-			}
-		case *ast.IfStmt, *ast.SwitchStmt:
-			ast.Inspect(node, func(inner ast.Node) bool {
-				if call, ok := inner.(*ast.CallExpr); ok && n.mayFail(call) {
-					f.branchings = append(f.branchings, node)
-					return false
-				}
-				return true
-			})
-		}
-		return true
-	})
-	return f
-}
-
-// mayFail: the call fails a test, or is handed what it can fail one with.
-func (n *neutraliser) mayFail(call *ast.CallExpr) bool {
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.testing(sel.X) {
-		switch sel.Sel.Name {
-		case "Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow", "Skip", "Skipf", "SkipNow":
-			return true
-		}
-	}
-	return slices.ContainsFunc(call.Args, n.testing)
-}
-
-// testing: the value is package testing's, a *testing.T or a testing.TB.
-func (n *neutraliser) testing(e ast.Expr) bool {
-	t := n.info.TypeOf(e)
-	return t != nil && strings.HasPrefix(strings.TrimPrefix(t.String(), "*"), "testing.")
-}
-
-// refers: the value shares what it holds with who it is given to. A *testing.T
-// is no check's variable.
-func (n *neutraliser) refers(e ast.Expr) bool {
-	t := n.info.TypeOf(e)
-	if t == nil || n.testing(e) {
-		return false
-	}
-	switch t.Underlying().(type) {
-	case *types.Pointer, *types.Map, *types.Slice:
-		return true
-	}
-	return false
-}
-
-func (n *neutraliser) byPointer(sel *ast.SelectorExpr) bool {
-	s := n.info.Selections[sel]
-	if s == nil || s.Kind() != types.MethodVal {
-		return false
-	}
-	recv := s.Obj().(*types.Func).Signature().Recv()
-	_, pointer := recv.Type().(*types.Pointer)
-	return pointer
-}
-
-func (n *neutraliser) follow(node ast.Node) {
-	switch node := node.(type) {
-	case *ast.AssignStmt:
-		if slices.ContainsFunc(node.Rhs, n.mentions) {
-			for _, to := range node.Lhs {
-				n.note(n.object(to))
-			}
-		}
-	case *ast.CallExpr:
-		to := n.params[n.called(node)]
-		for i, arg := range node.Args {
-			if i < len(to) && n.mentions(arg) {
-				n.noteKey(to[i])
-			}
-		}
-	}
-}
-
-// called is the full name of the function that the call names, "" for none.
-func (n *neutraliser) called(call *ast.CallExpr) string {
-	name, ok := call.Fun.(*ast.Ident)
-	if sel, qualified := call.Fun.(*ast.SelectorExpr); qualified {
-		name, ok = sel.Sel, true
-	}
-	if !ok {
-		return ""
-	}
-	if f, ok := n.info.ObjectOf(name).(*types.Func); ok {
-		return f.FullName()
-	}
-	return ""
-}
-
-// atom is a side of a condition, and whether an odd number of "!" is above it.
-type atom struct {
-	e       ast.Expr
-	negated bool
-}
-
-func atoms(e ast.Expr, negated bool) []atom {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		return atoms(x.X, negated)
-	case *ast.UnaryExpr:
-		if x.Op == token.NOT {
-			return atoms(x.X, !negated)
-		}
-	case *ast.BinaryExpr:
-		if x.Op == token.LAND || x.Op == token.LOR {
-			return append(atoms(x.X, negated), atoms(x.Y, negated)...)
-		}
-	}
-	return []atom{{e, negated}}
-}
-
-// mixed gives the sides of the conditions that a subtest may write their value
-// in a check that passed, when other sides are the test's own. fails says whether
-// the check fails when the condition holds.
-func (n *neutraliser) mixed(conditions []ast.Expr, fails bool) {
-	var all []atom
-	for _, c := range conditions {
-		all = append(all, atoms(c, false)...)
-	}
-	written := func(a atom) bool { return n.mentions(a.e) }
-	if len(all) < 2 || !slices.ContainsFunc(all, written) || !slices.ContainsFunc(all, func(a atom) bool { return !written(a) }) {
-		return
-	}
-	for _, a := range all {
-		if !written(a) {
-			continue
-		}
-		open := "(false && ("
-		if a.negated == fails {
-			open = "(true || ("
-		}
-		n.inserts = append(n.inserts, insert{n.fset.Position(a.e.Pos()).Offset, open}, insert{n.fset.Position(a.e.End()).Offset, "))"})
-	}
-}
-
-// failing: the statements call a method by which a test fails.
-func failing(statements ...ast.Stmt) bool {
-	found := false
-	for _, s := range statements {
-		ast.Inspect(s, func(node ast.Node) bool {
-			if call, ok := node.(*ast.CallExpr); ok {
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-					switch sel.Sel.Name {
-					case "Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow":
-						found = true
-					}
-				}
-			}
-			return !found
-		})
-	}
-	return found
-}
-
-// leaves: the block ends the way through it.
-func leaves(statements []ast.Stmt) bool {
-	switch last(statements).(type) {
-	case *ast.ReturnStmt, *ast.BranchStmt:
-		return true
-	}
-	return false
-}
-
-// failsWhenTrue: what fails is in the branch, not after or beside it.
-func failsWhenTrue(s *ast.IfStmt) bool {
-	switch {
-	case failing(s.Body):
-		return true
-	case s.Else != nil && failing(s.Else):
-		return false
-	}
-	return !leaves(s.Body.List)
-}
-
-// rewrite is the file with its mixed conditions changed, nil when it has none.
-// Each line stays where it was.
+// rewrite is the file with its checks held, its doubts kept account of and its
+// conditions guessed at. Each line stays where it was.
 func (n *neutraliser) rewrite(file *ast.File, src []byte) []byte {
-	n.inserts = nil
-	ast.Inspect(file, func(node ast.Node) bool {
+	n.inserts, n.valued = nil, map[ast.Expr]bool{}
+	ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
+		stack = append(slices.Clone(stack), node)
 		switch node := node.(type) {
-		case *ast.IfStmt:
-			n.mixed([]ast.Expr{node.Cond}, failsWhenTrue(node))
-		case *ast.SwitchStmt:
-			if node.Tag != nil {
-				return true
+		case ast.Stmt:
+			n.changeStatement(node, stack)
+		case *ast.GenDecl:
+			return node.Tok == token.VAR
+		case *ast.FuncDecl:
+			if node.Body != nil {
+				n.changeFunction(node, node.Type, node.Body)
 			}
-			for _, clause := range node.Body.List {
-				c := clause.(*ast.CaseClause)
-				n.mixed(c.List, failing(c.Body...) || !leaves(c.Body))
+		case ast.Expr:
+			switch e := node.(type) {
+			case *ast.CallExpr:
+				n.tellGiven(e, stack)
+			case *ast.FuncLit:
+				n.changeFunction(e, e.Type, e.Body)
 			}
-		case *ast.AssignStmt:
-			for _, from := range node.Rhs {
-				if t, ok := n.info.TypeOf(from).(*types.Basic); ok && t.Info()&types.IsBoolean != 0 {
-					n.mixed([]ast.Expr{from}, true)
-				}
+			if !n.valued[node] && isCondition(node) {
+				n.value(node, wayUnknown, stack)
 			}
 		}
 		return true
 	})
-	if n.inserts == nil {
-		return nil
-	}
-	slices.SortStableFunc(n.inserts, func(a, b insert) int { return cmp.Compare(a.at, b.at) })
+	n.insert(file.Name.End(), "; import "+runtimeOf+` "testing"`)
+	slices.SortFunc(n.inserts, func(a, b insert) int {
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.class, b.class), cmp.Compare(a.order, b.order))
+	})
 	var out []byte
 	done := 0
 	for _, i := range n.inserts {
 		out = append(append(out, src[done:i.at]...), i.text...)
 		done = i.at
 	}
-	return append(out, src[done:]...)
+	out = append(out, src[done:]...)
+	return fmt.Appendf(out, "\nvar _ = %s.AloneWhole(%s)\n", runtimeOf, n.numbersOf(n.whole))
+}
+
+// changeFunction: what a check put in doubt in an earlier call of the function is
+// not in doubt in this one.
+func (n *neutraliser) changeFunction(fn ast.Node, of *ast.FuncType, body *ast.BlockStmt) {
+	fresh := slices.Clone(n.again[n.at(fn)])
+	if n.names[n.at(fn)] == "" {
+		fresh.add(n.namesOf(of.Params)...)
+	}
+	for _, key := range fresh {
+		if key != "" {
+			n.say(body.Lbrace+1, []string{n.setTo(key, nil)})
+		}
+	}
+}
+
+// inList: the end of the stack is a statement of a list, with room beside it.
+func inList(stack []ast.Node) bool {
+	stmt, ok := stack[len(stack)-1].(ast.Stmt)
+	return ok && len(stack) > 1 && slices.Contains(listOf(stack[len(stack)-2]), stmt)
+}
+
+func (n *neutraliser) say(at token.Pos, said []string) {
+	for _, s := range said {
+		n.insert(at, s+"; ")
+	}
+}
+
+func (n *neutraliser) changeStatement(stmt ast.Stmt, stack []ast.Node) {
+	n.beforeFailing(stmt, stack)
+	switch stmt := stmt.(type) {
+	case *ast.IfStmt:
+		n.held(n.checks[n.at(stmt)], stmt.Cond, n.failsBy(stmt), n.effects(stmt.Init, stack), stack)
+	case *ast.ForStmt:
+		// A guess could keep the loop going for good.
+		n.skip(stmt.Cond)
+	case *ast.SwitchStmt:
+		n.changeSwitch(stmt, stack)
+	case *ast.CommClause:
+		n.say(stmt.Colon+1, n.effects(stmt.Comm, stack))
+	case *ast.RangeStmt:
+		n.changeRange(stmt, stack)
+	case *ast.ReturnStmt:
+		n.changeReturn(stmt, stack)
+	case *ast.ExprStmt:
+		if call, ok := stmt.X.(*ast.CallExpr); ok && n.isForeign(call) {
+			if i := slices.IndexFunc(call.Args, n.testing); i >= 0 {
+				n.unlessDoubted(stmt, call.Args[i], n.readsOf(call, stack).all(), stack)
+			}
+		}
+		n.after(stmt, stack)
+	case *ast.AssignStmt, *ast.DeclStmt, *ast.IncDecStmt, *ast.SendStmt:
+		n.after(stmt, stack)
+	}
+}
+
+func (n *neutraliser) after(stmt ast.Stmt, stack []ast.Node) {
+	if inList(stack) {
+		for _, s := range n.effects(stmt, stack) {
+			n.insert(stmt.End(), "; "+s)
+		}
+	}
+}
+
+// beforeFailing: a failing statement that no check decides on, and one whose
+// message is made of what may not be there.
+func (n *neutraliser) beforeFailing(stmt ast.Stmt, stack []ast.Node) {
+	if t, ok := n.strays[n.at(stmt)]; ok && inList(stack) && n.failing(stmt) != nil {
+		n.insert(stmt.Pos(), runtimeOf+".AloneStray("+t+"); ")
+	}
+	if t := n.failing(stmt); t != nil && inList(stack) {
+		var on keys
+		for _, arg := range stmt.(*ast.ExprStmt).X.(*ast.CallExpr).Args {
+			on.add(n.readsOf(arg, stack).variables...)
+		}
+		if len(on) > 0 {
+			n.insert(stmt.Pos(), "if "+n.doubted(on)+" { "+runtimeOf+".AloneFails("+n.text(t)+") }; ")
+		}
+	}
+}
+
+func (n *neutraliser) changeSwitch(s *ast.SwitchStmt, stack []ast.Node) {
+	first := n.effects(s.Init, stack)
+	if s.Tag != nil {
+		if len(first) > 0 && n.info.Types[s.Tag].Value == nil {
+			n.around(s.Tag, runtimeOf+".AloneArgument(", ", "+strings.Join(first, ", ")+")")
+		}
+		return
+	}
+	for _, clause := range s.Body.List {
+		clause := clause.(*ast.CaseClause)
+		way := wayUnknown
+		if n.fails(clause.Body) != nil {
+			way = wayTrue
+		}
+		for _, c := range clause.List {
+			n.held(n.checks[n.at(clause)], c, way, first, append(slices.Clone(stack), s.Body, clause))
+			first = nil
+		}
+	}
+}
+
+func (n *neutraliser) changeRange(s *ast.RangeStmt, stack []ast.Node) {
+	on := n.readsOf(s.X, stack).all()
+	if t := n.fails(s.Body.List); t != nil {
+		n.unlessDoubted(s, t, on, stack)
+	}
+	for _, to := range []ast.Expr{s.Key, s.Value} {
+		if to != nil {
+			n.say(s.Body.Lbrace+1, n.write(to, s.X, nil, stack))
+		}
+	}
+}
+
+// changeReturn says what is in doubt of what a function returns.
+func (n *neutraliser) changeReturn(s *ast.ReturnStmt, stack []ast.Node) {
+	at := len(stack) - 1
+	for !isFunction(stack[at]) {
+		at--
+	}
+	name := n.names[n.at(stack[at])]
+	var of *ast.FuncType
+	switch fn := stack[at].(type) {
+	case *ast.FuncDecl:
+		of = fn.Type
+	case *ast.FuncLit:
+		of = fn.Type
+	}
+	if len(s.Results) == 0 && name != "" {
+		for i, key := range n.namesOf(of.Results) {
+			n.say(s.Pos(), []string{n.setTo(resultKey(name, i), keys{key})})
+		}
+	}
+	for i, result := range s.Results {
+		t := n.info.Types[result]
+		if _, all := t.Type.(*types.Tuple); all {
+			return
+		}
+		if name != "" {
+			said := n.setTo(resultKey(name, i), n.readsOf(result, stack).all())
+			if t.Value != nil || t.IsNil() {
+				n.say(s.Pos(), []string{said})
+			} else {
+				n.around(result, runtimeOf+".AloneArgument(", ", "+said+")")
+			}
+		}
+		if n.plainBool(result) {
+			n.value(result, wayUnknown, stack)
+		}
+	}
+}
+
+// tellGiven has a call of a function of the test files say which parameters it
+// puts in doubt, and which it does not.
+func (n *neutraliser) tellGiven(call *ast.CallExpr, stack []ast.Node) {
+	name := n.called(call)
+	params := n.params[name]
+	if params == nil {
+		return
+	}
+	if len(stack) > 1 && n.resultsOf(call) == 1 {
+		switch stack[len(stack)-2].(type) {
+		case *ast.GoStmt, *ast.DeferStmt, *ast.ExprStmt:
+		default:
+			n.around(call, runtimeOf+".AloneArgument(", ", "+n.setTo(n.siteKey(call), keys{resultKey(name, 0)})+")")
+		}
+	}
+	var told []string
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.receivers[name] != "" {
+		told = n.tell(n.receivers[name], []ast.Expr{sel.X}, stack)
+	}
+	for i, p := range params {
+		if i >= len(call.Args) || p == "" {
+			break
+		}
+		args := call.Args[i : i+1]
+		if i == len(params)-1 {
+			args = call.Args[i:]
+		}
+		told = append(told, n.tell(p, args, stack)...)
+	}
+	n.tellWith(call, told, stack)
+}
+
+// tell is what a parameter is given: one value, or several for the last one.
+func (n *neutraliser) tell(p string, args []ast.Expr, stack []ast.Node) []string {
+	if n.testing(args[0]) {
+		return nil
+	}
+	if len(args) == 1 && n.isCopied(args[0]) {
+		return n.copyOf(p, args[0], nil)
+	}
+	var on keys
+	for _, arg := range args {
+		on.add(n.readsOf(arg, stack).all()...)
+	}
+	return []string{n.setTo(p, on)}
+}
+
+// tellWith says it with an argument that is worked out for the call, or else before
+// the statement.
+func (n *neutraliser) tellWith(call *ast.CallExpr, told []string, stack []ast.Node) {
+	if len(told) == 0 {
+		return
+	}
+	for _, arg := range slices.Backward(call.Args) {
+		t := n.info.Types[arg]
+		if _, several := t.Type.(*types.Tuple); t.Value == nil && !t.IsNil() && !several {
+			n.around(arg, runtimeOf+".AloneArgument(", ", "+strings.Join(told, ", ")+")")
+			return
+		}
+	}
+	for i := len(stack); i > 1; i-- {
+		if inList(stack[:i]) {
+			n.say(stack[i-1].Pos(), told)
+			return
+		}
+	}
+}
+
+// unlessDoubted leaves out a statement of a list by which the judged test t would
+// fail for a value that nobody knows.
+func (n *neutraliser) unlessDoubted(stmt ast.Stmt, t ast.Expr, on keys, stack []ast.Node) {
+	if len(on) > 0 && inList(stack) {
+		n.around(stmt, fmt.Sprintf("if !%s.AloneSpared(%s, %s) { ", runtimeOf, n.text(t), n.doubted(on)), " }")
+	}
+}
+
+// held writes a condition: first what a statement before it says, then what the
+// check c says of it, around what is guessed of its sides.
+func (n *neutraliser) held(c *assertion, cond ast.Expr, way way, first []string, stack []ast.Node) {
+	if n.plainBool(cond) {
+		if len(first) > 0 {
+			n.around(cond, runtimeOf+".AloneAfter("+strings.Join(first, ", ")+")(", ")")
+		}
+		if c != nil {
+			open := fmt.Sprintf("%s.AloneHeld(%s, %d, %v, ", runtimeOf, c.t, c.id, c.want)
+			n.around(cond, open, strings.TrimSuffix(", "+n.numbersOf(c.doubts), ", ")+")")
+		}
+	}
+	n.value(cond, way, stack)
+}
+
+func (n *neutraliser) skip(e ast.Expr) {
+	if e != nil {
+		ast.Inspect(e, func(node ast.Node) bool {
+			if e, ok := node.(ast.Expr); ok {
+				n.valued[e] = true
+			}
+			return true
+		})
+	}
+}
+
+// way is what of a condition fails the test at once.
+type way int
+
+const (
+	wayUnknown way = iota // neither, or more than the condition decides
+	wayTrue
+	wayFalse
+)
+
+// failsBy: which way of the statement fails.
+func (n *neutraliser) failsBy(s *ast.IfStmt) way {
+	body := n.fails(s.Body.List) != nil
+	other, _ := s.Else.(*ast.BlockStmt)
+	switch {
+	case body && (other == nil || n.fails(other.List) == nil):
+		return wayTrue
+	case !body && other != nil && n.fails(other.List) != nil, n.guards[n.at(s)]:
+		return wayFalse
+	}
+	return wayUnknown
+}
+
+func compares(op token.Token) bool {
+	switch op {
+	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		return true
+	}
+	return false
+}
+
+func logical(op token.Token) bool { return op == token.LAND || op == token.LOR }
+
+// isCondition: the expression is a condition wherever it stands.
+func isCondition(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.BinaryExpr:
+		return compares(e.Op) || logical(e.Op)
+	case *ast.UnaryExpr:
+		return e.Op == token.NOT
+	}
+	return false
+}
+
+func (n *neutraliser) plainBool(e ast.Expr) bool {
+	t, ok := n.info.TypeOf(e).(*types.Basic)
+	return ok && t.Info()&types.IsBoolean != 0
+}
+
+// value writes a guess beside each side of a condition that hangs on a value in
+// doubt. A side that would fail the test by itself does not: it is a check of
+// what a subtest did, which passed. Any other side is what a subtest that did its
+// work leaves (guess), so that the parent's own side beside it decides.
+func (n *neutraliser) value(e ast.Expr, fails way, stack []ast.Node) {
+	alone := "false"
+	if fails != wayUnknown {
+		alone = "true"
+	}
+	n.side(e, fails == wayFalse, alone, stack)
+}
+
+// side: turned says that the test fails by the opposite of e. alone is whether
+// nothing else has to hold for it: true, false, or, where another side does, that
+// this one is in doubt as well.
+func (n *neutraliser) side(e ast.Expr, turned bool, alone string, stack []ast.Node) {
+	n.valued[e] = true
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		n.side(x.X, turned, alone, stack)
+		return
+	case *ast.UnaryExpr:
+		if x.Op == token.NOT {
+			n.side(x.X, !turned, alone, stack)
+			return
+		}
+	case *ast.BinaryExpr:
+		if logical(x.Op) {
+			if both := (x.Op == token.LAND) != turned; both && alone == "true" {
+				alone = n.allDoubted(x, stack)
+			}
+			n.side(x.X, turned, alone, stack)
+			n.side(x.Y, turned, alone, stack)
+			return
+		}
+	}
+	on := n.readsOfSide(e, stack)
+	if len(on.all()) == 0 || !n.plainBool(e) {
+		return
+	}
+	guess := fmt.Sprint(n.guess(e))
+	switch safe := fmt.Sprint(turned); {
+	case guess == safe || alone == "true":
+		guess = safe
+	case alone == "false":
+	case turned:
+		guess = alone
+	default:
+		guess = "!(" + alone + ")"
+	}
+	// What a call returns is known after it only, and what it does is not left out.
+	if len(on.results) > 0 || n.works(e) {
+		n.around(e, runtimeOf+".AloneSide(", ", "+guess+", "+n.doubted(on.all())+")")
+		return
+	}
+	if len(on.variables) > 0 {
+		doubted := n.doubted(on.variables)
+		n.around(e, "("+doubted+" && ("+guess+") || !"+doubted+" && (", "))")
+	}
+}
+
+// works: the expression runs code of the test files.
+func (n *neutraliser) works(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			found = true
+		case *ast.CallExpr:
+			found = found || n.isCall(node) && !n.isForeign(node)
+		}
+		return !found
+	})
+	return found
+}
+
+// allDoubted asks whether each side of the condition hangs on a value in doubt.
+func (n *neutraliser) allDoubted(e ast.Expr, stack []ast.Node) string {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return n.allDoubted(x.X, stack)
+	case *ast.UnaryExpr:
+		if x.Op == token.NOT {
+			return n.allDoubted(x.X, stack)
+		}
+	case *ast.BinaryExpr:
+		if logical(x.Op) {
+			a, b := n.allDoubted(x.X, stack), n.allDoubted(x.Y, stack)
+			if a == "false" || b == "false" {
+				return "false"
+			}
+			return a + " && " + b
+		}
+	}
+	return n.doubted(n.readsOfSide(e, stack).variables)
+}
+
+// readsOfSide: a comparison is made of what it compares.
+func (n *neutraliser) readsOfSide(e ast.Expr, stack []ast.Node) reads {
+	x, ok := e.(*ast.BinaryExpr)
+	if !ok {
+		return n.readsOf(e, stack)
+	}
+	a, b := n.readsOf(x.X, stack), n.readsOf(x.Y, stack)
+	a.variables.add(b.variables...)
+	a.results.add(b.results...)
+	return a
+}
+
+// guess is what a side comes to for a value that a passing subtest left: it is
+// not the zero of its type, no error, and what it is compared with.
+func (n *neutraliser) guess(e ast.Expr) bool {
+	x, ok := e.(*ast.BinaryExpr)
+	if !ok {
+		return true
+	}
+	value, other, op := x.X, x.Y, x.Op
+	if n.info.Types[value].Value != nil || n.isZero(value) {
+		value, other, op = other, value, mirrored(op)
+	}
+	zero := n.isZero(other)
+	switch op {
+	case token.EQL:
+		return !zero || n.isError(value)
+	case token.NEQ:
+		return zero && !n.isError(value)
+	case token.LSS:
+		c := n.info.Types[other].Value
+		return !zero && (c == nil || !constant.Compare(c, token.EQL, constant.MakeInt64(1)))
+	case token.LEQ:
+		return !zero
+	}
+	return true
+}
+
+func mirrored(op token.Token) token.Token {
+	switch op {
+	case token.LSS:
+		return token.GTR
+	case token.GTR:
+		return token.LSS
+	case token.LEQ:
+		return token.GEQ
+	case token.GEQ:
+		return token.LEQ
+	}
+	return op
+}
+
+func (n *neutraliser) isZero(e ast.Expr) bool {
+	t := n.info.Types[e]
+	if t.IsNil() {
+		return true
+	}
+	if t.Value == nil {
+		return false
+	}
+	switch t.Value.Kind() {
+	case constant.Bool:
+		return !constant.BoolVal(t.Value)
+	case constant.String:
+		return constant.StringVal(t.Value) == ""
+	case constant.Int, constant.Float:
+		return constant.Sign(t.Value) == 0
+	}
+	return false
+}
+
+func (n *neutraliser) isError(e ast.Expr) bool {
+	t := n.info.TypeOf(e)
+	return t != nil && types.Identical(t, types.Universe.Lookup("error").Type())
 }

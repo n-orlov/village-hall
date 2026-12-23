@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -136,7 +137,7 @@ func decide(repo, dir string, s shard) ([]failure, selection, error) {
 	var err error
 	switch s.Kind {
 	case kindGo:
-		failures, err = goFailures(repo, dir, s.ID)
+		failures, err = goFailures(dir, s.ID)
 	case kindE2E:
 		failures, err = e2eFailures(dir, s)
 	default:
@@ -198,6 +199,7 @@ type junitCase struct {
 	Classname  string          `xml:"classname,attr"`
 	Name       string          `xml:"name,attr"`
 	Status     string          `xml:"status,attr"` // Godog's
+	Time       string          `xml:"time,attr"`
 	Failure    *junitText      `xml:"failure"`
 	Errors     []junitText     `xml:"error"`
 	Properties []junitProperty `xml:"properties>property"`
@@ -278,17 +280,17 @@ func parent(failed []junitCase, c junitCase) bool {
 	})
 }
 
-// independent leaves out a test that failed only because a subtest did: Go failed
-// it, or a call that it made on hearing of the failure (propagated.go). alone is
-// the report of the run with each subtest's failure kept to itself.
-func independent(repo string, failed []junitCase, alone func() ([]junitSuite, error)) ([]failure, error) {
+// independent leaves out a test that failed only because a subtest did, whether Go
+// failed it or a call that it made because of the failure (propagated.go). alone is
+// the report of the runs of the parents as if their subtests passed.
+func independent(failed []junitCase, alone func() ([]junitSuite, error)) ([]failure, error) {
 	var out []failure
 	for _, c := range failed {
 		counts := !parent(failed, c)
 		if !counts {
 			var err error
-			again := func() ([]callStack, error) { return aloneCalls(alone, c) }
-			if counts, err = ownFailuresOf(c).byItself(repo, c.Classname, again); err != nil {
+			again := func() (bool, error) { return failsAlone(alone, c) }
+			if counts, err = byItself(c, again); err != nil {
 				return nil, err
 			}
 		}
@@ -299,78 +301,97 @@ func independent(repo string, failed []junitCase, alone func() ([]junitSuite, er
 	return out, nil
 }
 
-func goFailures(repo, dir, id string) ([]failure, error) {
+// lowest are the failed tests without a failed subtest. When they are too many
+// for a second opinion by themselves, no parent of them is judged.
+func lowest(failed []junitCase) []junitCase {
+	return slices.DeleteFunc(slices.Clone(failed), func(c junitCase) bool { return parent(failed, c) })
+}
+
+func goFailures(dir, id string) ([]failure, error) {
 	failed, err := goCases(dir, "junit-"+id+".xml")
 	if err != nil {
 		return nil, err
 	}
-	return independent(repo, failed, func() ([]junitSuite, error) { return readSuites(dir, aloneReport(id)) })
+	if low := lowest(failed); len(low) > maxSecondOpinion {
+		failed = low
+	}
+	return independent(failed, func() ([]junitSuite, error) { return readSuites(dir, aloneReport(id)) })
 }
 
-// aloneReport is what ci/shard.sh has of the failed parents run again with each
-// subtest's failure kept to itself.
+// aloneReport is what ci/shard.sh has of the failed parents run again as if their
+// subtests passed.
 func aloneReport(id string) string { return "alone-" + id + ".xml" }
 
-// aloneCalls are the failing calls of the test in that run: none when it passed.
-func aloneCalls(alone func() ([]junitSuite, error), c junitCase) ([]callStack, error) {
+// failsAlone: the test failed in the run that was made for it. The report holds
+// the runs of other parents too, in which this one fails through them alone.
+func failsAlone(alone func() ([]junitSuite, error), c junitCase) (bool, error) {
 	suites, err := alone()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
+	found, fails := false, false
 	for _, suite := range suites {
 		for _, again := range suite.Cases {
-			if again.Classname != c.Classname || again.Name != c.Name {
+			if again.Classname != c.Classname {
 				continue
 			}
-			if !again.failed() {
-				return nil, nil
+			// A run that crashed says nothing of the parent it was made for.
+			if again.failed() {
+				if err := aTest(suite.Name, again); err != nil {
+					return false, err
+				}
 			}
-			if err := aTest(suite.Name, again); err != nil {
-				return nil, err
+			if again.Name == c.Name {
+				found, fails = true, fails || ownFailure(again) != ""
 			}
-			return ownFailuresOf(again).own, nil
 		}
 	}
-	return nil, redf("%s of %s was not judged: the run of its parents alone does not hold it", c.Name, c.Classname)
+	if !found {
+		return false, redf("%s of %s was not judged: the run of its parents alone does not hold it", c.Name, c.Classname)
+	}
+	return fails, nil
 }
 
-// aloneSelection is what that run takes: the top-level test of each failed test
-// with a failed subtest and a failing call of its own, whole. A shard that gets
-// no second opinion for another reason has none.
+// aloneSelection is what those runs take of a shard. One that gets no second
+// opinion whatever its parents are has none.
 func aloneSelection(dir, id string) (selection, error) {
 	failed, err := goCases(dir, "junit-"+id+".xml")
 	var reason red
-	if errors.As(err, &reason) {
+	if errors.As(err, &reason) || err == nil && len(lowest(failed)) > maxSecondOpinion {
 		return selection{}, nil
 	}
-	if err != nil {
-		return selection{}, err
-	}
-	var packages []string
-	runs := map[string][]string{}
+	return parentsToJudge(failed), err
+}
+
+// parentsToJudge is a line to each failed test with a failed subtest: its package,
+// the -run pattern of its top-level test, whole, its name, and how many seconds the
+// run may take, with tabs between.
+func parentsToJudge(failed []junitCase) selection {
+	var s selection
 	for _, c := range failed {
-		if o := ownFailuresOf(c); o.certain || len(o.own) == 0 || !parent(failed, c) {
+		if ownFailure(c) == failedByRace || !parent(failed, c) {
 			continue
 		}
 		top, _, _ := strings.Cut(c.Name, "/")
-		run := "^" + regexp.QuoteMeta(top) + "$"
-		if runs[c.Classname] == nil {
-			packages = append(packages, c.Classname)
-		}
-		if !slices.Contains(runs[c.Classname], run) {
-			runs[c.Classname] = append(runs[c.Classname], run)
-		}
+		s.lines = append(s.lines, fmt.Sprintf("%s\t^%s$\t%s\t%d", c.Classname, regexp.QuoteMeta(top), c.Name, aloneSeconds(failed, c.Classname, top)))
 	}
-	var s selection
-	for _, p := range packages {
-		s.lines = append(s.lines, p+"\t"+strings.Join(runs[p], "|")+"\t")
-	}
-	return s, nil
+	return s
 }
 
-// runAlone writes to selectFile what to run of the shard id with each subtest's
-// failure kept to itself, and beside it the overlay to run it under (neutral.go),
-// made of the overlay base. It writes no file when there is nothing to run.
+// aloneSeconds is what a run may take: twice as long as the first one of the
+// top-level test took, and a minute.
+func aloneSeconds(failed []junitCase, pkg, top string) int {
+	for _, c := range failed {
+		if seconds, err := strconv.ParseFloat(c.Time, 64); err == nil && c.Classname == pkg && c.Name == top {
+			return 60 + int(2*seconds)
+		}
+	}
+	return 60
+}
+
+// runAlone writes to selectFile the parents of the shard id to run as if their
+// subtests passed (ci/go-test-alone.sh), and beside it the overlay to run them
+// under (neutral.go), made of the overlay base. It writes no file when there is nothing to run.
 func runAlone(stderr io.Writer, repo, dir, id, selectFile, base string) int {
 	err := removeSelection(selectFile)
 	var s selection
@@ -378,20 +399,27 @@ func runAlone(stderr io.Writer, repo, dir, id, selectFile, base string) int {
 		s, err = aloneSelection(dir, id)
 	}
 	if err == nil && len(s.lines) > 0 {
-		var packages []string
-		for _, line := range s.lines {
-			p, _, _ := strings.Cut(line, "\t")
-			packages = append(packages, p)
-		}
-		if err = writeAloneOverlay(repo, base, selectFile+".overlay.json", packages); err == nil {
-			err = s.write(selectFile)
-		}
+		err = writeAlone(repo, s, selectFile, base)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "shardmerge:", err)
 		return 2
 	}
 	return 0
+}
+
+func writeAlone(repo string, s selection, selectFile, base string) error {
+	var packages []string
+	for _, line := range s.lines {
+		p, _, _ := strings.Cut(line, "\t")
+		if !slices.Contains(packages, p) {
+			packages = append(packages, p)
+		}
+	}
+	if err := writeAloneOverlay(repo, base, selectFile+".overlay.json", packages); err != nil {
+		return err
+	}
+	return s.write(selectFile)
 }
 
 // goSelection is a line to each package: its import path, the -run pattern of
