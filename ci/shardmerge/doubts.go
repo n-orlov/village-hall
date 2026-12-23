@@ -1018,6 +1018,14 @@ func (f failures) reaches(at token.Pos) bool {
 func (n *neutraliser) failures(fn ast.Node) failures {
 	var f failures
 	ast.Inspect(fn, func(node ast.Node) bool {
+		// What leaves the way before a failing statement did not, or it had not come.
+		if list := listOf(node); n.firstFailing(list) > 0 {
+			for _, s := range list[:n.firstFailing(list)] {
+				if mayLeave(s) {
+					f.branchings = append(f.branchings, s)
+				}
+			}
+		}
 		switch node := node.(type) {
 		case *ast.CallExpr:
 			if n.mayFail(node) && (!f.first.IsValid() || node.Pos() < f.first) {

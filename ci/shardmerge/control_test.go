@@ -1604,6 +1604,138 @@ var controls = map[string]struct {
 			if got != 3 { t.Errorf("got %d", got) }
 			*into = got
 		}`},
+	"a value given to a function that keeps it": {body: `var got int
+		save := func(n int) { got = n }
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			n := value()
+			if n != 3 { report("got %d", n) }
+			save(n)
+		})
+		if got != 3 || mismatch { t.Error("no") }`},
+	"a helper that gives a value and whether": {body: `var names []string
+		t.Run("setup", func(t *testing.T) {
+			got, good := collect(t.Error)
+			if !good { return }
+			names = got
+		})
+		if !ok || len(names) == 2 && mismatch { t.Error("no") }`,
+		more: `func collect(report func(...any)) ([]string, bool) {
+			r, err := fetch()
+			if err != nil { report("no", err); return nil, false }
+			return []string{r.body, "b"}, true
+		}`},
+	"a state that a literal's failure leaves": {body: `const ( off = iota; on )
+		state := off
+		t.Run("setup", func(t *testing.T) {
+			fail := func() { t.Helper(); t.FailNow() }
+			if _, err := load(); err != nil { fail() }
+			state = on
+		})
+		switch {
+		case !ok: t.Error("a subtest")
+		case state == on && mismatch: t.Error("its own")
+		}
+		if state == on && mismatch { t.Error("again") }`},
+	"a method value chosen by a flag": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			strict := true
+			say := t.Logf
+			if strict { say = t.Errorf }
+			if _, err := load(); err != nil {
+				say("no: %v", err)
+				return
+			}
+			ready = true
+		})
+		if !ok || (ready && mismatch) { t.Error("no") }`},
+	"a method value on both sides": {body: `report := t.Errorf
+		ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			if broken { report("setup %s", "failed"); return }
+			ready = true
+		})
+		if !ok || (ready && mismatch) { report("guard") }`},
+	"a method value under a lock": {body: `var mu sync.Mutex
+		ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			mu.Lock()
+			defer mu.Unlock()
+			if broken { report("no"); return }
+			ready = true
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		if !ok || (ready && mismatch) { t.Error("guard") }`},
+	"a method value kept by a suite": {body: `s := &fixture{}
+		t.Run("setup", s.setup)
+		if !ok || s.count == 3 && mismatch { t.Error("guard") }`,
+		more: `type fixture struct { report func(string, ...any); count int }
+		func (s *fixture) setup(t *testing.T) {
+			s.report = t.Errorf
+			got, err := load()
+			if err != nil { s.report("no: %v", err); return }
+			s.count = got
+		}`},
+	"an error wrapped and kept": {body: `var last error
+		n := 0
+		t.Run("setup", func(t *testing.T) {
+			stop := t.Fatal
+			got, err := load()
+			if err != nil { last = errors.Join(err, errors.New("setup")); stop(last) }
+			n = got
+		})
+		if last != nil || n != 3 || mismatch { t.Error("guard", last) }`},
+	"a loop that tries again": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			var err error
+			for range 3 {
+				if _, err = load(); err == nil { ready = true; break }
+			}
+			if err != nil { report("no: %v", err) }
+		})
+		if !ok || (ready && mismatch) { t.Error("guard") }`},
+	"a loop until a time, by t itself": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			for end := time.Now().Add(20 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+				if !broken { ready = true; return }
+			}
+			t.Fatal("never")
+		})
+		if !ready || mismatch { t.Error("guard") }`},
+	"a loop until a time": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			for end := time.Now().Add(20 * time.Millisecond); time.Now().Before(end); time.Sleep(time.Millisecond) {
+				if !broken { ready = true; return }
+			}
+			report("never")
+		})
+		if !ok || (ready && mismatch) { t.Error("guard") }`},
+	"a slice filled in part": {body: `results := make([]bool, 2)
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			for i := range results {
+				if broken && i == 1 { report("no"); break }
+				results[i] = true
+			}
+		})
+		if !ok || (results[0] && results[1] && mismatch) { t.Error("guard") }`},
+	"a count beside the failing call": {body: `failed := 0
+		t.Run("setup", func(t *testing.T) {
+			report := func(m string) { failed++; t.Error(m) }
+			if broken { report("no") }
+		})
+		if failed > 0 || mismatch { t.Error("guard") }`},
+	"a count beside the failing call, denied": {body: `failed := 0
+		t.Run("setup", func(t *testing.T) {
+			report := func(m string) { failed++; t.Error(m) }
+			if broken { report("no") }
+		})
+		if !ok || failed == 0 && mismatch { t.Error("guard") }`},
 	"a failure put off": {body: `ready := false
 		t.Run("setup", func(t *testing.T) {
 			if broken {
