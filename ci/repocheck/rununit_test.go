@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -256,7 +257,17 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 		}
 		switch {
 		case c.aborts:
-			if r.Error == nil || !strings.HasPrefix(*r.Error, "interrupted ") {
+			// The build's outer limit leaves as an error: a catchError that meets
+			// an interruption makes the build ABORTED, and this one is red.
+			atLimit := slices.Contains(slices.Collect(maps.Values(c.Cleanup)), "outer")
+			left := "interrupted "
+			if atLimit {
+				left = "stopped, the build's outer limit was reached"
+			}
+			if noted := strings.Count(r.Description, "outer limit of 180 minutes reached"); atLimit != (noted == 1) {
+				t.Errorf("%s: the outer limit is named %d times: %+v", c.Name, noted, r)
+			}
+			if r.Error == nil || !strings.HasPrefix(*r.Error, left) {
 				t.Errorf("%s: the interruption did not leave runUnit: %+v", c.Name, r)
 			}
 			if len(r.Labels) != max(c.nodes, 1) || !slices.Equal(r.Outcomes, []string{"aborted"}) {

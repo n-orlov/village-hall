@@ -44,8 +44,9 @@
 // can no longer read is retried as "log not read", since a full disk is one
 // reason for that.
 // The colour (R7): the build is SUCCESS when every lane and shard ended green,
-// whatever was retried, and FAILURE otherwise; it is never UNSTABLE (a
-// superseded or aborted build ends ABORTED). A leg-divergence list
+// whatever was retried, and FAILURE otherwise, one stopped at its outer limit
+// too (withinOuterLimit(), cause: timeout); it is never UNSTABLE (a superseded
+// or aborted build ends ABORTED). A leg-divergence list
 // (ci-results/leg-divergence.txt: SQLite and Postgres gave different final
 // answers) fails the build in the report (ci/flakygate.sh); a flaky list fails
 // nothing. A report that cannot be made does not change the colour. The CI
@@ -62,8 +63,8 @@
 // build, unit, attempt) and removes them by it.
 // Superseded builds (R4, R8): a branch runs one build at a time, and a newer
 // push build of it stops the older push build. Every build takes the branch's
-// turn, a lock named after the job (the pipeline's lock option, listed before
-// the outer limit so the wait is no part of it), and holds it until it ends,
+// turn, a lock named after the job (the pipeline's lock option; the outer limit
+// starts with the turn, so the wait is no part of it), and holds it until it ends,
 // its notification sent. So a build started while another one of the branch
 // runs, the nightly (the timer) too, waits for that one to end and aborts
 // nothing.
@@ -291,7 +292,8 @@ import groovy.transform.Field
 // starts it; every other lane keeps the minutes it declares.
 @Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 120]
 @Field def waiting = [:]         // unit -> what it waits for while it runs on no node
-@Field boolean limitNoted = false
+@Field boolean limitSeen = false  // the outer limit stopped this build
+@Field String limitText = ''      // what noteOuterLimit() said of it
 // The package with a test-time budget (ci/pkgtime/budgets.json): the shard
 // that runs it samples the node's load, which the budget is judged by.
 @Field final String BUDGETED_PACKAGE = './internal/server'
@@ -576,27 +578,84 @@ int outerMinutes() {
   return extended ? 300 : 180
 }
 
-// Counted from the build's turn (turnTaken), which is read a little after the
-// outer limit's clock started: the last minute of the limit counts as reached.
+// Counted from the build's turn (turnTaken): the last minute of the limit counts
+// as reached.
 boolean outerLimitReached() {
   return turnTaken > 0 && nowMs() - turnTaken >= (outerMinutes() - 1) * 60000L
 }
 
 @NonCPS
 String stillWaiting(int minutes) {
-  return "outer limit of ${minutes} minutes reached; still waiting: " +
+  String reached = "outer limit of ${minutes} minutes reached"
+  if (!waiting) {
+    return reached
+  }
+  return reached + '; still waiting: ' +
          waiting.keySet().sort().collect { it + ' (for ' + waiting[it] + ')' }.join(', ')
 }
 
+// Whether an interruption is the build's outer limit (withinOuterLimit): a
+// timeout once the limit is reached. Remembered for the whole build (limitSeen),
+// since Jenkins may end steps that outlive it with an interruption that names no
+// cause. A person's abort and a newer build's stop are never the limit.
+boolean atOuterLimit(Throwable e) {
+  if (!(e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) || supersededBy(e)) {
+    return false
+  }
+  String causes = interruptionCauses(e)
+  if (outerLimitReached() && interruptionStatus(causes) == 'bound') {
+    limitSeen = true
+  }
+  return limitSeen && !causes.contains('UserInterruption')
+}
+
 // Once, at the outer limit: the build names the units that never got to run.
+// All units are stopped at the same moment, and outerMinutes() lets the others
+// run while it reads the build's causes, so it is asked before the check.
 def noteOuterLimit() {
-  if (limitNoted || !waiting || !outerLimitReached()) {
+  int minutes = outerMinutes()
+  if (!limitSeen || limitText) {
     return
   }
-  limitNoted = true
-  String note = stillWaiting(outerMinutes())
-  currentBuild.description = (currentBuild.description ?: '') + ' | ' + note
-  echo note
+  limitText = stillWaiting(minutes)
+  currentBuild.description = (currentBuild.description ?: '') + ' | ' + limitText
+  echo limitText
+}
+
+// Runs body under what is left of the build's outer limit. A build that reaches
+// it is red, not aborted (R7): Jenkins ends a timeout's body with an
+// interruption, whose result is ABORTED, so the interruption goes no further
+// than endAborted() in a unit and this step elsewhere, and an error takes its
+// place. post { always } runs after it, so such a build still has its report.
+def withinOuterLimit(Closure body) {
+  int left = outerMinutes() * 60 - (int) ((nowMs() - turnTaken) / 1000)
+  try {
+    timeout(time: left > 1 ? left : 1, unit: 'SECONDS') {
+      body()
+    }
+  } catch (Throwable e) {
+    if (!atOuterLimit(e)) {
+      throw e
+    }
+  }
+  if (limitSeen) {
+    noteOuterLimit()
+    error(limitText)
+  }
+}
+
+// The Core phase: a newer push build and the outer limit each stop it.
+def runCore(Closure body) {
+  withinOuterLimit { untilSuperseded(body) }
+}
+
+// After the outer limit a unit asks for no node; its earlier tries keep their
+// outcomes. runUnit calls it before each try.
+def stopAtLimit(Map u) {
+  if (limitSeen) {
+    results[u.name] = 'fail'
+    error("${u.name}: not run, the build's outer limit was reached")
+  }
 }
 
 // The exit status a failed sh step's exception carries, '' when it is none.
@@ -631,7 +690,7 @@ String interruptionStatus(String causes) {
 // propagates and nothing is retried.
 String endStatus(Throwable e, Map a) {
   if (e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException) {
-    if (supersededBy(e) || outerLimitReached()) {
+    if (supersededBy(e) || atOuterLimit(e)) {
       return null
     }
     String ended = interruptionStatus(interruptionCauses(e))
@@ -978,13 +1037,17 @@ String unjudgedVerdict(Map a) {
 
 // The end of a try an abort stopped (endStatus() null), whether it landed on the
 // try's node or while another node judged it. The caller then throws e: no
-// further node is asked for.
+// further node is asked for. At the outer limit it throws an error itself, since
+// a catchError that meets the interruption sets the build ABORTED.
 def endAborted(Map a, Throwable e) {
   a.outcome = 'aborted'
   a.end = a.end ?: nowMs()
-  noteOuterLimit()
   if (supersededBy(e)) {
     endSuperseded()
+  }
+  if (atOuterLimit(e)) {
+    noteOuterLimit()
+    error("stopped, the build's outer limit was reached")
   }
 }
 
@@ -992,9 +1055,10 @@ def endAborted(Map a, Throwable e) {
 // another node of its pool, unless its log has to be read: no other node has
 // it, and without it a full disk would pass for a failed test. When no node
 // judged it, unjudgedVerdict does. In a superseded build it asks for no node and
-// judges nothing: runUnit then stops the unit.
+// judges nothing: runUnit then stops the unit. After the outer limit it asks for
+// none either, and unjudgedVerdict tells how the try ended.
 def judgeElsewhere(Map u, Map a, String pool, List failed) {
-  if (unjudgedCause(a) != 'log not read') {
+  if (unjudgedCause(a) != 'log not read' && !limitSeen) {
     try {
       String elsewhere = nextLabel(pool, failed)
       if (isSuperseded()) {
@@ -1061,6 +1125,7 @@ def runUnit(Map u) {
   List failed = []  // the nodes the unit failed on
   def a = null
   while (true) {
+    stopAtLimit(u)
     // Another unit may have seen the stop while this one waited to start, was
     // judged or read the online nodes (R8).
     stopSuperseded(u, a)
@@ -1231,6 +1296,20 @@ def unitBranch(Map u) {
   }
 }
 
+// Waits for a unit's signal. The outer limit that ends the wait leaves it as an
+// error, for the reason endAborted() gives.
+def waitForSignal(String unit) {
+  try {
+    waitUntil(initialRecurrencePeriod: 5000) { signals[unit] == true }
+  } catch (Throwable e) {
+    if (atOuterLimit(e)) {
+      noteOuterLimit()
+      error("not run, the build's outer limit was reached")
+    }
+    throw e
+  }
+}
+
 // A unit that marks the stage it runs in FAILURE when it fails. A unit run
 // straight inside a declarative stage (Perf) uses this and no
 // stage of its own: catchError's stageResult marks the nearest enclosing stage,
@@ -1243,7 +1322,7 @@ def unitMarkingStage(Map u) {
         // A unit that needs another's stash waits for it without holding an
         // executor, and does not run when that unit left no build to use.
         waiting[u.name] = "the ${u.after} unit"
-        waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }
+        waitForSignal(u.after)
         if (results[u.after] != 'pass') {
           waiting.remove(u.name)
           results[u.name] = 'fail'
@@ -1273,9 +1352,10 @@ def runShard(Map u) {
     throw e
   } catch (Throwable e) {
     List tries = attemptLog[u.name]
-    Map last = tries[tries.size() - 1]
-    // Only tests that failed: no abort, bound or infrastructure.
-    if (!u.selectionStashed || !last.outcome?.startsWith('fail:') || last.outcome == 'fail:timeout') {
+    Map last = tries ? tries[tries.size() - 1] : null
+    // Only tests that failed: no abort, bound or infrastructure, and none of a
+    // unit that never had a try.
+    if (!last || !u.selectionStashed || !last.outcome?.startsWith('fail:') || last.outcome == 'fail:timeout') {
       throw e
     }
     Map again = secondUnit(u, last.node)
@@ -1683,13 +1763,10 @@ pipeline {
     buildDiscarder(logRotator(numToKeepStr: '30'))
     // The branch's turn: never two builds of a branch at once, and a newer one,
     // the nightly too, waits for the running one (see the header: a newer push
-    // build stops a push build itself). Listed before the outer limit, which
-    // therefore does not count the wait.
+    // build stops a push build itself). The outer limit is no option here: a
+    // timeout option would end the build ABORTED and its report with it, so
+    // withinOuterLimit() holds Core and Perf to it, from the turn on.
     lock(resource: "village-hall-ci/${env.JOB_NAME}")
-    // The outer limit (outerMinutes()): every unit has its own bound, and
-    // this one ends a build whose units are still waiting for a node, which it
-    // then names (noteOuterLimit()).
-    timeout(time: outerMinutes(), unit: 'MINUTES')
     copyArtifactPermission('/village-hall/release,/village-hall/ci/*')
   }
 
@@ -1749,8 +1826,11 @@ pipeline {
           def webUI = [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
                        body: { unitStep('ci/run.sh ci/web-build.sh') },
                        extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
-          // A push build stops here once a newer push build of the branch exists.
-          untilSuperseded {
+          // A push build stops here once a newer push build of the branch exists,
+          // and every build at its outer limit (outerMinutes()): each unit has
+          // its own bound, and the limit ends a build whose units are still
+          // waiting for a node, which it then names (noteOuterLimit()).
+          runCore {
             def before = publishBranches()
             before['Web UI'] = unitBranch(webUI)
             parallel before
@@ -1866,7 +1946,9 @@ echo "$rc" > "$BOARD_CI_OUT/perf-harness-rc.txt"
 ci/run.sh ci/goexec.sh ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
 exit $rc
 ''') }]
-          unitMarkingStage(perf)
+          withinOuterLimit {
+            unitMarkingStage(perf)
+          }
         }
       }
     }
@@ -1914,9 +1996,13 @@ exit $rc
                   }
                   writeFile file: 'ci-results/distributed/timing.md', text: timingReport()
                   echo timingReport()
+                  // Why a build stopped at its outer limit is red (ci/cause.sh).
+                  if (limitText) {
+                    writeFile file: 'ci-results/outer-limit.txt', text: limitText + '\n'
+                  }
                   // A failed build's description gets its cause line (ci/summary.sh --cause,
                   // which prints ci/cause.sh's line whole, from the records the units
-                  // wrote: timing.md, the shards' records, leg-divergence.txt): every
+                  // wrote: timing.md, outer-limit.txt, the shards' records, leg-divergence.txt): every
                   // cause that applies, in the order test, gate, infrastructure,
                   // timeout, joined by ", ". It runs on the agent itself (a POSIX shell,
                   // grep and awk; no CI image, no Docker), so a build that failed on

@@ -142,7 +142,7 @@ func wrapperProblems(jf string) []string {
 	// A failed command whose log its node cannot read is not judged without the
 	// log, which would call a full disk a failed test.
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
-		"if (unjudgedCause(a) != 'log not read') {",
+		"if (unjudgedCause(a) != 'log not read' && !limitSeen) {",
 		"String elsewhere = nextLabel(pool, failed)",
 		"  if (!a.verdict) {\n    a.verdict = unjudgedVerdict(a)\n  }")
 	// A try nothing could judge has the classifier's causes, count and words.
@@ -198,7 +198,7 @@ func TestJenkinsfileUnitsTakeNodesThroughOneWrapper(t *testing.T) {
 		"a fallback without an end":              replaceOnce(t, jf, "  if (a.n < 3) {\n", "  if (true) {\n"),
 		"a third timeout called infrastructure":  replaceOnce(t, jf, "return boundReached(a) ? 'stop: timed out on 3 nodes' : ", "return "),
 		"a killed command not a timeout":         replaceOnce(t, jf, "return a.status == 'bound' || (a.stage == 'run' && a.status == '124')", "return a.status == 'bound'"),
-		"a failed command judged without a log":  replaceOnce(t, jf, "if (unjudgedCause(a) != 'log not read') {", "if (true) {"),
+		"a failed command judged without a log":  replaceOnce(t, jf, "if (unjudgedCause(a) != 'log not read' && !limitSeen) {", "if (true) {"),
 		"a failed command taken as a lost agent": replaceOnce(t, jf, "    if (!a.status || a.status == '0') {\n      a.status = status\n    }\n", "    a.status = status\n"),
 		"the online nodes read first":            replaceOnce(t, jf, "    String logs = here ?", "    String up = labelNodes(pool)\n    String logs = here ?"),
 		"an unjudged try sent to the whole pool": replaceOnce(t, jf, "    label = a.next ?: nextLabel(pool, failed)\n", "    label = a.next ?: pool\n"),
@@ -331,23 +331,25 @@ func outerLimitProblems(jf string) []string {
 			problems = append(problems, "the queue cap is back: "+gone)
 		}
 	}
-	want("the options", jf, "    timeout(time: outerMinutes(), unit: 'MINUTES')\n")
+	want("withinOuterLimit()", functionBody(jf, "def withinOuterLimit(Closure body) {"),
+		"int left = outerMinutes() * 60 - (int) ((nowMs() - turnTaken) / 1000)",
+		"timeout(time: left > 1 ? left : 1, unit: 'SECONDS') {\n      body()\n")
 	want("outerMinutes()", functionBody(jf, "int outerMinutes() {"),
 		"boolean extended = timer || params.EXTENDED == true || params.MUTATION == true || params.MUTATION_FULL == true",
 		"return extended ? 300 : 180")
 	want("outerLimitReached()", functionBody(jf, "boolean outerLimitReached() {"),
 		"return turnTaken > 0 && nowMs() - turnTaken >= (outerMinutes() - 1) * 60000L")
 	want("stillWaiting()", functionBody(jf, "String stillWaiting(int minutes) {"),
-		"outer limit of ${minutes} minutes reached; still waiting: ",
+		`"outer limit of ${minutes} minutes reached"`, "return reached + '; still waiting: ' +",
 		"waiting.keySet().sort().collect { it + ' (for ' + waiting[it] + ')' }.join(', ')")
 	want("noteOuterLimit()", functionBody(jf, "def noteOuterLimit() {"),
-		"if (limitNoted || !waiting || !outerLimitReached()) {",
-		"currentBuild.description = (currentBuild.description ?: '') + ' | ' + note")
+		"if (!limitSeen || limitText) {",
+		"currentBuild.description = (currentBuild.description ?: '') + ' | ' + limitText")
 	run := functionBody(jf, "def runUnit(Map u) {")
 	want("runUnit", run,
 		"      waiting[u.name] = 'a node'\n      node(label) {\n        waiting.remove(u.name)\n",
 		"        endAborted(a, e)\n        throw e\n")
-	want("endAborted", functionBody(jf, "def endAborted(Map a, Throwable e) {"), "  noteOuterLimit()\n")
+	want("endAborted", functionBody(jf, "def endAborted(Map a, Throwable e) {"), "    noteOuterLimit()\n    error(")
 	want("judgeElsewhere", functionBody(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed) {"),
 		"      waiting[u.name] = 'a node'\n      node(elsewhere) {\n        waiting.remove(u.name)\n",
 		"        endAborted(a, e)\n        throw e\n")
@@ -368,12 +370,12 @@ func TestJenkinsfileNamesTheUnitsStillWaitingAtTheOuterLimit(t *testing.T) {
 		"a queue cap again":           replaceOnce(t, jf, "@Field def waiting = [:]", "@Field final int QUEUE_CAP_MINUTES = 30\n@Field def waiting = [:]"),
 		"a push limit of 300":         replaceOnce(t, jf, "return extended ? 300 : 180", "return 300"),
 		"an extended limit of 180":    replaceOnce(t, jf, "return extended ? 300 : 180", "return 180"),
-		"a fixed limit":               replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 300, unit: 'MINUTES')"),
+		"a fixed limit":               replaceOnce(t, jf, "int left = outerMinutes() * 60", "int left = 300 * 60"),
 		"waiting not recorded":        replaceOnce(t, jf, "      waiting[u.name] = 'a node'\n      node(label) {", "      node(label) {"),
 		"waiting never cleared":       replaceOnce(t, jf, "        waiting.remove(u.name)\n        a.node", "        a.node"),
 		"nothing named":               replaceOnce(t, jf, "waiting.keySet().sort().collect { it + ' (for ' + waiting[it] + ')' }.join(', ')", "''"),
-		"not in the description":      replaceOnce(t, jf, "' | ' + note", "''"),
-		"not named by an aborted try": replaceOnce(t, jf, "  noteOuterLimit()\n  if (supersededBy(e)) {", "  if (supersededBy(e)) {"),
+		"not in the description":      replaceOnce(t, jf, "' | ' + limitText", "''"),
+		"not named by an aborted try": replaceOnce(t, jf, "    noteOuterLimit()\n    error(\"stopped", "    error(\"stopped"),
 		"not named in post":           replaceOnce(t, jf, "        noteOuterLimit()\n        // The report", "        // The report"),
 		"a signal wait not recorded":  replaceOnce(t, jf, `        waiting[u.name] = "the ${u.after} unit"`+"\n", ""),
 		"Quality's wait not recorded": replaceOnce(t, jf, "            waiting['Quality'] = 'the map to end'\n", ""),

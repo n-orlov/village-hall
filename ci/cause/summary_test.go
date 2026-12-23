@@ -141,6 +141,16 @@ func TestTheSummaryAndCauseSayWhatTheBuildDid(t *testing.T) {
 			retries:  "no infrastructure attempt",
 			timing:   timingColumns + "| Quality | node-a | 1 | 0.1 | 5.0 |",
 		}},
+		{"the build's outer limit reached", map[string]string{
+			"distributed/timing.md": timingHead + lint + try("go-01", "?", "1", "node-b", "0.4", "7.0", "aborted") +
+				try("go-02", "?", "1", "-", "170.0", "-", "aborted"),
+			"outer-limit.txt": "outer limit of 180 minutes reached; still waiting: go-02 (for a node)\n",
+		}, "cause: timeout\n", map[string]string{
+			failures: "- the build (timeout): outer limit of 180 minutes reached; still waiting: go-02 (for a node)\n" +
+				"- go-01: did not end (aborted)\n- go-02: did not end (aborted)",
+			again:   "none",
+			retries: "no infrastructure attempt",
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

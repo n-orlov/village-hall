@@ -228,8 +228,7 @@ var nodeCallRE = regexp.MustCompile(`\bnode\((\w+(?:\(\))?)\)`)
 
 // shapeProblems: the library, no agent but the ones runUnit takes (agent none;
 // which label each asks for is wrapperProblems'), serial builds, a clean
-// workspace, the three booleanParams, the outer limit, and the per-try cleanup
-// of sibling containers by exact ID.
+// workspace, the three booleanParams, and the per-try cleanup of sibling containers by exact ID.
 func shapeProblems(jf string) []string {
 	var problems []string
 	lib := strings.Index(jf, "@Library('homelab') _")
@@ -247,7 +246,6 @@ func shapeProblems(jf string) []string {
 	}
 	for _, want := range []string{
 		"lock(resource: \"village-hall-ci/${env.JOB_NAME}\")",
-		"timeout(time: outerMinutes(), unit: 'MINUTES')",
 		"git clean -ffdxq",
 		"booleanParam(name: 'EXTENDED', defaultValue: false",
 		"booleanParam(name: 'MUTATION', defaultValue: false",
@@ -290,16 +288,14 @@ func shapeProblems(jf string) []string {
 	return problems
 }
 
-// TestJenkinsfileDeclaresTheJobShape: the library, agent none, serial builds, a clean workspace, the three parameters, the
-// pipeline timeout, and the per-attempt cleanup of sibling containers.
+// TestJenkinsfileDeclaresTheJobShape: the library, agent none, serial builds, a clean workspace, the three parameters,
+// and the per-attempt cleanup of sibling containers.
 func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, shapeProblems, map[string]string{
 		"no library":                   replaceOnce(t, jf, "@Library('homelab') _", ""),
 		"a pipeline-level agent":       replaceOnce(t, jf, "  agent none", "  agent { label 'linux' }"),
 		"concurrent builds":            replaceOnce(t, jf, "    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n", ""),
-		"a shorter pipeline timeout":   replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 120, unit: 'MINUTES')"),
-		"the old 8-hour timeout":       replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 480, unit: 'MINUTES')"),
 		"no clean workspace":           replaceOnce(t, jf, "sh 'git clean -ffdxq'", "sh 'true'"),
 		"no EXTENDED parameter":        replaceOnce(t, jf, "booleanParam(name: 'EXTENDED'", "booleanParam(name: 'WIDER'"),
 		"no MUTATION parameter":        replaceOnce(t, jf, "booleanParam(name: 'MUTATION',", "booleanParam(name: 'MUTATE',"),

@@ -19,8 +19,8 @@ import (
 const turnLock = "\n    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n"
 
 // supersedeProblems: the pipeline's options take the branch's turn (a lock named
-// after the job, listed before the outer limit, whose clock then does not count
-// the wait), and nothing else stops a running build: no
+// after the job; the outer limit counts from the turn, and is no option, which
+// could count the wait), and nothing else stops a running build: no
 // disableConcurrentBuilds, whose abortPrevious the running build sets and any
 // newer build, the timer's too, then applies, and no milestone, which stops
 // older builds that pass none, the nightly among them. A push build's Core phase,
@@ -28,9 +28,8 @@ const turnLock = "\n    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n"
 // (supersededEndProblems).
 func supersedeProblems(jf string) []string {
 	var problems []string
-	lock := strings.Index(jf, turnLock)
-	limit := strings.Index(jf, "\n    timeout(time: outerMinutes(), unit: 'MINUTES')\n")
-	if lock < 0 || limit < 0 || lock > limit {
+	options, _, _ := strings.Cut(cutFrom(jf, "\n  options {\n"), "\n  }\n")
+	if !strings.Contains(options, turnLock) || strings.Contains(options, "timeout(") {
 		problems = append(problems, "the options do not take the branch's turn (a lock per job) before the outer limit starts")
 	}
 	for _, l := range jenkinsfileLines(jf) {
@@ -44,7 +43,10 @@ func supersedeProblems(jf string) []string {
 	if !strings.Contains(core, "\n          turnTaken = nowMs()\n") {
 		problems = append(problems, "Core does not note when the build got its turn, where the outer limit counts from")
 	}
-	watched := strings.Index(core, "\n          untilSuperseded {\n")
+	watched := strings.Index(core, "\n          runCore {\n")
+	if !strings.Contains(jf, "\ndef runCore(Closure body) {\n  withinOuterLimit { untilSuperseded(body) }\n}\n") {
+		watched = -1
+	}
 	if watched < 0 || watched > strings.Index(core, "publishBranches()") || !strings.HasSuffix(strings.TrimRight(core, " \n}"), "env.CORE_RESULT = results['Quality'] == 'pass' && mapped.every { results[it] == 'pass' } ? 'passing' : 'failing'") {
 		problems = append(problems, "the Core phase does not run inside untilSuperseded")
 	}
@@ -85,7 +87,7 @@ func supersededEndProblems(jf string) []string {
 		problems = append(problems, "supersededBy() does not recognise abortPrevious's stop")
 	}
 	status, ok := groovyFunction(jf, "String endStatus(Throwable e, Map a)")
-	if !ok || !strings.Contains(status, "if (supersededBy(e) || outerLimitReached()) {\n      return null\n    }") {
+	if !ok || !strings.Contains(status, "if (supersededBy(e) || atOuterLimit(e)) {\n      return null\n    }") {
 		problems = append(problems, "endStatus does not let a superseded build's interruption propagate")
 	}
 	end, ok := groovyFunction(jf, "def endSuperseded()")
@@ -106,7 +108,7 @@ func supersededEndProblems(jf string) []string {
 	// The other units run beside this one: each node() of the wrapper has the
 	// check right before it.
 	elsewhere, ok := groovyFunction(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed)")
-	if !ok || !strings.Contains(run, "  while (true) {\n    // Another unit may have seen the stop while this one waited to start, was\n    // judged or read the online nodes (R8).\n    stopSuperseded(u, a)\n    a = [n:") ||
+	if !ok || !strings.Contains(run, "  while (true) {\n    stopAtLimit(u)\n    // Another unit may have seen the stop while this one waited to start, was\n    // judged or read the online nodes (R8).\n    stopSuperseded(u, a)\n    a = [n:") ||
 		!strings.Contains(run, "      judgeElsewhere(u, a, pool, failed)\n      stopSuperseded(u, a)\n") ||
 		!strings.Contains(elsewhere, "      String elsewhere = nextLabel(pool, failed)\n      if (isSuperseded()) {\n        return\n      }\n      waiting[u.name] = 'a node'\n      node(elsewhere) {") {
 		problems = append(problems, "a unit asks for a node after another one saw that the build is superseded")
@@ -164,14 +166,15 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 	expectProblems(t, jf, supersedeProblems, map[string]string{
 		"no turn":                        replaceOnce(t, jf, turnLock, "\n"),
 		"a turn every branch shares":     replaceOnce(t, jf, turnLock, "\n    lock(resource: \"village-hall-ci\")\n"),
-		"the wait counted in the limit":  replaceOnce(t, replaceOnce(t, jf, turnLock, "\n"), "    timeout(time: outerMinutes(), unit: 'MINUTES')\n", "    timeout(time: outerMinutes(), unit: 'MINUTES')"+turnLock),
+		"the wait counted in the limit":  replaceOnce(t, jf, turnLock, "\n    timeout(time: outerMinutes(), unit: 'MINUTES')"+turnLock),
 		"a timer that stops a push":      replaceOnce(t, jf, turnLock, turnLock+"    disableConcurrentBuilds(abortPrevious: supersedable())\n"),
 		"a milestone":                    replaceOnce(t, jf, "          turnTaken = nowMs()\n", "          turnTaken = nowMs()\n          milestone(1)\n"),
 		"the turn not noted":             replaceOnce(t, jf, "          turnTaken = nowMs()\n", ""),
 		"the report not watched":         replaceOnce(t, jf, "        untilSuperseded {\n          try {", "        script {\n          try {"),
 		"the notification not watched":   replaceOnce(t, jf, "        untilSuperseded {\n          // agent none", "        script {\n          // agent none"),
-		"Core not watched":               replaceOnce(t, jf, "          untilSuperseded {\n", "          script {\n"),
-		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || outerLimitReached()) {", "    if (outerLimitReached()) {"),
+		"Core not watched":               replaceOnce(t, jf, "          runCore {\n", "          withinOuterLimit {\n"),
+		"runCore does not watch":         replaceOnce(t, jf, "withinOuterLimit { untilSuperseded(body) }", "withinOuterLimit(body)"),
+		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || atOuterLimit(e)) {", "    if (atOuterLimit(e)) {"),
 		"the cause not recognised":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "  }\n  return isSuperseded()"),
 		"the cause not remembered":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "    return true\n  }\n  return isSuperseded()"),
 		"the newer build not looked for": replaceOnce(t, jf, "supersedeSeen = supersedable() && newerPushBuild()", "supersedeSeen = false"),

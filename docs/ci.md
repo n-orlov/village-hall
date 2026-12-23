@@ -919,9 +919,13 @@ is not part of it, is not a failure and uses no try; there is no queue cap. By
 kind (`BOUND_MINUTES`): a test shard 20 minutes, a Stability run 60, a Go
 mutation unit 120. Every other lane keeps the minutes its entry declares. A build
 that reaches its outer limit (3 hours for a push build, 300 minutes for the
-nightly timer, `EXTENDED`, `MUTATION` or `MUTATION_FULL`) ends, and its
-description names what was still waiting: `outer limit of 180 minutes reached;
-still waiting: go-07 (for a node), ...`. Go's test alarm in a shard (25 minutes,
+nightly timer, `EXTENDED`, `MUTATION` or `MUTATION_FULL`) ends `FAILURE`, with
+`cause: timeout`, and its description names what was still waiting: `outer limit
+of 180 minutes reached; still waiting: go-07 (for a node), ...`. The limit holds
+Core and Perf (`withinOuterLimit`); the report and the notification of such a
+build run after it, under bounds of their own (30 and 10 minutes). It is no
+`timeout` option of the pipeline: Jenkins ends such a build `ABORTED`, and stops
+its report with it. Go's test alarm in a shard (25 minutes,
 40 with `-race`; "Running one shard") is longer than the shard bound, so a slow
 node ends as a timed-out shard, which moves, and not as a failed test.
 
@@ -1135,7 +1139,8 @@ absence of a flag.
 
 **Colour.** A build is `SUCCESS` when every lane and shard ended green, whatever
 was retried: an infrastructure retry, a second opinion and Playwright's one retry
-all leave it green. It is `FAILURE` otherwise. It is never `UNSTABLE`: a
+all leave it green. It is `FAILURE` otherwise, also when it was stopped at its
+outer limit (`ci/repocheck/outerlimit_test.go`). It is never `UNSTABLE`: a
 superseded or aborted build ends `ABORTED`, a flaky list fails nothing, a report
 that cannot be made is logged and changes no colour, and the `junit` step is told
 not to mark the build (`ci/repocheck/buildcolour_test.go`). A leg divergence
@@ -1151,7 +1156,8 @@ with or without merged results:
    both nodes and the first failure's message; any other failed unit with its
    status, node, the tests its `unit-failure-<unit>.txt` names, the failed
    quality gates or budget, or `timed out on 3 nodes` /
-   `infrastructure: <why> on 3 nodes`; and each leg divergence.
+   `infrastructure: <why> on 3 nodes`; and each leg divergence. A build stopped
+   at its outer limit begins the list, with what was still waiting.
 2. `passed on a second node or on Playwright's retry`: the tests of each
    `second-opinion-<shard>.tsv` that passed there, with both nodes and the first
    failure's message, and the tests Playwright passed on its retry.
@@ -1184,7 +1190,7 @@ its last try; a unit whose row ended `pass` is no failure.
 | `test` | the command of a test unit failed (`fail:<status>`): a shard, Vitest, a Stability run, or a shard's second opinion |
 | `gate` | the command of any other unit failed (Lint, Quality, the image lanes, Web UI, mutation, Perf), a test unit failed on something that is no test (`gate-<id>.txt`), or `leg-divergence.txt` has a line |
 | `infrastructure` | the unit's last try ended `infra:<why>`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for a `Stability <i>` unit from each run of `run-<i>` `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), for a `go` shard from the `<failure>` text of its `junit-<id>.xml`, and for a `ci/suite.sh` record from `junit-go.xml`'s. A unit whose every failure is such a fetch is `infrastructure`, not `test`; any other failure beside it keeps `test` (`cause: test, infrastructure`) |
-| `timeout` | the unit's last try ran out its bound (`fail:timeout`) |
+| `timeout` | the unit's last try ran out its bound (`fail:timeout`), or the build reached its outer limit (`outer-limit.txt`, which the report writes) |
 
 The toolchain publish units and Mutation plan fail no build, and an aborted try
 is nobody's fault: they are listed with no cause. A Quality unit that ended
@@ -1554,8 +1560,8 @@ last, in `post { cleanup }`; a superseded build sends no notification.
 **One build of a branch at a time.** Every build takes its branch's turn, the Lockable Resources
 lock `village-hall-ci/<job name>` (the pipeline's `lock` option), and holds it until it ends, its
 notification sent. A build started while another one of the branch runs, main's nightly (the timer) too, waits for
-that one to end, then runs, and aborts nothing. The wait is not part of the outer limit: the `lock`
-option is listed before the `timeout`, and the limit counts from the turn (`turnTaken`).
+that one to end, then runs, and aborts nothing. The wait is not part of the outer limit,
+which counts from the turn (`turnTaken`).
 
 **A newer push supersedes the older push build.** The older build ends ABORTED. It is a push build
 (`supersedable()`: a branch push event or branch indexing, no timer cause, and `EXTENDED`, `MUTATION`

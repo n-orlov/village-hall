@@ -20,7 +20,8 @@
 # no CI image and no Docker, so a build whose units failed on infrastructure
 # (Docker gone among them) still gets its cause. What failed is every unit whose
 # row of distributed/timing.md did not end "pass", by its last try's outcome,
-# and every line of leg-divergence.txt. A flaky list is no failure
+# the build itself when it reached its outer limit (outer-limit.txt), and every
+# line of leg-divergence.txt. A flaky list is no failure
 # (ci/flakygate.sh). The causes:
 #
 #   test            a test unit's command failed (fail:<status>): a shard,
@@ -54,7 +55,9 @@
 #                   a panic, a package that did not build, a stability run with
 #                   no tally) is test, and infrastructure as well when one of
 #                   its failing tests was a fetch.
-#   timeout         a unit's last try ran out its bound (fail:timeout).
+#   timeout         a unit's last try ran out its bound (fail:timeout), or the
+#                   build reached its outer limit, whose line names the units
+#                   that were still waiting.
 #
 # A unit whose failure does not fail the build (the toolchain publish units,
 # Mutation plan) and one that did not end (aborted) are listed with no cause.
@@ -395,6 +398,9 @@ CAUSE_DIR="$dir" CAUSE_STAB="$stab" LC_ALL=C awk -F'|' -v mode="$mode" -v qualit
             }
         }
         END {
+            f = dir "/outer-limit.txt"
+            while ((getline line < f) > 0) if (line ~ /[^ \t]/) item("the build", "timeout", trim(line))
+            close(f)
             for (i = 1; i <= n; i++) if (result[order[i]] != "pass") report(order[i])
             f = dir "/leg-divergence.txt"
             while ((getline line < f) > 0) if (line ~ /[^ \t]/) item("leg divergence", "gate", trim(line))

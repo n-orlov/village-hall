@@ -244,7 +244,7 @@ func hasHeader(c []*jfBlock, h string) bool {
 // skippable headers are control flow and the declarative steps around code:
 // they open no stage and catch nothing.
 func skippable(h string) bool {
-	return h == "try" || h == "else" || h == "script" || h == "steps" ||
+	return h == "try" || h == "else" || h == "script" || h == "steps" || h == "withinOuterLimit" ||
 		strings.HasPrefix(h, "if (") || strings.HasPrefix(h, "else if (")
 }
 
@@ -273,8 +273,8 @@ func (t *jfTree) anyCatch(pos int) *jfBlock {
 }
 
 // directIn: the code at pos sits in the declarative stage('name') (the one
-// holding the steps block) with only script/steps/control flow between: no
-// stage of its own, no closure.
+// holding the steps block) with only script/steps/control flow and the outer
+// limit between: no stage of its own, no other closure.
 func (t *jfTree) directIn(pos int, name string) bool {
 	steps := false
 	for _, b := range t.chain(pos) {
