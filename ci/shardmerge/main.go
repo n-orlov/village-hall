@@ -15,6 +15,10 @@
 // With -second <shard id> -select <file> it merges nothing: it decides on a
 // second opinion for a failed shard and writes the failed tests, as
 // `ci/shard.sh --only <file>` runs them, to the file (second.go).
+//
+// With -verdict <shard id> it merges nothing: it reads the second run of the
+// shard, under <dir>/second/<id>, writes second-opinion-<id>.tsv and exits 1
+// when a test did not pass again (verdict.go).
 package main
 
 import (
@@ -61,7 +65,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // options are the command's flags; what each is for is in parseOptions.
 type options struct {
-	dir, plan, inventory, second, selected, repo string
+	dir, plan, inventory, second, selected, verdict, node, repo string
 }
 
 func parseOptions(args []string, stderr io.Writer) (options, error) {
@@ -73,7 +77,9 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.inventory, "inventory", "", "compare the merged files with this inventory (ci/testinventory) instead of merging")
 	flags.StringVar(&o.second, "second", "", "decide on a second opinion for this shard instead of merging")
 	flags.StringVar(&o.selected, "select", "", "the file -second writes the tests to run again to")
-	flags.StringVar(&o.repo, "repo", ".", "the checkout -second reads the feature files of")
+	flags.StringVar(&o.verdict, "verdict", "", "say what the second run of this shard found instead of merging")
+	flags.StringVar(&o.node, "node", "", "the node -second or -verdict is run on")
+	flags.StringVar(&o.repo, "repo", ".", "the checkout -second reads the tests of")
 	err := flags.Parse(args)
 	if err == nil && (o.dir == "" || flags.NArg() != 0 || (o.second == "") != (o.selected == "")) {
 		err = errors.New("these flags do not go together")
@@ -84,7 +90,7 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 func run(args []string, stdout, stderr io.Writer) int {
 	o, err := parseOptions(args, stderr)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>]]")
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] [-node <name>] | -verdict <shard id> [-node <name>]]")
 		return 2
 	}
 	code, err := o.do(stdout)
@@ -99,7 +105,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 func (o options) do(stdout io.Writer) (int, error) {
 	switch {
 	case o.second != "":
-		return 0, second(stdout, o.repo, o.dir, o.plan, o.second, o.selected)
+		return 0, second(stdout, o.repo, o.dir, o.plan, o.second, o.selected, o.node)
+	case o.verdict != "":
+		return verdict(stdout, o.dir, o.plan, o.verdict, o.node)
 	case o.inventory != "":
 		return runCheck(stdout, o.dir, o.plan, o.inventory)
 	}
@@ -133,7 +141,7 @@ func writeMerged(dir string, shards []shard) (map[string]string, error) {
 	if err := removeMerged(dir); err != nil {
 		return nil, err
 	}
-	reports, unreadable := mergeJUnit(dir, shards)
+	reports, unreadable := mergeJUnit(dir, shards, secondOpinions(dir, shards))
 	if err := reports.write(dir); err != nil {
 		return nil, err
 	}
@@ -207,6 +215,10 @@ func problemOf(dir string, s shard, unreadable string) string {
 	switch status(dir, s.ID) {
 	case "green":
 		return lacking(dir, s, hasJUnit, unreadable)
+	case "failed":
+		if passedAgain(dir, s) {
+			return lacking(dir, s, hasJUnit, unreadable)
+		}
 	case "":
 		if !hasJUnit {
 			return "no results"
@@ -216,6 +228,13 @@ func problemOf(dir string, s shard, unreadable string) string {
 	return "failed"
 }
 
+// passedAgain: the shard's second run was green and every test that failed in
+// the first one passed in it.
+func passedAgain(dir string, s shard) bool {
+	o, ok := readOpinion(dir, s)
+	return ok && status(secondDir(dir, s.ID), s.ID) == "green" && o.allPassed()
+}
+
 // lacking is what a shard that called itself green did not deliver.
 func lacking(dir string, s shard, hasJUnit bool, unreadable string) string {
 	switch {
@@ -223,7 +242,7 @@ func lacking(dir string, s shard, hasJUnit bool, unreadable string) string {
 		return "green, but its JUnit file is missing"
 	case unreadable != "":
 		return "green, but " + unreadable
-	case s.Kind != kindE2E && !hasCounters(dir, s.ID):
+	case s.Kind != kindE2E && !hasCounters(dir, s.ID) && !hasCounters(secondDir(dir, s.ID), s.ID):
 		return "green, but it left no coverage data"
 	}
 	return ""

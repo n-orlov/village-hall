@@ -22,6 +22,8 @@
 #   flaky-go.txt, flaky-features.txt   — one line per test/scenario that
 #                                         failed once then passed on retry;
 #                                         counted, and listed by name.
+#   second-opinion-<shard>.tsv          — the tests a second node ran again,
+#                                         listed by name.
 #   junit-playwright.xml                — its <flakyFailure>/<flakyError>
 #                                         cases (passed on Playwright's one
 #                                         retry): counted as flaky, listed.
@@ -199,6 +201,24 @@ for flaky in "$outdir/flaky-go.txt" "$outdir/flaky-features.txt" "$outdir/flaky-
     fi
     echo
 fi
+# The tests a second opinion ran again on another node (R6), from each shard's
+# second-opinion-<shard>.tsv (ci/shardmerge -verdict): test, file, first node,
+# second node, outcome, both runs' seconds, the first failure's message.
+for outcome in "passed" "failed again"; do
+    listed=$(for table in "$outdir"/second-opinion-*.tsv; do
+        [ -f "$table" ] || continue
+        awk -F'\t' -v outcome="$outcome" 'FNR > 1 && $5 == outcome { printf "- %s (%s, then %s): %s\n", $1, $3, $4, $8 }' "$table"
+    done)
+    [ -n "$listed" ] || continue
+    case "$outcome" in
+        passed) echo "#### passed on a second node" ;;
+        *) echo "#### failed again on a second node" ;;
+    esac
+    echo
+    printf '%s\n' "$listed"
+    echo
+done
+
 echo "#### slowest packages / feature files"
 echo
 

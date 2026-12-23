@@ -65,6 +65,9 @@ func webBuildOnceProblems(jf string) []string {
 			problems = append(problems, name+" does not unstash web-dist")
 		}
 	}
+	if !strings.Contains(functionBody(jf, "Map secondUnit(Map u, String node) {"), "needs: ['web-dist', 'select-' + id]") {
+		problems = append(problems, "a second opinion does not unstash web-dist")
+	}
 	quality := functionBodyFrom(core, "runUnit([name: 'Quality'")
 	if !strings.Contains(quality, "'web-dist'") {
 		problems = append(problems, "Quality does not unstash web-dist")
@@ -122,8 +125,10 @@ func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 		"a Web UI unit that stashes nothing": replaceOnce(t, jf,
 			"stash name: 'web-dist', includes: 'internal/webui/dist/**'", "stash name: 'web-dist', includes: 'nothing/**'"),
 		"a second build in a shard": replaceOnce(t, jf,
-			"body: { unitSh(script: 'ci/shard.sh ' + id) }]",
-			"body: { unitSh(script: 'cd web && npm run build && ci/shard.sh ' + id) }]"),
+			"unitSh(script: 'ci/shard.sh ' + u.name)",
+			"unitSh(script: 'cd web && npm run build && ci/shard.sh ' + u.name)"),
+		"a second opinion that does not unstash the web build": replaceOnce(t, jf,
+			"needs: ['web-dist', 'select-' + id]", "needs: ['select-' + id]"),
 		"a second ci/web-build.sh in Vitest": replaceOnce(t, jf,
 			"'ci/shard.sh vitest'", "'ci/web-build.sh && ci/shard.sh vitest'"),
 	})

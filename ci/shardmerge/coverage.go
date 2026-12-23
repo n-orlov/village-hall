@@ -31,14 +31,20 @@ func hasCounters(dir, id string) bool {
 // left.
 func covdataDirs(dir string, shards []shard) (unit, features []string) {
 	for _, s := range shards {
-		if s.Kind == kindE2E || !hasCounters(dir, s.ID) {
+		if s.Kind == kindE2E {
 			continue
 		}
-		covdata := filepath.Join(dir, "covdata-"+s.ID)
-		if s.Kind == kindGo {
-			unit = append(unit, covdata)
-		} else {
-			features = append(features, covdata)
+		// A second run covered what it ran too.
+		for _, from := range []string{dir, secondDir(dir, s.ID)} {
+			if !hasCounters(from, s.ID) {
+				continue
+			}
+			covdata := filepath.Join(from, "covdata-"+s.ID)
+			if s.Kind == kindGo {
+				unit = append(unit, covdata)
+			} else {
+				features = append(features, covdata)
+			}
 		}
 	}
 	return unit, features

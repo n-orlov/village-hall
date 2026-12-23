@@ -263,8 +263,9 @@ var arrayTakeRE = regexp.MustCompile(`\.split\([^)]*\)\.take\(`)
 func unitRunWiringProblems(jf string) []string {
 	var problems []string
 	for where, c := range map[string][2]string{
-		"Vitest":  {lanesBody(jf), "body: { unitSh(script: 'ci/shard.sh vitest') }"},
-		"a shard": {functionBody(jf, "Map shardUnit(Map shard, List pinned) {"), "body: { unitSh(script: 'ci/shard.sh ' + id) }"},
+		"Vitest":           {lanesBody(jf), "body: { unitSh(script: 'ci/shard.sh vitest') }"},
+		"a shard":          {functionBody(jf, "int shardRun(Map u) {"), "int rc = unitSh(script: 'ci/shard.sh ' + u.name)"},
+		"a second opinion": {functionBody(jf, "int secondRun(String id) {"), "rc = unitSh(script: \"ci/shard.sh --only "},
 	} {
 		if !strings.Contains(c[0], c[1]) {
 			problems = append(problems, where+" does not run through unitSh")
@@ -317,7 +318,8 @@ func unitRunWiringProblems(jf string) []string {
 func TestJenkinsfileRunsTheHeavyUnitsThroughUnitRun(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, unitRunWiringProblems, map[string]string{
-		"a shard bare":         replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh ' + id)", "sh(returnStatus: true, script: 'ci/shard.sh ' + id)"),
+		"a shard bare":         replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh ' + u.name)", "sh(returnStatus: true, script: 'ci/shard.sh ' + u.name)"),
+		"a second run bare":    replaceOnce(t, jf, "unitSh(script: \"ci/shard.sh --only ", "sh(returnStatus: true, script: \"ci/shard.sh --only "),
 		"Vitest bare":          replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh vitest')", "sh(returnStatus: true, script: 'ci/shard.sh vitest')"),
 		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: (diff ? ", "body: { sh(returnStatus: true, script: (diff ? "),
 		"no console text":      replaceOnce(t, jf, "    echo text\n", ""),

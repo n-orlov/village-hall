@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -85,12 +86,13 @@ func (rs reports) write(dir string) error {
 }
 
 // mergeJUnit reads every shard's JUnit files. unreadable names, by shard id, a
-// file that could not be read as JUnit: its tests are in no merged file.
-func mergeJUnit(dir string, shards []shard) (rs reports, unreadable map[string]string) {
+// file that could not be read as JUnit: its tests are in no merged file. A test
+// that opinions say passed on a second node is written as passed.
+func mergeJUnit(dir string, shards []shard, opinions map[string]opinion) (rs reports, unreadable map[string]string) {
 	rs, unreadable = reports{}, map[string]string{}
 	for _, s := range shards {
 		read := func(name string, scenarios bool) (report, bool) {
-			r, err := readReport(filepath.Join(dir, name), scenarios)
+			r, err := readReport(filepath.Join(dir, name), scenarios, opinions[s.ID].clears(s.ID, name))
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				unreadable[s.ID] = fmt.Sprintf("%s cannot be read: %v", name, err)
 			}
@@ -166,31 +168,41 @@ func legal(data []byte) []byte {
 	return out
 }
 
+// cleared says whether the failure of a testcase is left out of the merged
+// report, the case then reading as passed. nil clears none.
+type cleared func(suite, classname, name string) bool
+
 // readReport reads a JUnit file. With scenarios, a testcase with no classname
 // is given its suite's name, the feature, as one.
-func readReport(path string, scenarios bool) (report, error) {
+func readReport(path string, scenarios bool, clears cleared) (report, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: a shard's result in the named directory
 	if err != nil {
 		return report{}, err
 	}
-	return parseReport(legal(data), scenarios)
+	return parseReport(legal(data), scenarios, clears)
 }
 
 // scanner walks one JUnit file, cutting out its outermost <testsuite> elements.
 type scanner struct {
 	data      []byte
 	scenarios bool
+	clears    cleared
 	out       report
 	depth     int    // of <testsuite> elements
 	from      int64  // where the open suite's bytes not yet copied start
 	suite     []byte // the open suite as copied so far
+	tag       int    // the length of its start tag
 	name      string // the open suite's name
 	verdict   string // the open testcase's failing or skipping child
 	root      bool
+
+	clearing bool           // the open testcase's failure is left out
+	dropping bool           // within a failure that is left out
+	dropped  map[string]int // the failures and errors left out of the open suite
 }
 
-func parseReport(data []byte, scenarios bool) (report, error) {
-	s := &scanner{data: data, scenarios: scenarios}
+func parseReport(data []byte, scenarios bool, clears cleared) (report, error) {
+	s := &scanner{data: data, scenarios: scenarios, clears: clears}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	for {
 		at := dec.InputOffset()
@@ -203,7 +215,7 @@ func parseReport(data []byte, scenarios bool) (report, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			s.start(t, at)
+			s.start(t, at, dec.InputOffset())
 		case xml.EndElement:
 			s.end(t, dec.InputOffset())
 		}
@@ -223,56 +235,105 @@ func attr(t xml.StartElement, name string) string {
 	return ""
 }
 
-func (s *scanner) start(t xml.StartElement, at int64) {
+func (s *scanner) start(t xml.StartElement, at, after int64) {
 	switch t.Name.Local {
 	case "testsuites":
 		s.root = true
 	case "testsuite":
-		s.startSuite(t, at)
+		s.startSuite(t, at, after)
 	case "testcase":
-		s.startCase(t, at)
-	case "failure", "error", "skipped":
+		s.startCase(t, at, after)
+	case "failure", "error":
+		s.startFailure(t.Name.Local, at)
+	case "skipped":
 		s.verdict = t.Name.Local
 	}
 }
 
-func (s *scanner) startSuite(t xml.StartElement, at int64) {
+func (s *scanner) startSuite(t xml.StartElement, at, after int64) {
 	s.root = true
 	s.depth++
 	if s.depth > 1 {
 		return
 	}
 	s.from, s.suite, s.name = at, nil, attr(t, "name")
+	s.tag, s.dropped = int(after-at), map[string]int{}
 	seconds, err := strconv.ParseFloat(attr(t, "time"), 64)
 	if err == nil {
 		s.out.seconds += seconds
 	}
 }
 
-func (s *scanner) startCase(t xml.StartElement, at int64) {
+var statusAttr = regexp.MustCompile(`\sstatus="[^"]*"`)
+
+func (s *scanner) startCase(t xml.StartElement, at, after int64) {
 	s.out.tests++
 	s.verdict = ""
-	if !s.scenarios || s.depth == 0 || attr(t, "classname") != "" {
+	s.clearing = s.depth > 0 && s.clears != nil && s.clears(s.name, attr(t, "classname"), attr(t, "name"))
+	named := !s.scenarios || s.depth == 0 || attr(t, "classname") != ""
+	if named && !s.clearing {
 		return
 	}
-	var name strings.Builder
-	_ = xml.EscapeText(&name, []byte(s.name)) // a Builder takes every write
-	after := at + int64(len("<testcase"))
-	s.suite = append(s.suite, s.data[s.from:after]...)
-	s.suite = append(s.suite, ` classname="`+name.String()+`"`...)
+	tag := s.data[at:after]
+	if s.clearing {
+		tag = statusAttr.ReplaceAll(tag, []byte(` status="passed"`))
+	}
+	s.suite = append(s.suite, s.data[s.from:at]...)
+	if !named {
+		var name strings.Builder
+		_ = xml.EscapeText(&name, []byte(s.name)) // a Builder takes every write
+		s.suite = append(s.suite, `<testcase classname="`+name.String()+`"`...)
+		tag = tag[len("<testcase"):]
+	}
+	s.suite = append(s.suite, tag...)
 	s.from = after
+}
+
+func (s *scanner) startFailure(kind string, at int64) {
+	if !s.clearing {
+		s.verdict = kind
+		return
+	}
+	s.suite = append(s.suite, s.data[s.from:at]...)
+	s.dropping = true
+	s.dropped[kind+"s"]++
 }
 
 func (s *scanner) end(t xml.EndElement, after int64) {
 	switch t.Name.Local {
 	case "testcase":
 		s.count()
+	case "failure", "error":
+		if s.dropping {
+			s.from, s.dropping = after, false
+		}
 	case "testsuite":
 		s.depth--
 		if s.depth == 0 {
-			s.out.suites = append(s.out.suites, append(s.suite, s.data[s.from:after]...))
+			s.endSuite(after)
 		}
 	}
+}
+
+// endSuite takes the open suite, its own counts less what was left out of it.
+func (s *scanner) endSuite(after int64) {
+	s.suite = append(s.suite, s.data[s.from:after]...)
+	tag := s.suite[:s.tag]
+	for _, name := range []string{"failures", "errors"} {
+		tag = lessened(tag, name, s.dropped[name])
+	}
+	s.out.suites = append(s.out.suites, append(bytes.Clone(tag), s.suite[s.tag:]...))
+}
+
+// lessened takes n from the count the start tag gives under name.
+func lessened(tag []byte, name string, n int) []byte {
+	if n == 0 {
+		return tag
+	}
+	return regexp.MustCompile(`\s`+name+`="\d+"`).ReplaceAllFunc(tag, func(a []byte) []byte {
+		had, _ := strconv.Atoi(string(a[len(name)+3 : len(a)-1])) // digits
+		return fmt.Appendf(nil, ` %s="%d"`, name, max(had-n, 0))
+	})
 }
 
 func (s *scanner) count() {
@@ -284,5 +345,5 @@ func (s *scanner) count() {
 	case "skipped":
 		s.out.skipped++
 	}
-	s.verdict = ""
+	s.verdict, s.clearing = "", false
 }

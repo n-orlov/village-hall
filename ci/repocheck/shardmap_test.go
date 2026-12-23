@@ -356,8 +356,8 @@ func playwrightFlagProblems(jf string) []string {
 func TestJenkinsfilePassesPlaywrightNoFlag(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, playwrightFlagProblems, map[string]string{
-		"a sharded Playwright": replaceOnce(t, jf, "'ci/shard.sh ' + id", "'ci/shard.sh ' + id + ' --shard=1/2'"),
-		"a retried one":        replaceOnce(t, jf, "'ci/shard.sh ' + id", "'ci/shard.sh ' + id + ' --retries=2'"),
+		"a sharded Playwright": replaceOnce(t, jf, "'ci/shard.sh ' + u.name", "'ci/shard.sh ' + u.name + ' --shard=1/2'"),
+		"a retried one":        replaceOnce(t, jf, "'ci/shard.sh ' + u.name", "'ci/shard.sh ' + u.name + ' --retries=2'"),
 	})
 }
 

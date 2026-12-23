@@ -23,11 +23,15 @@ func mergeAllure(dir string, shards []shard) error {
 		if s.Kind == kindPostgres {
 			continue
 		}
-		n, err := copyFiles(resultsOf(dir, s), out)
-		if err != nil {
-			return err
+		// A second run's results are later: Allure shows them as retries of
+		// the first run's.
+		for _, from := range []string{dir, secondDir(dir, s.ID)} {
+			n, err := copyFiles(resultsOf(from, s), out)
+			if err != nil {
+				return err
+			}
+			copied += n
 		}
-		copied += n
 	}
 	if copied == 0 {
 		return nil

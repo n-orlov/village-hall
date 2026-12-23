@@ -3,6 +3,7 @@ package repocheck
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -347,10 +348,13 @@ func stageMarkProblems(jf string) []string {
 	}
 	// Every runUnit call runs directly inside a stage-marking catchError
 	// (Mutation plan's marks its stage and leaves the build SUCCESS by design;
-	// the listed units' own sites are held to stageMark below).
+	// the listed units' own sites are held to stageMark below). Those of
+	// runShard, a shard and its second opinion, run under the catchError of its
+	// one caller, the helper.
 	runs := t.calls("runUnit")
+	shard := t.findBlock("def runShard(Map u)")
 	for _, p := range runs {
-		if t.anyCatch(p) == nil {
+		if !shard.holds(p) && t.anyCatch(p) == nil {
 			badAll(unitsOf(t.owner(p)), at(p)+": runUnit is not run directly inside a catchError that marks its stage FAILURE")
 		}
 	}
@@ -359,15 +363,18 @@ func stageMarkProblems(jf string) []string {
 	helper := t.findBlock("def unitMarkingStage(Map u)")
 	helperOK := false
 	if helper != nil {
-		in := 0
-		for _, p := range runs {
+		// A shard runs through runShard, any other unit through runUnit: one
+		// call of each.
+		in, shards := 0, t.calls("runShard")
+		helperOK = true
+		for _, p := range append(slices.Clone(runs), shards...) {
 			if helper.holds(p) {
 				in++
 				cb := t.markingCatch(p)
-				helperOK = cb != nil && cb.parent == helper
+				helperOK = helperOK && cb != nil && cb.parent == helper
 			}
 		}
-		helperOK = helperOK && in == 1
+		helperOK = helperOK && in == 2 && len(shards) == 1 && helper.holds(shards[0])
 	}
 	// unitBranch: the unit's own stage, and in it either the helper or (as
 	// before the helper existed) runUnit directly inside stageMark; one of the
@@ -411,6 +418,7 @@ func stageMarkProblems(jf string) []string {
 		"def units = laneUnits()":                              true,
 		"units << shardUnit(shard, plan.pinned)":               true,
 		"return units.collect { it.name }":                     true,
+		"return units.collect { it.name } + secondUnits":       true,
 		"return units":                                         true,
 	}
 	lineAt := func(pos int) string {
@@ -605,6 +613,7 @@ func TestFailingUnitsMarkTheirStage(t *testing.T) {
 		"the helper marks by name":                        {replaceOnce(t, jf, "def unitMarkingStage(Map u) {\n  "+stageMark, "def unitMarkingStage(Map u) {\n  catchError(buildResult: 'FAILURE', stageResult: u.name == 'Lint' ? 'SUCCESS' : 'FAILURE')"), "Lint"},
 		"the helper runs the unit outside its catchError": {replaceOnce(t, jf, "def unitMarkingStage(Map u) {\n", "def unitMarkingStage(Map u) {\n  if (u.name == 'Lint') {\n    runUnit(u)\n    return\n  }\n"), "Lint"},
 		"a branch stage without the helper":               {replaceOnce(t, jf, "      unitMarkingStage(u)\n    }\n  }\n}", "      runUnit(u)\n    }\n  }\n}"), "Vitest"},
+		"the helper runs a shard outside its catchError":  {replaceOnce(t, jf, "def unitMarkingStage(Map u) {\n", "def unitMarkingStage(Map u) {\n  if (u.second) {\n    runShard(u)\n    return\n  }\n"), "Lint"},
 		"unitBranch routes Lint unmarked":                 {replaceOnce(t, jf, "def unitBranch(Map u) {\n", "def unitBranch(Map u) {\n  if (u.name == 'Lint') {\n    return { stage(u.name) { catchError(buildResult: 'FAILURE') { runUnit(u) } } }\n  }\n"), "Lint"},
 		"Core routes Lint unmarked by name":               {replaceOnce(t, jf, reg, "units.each { u -> branches[u.name] = u.name == 'Lint' ? "+unmarkedBranch("Lint")+" : unitBranch(u) }"), "Lint"},
 		"Core runs a unit outside unitBranch":             {replaceOnce(t, jf, reg, "units.each { u -> branches[u.name] = { runUnit(u) } }"), "Vitest"},

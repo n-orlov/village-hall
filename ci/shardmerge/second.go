@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -34,6 +35,9 @@ type failure struct {
 	group  string // Go: the package; features: the feature's name; e2e: the spec file
 	name   string // the test; a scenario with godog's " #N"; a spec's title id
 	serial bool   // features: reported by the serial suite
+
+	message string  // what its failure said
+	seconds float64 // what it took
 }
 
 // selection is what `ci/shard.sh --only` runs of a shard: the lines of its file
@@ -51,8 +55,9 @@ type e2ePart struct {
 }
 
 // second decides on a second opinion for the shard id, and when it gets one writes
-// what to run to selectFile (docs/ci.md "The second opinion").
-func second(stdout io.Writer, repo, dir, planFile, id, selectFile string) error {
+// what to run to selectFile, and beside it what failed on node, for the verdict
+// (docs/ci.md "The second opinion").
+func second(stdout io.Writer, repo, dir, planFile, id, selectFile, node string) error {
 	if err := removeSelection(selectFile); err != nil {
 		return err
 	}
@@ -69,6 +74,9 @@ func second(stdout io.Writer, repo, dir, planFile, id, selectFile string) error 
 	if err != nil {
 		return err
 	}
+	if err := writeFirst(repo, selectFile, node, s, failures, sel); err != nil {
+		return err
+	}
 	if err := sel.write(selectFile); err != nil {
 		return err
 	}
@@ -82,7 +90,7 @@ func second(stdout io.Writer, repo, dir, planFile, id, selectFile string) error 
 // removeSelection removes an earlier decision's files, which would be taken for
 // this one's.
 func removeSelection(file string) error {
-	for _, name := range []string{file, file + ".part.json"} {
+	for _, name := range []string{file, file + ".part.json", file + firstSuffix} {
 		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -103,6 +111,9 @@ func planShard(planFile, id string) (shard, error) {
 }
 
 func (s selection) write(file string) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+		return err
+	}
 	if s.part != nil {
 		if err := os.WriteFile(file+".part.json", s.part, 0o644); err != nil { //nolint:gosec // G306: a list of test titles
 			return err
@@ -181,7 +192,7 @@ func uncounted(cases []junitCase) []failure {
 			return o.Classname == c.Classname && strings.HasPrefix(o.Name, c.Name+"/")
 		})
 		if !parent {
-			out = append(out, failure{group: c.Classname, name: c.Name})
+			out = append(out, failure{group: c.Classname, name: c.Name, message: goMessage(c), seconds: c.seconds()})
 		}
 	}
 	return out
@@ -216,7 +227,8 @@ func goSelection(failures []failure) selection {
 }
 
 type junitText struct {
-	Text string `xml:",chardata"`
+	Message string `xml:"message,attr"`
+	Text    string `xml:",chardata"`
 }
 
 type junitProperty struct {
@@ -228,12 +240,73 @@ type junitCase struct {
 	Classname  string          `xml:"classname,attr"`
 	Name       string          `xml:"name,attr"`
 	Status     string          `xml:"status,attr"` // Godog's
+	Time       string          `xml:"time,attr"`
 	Failure    *junitText      `xml:"failure"`
 	Errors     []junitText     `xml:"error"`
+	Skipped    *junitText      `xml:"skipped"`
 	Properties []junitProperty `xml:"properties>property"`
 }
 
 func (c junitCase) failed() bool { return c.Failure != nil || len(c.Errors) > 0 }
+
+// passed: it ran and passed. A skipped one did not.
+func (c junitCase) passed() bool {
+	return !c.failed() && c.Skipped == nil && c.Status != "skipped" && !failedScenario(c.Status)
+}
+
+func failedScenario(status string) bool {
+	switch status {
+	case "failed", "undefined", "pending", "ambiguous":
+		return true
+	}
+	return false
+}
+
+func (c junitCase) seconds() float64 {
+	s, _ := strconv.ParseFloat(c.Time, 64) // none says 0
+	return s
+}
+
+// said is what the failure of a case says of itself, its text when it says
+// nothing.
+func said(c junitCase) junitText {
+	switch {
+	case c.Failure != nil:
+		return *c.Failure
+	case len(c.Errors) > 0:
+		return c.Errors[0]
+	}
+	return junitText{}
+}
+
+func message(c junitCase) string {
+	f := said(c)
+	return oneLine(cmp.Or(f.Message, f.Text))
+}
+
+// goMessage is the first thing the failed test itself printed: its failure's
+// message attribute only says "Failed".
+func goMessage(c junitCase) string {
+	for line := range strings.Lines(said(c).Text) {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "=== ") && !strings.HasPrefix(line, "--- ") {
+			return oneLine(line)
+		}
+	}
+	return ""
+}
+
+// The longest message kept of a failure, in runes.
+const maxMessage = 300
+
+// oneLine fits a message into a field of a line of tab-separated values.
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > maxMessage {
+		return string(r[:maxMessage]) + "…"
+	}
+	return s
+}
 
 type junitSuite struct {
 	Name  string      `xml:"name,attr"`
@@ -325,7 +398,7 @@ func e2eFailures(dir string, s shard) ([]failure, error) {
 }
 
 func specFailure(s shard, c junitCase) (failure, error) {
-	f := failure{group: c.Classname}
+	f := failure{group: c.Classname, message: message(c), seconds: c.seconds()}
 	for _, p := range c.Properties {
 		if p.Name == titleIDProperty {
 			f.name = p.Value // the last one is the reporter's
@@ -379,9 +452,8 @@ func godogFailures(dir, name string, serial bool) ([]failure, error) {
 	var failures []failure
 	for _, suite := range suites {
 		for _, c := range suite.Cases {
-			switch c.Status {
-			case "failed", "undefined", "pending", "ambiguous":
-				failures = append(failures, failure{group: suite.Name, name: c.Name, serial: serial})
+			if failedScenario(c.Status) {
+				failures = append(failures, failure{group: suite.Name, name: c.Name, serial: serial, message: message(c), seconds: c.seconds()})
 			}
 		}
 	}
@@ -434,7 +506,7 @@ func scenarioSelection(repo string, s shard, failures []failure) (selection, err
 	}
 	var out selection
 	for _, f := range failures {
-		at := lines[f]
+		at := lines[failure{group: f.group, name: f.name, serial: f.serial}]
 		if len(at) != 1 {
 			return selection{}, redf("%q of the feature %q is %d scenarios of the shard's files, not one", f.name, f.group, len(at))
 		}

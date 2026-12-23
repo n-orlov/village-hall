@@ -285,8 +285,8 @@ a `-race` `go` shard), longer than the bound of a test shard.
 
 ## The second opinion
 
-A shard's failed tests run once more on another node (R6). The decision and the
-selection are made here; the pipeline does not do it yet.
+A shard's failed tests run once more on another node (R6). `ci/shardmerge`
+decides it, names the tests, judges the second run and merges both.
 
 For a `go` shard the unit is the top-level test function: when a test or any of
 its subtests fails, that whole top-level test runs again, its passed subtests
@@ -294,12 +294,14 @@ included. No judgement is made about why a parent failed: its own assertions run
 again with its subtests. Features shards run the failed scenarios and `e2e`
 shards the failed spec tests.
 
-    ci/run.sh go run ./ci/shardmerge -dir <results dir> -second <id> -select <file>
+    ci/run.sh go run ./ci/shardmerge -dir <results dir> -second <id> -select <file> [-node <name>]
     BOARD_CI_OUT=<another dir> ci/shard.sh --only <file> <id>
 
-The first command reads the shard's results. It writes `<file>` and names the
-tests when the shard gets a second opinion, writes no file and says why when the
-shard is red at once, and exits 2 when it cannot tell. It is red at once when:
+The first command reads the shard's results. It writes `<file>`, beside it
+`<file>.first.json` (each failed test with its file, seconds, first failure
+message and the node), and names the tests when the shard gets a second opinion,
+writes no file and says why when the shard is red at once, and exits 2 when it
+cannot tell. It is red at once when:
 
 - the shard is green, or did not end;
 - it has a `gate-<id>.txt`, or left no JUnit report;
@@ -330,6 +332,34 @@ A spec test that waits for another test of its file fails when it runs alone:
 the two of `worker-isolation.spec.ts` pass a second opinion only when both
 failed.
 
+### In the pipeline
+
+When a shard's command fails, its unit runs the first command above on the same
+node, with the file `ci-results/second/<id>/selected`, and stashes what it wrote
+as `select-<id>`. A shard that then ends red on a failed test (not on its bound,
+an infrastructure failure or an abort) and has a selection gets a unit of its
+own, `<id> second opinion`, run through `runUnit` inside the shard's branch of
+the map: the shard's label and its 20-minute bound, a node other than the one
+the tests failed on (the same one only when no other node of the pool is
+online), infrastructure and timeout retries of its own, and no further second
+opinion. It runs `ci/shard.sh --only` with `BOARD_CI_OUT=ci-results/second/<id>`
+and then, unless the bound cut the run,
+
+    ci/run.sh go run ./ci/shardmerge -dir ci-results -verdict <id> [-node <name>]
+
+which writes `ci-results/second-opinion-<id>.tsv`, archived by the unit at once,
+so that a red or aborted build keeps it. It has a header line and a line to each
+test: the test, its file, the first node, the second node, the outcome (`passed`
+or `failed again`), the seconds on both and the first failure's message. It lists
+each test as `passed on a second node` or `failed again`, and exits 1 unless
+every one passed: a selected test the second run skipped or did not run did not
+pass. A second run that did not end, or left no report, gives no table.
+
+The shard is green when the second run is green and every test passed, else red,
+with the first failures in its own results and the second ones under
+`second/<id>/`. Quality starts only when the second unit has ended. The build's
+summary lists both outcomes (`ci/summary.sh`).
+
 ## Merging the shards' results: `ci/shard-merge.sh`
 
     ci/run.sh ci/shard-merge.sh <results dir> [<plan>]
@@ -341,6 +371,15 @@ it once the map has ended.
 
 A shard passed when its `status-<id>.txt` says `green`, its JUnit file is there
 and reads as JUnit and, for a `go` or features shard, it left coverage counters.
+One that failed passed all the same when its second run is green and every
+failed test passed in it.
+
+A test that passed on a second node is one test case of the merged files, the
+first run's, without its failure; the second run's cases are not added, so no
+test is counted twice. That holds for each such test, also in a shard that stays
+red. The `go test` view of a features shard is cleared only when all passed. The
+coverage counters and Allure results of a second run are merged with the first
+run's.
 Any other shard is named on a line of its own with the reason: `no results`, a
 run that did not end, a failed one, or a green one that lacks a file. The Vitest
 lane is not a shard of the plan: it is named when it left no results, and it is
@@ -813,6 +852,9 @@ Once it has read the build's mode, Core runs three steps.
    ("The same tests as the commit"). A shard that did not pass is red by its own
    unit and a leg divergence by the report's `ci/flakygate.sh`, so the merge's
    status 1 is not Quality's failure; a merge that cannot be made is.
+
+A shard with failed tests may run a second unit ("The second opinion"), inside
+its own branch of the map.
 
 `ci/repocheck` `shardmap_test.go` runs `runMap` and `publishBranches` under Groovy:
 every shard id of the plan is started once through `runUnit`, beside the lanes, in

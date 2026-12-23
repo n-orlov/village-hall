@@ -257,7 +257,7 @@ func specOwners(shards []shard, k testKey) []string {
 // notPassed is the ids of the shards that did not pass, the Vitest lane among
 // them.
 func notPassed(dir string, shards []shard) map[string]bool {
-	_, unreadable := mergeJUnit(dir, shards)
+	_, unreadable := mergeJUnit(dir, shards, nil)
 	failed := map[string]bool{}
 	for _, s := range shards {
 		if problemOf(dir, s, unreadable[s.ID]) != "" {

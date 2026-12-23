@@ -87,6 +87,17 @@
 // Allure history from the newest build that is neither ABORTED nor NOT_BUILT
 // (historyBuild()). Nothing reads the interruption's result, which the script
 // sandbox refuses.
+// Second opinion (R6). A shard whose tests failed writes, on the node that ran
+// it, the tests to run again (ci/shardmerge -second; none when the shard is red
+// at once: more than 10 of them, a build error, a gate, a failure naming no
+// test) and stashes them as select-<shard>. runShard then runs them in a unit of
+// its own, "<shard> second opinion", through runUnit: the shard's label and
+// bound, a node other than the first (the same one only when no other of the
+// pool is online), infrastructure retries of its own and no further second
+// opinion. It runs inside the shard's branch of the map, so the shard has ended
+// for Quality and the report only when it has. ci/shardmerge -verdict writes
+// second-opinion-<shard>.tsv, archived as soon as the run ends; the shard is
+// green when every failed test passed, else red.
 // Each try reports node, queue time and run time; the build page gets a
 // per-unit timing table (ci-results/distributed/timing.md).
 //
@@ -248,6 +259,7 @@ import groovy.transform.Field
 @Field def results = [:]        // unit -> 'pass' | 'fail'
 @Field def attemptLog = [:]     // unit -> [attempt maps]
 @Field def signals = [:]        // 'Web UI' / 'Image build' -> true once the unit ended (pass or fail)
+@Field def secondUnits = []      // the second opinion units (R6) the map started
 @Field def stashedUnits = [:]   // unit -> true once an attempt stashed its results
 @Field String commitSha = ''
 @Field String imageVersion = ''
@@ -1034,7 +1046,11 @@ def runUnit(Map u) {
   String pool = u.label ?: amd64Label()
   String label = pool
   int bound = boundMinutes(u)
+  // The nodes the unit is kept off: those it failed on, and before them the
+  // one a second opinion's tests failed on (exclude).
   List failed = []
+  (u.exclude ?: []).each { failed << it }
+  label = nextLabel(pool, failed)
   def a = null
   while (true) {
     // Another unit may have seen the stop while this one waited to start, was
@@ -1226,13 +1242,78 @@ def unitMarkingStage(Map u) {
           error("${u.name}: not run, the ${u.after} unit it needs did not pass")
         }
       }
-      runUnit(u)
+      if (u.second) {
+        runShard(u)
+      } else {
+        runUnit(u)
+      }
     } finally {
       if (u.signal) {
         signals[u.signal] = true
       }
     }
   }
+}
+
+// A shard's unit and, when its tests failed, their second opinion (see the
+// header): red on the first run's failure when there is none, and when a test
+// fails again.
+def runShard(Map u) {
+  try {
+    runUnit(u)
+  } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+    throw e
+  } catch (Throwable e) {
+    List tries = attemptLog[u.name]
+    Map last = tries[tries.size() - 1]
+    // Only tests that failed: no abort, bound or infrastructure.
+    if (!u.selectionStashed || !last.outcome?.startsWith('fail:') || last.outcome == 'fail:timeout') {
+      throw e
+    }
+    Map again = secondUnit(u, last.node)
+    secondUnits << again.name
+    runUnit(again)
+    results[u.name] = 'pass'
+    currentBuild.description = (currentBuild.description ?: '') + " | ${u.name}: passed on a second node"
+  }
+}
+
+// The command of a shard's unit: the shard, and after failed tests the choice
+// of those to run again, made where its results are.
+int shardRun(Map u) {
+  u.selected = false
+  u.selectionStashed = false
+  int rc = unitSh(script: 'ci/shard.sh ' + u.name)
+  if (rc != 0 && rc != 124) {
+    String file = "ci-results/second/${u.name}/selected"
+    unitStep("ci/run.sh ci/goexec.sh ./ci/shardmerge -dir ci-results -second ${u.name} -select ${file} -node \"\$NODE_NAME\"", 'second')
+    u.selected = fileExists(file)
+  }
+  return rc
+}
+
+// The second opinion of shard unit u, whose tests failed on node.
+Map secondUnit(Map u, String node) {
+  String id = u.name
+  return [name: id + ' second opinion', kind: 'shard', label: u.label, exclude: [node],
+          needs: ['web-dist', 'select-' + id], body: { secondRun(id) }]
+}
+
+// The failed tests of shard id once more, the results in a directory of their
+// own, and what became of each (ci/shardmerge -verdict). A test that did not
+// pass is a failed test, whatever the run itself said.
+int secondRun(String id) {
+  String dir = "ci-results/second/${id}"
+  int rc = 0
+  withEnv(["BOARD_CI_OUT=${dir}"]) {
+    rc = unitSh(script: "ci/shard.sh --only ${dir}/selected ${id}")
+  }
+  if (rc == 124) {
+    return rc
+  }
+  int found = unitStep("ci/run.sh ci/goexec.sh ./ci/shardmerge -dir ci-results -verdict ${id} -node \"\$NODE_NAME\"", 'verdict')
+  archiveArtifacts artifacts: "ci-results/second-opinion-${id}.tsv", allowEmptyArchive: true
+  return rc != 0 ? rc : found
 }
 
 // The toolchain publish units, one to an architecture with a node online. A
@@ -1341,8 +1422,14 @@ List laneUnits() {
 Map shardUnit(Map shard, List pinned) {
   String id = shard.id
   String label = shardLabel(shard.cls, shard.members.any { pinned.contains(it) })
-  Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],
-           body: { unitSh(script: 'ci/shard.sh ' + id) }]
+  Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'], second: true]
+  u.body = { shardRun(u) }
+  u.extraStash = {
+    if (u.selected) {
+      stash name: 'select-' + id, includes: "ci-results/second/${id}/selected*"
+      u.selectionStashed = true
+    }
+  }
   // ci/pkgtime judges the budgeted package's time by the load of its own shard.
   if (shard.members.contains(BUDGETED_PACKAGE)) {
     u.sample = true
@@ -1353,7 +1440,7 @@ Map shardUnit(Map shard, List pinned) {
 
 // The parallel map (R4): every lane and every shard of the plan, each a unit of
 // its own, started together; none waits for another but on an input it reads.
-// Returns the units' names.
+// Returns the names of the units, the second opinions among them.
 List runMap(Map plan) {
   def units = laneUnits()
   for (shard in plan.shards) {
@@ -1362,7 +1449,7 @@ List runMap(Map plan) {
   def branches = [:]
   units.each { u -> branches[u.name] = unitBranch(u) }
   parallel branches
-  return units.collect { it.name }
+  return units.collect { it.name } + secondUnits
 }
 
 // One run of the extended lane's stability runs (R4): ci/stability.sh 1 in a
