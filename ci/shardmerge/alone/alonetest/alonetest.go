@@ -41,7 +41,7 @@ func Main(m *testing.M, after ...func()) {
 
 // askToLearn gives the exit code of the command.
 func askToLearn(socket string, args []string) int {
-	conn, err := net.Dial("unix", socket)
+	conn, err := net.Dial("unix", socket) //nolint:gosec // G704: a socket that serveLearn made
 	if err == nil {
 		defer func() { _ = conn.Close() }()
 		err = json.NewEncoder(conn).Encode(args)
@@ -287,21 +287,26 @@ func Rerun(t *testing.T, dir, overlay string, lines []string) (ran, failed []str
 		}
 		out := failedRun(t, ScratchGo(dir, "test", "-json", "-count=1", overlay,
 			"-run", fields[1], "-skip", "^TestFeatures$|"+fields[2], fields[0]))
-		for event := range strings.Lines(string(out)) {
-			var e struct{ Action, Package, Test string }
-			if err := json.Unmarshal([]byte(event), &e); err != nil {
-				t.Fatal(err)
-			}
-			switch {
-			case e.Test == "":
-			case e.Action == "run":
-				ran = append(ran, strings.TrimPrefix(e.Package, "scratch/")+" "+e.Test)
-			case e.Action == "fail":
-				failed = append(failed, strings.TrimPrefix(e.Package, "scratch/")+" "+e.Test)
-			}
-		}
+		ran = append(ran, testsWith(t, out, "run")...)
+		failed = append(failed, testsWith(t, out, "fail")...)
 	}
 	slices.Sort(ran)
 	slices.Sort(failed)
 	return ran, failed
+}
+
+// testsWith are the tests that `go test -json` reports this of.
+func testsWith(t *testing.T, said []byte, action string) []string {
+	t.Helper()
+	var tests []string
+	for event := range strings.Lines(string(said)) {
+		var e struct{ Action, Package, Test string }
+		if err := json.Unmarshal([]byte(event), &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Test != "" && e.Action == action {
+			tests = append(tests, strings.TrimPrefix(e.Package, "scratch/")+" "+e.Test)
+		}
+	}
+	return tests
 }

@@ -57,6 +57,9 @@ type Case struct {
 // Failed tells whether the case holds a failure or an error.
 func (c Case) Failed() bool { return c.Failure != nil || len(c.Errors) > 0 }
 
+// is: the two are of one test.
+func (c Case) is(other Case) bool { return c.Classname == other.Classname && c.Name == other.Name }
+
 // Suite is a testsuite of a JUnit file.
 type Suite struct {
 	Name  string `xml:"name,attr"`
@@ -162,22 +165,17 @@ func Lowest(failed []Case) []Case {
 // the runs of other parents too, in which this one fails through them alone.
 func FailsAlone(alone func() ([]Suite, error), c Case) (bool, error) {
 	suites, err := alone()
+	if err == nil {
+		// A run that crashed says nothing of the parent it was made for.
+		err = crashed(suites, c.Classname)
+	}
 	if err != nil {
 		return false, err
 	}
 	found, fails := false, false
 	for _, suite := range suites {
 		for _, again := range suite.Cases {
-			if again.Classname != c.Classname {
-				continue
-			}
-			// A run that crashed says nothing of the parent it was made for.
-			if again.Failed() {
-				if err := aTest(suite.Name, again); err != nil {
-					return false, err
-				}
-			}
-			if again.Name == c.Name {
+			if again.is(c) {
 				found, fails = true, fails || ownFailure(again) != ""
 			}
 		}
@@ -186,6 +184,21 @@ func FailsAlone(alone func() ([]Suite, error), c Case) (bool, error) {
 		return false, Redf("%s of %s was not judged: the run of its parents alone does not hold it", c.Name, c.Classname)
 	}
 	return fails, nil
+}
+
+// crashed says which test of the package ended its test binary, nil for none.
+func crashed(suites []Suite, pkg string) error {
+	for _, suite := range suites {
+		for _, c := range suite.Cases {
+			if c.Classname != pkg || !c.Failed() {
+				continue
+			}
+			if err := aTest(suite.Name, c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Parents is a line to each failed test with a failed subtest: its package,

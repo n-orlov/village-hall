@@ -16,6 +16,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"slices"
 	"strconv"
@@ -36,6 +37,9 @@ type values struct {
 	declaredInner bool             // or declares it
 	function      string           // the name of the declared function that it is given last
 }
+
+// once: it is given something where it is declared, and never again.
+func (g *values) once() bool { return g.declared && g.times == 1 && len(g.written) == 0 }
 
 func (n *neutraliser) valuesOf(v *types.Var) *values { return n.valuesOfKey(n.key(v)) }
 
@@ -58,81 +62,89 @@ func (n *neutraliser) plain(e ast.Expr) *types.Var {
 
 // noteGiven notes what a statement gives to variables.
 func (n *neutraliser) noteGiven(node ast.Node, stack []ast.Node) {
-	// The body of a test function is the parent's own setup; any other function
-	// may be a subtest's.
-	inner := slices.ContainsFunc(stack, func(around ast.Node) bool {
-		switch fn := around.(type) {
-		case *ast.FuncLit:
-			return true
-		case *ast.FuncDecl:
-			return !strings.HasPrefix(fn.Name.Name, "Test")
-		}
-		return false
-	})
-	open := func(e ast.Expr) {
-		if e != nil {
-			if v := n.root(e); v != nil {
-				g := n.valuesOf(v)
-				g.open, g.inner, g.written = true, g.inner || inner, append(g.written, e.Pos())
-			}
-			if field := n.target(e); field != nil && field.IsField() {
-				n.valuesOf(field).inner = n.valuesOf(field).inner || inner
-			}
-		}
-	}
+	inner := slices.ContainsFunc(stack, mayBeSubtests)
 	switch node := node.(type) {
 	case *ast.AssignStmt:
-		for i, to := range node.Lhs {
-			v := n.plain(to)
-			if v == nil {
-				open(to)
-				continue
-			}
-			var from ast.Expr
-			if len(node.Lhs) == len(node.Rhs) && (node.Tok == token.ASSIGN || node.Tok == token.DEFINE) {
-				from = node.Rhs[i]
-			}
-			if id, ok := to.(*ast.Ident); ok && n.info.Defs[id] != nil {
-				n.valuesOf(v).declared, n.valuesOf(v).declaredInner = true, inner
-			} else {
-				n.valuesOf(v).written = append(n.valuesOf(v).written, to.Pos())
-				n.valuesOf(v).inner = n.valuesOf(v).inner || inner
-			}
-			n.give(v, from)
-		}
+		n.noteAssigned(node, inner)
 	case *ast.ValueSpec:
-		for i, name := range node.Names {
-			v := n.plain(name)
-			if v == nil {
-				continue
-			}
-			n.valuesOf(v).declared, n.valuesOf(v).declaredInner = true, inner
-			switch {
-			case len(node.Values) == len(node.Names):
-				n.give(v, node.Values[i])
-			case len(node.Values) > 0:
-				n.give(v, nil)
-			default:
-				n.valuesOf(v).times++
-				if zero := zeroOf(v.Type()); zero != nil {
-					n.valuesOf(v).constants = append(n.valuesOf(v).constants, zero)
-				} else {
-					n.valuesOf(v).open = true
-				}
-			}
-		}
+		n.noteDeclared(node, inner)
 	case *ast.IncDecStmt:
-		open(node.X)
+		n.open(node.X, inner)
 	case *ast.RangeStmt:
-		open(node.Key)
-		open(node.Value)
-	case *ast.UnaryExpr:
-		if node.Op == token.AND {
-			open(node.X)
+		n.open(node.Key, inner)
+		n.open(node.Value, inner)
+	case ast.Expr:
+		n.open(n.givenAway(node), inner)
+	}
+}
+
+// mayBeSubtests: the node is a function that a subtest may run. The body of a test
+// function is the parent's own setup.
+func mayBeSubtests(node ast.Node) bool {
+	switch fn := node.(type) {
+	case *ast.FuncLit:
+		return true
+	case *ast.FuncDecl:
+		return !strings.HasPrefix(fn.Name.Name, "Test")
+	}
+	return false
+}
+
+// open notes that a variable is given what nobody knows.
+func (n *neutraliser) open(e ast.Expr, inner bool) {
+	if e == nil {
+		return
+	}
+	if v := n.root(e); v != nil {
+		g := n.valuesOf(v)
+		g.open, g.inner, g.written = true, g.inner || inner, append(g.written, e.Pos())
+	}
+	if field := n.target(e); field != nil && field.IsField() {
+		n.valuesOf(field).inner = n.valuesOf(field).inner || inner
+	}
+}
+
+func (n *neutraliser) noteAssigned(node *ast.AssignStmt, inner bool) {
+	_, from := copiesIn(node)
+	if from == nil {
+		from = make([]ast.Expr, len(node.Lhs)) // it is not known what each is given
+	}
+	for i, to := range node.Lhs {
+		v := n.plain(to)
+		if v == nil {
+			n.open(to, inner)
+			continue
 		}
-	case *ast.CallExpr:
-		if sel, ok := node.Fun.(*ast.SelectorExpr); ok && n.byPointer(sel) {
-			open(sel.X)
+		g := n.valuesOf(v)
+		if id, ok := to.(*ast.Ident); ok && n.info.Defs[id] != nil {
+			g.declared, g.declaredInner = true, inner
+		} else {
+			g.written, g.inner = append(g.written, to.Pos()), g.inner || inner
+		}
+		n.give(v, from[i])
+	}
+}
+
+func (n *neutraliser) noteDeclared(node *ast.ValueSpec, inner bool) {
+	for i, name := range node.Names {
+		v := n.plain(name)
+		if v == nil {
+			continue
+		}
+		g := n.valuesOf(v)
+		g.declared, g.declaredInner = true, inner
+		switch {
+		case len(node.Values) == len(node.Names):
+			n.give(v, node.Values[i])
+		case len(node.Values) > 0:
+			n.give(v, nil)
+		default:
+			g.times++
+			if zero := zeroOf(v.Type()); zero != nil {
+				g.constants = append(g.constants, zero)
+			} else {
+				g.open = true
+			}
 		}
 	}
 }
@@ -174,11 +186,11 @@ func zeroOf(t types.Type) constant.Value {
 
 // closedSet is all that the variable is ever given, false when that is not known.
 func (n *neutraliser) closedSet(v *types.Var, seen map[*types.Var]bool) ([]constant.Value, bool) {
-	g := n.given[n.key(v)]
-	if g == nil || !g.declared || g.open || v.Exported() && v.Parent() == v.Pkg().Scope() {
+	if !n.allGivenHere(v) {
 		return nil, false
 	}
 	seen[v] = true
+	g := n.given[n.key(v)]
 	out := slices.Clone(g.constants)
 	for _, from := range g.copies {
 		if seen[from] {
@@ -191,6 +203,14 @@ func (n *neutraliser) closedSet(v *types.Var, seen map[*types.Var]bool) ([]const
 		out = append(out, more...)
 	}
 	return out, true
+}
+
+// allGivenHere: every value that the variable is given is a constant or another
+// variable, in sight.
+func (n *neutraliser) allGivenHere(v *types.Var) bool {
+	g := n.given[n.key(v)]
+	fromOutside := v.Exported() && v.Parent() == v.Pkg().Scope()
+	return g != nil && g.declared && !g.open && !fromOutside
 }
 
 // term is a side of a comparison: an expression, a parameter of the function that
@@ -230,30 +250,9 @@ func (n *neutraliser) asks(e ast.Expr, is bool) []demand {
 		}
 	case *ast.BinaryExpr:
 		if logical(x.Op) {
-			switch {
-			case (x.Op == token.LAND) == is:
-				return append(n.asks(x.X, is), n.asks(x.Y, is)...)
-			// One side has to: that one, when the other cannot.
-			case n.certain(x.X, !is):
-				return n.asks(x.Y, is)
-			case n.certain(x.Y, !is):
-				return n.asks(x.X, is)
-			}
-			return nil
+			return n.asksOfSides(x, is)
 		}
-		if compares(x.Op) {
-			op := x.Op
-			if !is {
-				op = negated(op)
-			}
-			if d, empty := n.emptied(x.X, op, x.Y); empty {
-				return []demand{d}
-			}
-			if d, empty := n.emptied(x.Y, mirrored(op), x.X); empty {
-				return []demand{d}
-			}
-			return []demand{{x: n.term(x.X), y: n.term(x.Y), op: op}}
-		}
+		return n.asksCompared(x, is)
 	}
 	if !n.plainBool(e) || n.info.Types[e].Value != nil {
 		return nil
@@ -261,26 +260,41 @@ func (n *neutraliser) asks(e ast.Expr, is bool) []demand {
 	return []demand{{x: n.term(e), y: term{k: constant.MakeBool(is)}, op: token.EQL}}
 }
 
+func (n *neutraliser) asksOfSides(x *ast.BinaryExpr, is bool) []demand {
+	switch {
+	case (x.Op == token.LAND) == is:
+		return append(n.asks(x.X, is), n.asks(x.Y, is)...)
+	// One side has to: that one, when the other cannot.
+	case n.certain(x.X, !is):
+		return n.asks(x.Y, is)
+	case n.certain(x.Y, !is):
+		return n.asks(x.X, is)
+	}
+	return nil
+}
+
+func (n *neutraliser) asksCompared(x *ast.BinaryExpr, is bool) []demand {
+	op := x.Op
+	if !is {
+		op = negated(op)
+	}
+	if d, empty := n.emptied(x.X, op, x.Y); empty {
+		return []demand{d}
+	}
+	if d, empty := n.emptied(x.Y, mirrored(op), x.X); empty {
+		return []demand{d}
+	}
+	return []demand{{x: n.term(x.X), y: n.term(x.Y), op: op}}
+}
+
 // emptied: `len(of) op k` leaves nothing in a slice, a map or a string.
 func (n *neutraliser) emptied(length ast.Expr, op token.Token, limit ast.Expr) (demand, bool) {
-	call, ok := ast.Unparen(length).(*ast.CallExpr)
-	k := n.info.Types[limit].Value
-	if !ok || k == nil || len(call.Args) != 1 {
+	of := n.lengthOfWhat(length)
+	if k := n.info.Types[limit].Value; of == nil || k == nil || !leavesNone(op, k) {
 		return demand{}, false
 	}
-	name, ok := ast.Unparen(call.Fun).(*ast.Ident)
-	if !ok || n.info.ObjectOf(name) != types.Universe.Lookup("len") {
-		return demand{}, false
-	}
-	nothing := int64(0)
-	if op == token.LSS {
-		nothing = 1
-	}
-	if op != token.EQL && op != token.LEQ && op != token.LSS || !constant.Compare(k, token.EQL, constant.MakeInt64(nothing)) {
-		return demand{}, false
-	}
-	d := demand{x: n.term(call.Args[0]), op: token.EQL}
-	switch t := n.info.TypeOf(call.Args[0]).Underlying().(type) {
+	d := demand{x: n.term(of), op: token.EQL}
+	switch t := n.info.TypeOf(of).Underlying().(type) {
 	case *types.Slice, *types.Map:
 		return d, true
 	case *types.Basic:
@@ -290,11 +304,35 @@ func (n *neutraliser) emptied(length ast.Expr, op token.Token, limit ast.Expr) (
 	return demand{}, false
 }
 
+// lengthOfWhat is the x of len(x), nil for another expression.
+func (n *neutraliser) lengthOfWhat(e ast.Expr) ast.Expr {
+	call, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	name, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok || n.info.ObjectOf(name) != types.Universe.Lookup("len") {
+		return nil
+	}
+	return call.Args[0]
+}
+
+// leavesNone: a length op k is 0.
+func leavesNone(op token.Token, k constant.Value) bool {
+	switch op {
+	case token.EQL, token.LEQ:
+		return constant.Compare(k, token.EQL, constant.MakeInt64(0))
+	case token.LSS:
+		return constant.Compare(k, token.EQL, constant.MakeInt64(1))
+	}
+	return false
+}
+
 // certain: the condition comes to is whatever the subtests did, being made of
 // constants and of variables that never hold but one value.
 func (n *neutraliser) certain(e ast.Expr, is bool) bool {
 	if k := n.info.Types[e].Value; k != nil {
-		return k.Kind() == constant.Bool && constant.BoolVal(k) == is
+		return isTruth(k, is)
 	}
 	switch x := e.(type) {
 	case *ast.ParenExpr:
@@ -302,20 +340,40 @@ func (n *neutraliser) certain(e ast.Expr, is bool) bool {
 	case *ast.UnaryExpr:
 		return x.Op == token.NOT && n.certain(x.X, !is)
 	case *ast.BinaryExpr:
-		if logical(x.Op) {
-			if (x.Op == token.LAND) == is {
-				return n.certain(x.X, is) && n.certain(x.Y, is)
-			}
-			return n.certain(x.X, is) || n.certain(x.Y, is)
-		}
-		a, okA := n.constantOf(n.term(x.X))
-		b, okB := n.constantOf(n.term(x.Y))
-		return compares(x.Op) && okA && okB && a != nil && b != nil && constant.Compare(a, x.Op, b) == is
-	case *ast.Ident:
-		k, ok := n.constantOf(n.term(x))
-		return ok && k != nil && k.Kind() == constant.Bool && constant.BoolVal(k) == is
+		return n.certainOfTwo(x, is)
 	}
-	return false
+	id, ok := e.(*ast.Ident)
+	return ok && n.certainName(id, is)
+}
+
+func (n *neutraliser) certainName(id *ast.Ident, is bool) bool {
+	k, ok := n.constantOf(n.term(id))
+	return ok && isTruth(k, is)
+}
+
+// isTruth: the constant is the truth value is.
+func isTruth(k constant.Value, is bool) bool {
+	return k != nil && k.Kind() == constant.Bool && constant.BoolVal(k) == is
+}
+
+func (n *neutraliser) certainOfTwo(x *ast.BinaryExpr, is bool) bool {
+	if logical(x.Op) {
+		return n.certainOfSides(x, is)
+	}
+	return compares(x.Op) && n.certainCompared(x, is)
+}
+
+func (n *neutraliser) certainOfSides(x *ast.BinaryExpr, is bool) bool {
+	if (x.Op == token.LAND) == is {
+		return n.certain(x.X, is) && n.certain(x.Y, is)
+	}
+	return n.certain(x.X, is) || n.certain(x.Y, is)
+}
+
+func (n *neutraliser) certainCompared(x *ast.BinaryExpr, is bool) bool {
+	a, okA := n.constantOf(n.term(x.X))
+	b, okB := n.constantOf(n.term(x.Y))
+	return okA && okB && a != nil && b != nil && constant.Compare(a, x.Op, b) == is
 }
 
 func negated(op token.Token) token.Token {
@@ -337,19 +395,26 @@ func negated(op token.Token) token.Token {
 // assignable: the expression is a variable of the test files or a field of one,
 // which a statement can give a value.
 func (n *neutraliser) assignable(e ast.Expr) bool {
-	switch x := e.(type) {
+	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
-		v := n.plain(x)
-		return v != nil && !n.testing(x) && n.tests[n.fset.Position(v.Pos()).Filename]
-	case *ast.ParenExpr:
-		return n.assignable(x.X)
+		return !n.testing(x) && n.ofTests(n.plain(x))
 	case *ast.StarExpr:
 		return n.walked != nil && n.walked.pathOf(x) != "" && n.assignable(x.X)
 	case *ast.SelectorExpr:
-		s := n.info.Selections[x]
-		return s != nil && s.Kind() == types.FieldVal && n.assignable(x.X)
+		return n.isField(x) && n.assignable(x.X)
 	}
 	return false
+}
+
+// isField: it selects a field.
+func (n *neutraliser) isField(x *ast.SelectorExpr) bool {
+	s := n.info.Selections[x]
+	return s != nil && s.Kind() == types.FieldVal
+}
+
+// ofTests: the variable is one of the test files.
+func (n *neutraliser) ofTests(v *types.Var) bool {
+	return v != nil && n.tests[n.fset.Position(v.Pos()).Filename]
 }
 
 // settleable: a subtest, or a helper, may have been the one to give the variable
@@ -359,15 +424,11 @@ func (n *neutraliser) settleable(e ast.Expr) bool {
 	if v == nil {
 		return false
 	}
-	of := func(v *types.Var) bool {
-		g := n.given[n.key(v)]
-		return g != nil && (g.inner || g.declaredInner) || n.ownParameter(v)
-	}
-	if of(v) {
+	if g := n.valuesOf(v); g.inner || g.declaredInner || n.ownParameter(v) {
 		return true
 	}
 	root := n.root(e)
-	return v.IsField() && root != nil && n.given[n.key(root)] != nil && n.given[n.key(root)].declaredInner
+	return root != nil && v.IsField() && n.valuesOf(root).declaredInner
 }
 
 // constantOf is the value of a side that is a constant, or a variable that can
@@ -377,18 +438,7 @@ func (n *neutraliser) constantOf(t term) (constant.Value, bool) {
 		return t.k, true
 	}
 	if n.here != nil {
-		path := n.walked.pathOf(t.e)
-		if path == "" || n.here.came == nil {
-			return nil, false
-		}
-		set := n.walked.holds(n.here.came, path, n.info.TypeOf(t.e)).set
-		switch {
-		case len(set) != 1:
-			return nil, false
-		case set[0] == nothing:
-			return nil, true
-		}
-		return set[0], true
+		return n.constantHere(t.e)
 	}
 	v := n.plain(t.e)
 	if v == nil {
@@ -397,6 +447,22 @@ func (n *neutraliser) constantOf(t term) (constant.Value, bool) {
 	set, closed := n.closedSet(v, map[*types.Var]bool{})
 	if !closed || len(set) == 0 || slices.ContainsFunc(set, func(k constant.Value) bool { return !constant.Compare(k, token.EQL, set[0]) }) {
 		return nil, false
+	}
+	return set[0], true
+}
+
+// constantHere is the one value that the variable can hold at the check in hand.
+func (n *neutraliser) constantHere(e ast.Expr) (constant.Value, bool) {
+	path := n.walked.pathOf(e)
+	if path == "" || n.here.came == nil {
+		return nil, false
+	}
+	set := n.walked.holds(n.here.came, path, n.info.TypeOf(e)).set
+	switch {
+	case len(set) != 1:
+		return nil, false
+	case set[0] == nothing:
+		return nil, true
 	}
 	return set[0], true
 }
@@ -419,49 +485,54 @@ func (n *neutraliser) identity(e ast.Expr) string {
 	return types.ExprString(e) + " " + strings.Join(n.writtenKeys(e), " ")
 }
 
+// bounded are the variables that comparisons bound, in the order they come.
+type bounded struct {
+	order  []string
+	of     map[string]ast.Expr
+	bounds map[string][]bound
+}
+
 // settlements are the variables that the comparisons leave one value each. Two
 // that bound the same variable do so together.
 func (n *neutraliser) settlements(asked []demand) []settlement {
-	type target struct {
-		of     ast.Expr
-		bounds []bound
-	}
-	var order []string
-	targets := map[string]*target{}
-	add := func(of term, op token.Token, other term) bool {
-		if of.e == nil || !n.assignable(of.e) || !n.settleable(of.e) {
-			return false
-		}
-		k, constantly := n.constantOf(other)
-		if !constantly {
-			return false
-		}
-		id := n.identity(of.e)
-		if targets[id] == nil {
-			targets[id] = &target{of: of.e}
-			order = append(order, id)
-		}
-		targets[id].bounds = append(targets[id].bounds, bound{op, k})
-		return true
-	}
+	targets := bounded{of: map[string]ast.Expr{}, bounds: map[string][]bound{}}
 	for _, c := range asked {
 		// The side that is not a constant is the one to settle: `want != got`.
 		x, y, op := c.x, c.y, c.op
 		if _, constantly := n.constantOf(x); constantly {
 			x, y, op = y, x, mirrored(op)
 		}
-		if !add(x, op, y) {
-			add(y, mirrored(op), x)
+		if !n.addBound(&targets, x, op, y) {
+			n.addBound(&targets, y, mirrored(op), x)
 		}
 	}
 	var out []settlement
-	for _, id := range order {
-		t := targets[id]
-		if value, ok := n.determined(t.of, t.bounds); ok {
-			out = append(out, settlement{t.of, n.text(t.of), value})
+	for _, id := range targets.order {
+		of := targets.of[id]
+		if value, ok := n.determined(of, targets.bounds[id]); ok {
+			out = append(out, settlement{of, n.text(of), value})
 		}
 	}
 	return out
+}
+
+// addBound adds that of op other, when the one can be settled and the other is a
+// constant.
+func (n *neutraliser) addBound(targets *bounded, of term, op token.Token, other term) bool {
+	if of.e == nil || !n.assignable(of.e) || !n.settleable(of.e) {
+		return false
+	}
+	k, constantly := n.constantOf(other)
+	if !constantly {
+		return false
+	}
+	id := n.identity(of.e)
+	if targets.of[id] == nil {
+		targets.of[id] = of.e
+		targets.order = append(targets.order, id)
+	}
+	targets.bounds[id] = append(targets.bounds[id], bound{op, k})
+	return true
 }
 
 // narrowed are the variables that have one value where the check in hand holds
@@ -471,140 +542,177 @@ func (n *neutraliser) narrowed(at token.Pos, but []settlement) []settlement {
 	if n.here == nil || n.here.held == nil {
 		return nil
 	}
-	in := n.pkg.Scope().Innermost(at)
-	if in == nil {
-		return nil
+	settled := func(key string) bool {
+		return slices.ContainsFunc(but, func(s settlement) bool { v := n.plain(s.of); return v != nil && key == n.key(v) })
 	}
 	var out []settlement
-	for _, key := range slices.Sorted(maps.Keys(n.here.held.vals)) {
-		v := n.walked.vars[key]
-		if v == nil || len(n.here.held.vals[key].set) != 1 || !n.tests[n.fset.Position(v.Pos()).Filename] {
-			continue
-		}
-		if ever, closed := n.closedSet(v, map[*types.Var]bool{}); closed && len(ever) == 1 {
-			continue
-		}
-		_, found := in.LookupParent(v.Name(), at)
-		is, ok := found.(*types.Var)
-		if !ok || n.key(is) != key {
-			continue
-		}
-		name := &ast.Ident{NamePos: at, Name: v.Name()}
-		n.info.Uses[name] = is
-		asked := slices.ContainsFunc(but, func(s settlement) bool { w := n.plain(s.of); return w != nil && n.key(w) == key })
-		if value, ok := n.determined(name, nil); ok && !asked && n.settleable(name) {
-			out = append(out, settlement{name, v.Name(), value})
+	for _, key := range without(slices.Sorted(maps.Keys(n.here.held.vals)), settled) {
+		if s, ok := n.narrowedTo(key, at); ok {
+			out = append(out, s)
 		}
 	}
 	return out
 }
 
+// narrowedTo is narrowed for the variable of the key.
+func (n *neutraliser) narrowedTo(key string, at token.Pos) (settlement, bool) {
+	name := n.nameAt(key, at)
+	if name == nil || !n.oneOfMore(key) || !n.settleable(name) {
+		return settlement{}, false
+	}
+	value, ok := n.determined(name, nil)
+	return settlement{name, name.Name, value}, ok
+}
+
+// nameAt is the variable of the key as it is named at the place, nil when it has no
+// name there.
+func (n *neutraliser) nameAt(key string, at token.Pos) *ast.Ident {
+	v, in := n.walked.vars[key], n.pkg.Scope().Innermost(at)
+	if v == nil || in == nil {
+		return nil
+	}
+	_, found := in.LookupParent(v.Name(), at)
+	is, ok := found.(*types.Var)
+	if !ok || n.key(is) != key {
+		return nil
+	}
+	name := &ast.Ident{NamePos: at, Name: v.Name()}
+	n.info.Uses[name] = is
+	return name
+}
+
+// oneOfMore: where the check in hand holds, the variable of a test file has one
+// value of several.
+func (n *neutraliser) oneOfMore(key string) bool {
+	v := n.walked.vars[key]
+	if len(n.here.held.vals[key].set) != 1 || !n.ofTests(v) {
+		return false
+	}
+	ever, closed := n.closedSet(v, map[*types.Var]bool{})
+	return !closed || len(ever) != 1
+}
+
 // determined is the one value that the bounds leave the variable.
 func (n *neutraliser) determined(of ast.Expr, bounds []bound) (string, bool) {
-	kind := n.info.TypeOf(of).Underlying()
-	if path := n.walked.pathOf(of); n.here != nil && n.here.held != nil && path != "" {
-		if set := n.walked.holds(n.here.held, path, nil).set; len(set) == 1 && set[0] == nothing {
-			return "nil", true
-		}
+	if n.heldNil(of) {
+		return "nil", true
 	}
 	if slices.ContainsFunc(bounds, func(b bound) bool { return b.k == nil }) {
-		switch kind.(type) {
-		case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan, *types.Signature:
-			if _, parameter := n.info.TypeOf(of).(*types.TypeParam); !parameter &&
-				!slices.ContainsFunc(bounds, func(b bound) bool { return b.k != nil || b.op != token.EQL }) {
-				return "nil", true
-			}
-		}
+		return "nil", onlyNil(bounds) && canBeNil(n.info.TypeOf(of))
+	}
+	basic, ok := n.info.TypeOf(of).Underlying().(*types.Basic)
+	if !ok || n.here != nil && n.here.held == nil { // the check cannot hold
 		return "", false
 	}
-	basic, ok := kind.(*types.Basic)
-	if !ok {
-		return "", false
+	if found := n.leftOf(of, bounds, basic); found != nil {
+		return literal(found, basic)
 	}
-	holds := func(k constant.Value) bool {
-		return !slices.ContainsFunc(bounds, func(b bound) bool { return !constant.Compare(k, b.op, b.k) })
+	return "", false
+}
+
+// leftOf is the one constant that the bounds leave the variable, nil when it is not
+// one.
+func (n *neutraliser) leftOf(of ast.Expr, bounds []bound, basic *types.Basic) constant.Value {
+	candidates, closed, more := n.canHold(of)
+	bounds = append(slices.Clone(bounds), more...)
+	if !closed {
+		candidates = candidatesOf(bounds, basic)
 	}
-	var candidates []constant.Value
-	var set []constant.Value
-	closed := false
-	if n.here != nil {
-		if n.here.held == nil {
-			return "", false // the check cannot hold
-		}
-		if path := n.walked.pathOf(of); path != "" {
-			left := n.walked.holds(n.here.held, path, n.info.TypeOf(of))
-			set, closed = left.set, left.set != nil
-			for _, b := range left.bounds {
-				if b.k != nothing {
-					bounds = append(slices.Clone(bounds), b)
-				}
-			}
-		}
-	} else if v := n.plain(of); v != nil {
-		set, closed = n.closedSet(v, map[*types.Var]bool{})
+	return onlyOne(candidates, bounds)
+}
+
+// onlyNil: the bounds leave nil and nothing else.
+func onlyNil(bounds []bound) bool {
+	return !slices.ContainsFunc(bounds, func(b bound) bool { return b.k != nil || b.op != token.EQL })
+}
+
+// heldNil: the variable is nil where the check in hand holds.
+func (n *neutraliser) heldNil(of ast.Expr) bool {
+	path := n.walked.pathOf(of)
+	if n.here == nil || n.here.held == nil || path == "" {
+		return false
 	}
-	switch {
-	case closed:
-		candidates = set
-	case basic.Info()&types.IsBoolean != 0:
-		candidates = []constant.Value{constant.MakeBool(false), constant.MakeBool(true)}
-	default:
-		for _, b := range bounds {
-			if b.op == token.EQL {
-				candidates = append(candidates, b.k)
-			}
+	set := n.walked.holds(n.here.held, path, nil).set
+	return len(set) == 1 && set[0] == nothing
+}
+
+func canBeNil(t types.Type) bool {
+	if _, parameter := t.(*types.TypeParam); parameter {
+		return false
+	}
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan, *types.Signature:
+		return true
+	}
+	return false
+}
+
+// canHold are the values that the variable may have, closed when it can have no
+// other, and otherwise what else bounds it.
+func (n *neutraliser) canHold(of ast.Expr) (set []constant.Value, closed bool, more []bound) {
+	if n.here == nil {
+		if v := n.plain(of); v != nil {
+			set, closed = n.closedSet(v, map[*types.Var]bool{})
 		}
-		if len(candidates) == 0 && basic.Info()&types.IsInteger != 0 {
-			candidates = between(bounds, basic.Info()&types.IsUnsigned != 0)
+		return set, closed, nil
+	}
+	path := n.walked.pathOf(of)
+	if path == "" {
+		return nil, false, nil
+	}
+	left := n.walked.holds(n.here.held, path, n.info.TypeOf(of))
+	more = slices.DeleteFunc(slices.Clone(left.bounds), func(b bound) bool { return b.k == nothing })
+	return left.set, left.set != nil, more
+}
+
+// candidatesOf are the values that the bounds and the type name.
+func candidatesOf(bounds []bound, of *types.Basic) []constant.Value {
+	if of.Info()&types.IsBoolean != 0 {
+		return []constant.Value{constant.MakeBool(false), constant.MakeBool(true)}
+	}
+	var out []constant.Value
+	for _, b := range bounds {
+		if b.op == token.EQL {
+			out = append(out, b.k)
 		}
 	}
+	if len(out) == 0 && of.Info()&types.IsInteger != 0 {
+		return between(bounds, of.Info()&types.IsUnsigned != 0)
+	}
+	return out
+}
+
+// onlyOne is the one candidate that the bounds allow, nil when there is none or
+// another.
+func onlyOne(candidates []constant.Value, bounds []bound) constant.Value {
 	var found constant.Value
 	for _, k := range candidates {
-		if !holds(k) {
+		if slices.ContainsFunc(bounds, func(b bound) bool { return !constant.Compare(k, b.op, b.k) }) {
 			continue
 		}
 		if found != nil && !constant.Compare(found, token.EQL, k) {
-			return "", false
+			return nil
 		}
 		found = k
 	}
-	if found == nil {
-		return "", false
-	}
-	return literal(found, basic)
+	return found
 }
 
 // between are the whole numbers from the lower bounds to the upper ones, when
 // they are few.
 func between(bounds []bound, unsigned bool) []constant.Value {
-	one := constant.MakeInt64(1)
-	var low, high constant.Value
-	if unsigned {
-		low = constant.MakeInt64(0)
+	if slices.ContainsFunc(bounds, func(b bound) bool { return constant.ToInt(b.k).Kind() != constant.Int }) {
+		return nil
 	}
-	for _, b := range bounds {
-		k := constant.ToInt(b.k)
-		if k.Kind() != constant.Int {
-			return nil
-		}
-		switch b.op {
-		case token.GTR:
-			k = constant.BinaryOp(k, token.ADD, one)
-		case token.LSS:
-			k = constant.BinaryOp(k, token.SUB, one)
-		}
-		if (b.op == token.GTR || b.op == token.GEQ) && (low == nil || constant.Compare(k, token.GTR, low)) {
-			low = k
-		}
-		if (b.op == token.LSS || b.op == token.LEQ) && (high == nil || constant.Compare(k, token.LSS, high)) {
-			high = k
-		}
+	low, high := limits(bounds)
+	if unsigned {
+		low = further(low, token.GTR, constant.MakeInt64(0))
 	}
 	if low == nil || high == nil {
 		return nil
 	}
 	var out []constant.Value
-	for k := low; constant.Compare(k, token.LEQ, high); k = constant.BinaryOp(k, token.ADD, one) {
+	for k := low; constant.Compare(k, token.LEQ, high); k = constant.BinaryOp(k, token.ADD, constant.MakeInt64(1)) {
 		if len(out) > len(bounds) {
 			return nil // more than the other bounds can leave out
 		}
@@ -615,20 +723,17 @@ func between(bounds []bound, unsigned bool) []constant.Value {
 
 // literal is the constant as a value of the type, in Go.
 func literal(k constant.Value, of *types.Basic) (string, bool) {
-	switch {
-	case of.Info()&types.IsBoolean != 0 && k.Kind() == constant.Bool:
-		return strconv.FormatBool(constant.BoolVal(k)), true
-	case of.Info()&types.IsString != 0 && k.Kind() == constant.String:
-		return strconv.Quote(constant.StringVal(k)), true
-	case of.Info()&types.IsInteger != 0:
-		if whole := constant.ToInt(k); whole.Kind() == constant.Int {
-			return whole.ExactString(), true
-		}
-	case of.Info()&types.IsFloat != 0:
+	if of.Info()&types.IsFloat != 0 {
 		f, _ := constant.Float64Val(k)
 		return strconv.FormatFloat(f, 'g', -1, 64), true
 	}
-	return "", false
+	if of.Info()&types.IsInteger != 0 {
+		k = constant.ToInt(k)
+	}
+	if !kindFits(k, of) || of.Info()&(types.IsInteger|types.IsString|types.IsBoolean) == 0 {
+		return "", false
+	}
+	return k.ExactString(), true
 }
 
 // alongside are the other checks of the same list that hold on the same way as
@@ -640,44 +745,66 @@ func (n *neutraliser) alongside(by ast.Stmt, list []ast.Stmt, asked []demand) []
 		return nil
 	}
 	var mine []*types.Var
-	for _, c := range asked {
-		for _, t := range []term{c.x, c.y} {
-			if t.e != nil && n.plain(t.e) != nil {
-				mine = append(mine, n.plain(t.e))
-			}
+	for _, e := range sidesOf(asked) {
+		if v := n.plain(e); v != nil {
+			mine = append(mine, v)
 		}
 	}
-	written := func(from, to token.Pos) bool {
-		return slices.ContainsFunc(mine, func(v *types.Var) bool {
-			g := n.given[n.key(v)]
-			return g != nil && slices.ContainsFunc(g.written, func(p token.Pos) bool { return from < p && p < to })
-		})
-	}
-	var out []demand
-	for _, step := range []int{-1, 1} {
-		for i := at + step; i >= 0 && i < len(list); i += step {
-			other, _ := list[i].(*ast.IfStmt)
-			var check *assertion
-			if other != nil {
-				check = n.checks[n.at(other)]
+	out := n.checksFrom(at, slices.Backward(list[:at]), list, mine)
+	return append(out, n.checksFrom(at, slices.All(list[at+1:]), list, mine)...)
+}
+
+// sidesOf are the expressions that the comparisons compare.
+func sidesOf(asked []demand) []ast.Expr {
+	var out []ast.Expr
+	for _, c := range asked {
+		for _, t := range []term{c.x, c.y} {
+			if t.e != nil {
+				out = append(out, t.e)
 			}
-			if check == nil || n.guards[n.at(other)] {
-				if mayLeave(list[i]) {
-					break
-				}
-				continue
-			}
-			from, to := list[at].End(), other.Pos()
-			if step < 0 {
-				from, to = other.End(), list[at].Pos()
-			}
-			if written(from, to) {
-				break
-			}
-			out = append(out, n.asksThere(other, check.want, mine)...)
 		}
 	}
 	return out
+}
+
+// checksFrom is what the checks among these statements ask, one after the other
+// away from the statement at that place of the list, up to one that may leave or
+// after a write to one of the variables.
+func (n *neutraliser) checksFrom(at int, others iter.Seq2[int, ast.Stmt], list []ast.Stmt, mine []*types.Var) []demand {
+	var out []demand
+	for _, stmt := range others {
+		check := n.checkOf(stmt)
+		if check == nil {
+			if mayLeave(stmt) {
+				return out
+			}
+			continue
+		}
+		from, to := list[at].End(), stmt.Pos()
+		if to < from {
+			from, to = stmt.End(), list[at].Pos()
+		}
+		if n.writtenBetween(mine, from, to) {
+			return out
+		}
+		out = append(out, n.asksThere(stmt.(*ast.IfStmt), check.want, mine)...)
+	}
+	return out
+}
+
+// checkOf is the check that the statement is, nil when it is none.
+func (n *neutraliser) checkOf(s ast.Stmt) *assertion {
+	if _, ok := s.(*ast.IfStmt); !ok || n.guards[n.at(s)] {
+		return nil
+	}
+	return n.checks[n.at(s)]
+}
+
+func (n *neutraliser) writtenBetween(vars []*types.Var, from, to token.Pos) bool {
+	return slices.ContainsFunc(vars, func(v *types.Var) bool {
+		g := n.given[n.key(v)]
+		return g != nil && slices.ContainsFunc(g.written, func(p token.Pos) bool { return from < p && p < to })
+	})
 }
 
 // asksThere is what another check asks, with what is constant there and is none of
@@ -703,36 +830,43 @@ func (n *neutraliser) asksThere(other *ast.IfStmt, want bool, mine []*types.Var)
 // copied are the variables that hold what this one does by being nothing but a
 // copy of it, or of what it is a copy of, before the place.
 func (n *neutraliser) copied(v *types.Var, at token.Pos) []*types.Var {
-	// sole: the variable that to is only ever a copy of.
-	sole := func(to *types.Var) *types.Var {
-		g := n.given[n.key(to)]
-		if g == nil || !g.declared || g.open || g.times != 1 || len(g.copies) != 1 {
-			return nil
-		}
-		from := g.copies[0]
-		if f := n.given[n.key(from)]; f != nil && slices.ContainsFunc(f.written, func(p token.Pos) bool { return to.Pos() < p && p < at }) {
-			return nil // what it was copied from is written to since
-		}
-		return from
-	}
 	group := []*types.Var{v}
 	for i := 0; i < len(group); i++ {
-		near := []*types.Var{}
-		if from := sole(group[i]); from != nil {
-			near = append(near, from)
-		}
-		for _, to := range n.copies[n.key(group[i])] {
-			if sole(to) != nil {
-				near = append(near, to)
-			}
-		}
-		for _, other := range near {
-			if !slices.Contains(group, other) && n.visibleAt(other, at) && n.tests[n.fset.Position(other.Pos()).Filename] {
+		for _, other := range n.copiesNear(group[i], at) {
+			if !slices.Contains(group, other) && n.visibleAt(other, at) && n.ofTests(other) {
 				group = append(group, other)
 			}
 		}
 	}
 	return group[1:]
+}
+
+// copiesNear are what the variable is only ever a copy of, and its copies that are
+// nothing else.
+func (n *neutraliser) copiesNear(v *types.Var, at token.Pos) []*types.Var {
+	var near []*types.Var
+	if from := n.soleSource(v, at); from != nil {
+		near = append(near, from)
+	}
+	for _, to := range n.copies[n.key(v)] {
+		if n.soleSource(to, at) != nil {
+			near = append(near, to)
+		}
+	}
+	return near
+}
+
+// soleSource is the variable that to is only ever a copy of, nil when there is
+// none or it is written to between that and the place.
+func (n *neutraliser) soleSource(to *types.Var, at token.Pos) *types.Var {
+	g := n.given[n.key(to)]
+	if g == nil || !g.declared || g.open || g.times != 1 || len(g.copies) != 1 {
+		return nil
+	}
+	if n.writtenBetween(g.copies, to.Pos(), at) {
+		return nil
+	}
+	return g.copies[0]
 }
 
 // before are the statements that ran on the way to where the stack ends, in
@@ -753,55 +887,80 @@ func before(stack []ast.Node) []ast.Stmt {
 // nothing else (`count = n` before the check of n), and the copies of it that are
 // never anything else.
 func (n *neutraliser) sameAs(v *types.Var, ran []ast.Stmt, at token.Pos) []*types.Var {
-	class, classes := map[*types.Var]int{}, 0
-	of := func(v *types.Var) int {
-		if class[v] == 0 {
-			classes++
-			class[v] = classes
-		}
-		return class[v]
-	}
-	alone := func(v *types.Var) {
-		classes++
-		class[v] = classes
-	}
+	same := alikeness{class: map[*types.Var]int{}}
 	for _, s := range ran {
-		names, from := copiesIn(s)
-		if names == nil {
-			for _, other := range slices.Collect(maps.Keys(class)) {
-				if n.writesOf(s)[n.key(other)] {
-					alone(other)
-				}
-			}
+		if names, from := copiesIn(s); names != nil {
+			n.copyAlike(&same, names, from)
 			continue
 		}
-		given := make([]int, len(names))
-		for i := range names {
-			if source := n.plain(from[i]); source != nil {
-				given[i] = of(source)
-			}
-		}
-		for i, to := range names {
-			switch a := n.plain(to); {
-			case a == nil:
-				if root := n.root(to); root != nil {
-					alone(root)
-				}
-			case given[i] != 0:
-				class[a] = given[i]
-			default:
-				alone(a)
+		writes := n.writesOf(s)
+		for _, other := range slices.Collect(maps.Keys(same.class)) {
+			if writes[n.key(other)] {
+				same.apart(other)
 			}
 		}
 	}
 	out := n.copied(v, at)
-	for other, is := range class {
-		if other != v && class[v] == is && !slices.Contains(out, other) && n.visibleAt(other, at) {
+	for _, other := range same.with(v) {
+		if !slices.Contains(out, other) && n.visibleAt(other, at) {
 			out = append(out, other)
 		}
 	}
 	slices.SortFunc(out, func(a, b *types.Var) int { return int(a.Pos() - b.Pos()) })
 	return out
+}
+
+// alikeness numbers the variables, those that hold the same by one number.
+type alikeness struct {
+	class map[*types.Var]int
+	count int
+}
+
+// with are the others that hold what v does.
+func (a *alikeness) with(v *types.Var) []*types.Var {
+	var out []*types.Var
+	for other, is := range a.class {
+		if other != v && a.class[v] == is {
+			out = append(out, other)
+		}
+	}
+	return out
+}
+
+func (a *alikeness) of(v *types.Var) int {
+	if a.class[v] == 0 {
+		a.apart(v)
+	}
+	return a.class[v]
+}
+
+// apart has the variable hold what no other does.
+func (a *alikeness) apart(v *types.Var) {
+	a.count++
+	a.class[v] = a.count
+}
+
+// copyAlike is a statement that gives each name one value.
+func (n *neutraliser) copyAlike(same *alikeness, names, from []ast.Expr) {
+	given := make([]int, len(names))
+	for i := range names {
+		if source := n.plain(from[i]); source != nil {
+			given[i] = same.of(source)
+		}
+	}
+	for i, to := range names {
+		v := n.plain(to)
+		if v != nil && given[i] != 0 {
+			same.class[v] = given[i]
+			continue
+		}
+		if v == nil {
+			v = n.root(to)
+		}
+		if v != nil {
+			same.apart(v)
+		}
+	}
 }
 
 // writtenBy is the statement after which v is what it is where the stack ends:
@@ -811,25 +970,53 @@ func (n *neutraliser) sameAs(v *types.Var, ran []ast.Stmt, at token.Pos) []*type
 func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) (by ast.Stmt, place []ast.Node, sure bool) {
 	sure = true
 	for at := len(stack) - 1; at > 0 && !isFunction(stack[at]); at-- {
-		if !inList(stack[:at+1]) || isClause(stack[at]) {
-			sure = sure && !isClause(stack[at])
+		last, comes := n.writerBefore(v, stack[:at+1])
+		sure = sure && comes && !isClause(stack[at])
+		if last == nil {
 			continue
 		}
-		list := listOf(stack[at-1])
-		for i := slices.Index(list, stack[at].(ast.Stmt)) - 1; i >= 0; i-- {
-			if n.writesOf(list[i])[n.key(v)] || declares(list[i], v.Name()) {
-				switch list[i].(type) {
-				case *ast.GoStmt, *ast.DeferStmt, *ast.ReturnStmt:
-					return nil, nil, false
-				}
-				return list[i], append(slices.Clone(stack[:at]), list[i]), sure
-			}
-			other, ok := list[i].(*ast.IfStmt)
-			sure = sure && (ok && n.checks[n.at(other)] != nil && !n.guards[n.at(other)] || !mayLeave(list[i]))
+		if runsLater(last) {
+			break
 		}
-		sure = false // an outer list: the statement around may not run its inside
+		return last, append(slices.Clone(stack[:at]), last), sure
 	}
 	return nil, nil, false
+}
+
+// writerBefore is lastWriter for the statements of the list before the one at the end
+// of the stack. comes is false when none of them writes to v, as the statement around
+// may not run its inside, and true when the end is of no list.
+func (n *neutraliser) writerBefore(v *types.Var, stack []ast.Node) (last ast.Stmt, comes bool) {
+	end := stack[len(stack)-1]
+	if !inList(stack) || isClause(end) {
+		return nil, true
+	}
+	list := listOf(stack[len(stack)-2])
+	last, comes = n.lastWriter(v, list[:slices.Index(list, end.(ast.Stmt))])
+	return last, comes && last != nil
+}
+
+// runsLater: what the statement does is not done when the next one runs, or there is
+// none.
+func runsLater(s ast.Stmt) bool {
+	switch s.(type) {
+	case *ast.GoStmt, *ast.DeferStmt, *ast.ReturnStmt:
+		return true
+	}
+	return false
+}
+
+// lastWriter is the last of the statements that writes to v, and whether what
+// follows it goes through to the end.
+func (n *neutraliser) lastWriter(v *types.Var, list []ast.Stmt) (last ast.Stmt, comes bool) {
+	comes = true
+	for _, s := range slices.Backward(list) {
+		if n.writesOf(s)[n.key(v)] || declares(s, v.Name()) {
+			return s, comes
+		}
+		comes = comes && (n.checkOf(s) != nil || !mayLeave(s))
+	}
+	return nil, comes
 }
 
 // isClause: the statement is a way of a switch or a select, which the ones beside
@@ -899,17 +1086,23 @@ func copiesIn(s ast.Node) (names, from []ast.Expr) {
 			return s.Lhs, s.Rhs
 		}
 	case *ast.DeclStmt:
-		if decl, ok := s.Decl.(*ast.GenDecl); ok && decl.Tok == token.VAR && len(decl.Specs) == 1 {
-			spec := decl.Specs[0].(*ast.ValueSpec)
-			if len(spec.Names) == len(spec.Values) {
-				for _, name := range spec.Names {
-					names = append(names, name)
-				}
-				return names, spec.Values
-			}
-		}
+		return copiesInDeclaration(s.Decl.(*ast.GenDecl))
 	}
 	return nil, nil
+}
+
+func copiesInDeclaration(decl *ast.GenDecl) (names, from []ast.Expr) {
+	if decl.Tok != token.VAR || len(decl.Specs) != 1 {
+		return nil, nil
+	}
+	spec := decl.Specs[0].(*ast.ValueSpec)
+	if len(spec.Names) != len(spec.Values) {
+		return nil, nil
+	}
+	for _, name := range spec.Names {
+		names = append(names, name)
+	}
+	return names, spec.Values
 }
 
 // noteGivenOnly notes the parameters that no call gives a variable, so that a
@@ -1002,27 +1195,16 @@ func (n *neutraliser) settledBy(c *assertion, cond ast.Expr, stack []ast.Node) [
 	defer func() { n.here = nil }()
 	asked := n.asks(cond, c.want)
 	all := slices.Clone(asked)
-	if at := len(stack) - 1; at > 0 {
-		if by, ok := stack[at].(*ast.IfStmt); ok {
-			all = append(all, n.alongside(by, listOf(stack[at-1]), asked)...)
-		}
+	if by, ok := stack[len(stack)-1].(*ast.IfStmt); ok {
+		all = append(all, n.alongside(by, listOf(stack[len(stack)-2]), asked)...)
 	}
 	// What the other checks ask of other variables is settled where they are.
 	named := map[string]bool{}
-	for _, a := range asked {
-		for _, t := range []term{a.x, a.y} {
-			if t.e != nil {
-				named[n.identity(t.e)] = true
-			}
-		}
+	for _, e := range sidesOf(asked) {
+		named[n.identity(e)] = true
 	}
+	settlements := slices.DeleteFunc(n.settlements(all), func(s settlement) bool { return !named[n.identity(s.of)] })
 	params := n.paramsAround(stack)
-	var settlements []settlement
-	for _, s := range n.settlements(all) {
-		if named[n.identity(s.of)] {
-			settlements = append(settlements, s)
-		}
-	}
 	var out []settling
 	for _, s := range append(settlements, n.narrowed(cond.Pos(), settlements)...) {
 		if root := n.root(s.of); root == nil || slices.Contains(params, n.key(root)) && !n.ownParameter(root) {
@@ -1061,19 +1243,22 @@ func (n *neutraliser) settlingWith(s settlement, t string, doubts keys, asked as
 // that is given its address to read it only does not.
 func (n *neutraliser) writtenIn(node ast.Expr, of ast.Expr) bool {
 	root := n.root(of)
-	if call, ok := node.(*ast.CallExpr); ok && root != nil {
-		fn, in := n.walked.functionOf(call.Fun)
-		into := n.walked.pointers(call, fn, in)
-		for i, arg := range call.Args {
-			read := into[i] != "" && len(n.valuesOfKey(into[i]).written) == 0
-			if !read && n.writtenIn(arg, of) {
-				return true
-			}
-		}
-		return fn == nil && n.writtenIn(call.Fun, of) ||
-			fn != nil && slices.ContainsFunc(n.walked.writesOutside(pendingWalk{fn, in}), func(path string) bool { return rootOf(path) == n.key(root) })
+	if root == nil {
+		return false
 	}
-	return root != nil && slices.ContainsFunc(n.walked.writesIn(node), func(path string) bool { return rootOf(path) == n.key(root) })
+	mine := func(path string) bool { return rootOf(path) == n.key(root) }
+	call, ok := node.(*ast.CallExpr)
+	if !ok {
+		return slices.ContainsFunc(n.walked.writesIn(node), mine)
+	}
+	fn, in := n.walked.functionOf(call.Fun)
+	if slices.ContainsFunc(n.notOnlyRead(call, fn, in), func(arg ast.Expr) bool { return n.writtenIn(arg, of) }) {
+		return true
+	}
+	if fn == nil {
+		return n.writtenIn(call.Fun, of)
+	}
+	return slices.ContainsFunc(n.walked.writesOutside(pendingWalk{fn, in}), mine)
 }
 
 // leftBy gives the variables that a statement writes, by its subtests too, the one
@@ -1098,6 +1283,19 @@ type declaration struct {
 	in   *packages.Package
 }
 
+// notOnlyRead are the arguments of the call but for the addresses that the function
+// only reads from.
+func (n *neutraliser) notOnlyRead(call *ast.CallExpr, fn ast.Node, in *packages.Package) []ast.Expr {
+	into := n.walked.pointers(call, fn, in)
+	var out []ast.Expr
+	for i, arg := range call.Args {
+		if into[i] == "" || len(n.valuesOfKey(into[i]).written) > 0 {
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
 // required are the comparisons that a function of the test files asks of what it
 // is given, whenever it is called: those of its own checks, and of the functions
 // that it always calls, up to where it may leave.
@@ -1108,93 +1306,40 @@ func (n *neutraliser) required(name string, seen map[string]bool) []demand {
 	}
 	seen[name] = true
 	defer delete(seen, name)
-	var body *ast.BlockStmt
-	switch node := fn.node.(type) {
-	case *ast.FuncDecl:
-		body = node.Body
-	case *ast.FuncLit:
-		body = node.Body
-	}
 	outer, outerPkg := n.info, n.pkg
 	n.in(fn.in)
 	defer func() { n.info, n.pkg = outer, outerPkg }()
-	params := n.params[name]
 	var out []demand
-	keep := func(asked []demand, before token.Pos) {
-		for _, c := range asked {
-			// Only what was given, as it was given.
-			given := func(t term) (term, bool) {
-				if t.e == nil {
-					return t, true
-				}
-				e, deref := t.e, false
-				if star, ok := e.(*ast.StarExpr); ok {
-					e, deref = star.X, true
-				}
-				v := n.plain(e)
-				if v == nil {
-					return t, false
-				}
-				i := slices.Index(params, n.key(v))
-				g := n.given[n.key(v)]
-				// A write through a pointer after the check is one to the caller's.
-				if i < 0 || g != nil && slices.ContainsFunc(g.written, func(p token.Pos) bool { return deref || p < before }) {
-					return t, false
-				}
-				return term{param: i + 1, deref: deref}, true
-			}
-			x, okX := given(c.x)
-			y, okY := given(c.y)
-			if okX && okY {
-				out = append(out, demand{x: x, y: y, op: c.op})
-			}
-		}
-	}
-	for _, s := range body.List {
-		switch s := s.(type) {
-		case *ast.IfStmt:
-			if c := n.checks[n.at(s)]; c != nil && s.Init == nil {
-				keep(n.asks(s.Cond, c.want), s.Pos())
-				if n.guards[n.at(s)] {
-					return out
-				}
-				continue
-			}
-		case *ast.ExprStmt:
-			if call, ok := s.X.(*ast.CallExpr); ok {
-				keep(n.requiredOf(call, seen), s.Pos())
-			}
-		}
-		if mayLeave(s) {
+	for _, s := range bodyOf(fn.node).List {
+		asked, ends := n.requiredIn(s, seen)
+		out = append(out, givenOnly(asked, func(t term) (term, bool) { return n.asGiven(t, n.params[name], s.Pos()) })...)
+		if ends {
 			break
 		}
 	}
 	return out
 }
 
-// requiredOf is what the function that is called asks of the call's arguments.
-func (n *neutraliser) requiredOf(call *ast.CallExpr, seen map[string]bool) []demand {
-	name := n.called(call)
-	if call.Ellipsis.IsValid() {
-		return nil
-	}
-	var out []demand
-	for _, c := range n.required(name, seen) {
-		given := func(t term) (term, bool) {
-			switch {
-			case t.param == 0:
-				return t, true
-			case t.param > len(call.Args):
-				return t, false
-			case !t.deref:
-				return n.term(call.Args[t.param-1]), true
-			}
-			address, ok := ast.Unparen(call.Args[t.param-1]).(*ast.UnaryExpr)
-			if !ok || address.Op != token.AND {
-				return t, false
-			}
-			return n.term(address.X), true
+// requiredIn is what a statement of a function asks, and whether the function may
+// end there.
+func (n *neutraliser) requiredIn(s ast.Stmt, seen map[string]bool) (asked []demand, ends bool) {
+	switch s := s.(type) {
+	case *ast.IfStmt:
+		if c := n.checks[n.at(s)]; c != nil && s.Init == nil {
+			return n.asks(s.Cond, c.want), n.guards[n.at(s)]
 		}
+	case *ast.ExprStmt:
+		if call, ok := s.X.(*ast.CallExpr); ok {
+			asked = n.requiredOf(call, seen)
+		}
+	}
+	return asked, mayLeave(s)
+}
+
+// givenOnly are the comparisons whose sides both are there, as they are given.
+func givenOnly(asked []demand, given func(term) (term, bool)) []demand {
+	var out []demand
+	for _, c := range asked {
 		x, okX := given(c.x)
 		y, okY := given(c.y)
 		if okX && okY {
@@ -1204,61 +1349,67 @@ func (n *neutraliser) requiredOf(call *ast.CallExpr, seen map[string]bool) []dem
 	return out
 }
 
+// asGiven is the side of a comparison as a parameter, false when it is not one, or
+// not as it was given.
+func (n *neutraliser) asGiven(t term, params []string, before token.Pos) (term, bool) {
+	if t.e == nil {
+		return t, true
+	}
+	e, deref := t.e, false
+	if star, ok := e.(*ast.StarExpr); ok {
+		e, deref = star.X, true
+	}
+	v := n.plain(e)
+	if v == nil {
+		return t, false
+	}
+	i := slices.Index(params, n.key(v))
+	// A write through a pointer after the check is one to the caller's.
+	if i < 0 || slices.ContainsFunc(n.valuesOf(v).written, func(p token.Pos) bool { return deref || p < before }) {
+		return t, false
+	}
+	return term{param: i + 1, deref: deref}, true
+}
+
+// requiredOf is what the function that is called asks of the call's arguments.
+func (n *neutraliser) requiredOf(call *ast.CallExpr, seen map[string]bool) []demand {
+	if call.Ellipsis.IsValid() {
+		return nil
+	}
+	return givenOnly(n.required(n.called(call), seen), func(t term) (term, bool) {
+		switch {
+		case t.param == 0:
+			return t, true
+		case t.param > len(call.Args):
+			return t, false
+		case !t.deref:
+			return n.term(call.Args[t.param-1]), true
+		}
+		address, ok := ast.Unparen(call.Args[t.param-1]).(*ast.UnaryExpr)
+		if !ok || address.Op != token.AND {
+			return t, false
+		}
+		return n.term(address.X), true
+	})
+}
+
 // settleTag has a switch on a variable take no case that fails a subtest, where
 // only one value takes none: `default:` beside `case 0:`, or `case -1:` for a
 // variable that is given -1 and 0. What the switch looked at is in doubt then, but
 // for the variable.
 func (n *neutraliser) settleTag(s *ast.SwitchStmt, stack []ast.Node) {
-	var fails ast.Expr // what a failing clause fails
-	var passing, failing []ast.Expr
-	byDefault := false
-	for _, clause := range s.Body.List {
-		clause := clause.(*ast.CaseClause)
-		if slices.ContainsFunc(clause.Body, isFallthrough) {
-			return
-		}
-		t := n.fails(clause.Body)
-		switch {
-		case t == nil:
-			passing = append(passing, clause.List...)
-			continue
-		case clause.List == nil:
-			byDefault = true
-		default:
-			failing = append(failing, clause.List...)
-		}
-		fails = t
-	}
+	fails, asked := n.asksOfTag(s)
 	if fails == nil {
 		return
-	}
-	var asked []demand
-	switch {
-	case byDefault && len(passing) == 1:
-		asked = []demand{{x: n.term(s.Tag), y: n.term(passing[0]), op: token.EQL}}
-	case !byDefault:
-		for _, value := range failing {
-			asked = append(asked, demand{x: n.term(s.Tag), y: n.term(value), op: token.NEQ})
-		}
 	}
 	n.here = n.walked.passageAt(s)
 	defer func() { n.here = nil }()
 	home := n.home(stack)
 	doubts := n.lookedAt(s.Tag, home, s.Tag.Pos())
 	doubts.add(n.alike(doubts, home, s, stack)...)
-	t := "nil"
-	if fails != theRunning && n.visible(fails, s.Tag.Pos()) {
-		t = n.text(fails)
-	}
+	t := n.textAt(fails, s.Tag.Pos())
 	settlements, params := n.settlements(asked), n.paramsAround(stack)
-	for _, other := range n.narrowed(s.Tag.Pos(), settlements) {
-		if v := n.plain(other.of); slices.Contains(params, n.key(v)) && !n.ownParameter(v) || n.plain(s.Tag) == v {
-			continue
-		}
-		for _, call := range n.settlingWith(other, t, doubts, s.Tag, stack) {
-			n.around(s.Tag, call.before, call.after)
-		}
-	}
+	n.settleBesideTag(s, n.narrowed(s.Tag.Pos(), settlements), params, t, doubts, stack)
 	for _, settled := range settlements {
 		root := n.root(settled.of)
 		if ast.Unparen(s.Tag) != settled.of || root == nil || slices.Contains(params, n.key(root)) {
@@ -1272,6 +1423,65 @@ func (n *neutraliser) settleTag(s *ast.SwitchStmt, stack []ast.Node) {
 	}
 }
 
+// textAt is the test that fails as it is named at the place, nil in Go where it has
+// no name.
+func (n *neutraliser) textAt(fails ast.Expr, at token.Pos) string {
+	if fails == theRunning || !n.visible(fails, at) {
+		return "nil"
+	}
+	return n.text(fails)
+}
+
+// settleBesideTag settles the variables that have one value on the ways past the
+// switch, beside the one that it is on.
+func (n *neutraliser) settleBesideTag(s *ast.SwitchStmt, others []settlement, params []string, t string, doubts keys, stack []ast.Node) {
+	for _, other := range others {
+		v := n.plain(other.of)
+		if slices.Contains(params, n.key(v)) && !n.ownParameter(v) || n.plain(s.Tag) == v {
+			continue
+		}
+		for _, call := range n.settlingWith(other, t, doubts, s.Tag, stack) {
+			n.around(s.Tag, call.before, call.after)
+		}
+	}
+}
+
+// asksOfTag is what a clause of the switch fails, nil when none does, and the
+// comparisons of the tag that hold when none of those clauses is taken.
+func (n *neutraliser) asksOfTag(s *ast.SwitchStmt) (fails ast.Expr, asked []demand) {
+	var passing, failing []ast.Expr
+	byDefault := false
+	for _, clause := range s.Body.List {
+		clause := clause.(*ast.CaseClause)
+		if slices.ContainsFunc(clause.Body, isFallthrough) {
+			return nil, nil
+		}
+		t := n.fails(clause.Body)
+		if t == nil {
+			passing = append(passing, clause.List...)
+			continue
+		}
+		fails, byDefault = t, byDefault || clause.List == nil
+		failing = append(failing, clause.List...)
+	}
+	if !byDefault {
+		return fails, n.tagged(s.Tag, token.NEQ, failing)
+	}
+	if len(passing) != 1 {
+		return fails, nil
+	}
+	return fails, n.tagged(s.Tag, token.EQL, passing)
+}
+
+// tagged are the comparisons of the tag with each of the values.
+func (n *neutraliser) tagged(tag ast.Expr, op token.Token, values []ast.Expr) []demand {
+	asked := make([]demand, len(values))
+	for i, value := range values {
+		asked[i] = demand{x: n.term(tag), y: n.term(value), op: op}
+	}
+	return asked
+}
+
 func isFallthrough(s ast.Stmt) bool {
 	b, ok := s.(*ast.BranchStmt)
 	return ok && b.Tok == token.FALLTHROUGH
@@ -1281,16 +1491,8 @@ func isFallthrough(s ast.Stmt) bool {
 // its checks leave them, once the statement of the call is done: the checks have
 // put in doubt what they looked at, and what came with it.
 func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
-	at := len(stack) - 1
-	for at > 0 && !inList(stack[:at+1]) {
-		if _, literal := stack[at].(*ast.FuncLit); literal {
-			return
-		}
-		at--
-	}
-	switch stack[at].(type) {
-	case *ast.ExprStmt, *ast.AssignStmt, *ast.DeclStmt:
-	default:
+	at := statementAround(stack)
+	if at < 0 {
 		return
 	}
 	if fn, _ := n.walked.functionOf(call.Fun); fn != nil {
@@ -1299,42 +1501,64 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 	}
 	settlements := n.settlements(n.requiredOf(call, map[string]bool{}))
 	settlements = append(settlements, n.narrowed(call.Pos(), settlements)...)
-	if len(settlements) == 0 {
-		return
-	}
 	t := "nil"
 	if i := slices.IndexFunc(call.Args, n.testing); i >= 0 {
 		t = n.text(call.Args[i])
 	}
-	end := stack[at].End()
 	writes := n.writesOf(stack[at])
 	for _, s := range settlements {
 		root := n.root(s.of)
-		if root == nil {
-			continue
-		}
 		// What the statement itself sets is as it leaves it.
-		if a, ok := stack[at].(*ast.AssignStmt); ok && writes[n.key(root)] &&
-			slices.ContainsFunc(a.Lhs, func(e ast.Expr) bool { return n.root(e) == root }) {
+		if root == nil || writes[n.key(root)] && n.assigns(stack[at], root) {
 			continue
 		}
-		companions := n.lookedAt(s.of, n.home(stack), call.Pos())
-		companions.add(n.alike(companions, n.home(stack), stack[at], stack[:at+1])...)
-		reached := n.at(call)
-		after, apart := "AloneSettle("+t+", true", n.writtenIn(call, s.of)
-		if !apart && n.settleEarly(s, t, reached, companions, stack[:at+1], false) {
-			after = fmt.Sprintf("AloneReached(%s, %q, true", t, reached)
-		}
-		doubted := n.doubted(n.writtenKeys(s.of))
-		settle := func(name string, numbers keys) {
-			n.insert(end, fmt.Sprintf("; if %s { %s.%s, %s, %s) }",
-				doubted, runtimeOf, after, assigning(name, s.value), n.numbersOf(numbers)))
-		}
-		if v := n.plain(s.of); v != nil && !apart {
-			for _, other := range n.sameAs(v, before(stack[:at+1]), call.Pos()) {
-				settle(other.Name(), keys{n.key(other)})
-			}
-		}
-		settle(s.name, n.numbersFor(s.of))
+		n.settleArgument(call, s, t, stack[:at+1])
 	}
+}
+
+// statementAround is the place in the stack of the statement of a list that its
+// end is part of, -1 when a function literal is between, or the statement is
+// another than an expression, an assignment or a declaration.
+func statementAround(stack []ast.Node) int {
+	at := len(stack) - 1
+	for at > 0 && !inList(stack[:at+1]) {
+		if _, literal := stack[at].(*ast.FuncLit); literal {
+			return -1
+		}
+		at--
+	}
+	switch stack[at].(type) {
+	case *ast.ExprStmt, *ast.AssignStmt, *ast.DeclStmt:
+		return at
+	}
+	return -1
+}
+
+// assigns: the statement is an assignment to the variable.
+func (n *neutraliser) assigns(stmt ast.Node, v *types.Var) bool {
+	a, ok := stmt.(*ast.AssignStmt)
+	return ok && slices.ContainsFunc(a.Lhs, func(e ast.Expr) bool { return n.root(e) == v })
+}
+
+// settleArgument settles one variable after the statement at the end of the stack.
+func (n *neutraliser) settleArgument(call *ast.CallExpr, s settlement, t string, stack []ast.Node) {
+	stmt := stack[len(stack)-1]
+	companions := n.lookedAt(s.of, n.home(stack), call.Pos())
+	companions.add(n.alike(companions, n.home(stack), stmt, stack)...)
+	reached := n.at(call)
+	after, apart := "AloneSettle("+t+", true", n.writtenIn(call, s.of)
+	if !apart && n.settleEarly(s, t, reached, companions, stack, false) {
+		after = fmt.Sprintf("AloneReached(%s, %q, true", t, reached)
+	}
+	doubted := n.doubted(n.writtenKeys(s.of))
+	settle := func(name string, numbers keys) {
+		n.insert(stmt.End(), fmt.Sprintf("; if %s { %s.%s, %s, %s) }",
+			doubted, runtimeOf, after, assigning(name, s.value), n.numbersOf(numbers)))
+	}
+	if v := n.plain(s.of); v != nil && !apart {
+		for _, other := range n.sameAs(v, before(stack), call.Pos()) {
+			settle(other.Name(), keys{n.key(other)})
+		}
+	}
+	settle(s.name, n.numbersFor(s.of))
 }

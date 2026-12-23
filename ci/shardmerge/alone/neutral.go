@@ -32,13 +32,9 @@ type overlayFile struct {
 // writeOverlay writes to out the overlay base with the test files of the
 // packages as the run alone of these parents has them.
 func writeOverlay(repo, base, out string, paths, parents []string, failures [][]string) error {
-	data, err := os.ReadFile(base) //nolint:gosec // G304: the overlay named on the command line
+	overlay, err := readOverlay(base)
 	if err != nil {
 		return err
-	}
-	var overlay overlayFile
-	if err := json.Unmarshal(data, &overlay); err != nil {
-		return fmt.Errorf("%s: %w", base, err)
 	}
 	fset := token.NewFileSet()
 	loaded, err := loadWithHelpers(repo, fset, paths)
@@ -49,6 +45,11 @@ func writeOverlay(repo, base, out string, paths, parents []string, failures [][]
 	if err := n.find(loaded, parents, failures); err != nil {
 		return err
 	}
+	return n.writeWith(overlay, out, loaded)
+}
+
+// writeWith writes the changed files beside out, and the overlay with them to it.
+func (n *neutraliser) writeWith(overlay overlayFile, out string, loaded []*packages.Package) error {
 	dir, err := filepath.Abs(filepath.Dir(out))
 	if err != nil {
 		return err
@@ -58,28 +59,47 @@ func writeOverlay(repo, base, out string, paths, parents []string, failures [][]
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := n.writeChanged(root, dir, loaded, overlay); err != nil {
+		return err
+	}
+	data, err := json.Marshal(overlay)
+	if err != nil {
+		return err
+	}
+	return root.WriteFile(filepath.Base(out), data, 0o600)
+}
+
+func readOverlay(base string) (overlay overlayFile, err error) {
+	data, err := os.ReadFile(base) //nolint:gosec // G304: the overlay named on the command line
+	if err == nil {
+		err = json.Unmarshal(data, &overlay)
+	}
+	if err != nil {
+		return overlay, fmt.Errorf("%s: %w", base, err)
+	}
+	return overlay, nil
+}
+
+// writeChanged writes the changed test files into the directory, and what each
+// stands for into the overlay.
+func (n *neutraliser) writeChanged(root *os.Root, dir string, loaded []*packages.Package, overlay overlayFile) error {
 	seen := map[string]bool{}
 	for _, p := range loaded {
 		n.in(p)
 		for _, file := range p.Syntax {
-			name := fset.Position(file.FileStart).Filename
+			name := n.fset.Position(file.FileStart).Filename
 			if !ofTest(name, file) || seen[name] {
 				continue
 			}
 			seen[name] = true
-			changed := n.rewrite(file, n.sources[name])
 			to := fmt.Sprintf("alone%d_test.go", len(seen))
-			if err := root.WriteFile(to, changed, 0o600); err != nil {
+			if err := root.WriteFile(to, n.rewrite(file, n.sources[name]), 0o600); err != nil {
 				return err
 			}
 			overlay.Replace[name] = filepath.Join(dir, to)
 		}
 	}
-	data, err = json.Marshal(overlay)
-	if err != nil {
-		return err
-	}
-	return root.WriteFile(filepath.Base(out), data, 0o600)
+	return nil
 }
 
 // loadWithHelpers is the packages and those of the checkout that they are built
@@ -186,16 +206,7 @@ func (n *neutraliser) rewrite(file *ast.File, src []byte) []byte {
 				n.changeFunction(node, node.Type, node.Body)
 			}
 		case ast.Expr:
-			switch e := node.(type) {
-			case *ast.CallExpr:
-				n.tellGiven(e, stack)
-				n.settleArguments(e, stack)
-			case *ast.FuncLit:
-				n.changeFunction(e, e.Type, e.Body)
-			}
-			if !n.valued[node] && isCondition(node) {
-				n.value(node, wayUnknown, stack)
-			}
+			n.changeExpression(node, stack)
 		}
 		return true
 	})
@@ -211,6 +222,19 @@ func (n *neutraliser) rewrite(file *ast.File, src []byte) []byte {
 	}
 	out = append(out, src[done:]...)
 	return n.told(out, n.fset.Position(file.FileStart).Filename)
+}
+
+func (n *neutraliser) changeExpression(e ast.Expr, stack []ast.Node) {
+	switch e := e.(type) {
+	case *ast.CallExpr:
+		n.tellGiven(e, stack)
+		n.settleArguments(e, stack)
+	case *ast.FuncLit:
+		n.changeFunction(e, e.Type, e.Body)
+	}
+	if !n.valued[e] && isCondition(e) {
+		n.value(e, wayUnknown, stack)
+	}
 }
 
 // told is the file with what the runtime has to know of it at its end.
@@ -266,29 +290,50 @@ func (n *neutraliser) changeStatement(stmt ast.Stmt, stack []ast.Node) {
 		n.held(n.checks[n.at(stmt)], stmt.Cond, n.failsBy(stmt), n.effects(stmt.Init, stack), stack)
 		n.leftBy(stmt, stack)
 	case *ast.LabeledStmt:
-		if empty, ok := stmt.Stmt.(*ast.EmptyStmt); ok && empty.Implicit {
-			n.insertAs(stmt.Colon+1, closing, 1, ";") // noteLabels
-		}
+		n.partLabel(stmt)
+	case *ast.ReturnStmt:
+		n.changeReturn(stmt, stack)
+	case *ast.ForStmt, *ast.SwitchStmt, *ast.RangeStmt, *ast.CommClause:
+		n.changeBranching(stmt, stack)
+	case *ast.ExprStmt:
+		n.unlessGivenDoubted(stmt, stack)
+		n.after(stmt, stack)
+	case *ast.AssignStmt, *ast.DeclStmt, *ast.IncDecStmt, *ast.SendStmt:
+		n.after(stmt, stack)
+	}
+}
+
+// partLabel parts the statement from its label where noteLabels did.
+func (n *neutraliser) partLabel(stmt *ast.LabeledStmt) {
+	if empty, ok := stmt.Stmt.(*ast.EmptyStmt); ok && empty.Implicit {
+		n.insertAs(stmt.Colon+1, closing, 1, ";")
+	}
+}
+
+// changeBranching changes a loop, a switch or a case of a select.
+func (n *neutraliser) changeBranching(stmt ast.Stmt, stack []ast.Node) {
+	switch stmt := stmt.(type) {
 	case *ast.ForStmt:
 		// A guess could keep the loop going for good.
 		n.skip(stmt.Cond)
 	case *ast.SwitchStmt:
 		n.changeSwitch(stmt, stack)
-	case *ast.CommClause:
-		n.say(stmt.Colon+1, n.effects(stmt.Comm, stack))
 	case *ast.RangeStmt:
 		n.changeRange(stmt, stack)
-	case *ast.ReturnStmt:
-		n.changeReturn(stmt, stack)
-	case *ast.ExprStmt:
-		if call, ok := stmt.X.(*ast.CallExpr); ok && n.isForeign(call) {
-			if i := slices.IndexFunc(call.Args, n.testing); i >= 0 {
-				n.unlessDoubted(stmt, call.Args[i], n.readsOf(call, stack).all(), stack)
-			}
-		}
-		n.after(stmt, stack)
-	case *ast.AssignStmt, *ast.DeclStmt, *ast.IncDecStmt, *ast.SendStmt:
-		n.after(stmt, stack)
+	case *ast.CommClause:
+		n.say(stmt.Colon+1, n.effects(stmt.Comm, stack))
+	}
+}
+
+// unlessGivenDoubted: a foreign function that is given the test may fail it for what
+// it is given besides, so it is left out when that is in doubt.
+func (n *neutraliser) unlessGivenDoubted(stmt *ast.ExprStmt, stack []ast.Node) {
+	call, ok := stmt.X.(*ast.CallExpr)
+	if !ok || !n.isForeign(call) {
+		return
+	}
+	if i := slices.IndexFunc(call.Args, n.testing); i >= 0 {
+		n.unlessDoubted(stmt, call.Args[i], n.readsOf(call, stack).all(), stack)
 	}
 }
 
@@ -304,19 +349,21 @@ func (n *neutraliser) after(stmt ast.Stmt, stack []ast.Node) {
 // beforeFailing: a failing statement that no check decides on, and one whose
 // message is made of what may not be there.
 func (n *neutraliser) beforeFailing(stmt ast.Stmt, stack []ast.Node) {
-	if t, ok := n.strays[n.at(stmt)]; ok && inList(stack) && n.failing(stmt) != nil {
+	fails := n.failing(stmt)
+	if fails == nil || !inList(stack) {
+		return
+	}
+	if t, ok := n.strays[n.at(stmt)]; ok {
 		n.insert(stmt.Pos(), runtimeOf+".AloneStray("+t+"); ")
 	}
-	if t := n.failing(stmt); t != nil && inList(stack) {
-		var on keys
-		if call := callOf(stmt); call != nil {
-			for _, arg := range call.Args {
-				on.add(n.readsOf(arg, stack).variables...)
-			}
+	var on keys
+	if call := callOf(stmt); call != nil {
+		for _, arg := range call.Args {
+			on.add(n.readsOf(arg, stack).variables...)
 		}
-		if len(on) > 0 {
-			n.insert(stmt.Pos(), "if "+n.doubted(on)+" { "+runtimeOf+".AloneFails("+n.text(t)+") }; ")
-		}
+	}
+	if len(on) > 0 {
+		n.insert(stmt.Pos(), "if "+n.doubted(on)+" { "+runtimeOf+".AloneFails("+n.text(fails)+") }; ")
 	}
 }
 
@@ -356,40 +403,41 @@ func (n *neutraliser) changeRange(s *ast.RangeStmt, stack []ast.Node) {
 
 // changeReturn says what is in doubt of what a function returns.
 func (n *neutraliser) changeReturn(s *ast.ReturnStmt, stack []ast.Node) {
-	at := len(stack) - 1
-	for !isFunction(stack[at]) {
-		at--
-	}
-	name := n.names[n.at(stack[at])]
-	var of *ast.FuncType
-	switch fn := stack[at].(type) {
-	case *ast.FuncDecl:
-		of = fn.Type
-	case *ast.FuncLit:
-		of = fn.Type
-	}
-	if len(s.Results) == 0 && name != "" {
-		for i, key := range n.namesOf(of.Results) {
-			n.say(s.Pos(), []string{n.setTo(resultKey(name, i), keys{key})})
-		}
+	fn := innermostFunction(stack)
+	name := n.names[n.at(fn)]
+	if len(s.Results) == 0 {
+		n.sayNamedResults(s, fn, name)
 	}
 	for i, result := range s.Results {
-		t := n.info.Types[result]
-		if _, all := t.Type.(*types.Tuple); all {
+		if _, all := n.info.Types[result].Type.(*types.Tuple); all {
 			return
 		}
 		if name != "" {
-			said := n.setTo(resultKey(name, i), n.readsOf(result, stack).all())
-			if t.Value != nil || t.IsNil() {
-				n.say(s.Pos(), []string{said})
-			} else {
-				n.around(result, runtimeOf+".AloneArgument(", ", "+said+")")
-			}
+			n.sayReturned(s, result, n.setTo(resultKey(name, i), n.readsOf(result, stack).all()))
 		}
 		if n.plainBool(result) {
 			n.value(result, wayUnknown, stack)
 		}
 	}
+}
+
+// sayNamedResults is changeReturn for a return without values.
+func (n *neutraliser) sayNamedResults(s *ast.ReturnStmt, fn ast.Node, name string) {
+	of, _ := signatureOf(fn)
+	for i, key := range n.namesOf(of.Results) {
+		if name != "" {
+			n.say(s.Pos(), []string{n.setTo(resultKey(name, i), keys{key})})
+		}
+	}
+}
+
+// sayReturned says it when the result was worked out.
+func (n *neutraliser) sayReturned(s *ast.ReturnStmt, result ast.Expr, said string) {
+	if t := n.info.Types[result]; t.Value != nil || t.IsNil() {
+		n.say(s.Pos(), []string{said})
+		return
+	}
+	n.around(result, runtimeOf+".AloneArgument(", ", "+said+")")
 }
 
 // tellGiven has a call of a function of the test files say which parameters it
@@ -400,26 +448,19 @@ func (n *neutraliser) tellGiven(call *ast.CallExpr, stack []ast.Node) {
 	if params == nil && !n.unnamed(call) {
 		return
 	}
-	if len(stack) > 1 && n.resultsOf(call) == 1 {
-		switch stack[len(stack)-2].(type) {
-		case *ast.GoStmt, *ast.DeferStmt, *ast.ExprStmt:
-		default:
-			// What a check in it looked at is in doubt, so what it is told of is too.
-			said := n.effectsOfCall(call, stack)
-			if params != nil {
-				said = append(said, n.setTo(n.siteKey(call), keys{resultKey(name, 0)}))
-			}
-			if len(said) > 0 {
-				n.around(call, runtimeOf+".AloneArgument(", ", "+strings.Join(said, ", ")+")")
-			}
-		}
+	if n.resultUsed(call, stack) {
+		n.tellResult(call, stack)
 	}
-	if params == nil {
-		if home := n.home(stack); home != nil && len(n.failedOn(call, home)) > 0 {
-			n.around(call.Fun, runtimeOf+".AloneArgument(", fmt.Sprintf(", %s.AloneCalls(%d))", runtimeOf, n.number("call "+n.at(call.Fun))))
-		}
-		return
+	if params != nil {
+		n.tellParameters(call, params, stack)
+	} else if home := n.home(stack); home != nil && len(n.failedOn(call, home)) > 0 {
+		n.around(call.Fun, runtimeOf+".AloneArgument(", fmt.Sprintf(", %s.AloneCalls(%d))", runtimeOf, n.number("call "+n.at(call.Fun))))
 	}
+}
+
+// tellParameters says it of the parameters and the receiver.
+func (n *neutraliser) tellParameters(call *ast.CallExpr, params []string, stack []ast.Node) {
+	name := n.called(call)
 	var told []string
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.receivers[name] != "" {
 		told = n.tell(n.receivers[name], []ast.Expr{sel.X}, stack)
@@ -435,6 +476,30 @@ func (n *neutraliser) tellGiven(call *ast.CallExpr, stack []ast.Node) {
 		told = append(told, n.tell(p, args, stack)...)
 	}
 	n.tellWith(call, told, stack)
+}
+
+// resultUsed: the call gives one result, to something that is around it.
+func (n *neutraliser) resultUsed(call *ast.CallExpr, stack []ast.Node) bool {
+	if len(stack) < 2 || n.resultsOf(call) != 1 {
+		return false
+	}
+	switch stack[len(stack)-2].(type) {
+	case *ast.GoStmt, *ast.DeferStmt, *ast.ExprStmt:
+		return false
+	}
+	return true
+}
+
+// tellResult: what a check in the call looked at is in doubt, so what it is told of
+// is too.
+func (n *neutraliser) tellResult(call *ast.CallExpr, stack []ast.Node) {
+	said := n.effectsOfCall(call, stack)
+	if name := n.called(call); n.params[name] != nil {
+		said = append(said, n.setTo(n.siteKey(call), keys{resultKey(name, 0)}))
+	}
+	if len(said) > 0 {
+		n.around(call, runtimeOf+".AloneArgument(", ", "+strings.Join(said, ", ")+")")
+	}
 }
 
 // tell is what a parameter is given: one value, or several for the last one.
@@ -594,34 +659,46 @@ func (n *neutraliser) side(e ast.Expr, turned bool, alone string, stack []ast.No
 		}
 	case *ast.BinaryExpr:
 		if logical(x.Op) {
-			if both := (x.Op == token.LAND) != turned; both && alone == "true" {
-				alone = n.allDoubted(x, stack)
-			}
-			n.side(x.X, turned, alone, stack)
-			n.side(x.Y, turned, alone, stack)
+			n.bothSides(x, turned, alone, stack)
 			return
 		}
 	}
-	on := n.readsOfSide(e, stack)
-	if len(on.all()) == 0 || !n.plainBool(e) {
-		return
+	if n.plainBool(e) {
+		n.guessSide(e, n.guessOf(e, turned, alone), n.readsOfSide(e, stack))
 	}
+}
+
+// bothSides is side for each of the two.
+func (n *neutraliser) bothSides(x *ast.BinaryExpr, turned bool, alone string, stack []ast.Node) {
+	if both := (x.Op == token.LAND) != turned; both && alone == "true" {
+		alone = n.allDoubted(x, stack)
+	}
+	n.side(x.X, turned, alone, stack)
+	n.side(x.Y, turned, alone, stack)
+}
+
+// guessOf is what the side comes to when it is in doubt, in Go.
+func (n *neutraliser) guessOf(e ast.Expr, turned bool, alone string) string {
 	guess := fmt.Sprint(n.guess(e))
 	key, opposite := n.sideKey(e)
 	settled, asked := n.settled[key]
 	switch safe := fmt.Sprint(turned); {
 	case asked:
-		guess = fmt.Sprint(settled != opposite)
+		return fmt.Sprint(settled != opposite)
 	case guess == safe || alone == "true":
-		guess = safe
+		return safe
 	case alone == "false":
+		return guess
 	case turned:
-		guess = alone
-	default:
-		guess = "!(" + alone + ")"
+		return alone
 	}
+	return "!(" + alone + ")"
+}
+
+// guessSide has the side come to the guess when something that it reads is in doubt.
+func (n *neutraliser) guessSide(e ast.Expr, guess string, on reads) {
 	// What a call returns is known after it only, and what it does is not left out.
-	if len(on.results) > 0 || n.works(e) {
+	if len(on.results) > 0 || len(on.variables) > 0 && n.works(e) {
 		n.around(e, runtimeOf+".AloneSide(", ", "+guess+", "+n.doubted(on.all())+")")
 		return
 	}
@@ -657,14 +734,18 @@ func (n *neutraliser) allDoubted(e ast.Expr, stack []ast.Node) string {
 		}
 	case *ast.BinaryExpr:
 		if logical(x.Op) {
-			a, b := n.allDoubted(x.X, stack), n.allDoubted(x.Y, stack)
-			if a == "false" || b == "false" {
-				return "false"
-			}
-			return a + " && " + b
+			return bothOf(n.allDoubted(x.X, stack), n.allDoubted(x.Y, stack))
 		}
 	}
 	return n.doubted(n.readsOfSide(e, stack).variables)
+}
+
+// bothOf is a && b, in Go.
+func bothOf(a, b string) string {
+	if a == "false" || b == "false" {
+		return "false"
+	}
+	return a + " && " + b
 }
 
 // readsOfSide: a comparison is made of what it compares.
@@ -690,6 +771,10 @@ func (n *neutraliser) guess(e ast.Expr) bool {
 	if n.info.Types[value].Value != nil || n.isZero(value) {
 		value, other, op = other, value, mirrored(op)
 	}
+	return n.guessCompared(value, op, other)
+}
+
+func (n *neutraliser) guessCompared(value ast.Expr, op token.Token, other ast.Expr) bool {
 	zero := n.isZero(other)
 	switch op {
 	case token.EQL:
@@ -697,12 +782,13 @@ func (n *neutraliser) guess(e ast.Expr) bool {
 	case token.NEQ:
 		return zero && !n.isError(value)
 	case token.LSS:
-		c := n.info.Types[other].Value
-		return !zero && (c == nil || !constant.Compare(c, token.EQL, constant.MakeInt64(1)))
-	case token.LEQ:
-		return !zero
+		return !zero && !isOne(n.info.Types[other].Value)
 	}
-	return true
+	return op != token.LEQ || !zero
+}
+
+func isOne(k constant.Value) bool {
+	return k != nil && constant.Compare(k, token.EQL, constant.MakeInt64(1))
 }
 
 func mirrored(op token.Token) token.Token {

@@ -57,14 +57,10 @@ func idOf(k constant.Value) string {
 
 // allows: the bound holds for the value.
 func (b bound) allows(k constant.Value) bool {
-	same := k == b.k
-	if k != nothing && b.k != nothing {
-		number := func(k constant.Value) bool { return k.Kind() == constant.Int || k.Kind() == constant.Float }
-		if k.Kind() == b.k.Kind() || number(k) && number(b.k) {
-			return constant.Compare(k, b.op, b.k)
-		}
-		same = false
+	if ofOneKind(k, b.k) {
+		return constant.Compare(k, b.op, b.k)
 	}
+	same := k == nothing && b.k == nothing
 	switch b.op {
 	case token.EQL:
 		return same
@@ -72,6 +68,15 @@ func (b bound) allows(k constant.Value) bool {
 		return !same
 	}
 	return true
+}
+
+// ofOneKind: the two are numbers, or otherwise alike, and neither is nil.
+func ofOneKind(a, b constant.Value) bool {
+	if a == nothing || b == nothing {
+		return false
+	}
+	number := func(k constant.Value) bool { return k.Kind() == constant.Int || k.Kind() == constant.Float }
+	return a.Kind() == b.Kind() || number(a) && number(b)
 }
 
 func allow(bounds []bound, k constant.Value) bool {
@@ -96,6 +101,12 @@ func (h contents) within(b bound, whole bool) (contents, bool) {
 	if !whole {
 		return h, true
 	}
+	return h.counted()
+}
+
+// counted is each of the whole numbers that the bounds allow, when they are few,
+// and false when there is none.
+func (h contents) counted() (contents, bool) {
 	low, high := limits(h.bounds)
 	if low == nil || high == nil {
 		return h, true
@@ -121,26 +132,31 @@ func (b bound) same(other bound) bool {
 
 // limits are the least and the greatest whole number that the bounds allow.
 func limits(bounds []bound) (low, high constant.Value) {
-	one := constant.MakeInt64(1)
 	for _, b := range bounds {
-		if b.k == nothing || constant.ToInt(b.k).Kind() != constant.Int {
+		k, one := constant.ToInt(b.k), constant.MakeInt64(1)
+		if k.Kind() != constant.Int {
 			continue
 		}
-		k := constant.ToInt(b.k)
 		switch b.op {
 		case token.GTR:
-			k = constant.BinaryOp(k, token.ADD, one)
+			low = further(low, token.GTR, constant.BinaryOp(k, token.ADD, one))
+		case token.GEQ:
+			low = further(low, token.GTR, k)
 		case token.LSS:
-			k = constant.BinaryOp(k, token.SUB, one)
-		}
-		if (b.op == token.GTR || b.op == token.GEQ) && (low == nil || constant.Compare(k, token.GTR, low)) {
-			low = k
-		}
-		if (b.op == token.LSS || b.op == token.LEQ) && (high == nil || constant.Compare(k, token.LSS, high)) {
-			high = k
+			high = further(high, token.LSS, constant.BinaryOp(k, token.SUB, one))
+		case token.LEQ:
+			high = further(high, token.LSS, k)
 		}
 	}
 	return low, high
+}
+
+// further is k when it is that way from the number so far, or there is none.
+func further(so constant.Value, way token.Token, k constant.Value) constant.Value {
+	if so == nil || constant.Compare(k, way, so) {
+		return k
+	}
+	return so
 }
 
 // either is what a variable can hold that holds what one of the two does.
@@ -161,32 +177,37 @@ func eitherValue(a, b contents) contents {
 	if a.set == nil && b.set != nil {
 		a, b = b, a
 	}
+	if b.set != nil {
+		return eitherOf(a.set, b.set)
+	}
+	if a.set == nil {
+		a, b = b, a
+	}
 	var out contents
-	switch {
-	case b.set != nil:
-		out.set = slices.Clone(a.set)
-		for _, k := range b.set {
-			if !slices.ContainsFunc(out.set, bound{token.EQL, k}.allows) {
-				out.set = append(out.set, k)
-			}
+	for _, bound := range b.bounds {
+		holds := slices.ContainsFunc(a.bounds, bound.same)
+		if a.set != nil {
+			holds = !slices.ContainsFunc(a.set, func(k constant.Value) bool { return !bound.allows(k) })
 		}
-		if len(out.set) > maxValues {
-			return contents{}
-		}
-	case a.set != nil:
-		for _, bound := range b.bounds {
-			if !slices.ContainsFunc(a.set, func(k constant.Value) bool { return !bound.allows(k) }) {
-				out.bounds = append(out.bounds, bound)
-			}
-		}
-	default:
-		for _, bound := range a.bounds {
-			if slices.ContainsFunc(b.bounds, bound.same) {
-				out.bounds = append(out.bounds, bound)
-			}
+		if holds {
+			out.bounds = append(out.bounds, bound)
 		}
 	}
 	return out
+}
+
+// eitherOf is one of the values of the two, when they are few.
+func eitherOf(a, b []constant.Value) contents {
+	set := slices.Clone(a)
+	for _, k := range b {
+		if !slices.ContainsFunc(set, bound{token.EQL, k}.allows) {
+			set = append(set, k)
+		}
+	}
+	if len(set) > maxValues {
+		return contents{}
+	}
+	return contents{set: set}
 }
 
 // state is what the variables hold on a way. A field of a variable that is a
@@ -271,33 +292,49 @@ func (s *state) isLoose(path string) bool {
 func (w *walker) pathOf(e ast.Expr) string {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
-		if v := w.n.plain(x); v != nil && !w.n.testing(x) && w.ofTests(v) {
-			key := w.n.key(v)
-			w.vars[key] = v
-			return key
-		}
+		return w.variablePath(x)
 	case *ast.SelectorExpr:
-		s, whole := w.n.info.Selections[x], w.pathOf(x.X)
-		if s == nil || s.Kind() != types.FieldVal || whole == "" {
-			return ""
-		}
-		if of := w.points[whole]; of != "" {
-			return w.fieldPath(of, s)
-		}
-		if v := w.n.plain(x.X); !isPointer(w.n.info.TypeOf(x.X)) || v != nil && !w.shares[whole] {
-			return w.fieldPath(whole, s)
-		}
+		return w.selectedPath(x)
 	case *ast.IndexExpr:
-		k, whole := w.n.info.Types[x.Index].Value, w.pathOf(x.X)
-		if k != nil && whole != "" && holdsElements(w.n.info.TypeOf(x.X)) {
-			return "[" + k.ExactString() + "] of " + elementsOf(whole)
-		}
+		return w.elementPath(x)
 	case *ast.StarExpr:
 		return w.points[w.pathOf(x.X)]
 	case *ast.CallExpr:
 		if w.n.called(x) == "os.Getenv" {
 			return w.setting(x)
 		}
+	}
+	return ""
+}
+
+func (w *walker) elementPath(x *ast.IndexExpr) string {
+	k, whole := w.n.info.Types[x.Index].Value, w.pathOf(x.X)
+	if k == nil || whole == "" || !holdsElements(w.n.info.TypeOf(x.X)) {
+		return ""
+	}
+	return "[" + k.ExactString() + "] of " + elementsOf(whole)
+}
+
+func (w *walker) variablePath(x *ast.Ident) string {
+	v := w.n.plain(x)
+	if v == nil || w.n.testing(x) || !w.ofTests(v) {
+		return ""
+	}
+	key := w.n.key(v)
+	w.vars[key] = v
+	return key
+}
+
+func (w *walker) selectedPath(x *ast.SelectorExpr) string {
+	s, whole := w.n.info.Selections[x], w.pathOf(x.X)
+	if s == nil || s.Kind() != types.FieldVal || whole == "" {
+		return ""
+	}
+	if of := w.points[whole]; of != "" {
+		return w.fieldPath(of, s)
+	}
+	if v := w.n.plain(x.X); !isPointer(w.n.info.TypeOf(x.X)) || v != nil && !w.shares[whole] {
+		return w.fieldPath(whole, s)
 	}
 	return ""
 }
@@ -438,51 +475,17 @@ func (w *walker) literal(lit *ast.CompositeLit, at *state) []result {
 	if isPointer(t) {
 		t = t.Underlying().(*types.Pointer).Elem() // in a list of pointers
 	}
-	fields, list := fieldsOf(t), holdsElements(t)
-	_, byKey := t.Underlying().(*types.Map)
-	var from []ast.Expr
-	var names []string // of what is from, "" for what is not told apart
-	add := func(e ast.Expr, name string) { from, names = append(from, e), append(names, name) }
-	counted := list && !byKey
-	for i, e := range lit.Elts {
-		pair, paired := e.(*ast.KeyValueExpr)
-		switch {
-		case paired && fields != nil:
-			add(pair.Value, w.n.key(w.n.info.ObjectOf(pair.Key.(*ast.Ident))))
-		case paired:
-			counted = false
-			name := ""
-			if k := w.n.info.Types[pair.Key].Value; k != nil {
-				name = "[" + k.ExactString() + "] of elements"
-			}
-			add(pair.Key, "")
-			add(pair.Value, name)
-		case fields != nil && i < len(fields):
-			add(e, w.n.key(fields[i]))
-		default:
-			add(e, fmt.Sprintf("[%d] of elements", i))
-		}
-	}
+	from, names, counted := w.written(lit, t)
 	out := w.evalAll(from, at)
 	for i, r := range out {
 		h := notNil()
 		h.parts = map[string]contents{}
-		if fields != nil {
+		if fieldsOf(t) != nil {
 			h.parts = w.zeroParts(t, maxNested)
 		}
 		for j, name := range names {
-			if name == "" {
-				continue
-			}
-			value := r.values[j]
-			maps.DeleteFunc(h.parts, func(part string, _ contents) bool { return part == name || strings.HasSuffix(part, " of "+name) })
-			if !value.blank() {
-				h.parts[name] = contents{set: value.set, bounds: value.bounds}
-			}
-			if !isPointer(w.n.info.TypeOf(from[j])) {
-				for part, known := range value.parts {
-					h.parts[part+" of "+name] = known
-				}
+			if name != "" {
+				h.fill(name, r.values[j], isPointer(w.n.info.TypeOf(from[j])))
 			}
 		}
 		if counted {
@@ -491,6 +494,56 @@ func (w *walker) literal(lit *ast.CompositeLit, at *state) []result {
 		out[i].values = []contents{h}
 	}
 	return out
+}
+
+// written are the expressions of a literal of the type, with the name of the part
+// that each is for, "" for what is not told apart. counted: it is a list with as
+// many elements.
+func (w *walker) written(lit *ast.CompositeLit, t types.Type) (from []ast.Expr, names []string, counted bool) {
+	add := func(e ast.Expr, name string) { from, names = append(from, e), append(names, name) }
+	fields := fieldsOf(t)
+	_, byKey := t.Underlying().(*types.Map)
+	counted = holdsElements(t) && !byKey
+	for i, e := range lit.Elts {
+		pair, paired := e.(*ast.KeyValueExpr)
+		switch {
+		case paired && fields != nil:
+			add(pair.Value, w.n.key(w.n.info.ObjectOf(pair.Key.(*ast.Ident))))
+		case paired:
+			counted = false
+			add(pair.Key, "")
+			add(pair.Value, w.elementNamed(pair.Key))
+		case i < len(fields):
+			add(e, w.n.key(fields[i]))
+		default:
+			add(e, fmt.Sprintf("[%d] of elements", i))
+		}
+	}
+	return from, names, counted
+}
+
+// elementNamed is the part that the element with the key is, "" for a key that is
+// not a constant.
+func (w *walker) elementNamed(key ast.Expr) string {
+	if k := w.n.info.Types[key].Value; k != nil {
+		return "[" + k.ExactString() + "] of elements"
+	}
+	return ""
+}
+
+// fill gives the part of this name the value, and what is known of the value's own
+// parts, unless it is a pointer.
+func (h contents) fill(name string, value contents, pointer bool) {
+	maps.DeleteFunc(h.parts, func(part string, _ contents) bool { return part == name || strings.HasSuffix(part, " of "+name) })
+	if !value.blank() {
+		h.parts[name] = contents{set: value.set, bounds: value.bounds}
+	}
+	if pointer {
+		return
+	}
+	for part, known := range value.parts {
+		h.parts[part+" of "+name] = known
+	}
 }
 
 func (w *walker) giveZero(at *state, name *ast.Ident) {
@@ -513,28 +566,30 @@ func (w *walker) zeroParts(of types.Type, down int) map[string]contents {
 	if down == 0 {
 		return out
 	}
-	add := func(name string, of types.Type) {
-		if zero := zeroContents(of); !zero.blank() {
-			out[name] = zero
-		}
-		for part, h := range w.zeroParts(of, down-1) {
-			out[part+" of "+name] = h
-		}
-	}
 	switch t := of.Underlying().(type) {
 	case *types.Struct:
 		for field := range t.Fields() {
-			add(w.n.key(field), field.Type())
+			w.addZero(out, w.n.key(field), field.Type(), down)
 		}
 	case *types.Array:
 		if t.Len() <= maxValues {
 			out["length of elements"] = only(constant.MakeInt64(t.Len()))
 			for i := range t.Len() {
-				add(fmt.Sprintf("[%d] of elements", i), t.Elem())
+				w.addZero(out, fmt.Sprintf("[%d] of elements", i), t.Elem(), down)
 			}
 		}
 	}
 	return out
+}
+
+// addZero adds the part of this name, and its own parts, as nothing wrote to them.
+func (w *walker) addZero(parts map[string]contents, name string, of types.Type, down int) {
+	if zero := zeroContents(of); !zero.blank() {
+		parts[name] = zero
+	}
+	for part, h := range w.zeroParts(of, down-1) {
+		parts[part+" of "+name] = h
+	}
 }
 
 func zeroContents(of types.Type) contents {
@@ -586,103 +641,136 @@ func (w *walker) eval(e ast.Expr, at *state) []result {
 	case t.IsType():
 		return one(at, contents{})
 	}
-	other := func(list ...ast.Expr) []result {
-		out := w.evalAll(list, at)
-		for i := range out {
-			out[i].values = []contents{w.unknown(t.Type)}
-		}
-		return out
-	}
 	switch x := e.(type) {
 	case *ast.ParenExpr:
 		return w.eval(x.X, at)
-	case *ast.Ident:
-		if _, ok := w.n.info.ObjectOf(x).(*types.Func); ok {
-			return one(at, notNil())
-		}
-		return w.apart(w.handedOn(at, x), w.pathOf(x), t.Type)
-	case *ast.SelectorExpr:
-		if path := w.pathOf(x); path != "" {
-			return w.apart(w.handedOn(at, x), path, t.Type)
-		}
-		if w.n.info.Selections[x] == nil {
-			return one(at, w.unknown(t.Type))
-		}
-		out := other(x.X)
-		if w.n.byPointer(x) && !w.n.testing(x.X) {
-			for i := range out {
-				out[i].at = w.addressed(out[i].at, x.X)
-			}
-		}
-		return out
-	case *ast.FuncLit:
-		if name := w.n.names[w.n.at(x)]; name != "" && !w.n.several[name] && !w.escaped[w.n.at(x)] {
-			return one(at, notNil()) // it runs where it is called
-		}
-		return one(w.escape(x, w.packageOf(), at), notNil())
 	case *ast.CallExpr:
 		return w.evalCall(x, at)
-	case *ast.BinaryExpr:
-		if isCondition(x) {
-			return w.either(x, at)
-		}
-		out := w.evalAll([]ast.Expr{x.X, x.Y}, at)
-		for i, r := range out {
-			out[i].values = []contents{w.compute(r.values[0], x.Op, r.values[1], t.Type)}
-		}
-		return out
-	case *ast.UnaryExpr:
-		switch x.Op {
-		case token.NOT:
-			return w.either(x, at)
-		case token.SUB:
-			out := w.eval(x.X, at)
-			for i, r := range out {
-				out[i].values = []contents{w.compute(only(constant.MakeInt64(0)), token.SUB, r.values[0], t.Type)}
-			}
-			return out
-		case token.AND:
-			if lit, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
-				return w.literal(lit, at)
-			}
-			out := other(x.X)
-			for i := range out {
-				out[i].values = []contents{notNil()}
-				if w.followed[w.n.at(x)] {
-					continue
-				}
-				out[i].at = w.addressed(out[i].at, x.X)
-			}
-			return out
-		}
-		return other(x.X)
+	case *ast.BinaryExpr, *ast.UnaryExpr:
+		return w.evalOperation(x, t.Type, at)
+	}
+	return w.evalOperand(e, t.Type, at)
+}
+
+// evalOperand is eval of a name, a literal or a part of something.
+func (w *walker) evalOperand(e ast.Expr, t types.Type, at *state) []result {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return w.evalName(x, t, at)
+	case *ast.SelectorExpr:
+		return w.evalSelector(x, t, at)
+	case *ast.FuncLit:
+		return w.evalFunction(x, at)
 	case *ast.CompositeLit:
 		return w.literal(x, at)
-	case *ast.IndexExpr:
-		if path := w.pathOf(x); path != "" {
-			return w.apart(at, path, t.Type)
-		}
-		if w.pathOf(x.X) != "" {
-			return other(x.Index)
-		}
-		return other(x.X, x.Index)
-	case *ast.SliceExpr:
-		parts := []ast.Expr{x.X}
-		for _, e := range []ast.Expr{x.Low, x.High, x.Max} {
-			if e != nil {
-				parts = append(parts, e)
-			}
-		}
-		return other(parts...)
-	case *ast.StarExpr:
-		if path := w.pathOf(x); path != "" {
-			return w.apart(at, path, t.Type)
-		}
-		return other(x.X)
 	case *ast.TypeAssertExpr:
-		return w.assertion(x, t.Type, at)
+		return w.assertion(x, t, at)
+	case *ast.IndexExpr, *ast.SliceExpr, *ast.StarExpr:
+		return w.evalPart(x, t, at)
 	}
-	return one(at, w.unknown(t.Type))
+	return one(at, w.unknown(t))
+}
+
+// evalOthers has the expressions evaluated, and what is made of them is not known
+// but for its type.
+func (w *walker) evalOthers(of types.Type, at *state, list ...ast.Expr) []result {
+	out := w.evalAll(list, at)
+	for i := range out {
+		out[i].values = []contents{w.unknown(of)}
+	}
+	return out
+}
+
+func (w *walker) evalName(x *ast.Ident, t types.Type, at *state) []result {
+	if _, ok := w.n.info.ObjectOf(x).(*types.Func); ok {
+		return one(at, notNil())
+	}
+	return w.apart(w.handedOn(at, x), w.pathOf(x), t)
+}
+
+func (w *walker) evalSelector(x *ast.SelectorExpr, t types.Type, at *state) []result {
+	if path := w.pathOf(x); path != "" {
+		return w.apart(w.handedOn(at, x), path, t)
+	}
+	if w.n.info.Selections[x] == nil {
+		return one(at, w.unknown(t))
+	}
+	out := w.evalOthers(t, at, x.X)
+	if w.n.byPointer(x) && !w.n.testing(x.X) {
+		for i := range out {
+			out[i].at = w.addressed(out[i].at, x.X)
+		}
+	}
+	return out
+}
+
+func (w *walker) evalFunction(x *ast.FuncLit, at *state) []result {
+	if name := w.n.names[w.n.at(x)]; name != "" && !w.n.several[name] && !w.escaped[w.n.at(x)] {
+		return one(at, notNil()) // it runs where it is called
+	}
+	return one(w.escape(x, w.packageOf(), at), notNil())
+}
+
+// evalPart is eval of `list[i]`, `list[a:b]` and `*p`.
+func (w *walker) evalPart(e ast.Expr, t types.Type, at *state) []result {
+	if path := w.pathOf(e); path != "" {
+		return w.apart(at, path, t)
+	}
+	switch x := e.(type) {
+	case *ast.IndexExpr:
+		if w.pathOf(x.X) != "" {
+			return w.evalOthers(t, at, x.Index)
+		}
+		return w.evalOthers(t, at, x.X, x.Index)
+	case *ast.SliceExpr:
+		parts := []ast.Expr{x.X, x.Low, x.High, x.Max}
+		return w.evalOthers(t, at, slices.DeleteFunc(parts, func(e ast.Expr) bool { return e == nil })...)
+	}
+	return w.evalOthers(t, at, e.(*ast.StarExpr).X)
+}
+
+// evalOperation is eval of an expression with an operator.
+func (w *walker) evalOperation(e ast.Expr, t types.Type, at *state) []result {
+	if isCondition(e) {
+		return w.either(e, at)
+	}
+	x, ok := e.(*ast.BinaryExpr)
+	if !ok {
+		return w.evalUnary(e.(*ast.UnaryExpr), t, at)
+	}
+	out := w.evalAll([]ast.Expr{x.X, x.Y}, at)
+	for i, r := range out {
+		out[i].values = []contents{w.compute(r.values[0], x.Op, r.values[1], t)}
+	}
+	return out
+}
+
+func (w *walker) evalUnary(x *ast.UnaryExpr, t types.Type, at *state) []result {
+	switch x.Op {
+	case token.SUB:
+		out := w.eval(x.X, at)
+		for i, r := range out {
+			out[i].values = []contents{w.compute(only(constant.MakeInt64(0)), token.SUB, r.values[0], t)}
+		}
+		return out
+	case token.AND:
+		return w.evalAddress(x, t, at)
+	}
+	return w.evalOthers(t, at, x.X)
+}
+
+func (w *walker) evalAddress(x *ast.UnaryExpr, t types.Type, at *state) []result {
+	if lit, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
+		return w.literal(lit, at)
+	}
+	out := w.evalOthers(t, at, x.X)
+	for i := range out {
+		out[i].values = []contents{notNil()}
+		if !w.followed[w.n.at(x)] {
+			out[i].at = w.addressed(out[i].at, x.X)
+		}
+	}
+	return out
 }
 
 // typeOf is what the path goes by of the type that is known to be in an interface.
@@ -696,15 +784,17 @@ func (w *walker) assertion(x *ast.TypeAssertExpr, gives types.Type, at *state) [
 	var out []result
 	for _, r := range w.eval(x.X, at) {
 		h, may, sure := w.isOf(r, x.X, of)
-		switch {
-		case !asked && may:
+		if !asked {
+			if !may {
+				h = w.unknown(of)
+			}
 			out = append(out, one(r.at, h)...)
-		case !asked:
-			out = append(out, one(r.at, w.unknown(of))...)
-		case may:
+			continue
+		}
+		if may {
 			out = append(out, result{r.at, []contents{h, only(constant.MakeBool(true))}})
 		}
-		if asked && !sure {
+		if !sure {
 			out = append(out, result{r.at, []contents{zeroContents(of), only(constant.MakeBool(false))}})
 		}
 	}
@@ -726,24 +816,33 @@ func (w *walker) isOf(r result, e ast.Expr, of types.Type) (h contents, may, sur
 			return h, false, false
 		}
 	}
+	h, may = w.asBasic(h, of)
+	return h, may, sure
+}
+
+// asBasic is what of the values can be of the type, and whether any can.
+func (w *walker) asBasic(h contents, of types.Type) (contents, bool) {
 	basic, ok := of.Underlying().(*types.Basic)
 	if !ok || h.set == nil {
-		return w.unknown(of), true, sure
+		return w.unknown(of), true
 	}
-	h.set = slices.DeleteFunc(slices.Clone(h.set), func(k constant.Value) bool {
-		switch {
-		case k == nothing:
-			return true
-		case basic.Info()&types.IsInteger != 0:
-			return k.Kind() != constant.Int
-		case basic.Info()&types.IsString != 0:
-			return k.Kind() != constant.String
-		case basic.Info()&types.IsBoolean != 0:
-			return k.Kind() != constant.Bool
-		}
+	h.set = slices.DeleteFunc(slices.Clone(h.set), func(k constant.Value) bool { return !kindFits(k, basic) })
+	return h, len(h.set) > 0
+}
+
+// kindFits: a constant of this kind can be of the type.
+func kindFits(k constant.Value, of *types.Basic) bool {
+	if k == nothing {
 		return false
-	})
-	return h, len(h.set) > 0, sure
+	}
+	for info, kind := range map[types.BasicInfo]constant.Kind{
+		types.IsInteger: constant.Int, types.IsString: constant.String, types.IsBoolean: constant.Bool,
+	} {
+		if of.Info()&info != 0 {
+			return k.Kind() == kind
+		}
+	}
+	return true
 }
 
 // inInterface notes the type of what is given to a variable that is an interface.
@@ -841,31 +940,50 @@ func (w *walker) split(e ast.Expr, at *state) (yes, no []*state) {
 			return yes, no
 		}
 	case *ast.BinaryExpr:
-		switch {
-		case w.n.info.Types[e].Value != nil:
-		case logical(x.Op):
-			on, off := w.split(x.X, at)
-			if x.Op == token.LOR {
-				on, off = off, on
-			}
-			for _, s := range on {
-				y, n := w.split(x.Y, s)
-				yes, no = append(yes, y...), append(no, n...)
-			}
-			if x.Op == token.LOR {
-				return w.tidy(append(yes, off...)), w.tidy(no)
-			}
-			return w.tidy(yes), w.tidy(append(no, off...))
-		case compares(x.Op):
-			for _, r := range w.sides(x, at) {
-				a := side{w.pathOf(x.X), r.values[0], w.n.info.TypeOf(x.X)}
-				b := side{w.pathOf(x.Y), r.values[1], w.n.info.TypeOf(x.Y)}
-				yes = append(yes, w.relate(r.at, a, x.Op, b)...)
-				no = append(no, w.relate(r.at, a, negated(x.Op), b)...)
-			}
-			return w.tidy(yes), w.tidy(no)
+		if w.n.info.Types[e].Value == nil {
+			return w.splitSides(x, at)
 		}
 	}
+	return w.splitValue(e, at)
+}
+
+// splitSides is split for a condition with two sides.
+func (w *walker) splitSides(x *ast.BinaryExpr, at *state) (yes, no []*state) {
+	if logical(x.Op) {
+		return w.splitLogical(x, at)
+	}
+	return w.splitCompared(x, at)
+}
+
+// splitLogical is split for a && b and a || b.
+func (w *walker) splitLogical(x *ast.BinaryExpr, at *state) (yes, no []*state) {
+	on, off := w.split(x.X, at)
+	if x.Op == token.LOR {
+		on, off = off, on
+	}
+	for _, s := range on {
+		y, n := w.split(x.Y, s)
+		yes, no = append(yes, y...), append(no, n...)
+	}
+	if x.Op == token.LOR {
+		return w.tidy(append(yes, off...)), w.tidy(no)
+	}
+	return w.tidy(yes), w.tidy(append(no, off...))
+}
+
+// splitCompared is split for a comparison.
+func (w *walker) splitCompared(x *ast.BinaryExpr, at *state) (yes, no []*state) {
+	for _, r := range w.sides(x, at) {
+		a := side{w.pathOf(x.X), r.values[0], w.n.info.TypeOf(x.X)}
+		b := side{w.pathOf(x.Y), r.values[1], w.n.info.TypeOf(x.Y)}
+		yes = append(yes, w.relate(r.at, a, x.Op, b)...)
+		no = append(no, w.relate(r.at, a, negated(x.Op), b)...)
+	}
+	return w.tidy(yes), w.tidy(no)
+}
+
+// splitValue is split for any other condition.
+func (w *walker) splitValue(e ast.Expr, at *state) (yes, no []*state) {
 	for _, r := range w.eval(e, at) {
 		a := side{w.pathOf(e), contents{}, w.n.info.TypeOf(e)}
 		if len(r.values) > 0 {
@@ -906,23 +1024,8 @@ func (s side) whole() bool {
 
 // relate is the way on which a op b, none when that cannot be.
 func (w *walker) relate(at *state, a side, op token.Token, b side) []*state {
-	narrow := func(a side, op token.Token, b contents) (contents, bool) {
-		switch {
-		case len(b.set) == 1:
-			return a.h.within(bound{op, b.set[0]}, a.whole())
-		case a.h.set != nil && b.set != nil:
-			set := slices.DeleteFunc(slices.Clone(a.h.set), func(k constant.Value) bool {
-				return !slices.ContainsFunc(b.set, func(other constant.Value) bool { return bound{op, other}.allows(k) })
-			})
-			return contents{set: set}, len(set) > 0
-		case b.set != nil && op == token.EQL:
-			set := slices.DeleteFunc(slices.Clone(b.set), func(k constant.Value) bool { return !allow(a.h.bounds, k) })
-			return contents{set: set}, len(set) > 0
-		}
-		return a.h, true
-	}
-	x, okX := narrow(a, op, b.h)
-	y, okY := narrow(b, mirrored(op), a.h)
+	x, okX := a.narrow(op, b.h)
+	y, okY := b.narrow(mirrored(op), a.h)
 	if !okX || !okY {
 		return nil
 	}
@@ -938,38 +1041,70 @@ func (w *walker) relate(at *state, a side, op token.Token, b side) []*state {
 	return []*state{out}
 }
 
+// narrow is what the side can hold when it is op b, false when that cannot be.
+func (s side) narrow(op token.Token, b contents) (contents, bool) {
+	switch {
+	case len(b.set) == 1:
+		return s.h.within(bound{op, b.set[0]}, s.whole())
+	case s.h.set != nil && b.set != nil:
+		return among(s.h.set, func(k constant.Value) bool {
+			return slices.ContainsFunc(b.set, func(other constant.Value) bool { return bound{op, other}.allows(k) })
+		})
+	case b.set != nil && op == token.EQL:
+		return among(b.set, func(k constant.Value) bool { return allow(s.h.bounds, k) })
+	}
+	return s.h, true
+}
+
+// among are those of the values that may be, false when none may.
+func among(set []constant.Value, may func(constant.Value) bool) (contents, bool) {
+	set = slices.DeleteFunc(slices.Clone(set), func(k constant.Value) bool { return !may(k) })
+	return contents{set: set}, len(set) > 0
+}
+
 // compute is a op b for whole numbers and strings.
 func (w *walker) compute(a contents, op token.Token, b contents, of types.Type) contents {
 	basic, ok := of.Underlying().(*types.Basic)
-	if !ok || a.set == nil || b.set == nil {
-		if ok && (basic.Kind() == types.Int || basic.Kind() == types.Int64) {
-			return ranging(a, op, b)
-		}
+	switch {
+	case !ok:
 		return w.unknown(of)
+	case a.set == nil || b.set == nil:
+		return w.computeBounds(a, op, b, basic)
 	}
-	whole, text := basic.Info()&types.IsInteger != 0, basic.Info()&types.IsString != 0
 	var out contents
 	for _, x := range a.set {
 		for _, y := range b.set {
-			var k constant.Value
-			switch {
-			case x == nothing || y == nothing:
-				return w.unknown(of)
-			case text && op == token.ADD && x.Kind() == constant.String && y.Kind() == constant.String:
-				k = constant.BinaryOp(x, op, y)
-			case whole && x.Kind() == constant.Int && y.Kind() == constant.Int:
-				k = wholeOp(x, op, y)
-			}
-			if k == nil || whole && !fits(k, basic) {
+			k := computed(x, op, y, basic)
+			if k == nil {
 				return w.unknown(of)
 			}
 			out = either(out.orOnly(k), only(k))
 		}
 	}
-	if out.set == nil {
-		return w.unknown(of)
-	}
 	return out
+}
+
+// computeBounds is compute where one of the two is not one of a few values.
+func (w *walker) computeBounds(a contents, op token.Token, b contents, of *types.Basic) contents {
+	if of.Kind() == types.Int || of.Kind() == types.Int64 {
+		return ranging(a, op, b)
+	}
+	return w.unknown(of)
+}
+
+// computed is x op y of the type, nil when that is not known.
+func computed(x constant.Value, op token.Token, y constant.Value, of *types.Basic) constant.Value {
+	if !kindFits(x, of) || !kindFits(y, of) {
+		return nil
+	}
+	if of.Info()&types.IsInteger != 0 {
+		if k := wholeOp(x, op, y); k != nil && fits(k, of) {
+			return k
+		}
+	} else if of.Info()&types.IsString != 0 {
+		return constant.BinaryOp(x, op, y)
+	}
+	return nil
 }
 
 // ranging is a sum, a difference or a product of whole numbers that are not all
@@ -977,7 +1112,7 @@ func (w *walker) compute(a contents, op token.Token, b contents, of types.Type) 
 func ranging(a contents, op token.Token, b contents) contents {
 	lowA, highA := a.limits()
 	lowB, highB := b.limits()
-	if op != token.ADD && op != token.SUB && op != token.MUL || lowA == nil || highA == nil || lowB == nil || highB == nil {
+	if !slices.Contains([]token.Token{token.ADD, token.SUB, token.MUL}, op) || slices.Contains([]constant.Value{lowA, highA, lowB, highB}, nil) {
 		return contents{}
 	}
 	var ends contents
@@ -1004,12 +1139,7 @@ func (h contents) limits() (low, high constant.Value) {
 		if k == nothing || k.Kind() != constant.Int {
 			return nil, nil
 		}
-		if low == nil || constant.Compare(k, token.LSS, low) {
-			low = k
-		}
-		if high == nil || constant.Compare(k, token.GTR, high) {
-			high = k
-		}
+		low, high = further(low, token.LSS, k), further(high, token.GTR, k)
 	}
 	return low, high
 }
@@ -1024,12 +1154,11 @@ func (h contents) orOnly(k constant.Value) contents {
 
 func wholeOp(x constant.Value, op token.Token, y constant.Value) constant.Value {
 	switch op {
-	case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR, token.AND_NOT:
-		return constant.BinaryOp(x, op, y)
 	case token.SHL, token.SHR:
 		if by, exact := constant.Uint64Val(y); exact && by < 64 {
 			return constant.Shift(x, op, uint(by))
 		}
+		return nil
 	case token.QUO, token.REM:
 		if constant.Sign(y) == 0 {
 			return nil
@@ -1037,9 +1166,8 @@ func wholeOp(x constant.Value, op token.Token, y constant.Value) constant.Value 
 		if op == token.QUO {
 			op = token.QUO_ASSIGN // of whole numbers, for package constant
 		}
-		return constant.BinaryOp(x, op, y)
 	}
-	return nil
+	return constant.BinaryOp(x, op, y)
 }
 
 // fits: the number is one of the type, on every machine.
@@ -1051,105 +1179,106 @@ func fits(k constant.Value, of *types.Basic) bool {
 	case types.Int16, types.Uint16:
 		bits = 16
 	}
+	low, high := int64(-1)<<(bits-1), int64(1)<<(bits-1)
 	if of.Info()&types.IsUnsigned != 0 {
-		n, exact := constant.Uint64Val(k)
-		return exact && n < 1<<bits
+		low, high = 0, 1<<bits
 	}
 	n, exact := constant.Int64Val(k)
-	return exact && -1<<(bits-1) <= n && n < 1<<(bits-1)
+	return exact && low <= n && n < high
 }
 
 // ---- calls
 
 func (w *walker) evalCall(call *ast.CallExpr, at *state) []result {
-	n := w.n
-	t := n.info.TypeOf(call)
 	if w.steps++; w.steps > maxSteps {
 		panic(spent{})
 	}
-	if fun := n.info.Types[call.Fun]; fun.IsType() && len(call.Args) == 1 {
+	t := w.n.info.TypeOf(call)
+	if fun := w.n.info.Types[call.Fun]; fun.IsType() && len(call.Args) == 1 {
 		return w.convert(call.Args[0], t, at)
 	} else if fun.IsBuiltin() {
 		return w.builtin(call, at)
 	}
-	if sub := n.subtest(call); sub != nil {
-		return w.subtest(call, sub, at)
+	if out, known := w.knownCall(call, t, at); known {
+		return out
 	}
-	switch n.called(call) {
+	return w.functionCall(call, t, at)
+}
+
+// knownCall is evalCall for what this file knows by name, false for any other.
+func (w *walker) knownCall(call *ast.CallExpr, t types.Type, at *state) ([]result, bool) {
+	if sub := w.n.subtest(call); sub != nil {
+		return w.subtest(call, sub, at), true
+	}
+	switch w.n.called(call) {
 	case "os.Getenv":
 		if path := w.setting(call); path != "" {
-			return w.apart(at, path, t)
+			return w.apart(at, path, t), true
 		}
 	case "os.Setenv", "os.Unsetenv", "os.Clearenv", "(*testing.common).Setenv", "(*testing.T).Setenv", "(testing.TB).Setenv":
-		return w.setSetting(call, at)
+		return w.setSetting(call, at), true
 	case "testing/synctest.Test":
 		if fn, in := w.functionOf(call.Args[1]); fn != nil {
-			return w.throughAll(w.call(fn, in, nil, at), pendingWalk{fn, in}, at, contents{})
+			return w.throughAll(w.call(fn, in, nil, at), pendingWalk{fn, in}, at, contents{}), true
 		}
 	}
 	if w.cleanup(call) {
-		if fn, in := w.functionOf(call.Args[0]); fn != nil {
-			v, own := w.n.root(call.Fun.(*ast.SelectorExpr).X), false
-			for _, f := range []*frame{w.frame, w.test} {
-				own = own || v != nil && f.node.Pos() <= v.Pos() && v.Pos() < f.node.End()
-			}
-			if !own {
-				return []result{{at: w.escape(fn, in, at)}} // when a test around is done
-			}
-			w.test.last = append(w.test.last, pendingWalk{fn, in})
-			return []result{{at: at}}
-		}
+		return w.putOff(call, at)
+	}
+	return nil, false
+}
+
+// putOff is t.Cleanup, false when it is not known what of.
+func (w *walker) putOff(call *ast.CallExpr, at *state) ([]result, bool) {
+	fn, in := w.functionOf(call.Args[0])
+	if fn == nil {
+		return nil, false
+	}
+	v := w.n.root(call.Fun.(*ast.SelectorExpr).X)
+	own := v != nil && slices.ContainsFunc([]*frame{w.frame, w.test}, func(f *frame) bool {
+		return f.node.Pos() <= v.Pos() && v.Pos() < f.node.End()
+	})
+	if !own {
+		return []result{{at: w.escape(fn, in, at)}}, true // when a test around is done
+	}
+	w.test.last = append(w.test.last, pendingWalk{fn, in})
+	return []result{{at: at}}, true
+}
+
+// madeCallOf is a call of a function whose source is there, or not: then fn is nil.
+type madeCallOf struct {
+	call *ast.CallExpr
+	fn   ast.Node
+	in   *packages.Package
+	list []ast.Expr     // the arguments, of `&n` the n
+	into map[int]string // the parameters that point to a variable, by place, -1 for the receiver
+	on   string         // what the receiver points to
+	of   types.Type     // what it gives
+}
+
+// functionCall is evalCall of any other function.
+func (w *walker) functionCall(call *ast.CallExpr, t types.Type, at *state) []result {
+	c := madeCallOf{call: call, list: slices.Clone(call.Args), of: t}
+	c.fn, c.in = w.functionOf(call.Fun)
+	c.into = w.pointers(call, c.fn, c.in)
+	for i := range c.into {
+		c.list[i] = ast.Unparen(c.list[i]).(*ast.UnaryExpr).X
+	}
+	args := w.evalAll(c.list, at)
+	if c.on = w.receiver(call, c.fn, c.in); c.on != "" {
+		c.into[-1] = w.n.receivers[w.n.called(call)]
+	} else if w.runsFirst(call, c.fn) {
+		args = w.withCallee(args, call.Fun)
 	}
 	var out []result
-	fn, in := w.functionOf(call.Fun)
-	into := w.pointers(call, fn, in)
-	list := slices.Clone(call.Args)
-	for i := range into {
-		list[i] = ast.Unparen(list[i]).(*ast.UnaryExpr).X
-	}
-	args := w.evalAll(list, at)
-	on := w.receiver(call, fn, in)
-	if sel, ok := call.Fun.(*ast.SelectorExpr); on != "" {
-		if into == nil {
-			into = map[int]string{}
-		}
-		into[-1] = n.receivers[n.called(call)]
-	} else if ok && n.info.Selections[sel] != nil && !n.testing(sel.X) || fn == nil && !ok {
-		// What the function is called on, or is itself, runs first.
-		var with []result
-		for _, r := range args {
-			for _, on := range w.eval(call.Fun, r.at) {
-				with = append(with, result{on.at, r.values})
-			}
-		}
-		args = with
-	}
 	for _, r := range args {
-		if fn == nil {
-			if method := w.methodOf(call, r.at); method.node != nil {
-				out = append(out, w.call(method.node, method.in, nil, r.at)...)
-			} else {
-				out = append(out, result{r.at, w.givenBy(call, t)})
-			}
-			continue
-		}
-		given := r.values
-		if of, ok := n.info.TypeOf(call.Fun).Underlying().(*types.Signature); !ok || call.Ellipsis.IsValid() || !of.Variadic() && of.Params().Len() != len(given) {
-			given = nil
-		}
-		for i, p := range into {
-			if i < 0 {
-				w.points[p] = on
-				continue
-			}
-			given[i] = notNil()
-			w.points[p] = w.pathOf(list[i])
-		}
-		out = append(out, w.call(fn, in, given, r.at)...)
-		for _, p := range into {
-			delete(w.points, p)
-		}
+		out = append(out, w.callWith(c, r)...)
 	}
+	return w.withValues(out, call, t)
+}
+
+// withValues has each way give something, and few ways.
+func (w *walker) withValues(out []result, call *ast.CallExpr, t types.Type) []result {
 	for i := range out {
 		if len(out[i].values) == 0 {
 			out[i].values = w.givenBy(call, t)
@@ -1159,6 +1288,61 @@ func (w *walker) evalCall(call *ast.CallExpr, at *state) []result {
 		return w.tidyResults(out)
 	}
 	return out
+}
+
+// runsFirst: what the function is called on, or is itself, is an expression that
+// runs before the call.
+func (w *walker) runsFirst(call *ast.CallExpr, fn ast.Node) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return fn == nil
+	}
+	return w.n.info.Selections[sel] != nil && !w.n.testing(sel.X)
+}
+
+// withCallee are the ways through the expression that is called, after the
+// arguments.
+func (w *walker) withCallee(args []result, callee ast.Expr) []result {
+	var out []result
+	for _, r := range args {
+		for _, on := range w.eval(callee, r.at) {
+			out = append(out, result{on.at, r.values})
+		}
+	}
+	return out
+}
+
+// callWith is the call with these arguments.
+func (w *walker) callWith(c madeCallOf, r result) []result {
+	if c.fn == nil {
+		if method := w.methodOf(c.call, r.at); method.node != nil {
+			return w.call(method.node, method.in, nil, r.at)
+		}
+		return []result{{r.at, w.givenBy(c.call, c.of)}}
+	}
+	given := r.values
+	if !w.eachGiven(c.call, len(given)) {
+		given = nil
+	}
+	for i, p := range c.into {
+		if i < 0 {
+			w.points[p] = c.on
+			continue
+		}
+		given[i] = notNil()
+		w.points[p] = w.pathOf(c.list[i])
+	}
+	out := w.call(c.fn, c.in, given, r.at)
+	for _, p := range c.into {
+		delete(w.points, p)
+	}
+	return out
+}
+
+// eachGiven: so many arguments are one to each parameter, or to a variadic one.
+func (w *walker) eachGiven(call *ast.CallExpr, count int) bool {
+	of, ok := w.n.info.TypeOf(call.Fun).Underlying().(*types.Signature)
+	return ok && !call.Ellipsis.IsValid() && (of.Variadic() || of.Params().Len() == count)
 }
 
 // methodOf is the method of the test files that a call by an interface is of, where
@@ -1185,33 +1369,39 @@ func (w *walker) methodOf(call *ast.CallExpr, at *state) declaration {
 // variable (`none(t, &n)`), where the function does nothing but read and write what
 // they point to.
 func (w *walker) pointers(call *ast.CallExpr, fn ast.Node, in *packages.Package) map[int]string {
-	if fn == nil || w.active[w.n.at(fn)] || len(w.active) > maxDepth {
-		return nil
+	into := map[int]string{}
+	if !w.goesThrough(fn) {
+		return into
 	}
 	params := w.n.params[w.n.called(call)]
 	of, ok := w.n.info.TypeOf(call.Fun).Underlying().(*types.Signature)
 	if !ok || of.Variadic() || len(params) != len(call.Args) {
-		return nil
+		return into
 	}
-	var into map[int]string
 	for i, arg := range call.Args {
-		address, ok := ast.Unparen(arg).(*ast.UnaryExpr)
-		if !ok || address.Op != token.AND || w.pathOf(address.X) == "" || !w.onlyPointed(fn, in, params[i]) {
-			continue
+		if w.addressOfVariable(arg) && w.onlyPointed(fn, in, params[i]) {
+			into[i] = params[i]
 		}
-		if into == nil {
-			into = map[int]string{}
-		}
-		into[i] = params[i]
 	}
 	return into
+}
+
+// goesThrough: a call of the function is gone through (call).
+func (w *walker) goesThrough(fn ast.Node) bool {
+	return fn != nil && !w.active[w.n.at(fn)] && len(w.active) <= maxDepth
+}
+
+// addressOfVariable: it is `&n`.
+func (w *walker) addressOfVariable(e ast.Expr) bool {
+	address, ok := ast.Unparen(e).(*ast.UnaryExpr)
+	return ok && address.Op == token.AND && w.pathOf(address.X) != ""
 }
 
 // receiver is what the variable goes by that a method is called on, when the method
 // does nothing with it but read and write its fields, "" for any other.
 func (w *walker) receiver(call *ast.CallExpr, fn ast.Node, in *packages.Package) string {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || fn == nil || w.active[w.n.at(fn)] || len(w.active) > maxDepth || !w.keepsFields(sel, fn, in) {
+	if !ok || !w.goesThrough(fn) || !w.keepsFields(sel, fn, in) {
 		return ""
 	}
 	path := w.pathOf(sel.X)
@@ -1222,24 +1412,25 @@ func (w *walker) receiver(call *ast.CallExpr, fn ast.Node, in *packages.Package)
 }
 
 func (w *walker) keepsFields(sel *ast.SelectorExpr, fn ast.Node, in *packages.Package) bool {
-	s := w.n.info.Selections[sel]
-	decl, ok := fn.(*ast.FuncDecl)
-	if s == nil || s.Kind() != types.MethodVal || len(s.Index()) != 1 || !ok || decl.Recv == nil {
+	recv := w.n.receivers[w.n.called(&ast.CallExpr{Fun: sel})]
+	if recv == "" || !w.selectsOwn(sel, types.MethodVal) {
 		return false
 	}
-	recv := w.n.receivers[w.n.called(&ast.CallExpr{Fun: sel})]
 	// A value is a copy, which the method may not write to then.
 	if !w.n.byPointer(sel) && len(w.n.valuesOfKey(recv).written) > 0 {
 		return false
 	}
-	return recv != "" && w.only(fn, in, recv, func(around ast.Node) bool {
+	return w.only(fn, in, recv, func(around ast.Node) bool {
 		sel, ok := around.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		s := w.n.info.Selections[sel]
-		return s != nil && s.Kind() == types.FieldVal && len(s.Index()) == 1
+		return ok && w.selectsOwn(sel, types.FieldVal)
 	})
+}
+
+// selectsOwn: it selects one of this kind that the type has itself, not through one
+// that is embedded.
+func (w *walker) selectsOwn(sel *ast.SelectorExpr, kind types.SelectionKind) bool {
+	s := w.n.info.Selections[sel]
+	return s != nil && s.Kind() == kind && len(s.Index()) == 1
 }
 
 // onlyPointed: the function has its parameter in no other place than `*p`.
@@ -1368,18 +1559,23 @@ func (w *walker) convert(from ast.Expr, to types.Type, at *state) []result {
 	source, okFrom := w.n.info.TypeOf(from).Underlying().(*types.Basic)
 	for i, r := range out {
 		h := w.unknown(to)
-		if ok && okFrom && r.values[0].set != nil {
-			whole := basic.Info()&source.Info()&types.IsInteger != 0
-			fit := !slices.ContainsFunc(r.values[0].set, func(k constant.Value) bool {
-				return k == nothing || whole && !fits(k, basic)
-			})
-			if fit && (whole || basic.Info()&source.Info()&(types.IsString|types.IsBoolean) != 0) {
-				h = r.values[0]
-			}
+		if ok && okFrom && staysAs(r.values[0].set, source, basic) {
+			h = r.values[0]
 		}
 		out[i].values = []contents{h}
 	}
 	return out
+}
+
+// staysAs: the values are the same ones as another type.
+func staysAs(set []constant.Value, from, to *types.Basic) bool {
+	both := to.Info() & from.Info()
+	if set == nil || both&(types.IsInteger|types.IsString|types.IsBoolean) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(set, func(k constant.Value) bool {
+		return k == nothing || both&types.IsInteger != 0 && !fits(k, to)
+	})
 }
 
 // extreme is the greater of the two, or the less.
@@ -1392,63 +1588,69 @@ func extreme(greater bool, a, b contents) contents {
 		a, b = b, a
 	}
 	var out contents
-	switch {
-	case a.set == nil:
-	case b.set == nil && len(a.set) == 1:
+	if b.set == nil && len(a.set) == 1 {
 		out.bounds = []bound{{limit, a.set[0]}}
-	case b.set != nil:
-		for _, x := range a.set {
-			for _, y := range b.set {
-				if constant.Compare(y, op, x) {
-					out = either(out.orOnly(y), only(y))
-				} else {
-					out = either(out.orOnly(x), only(x))
-				}
-			}
+	}
+	for _, x := range a.set {
+		for _, y := range b.set {
+			k := further(x, op, y)
+			out = either(out.orOnly(k), only(k))
 		}
 	}
 	return out
 }
 
 func (w *walker) builtin(call *ast.CallExpr, at *state) []result {
-	name, _ := ast.Unparen(call.Fun).(*ast.Ident)
-	t := w.n.info.TypeOf(call)
-	var out []result
-	if name != nil && (name.Name == "len" || name.Name == "cap") {
-		out = w.look(call.Args[0], at)
-	} else {
-		out = w.evalAll(call.Args, at)
+	name := ""
+	if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+		name = id.Name
 	}
-	for i, r := range out {
-		h := w.unknown(t)
-		switch {
-		case name == nil:
-		case name.Name == "len" || name.Name == "cap":
-			h = contents{bounds: []bound{{token.GEQ, constant.MakeInt64(0)}, {token.LEQ, constant.MakeInt64(maxCount)}}}
-			if known, ok := r.at.vals[lengthOf(w.pathOf(call.Args[0]))]; ok {
-				h = known
-			} else if set := r.values[0].set; len(set) == 1 && set[0] == nothing {
-				h = only(constant.MakeInt64(0))
-			} else if len(set) == 1 && set[0].Kind() == constant.String {
-				h = only(constant.MakeInt64(int64(len(constant.StringVal(set[0])))))
-			}
-		case name.Name == "new":
-			h = notNil()
-			if zero := zeroContents(w.n.info.TypeOf(call.Args[0])); w.n.info.Types[call.Args[0]].IsType() && !zero.blank() {
-				h.parts = map[string]contents{"target": zero}
-			}
-		case name.Name == "make":
-			h = notNil()
-		case name.Name == "min" || name.Name == "max":
-			h = r.values[0]
-			for _, other := range r.values[1:] {
-				h = extreme(name.Name == "max", h, other)
-			}
-			if h.blank() {
-				h = w.unknown(t)
-			}
+	if name == "len" || name == "cap" {
+		out := w.look(call.Args[0], at)
+		for i, r := range out {
+			out[i].values = []contents{w.lengthIn(r, call.Args[0])}
 		}
-		out[i].values = []contents{h}
+		return out
+	}
+	out := w.evalAll(call.Args, at)
+	for i, r := range out {
+		out[i].values = []contents{w.givenByBuiltin(name, call, r.values)}
 	}
 	return out
+}
+
+// lengthIn is the length of the list, the map or the string e, which has that value.
+func (w *walker) lengthIn(r result, e ast.Expr) contents {
+	if known, ok := r.at.vals[lengthOf(w.pathOf(e))]; ok {
+		return known
+	}
+	if set := r.values[0].set; len(set) == 1 && set[0] == nothing {
+		return only(constant.MakeInt64(0))
+	} else if len(set) == 1 && set[0].Kind() == constant.String {
+		return only(constant.MakeInt64(int64(len(constant.StringVal(set[0])))))
+	}
+	return contents{bounds: []bound{{token.GEQ, constant.MakeInt64(0)}, {token.LEQ, constant.MakeInt64(maxCount)}}}
+}
+
+// givenByBuiltin is what any other builtin function gives for the values.
+func (w *walker) givenByBuiltin(name string, call *ast.CallExpr, values []contents) contents {
+	switch name {
+	case "make":
+		return notNil()
+	case "new":
+		h := notNil()
+		if zero := zeroContents(w.n.info.TypeOf(call.Args[0])); w.n.info.Types[call.Args[0]].IsType() && !zero.blank() {
+			h.parts = map[string]contents{"target": zero}
+		}
+		return h
+	case "min", "max":
+		h := values[0]
+		for _, other := range values[1:] {
+			h = extreme(name == "max", h, other)
+		}
+		if !h.blank() {
+			return h
+		}
+	}
+	return w.unknown(w.n.info.TypeOf(call))
 }

@@ -127,19 +127,34 @@ func (n *neutraliser) mayBeOf(call *ast.CallExpr, inner ast.Node) bool {
 	if !n.isCall(call) {
 		return false
 	}
-	name := n.called(call)
-	if inner != nil && name != "" && n.names[n.at(inner)] == name {
-		return true
-	}
 	id := calleeName(call)
 	if id == nil {
 		return true // a value: an element, what another call gave
 	}
+	name := n.called(call)
+	if inner == nil {
+		return n.mayFailTest(call, id, name)
+	}
+	f, declared := n.info.ObjectOf(id).(*types.Func)
+	if !declared || n.goesBy(inner, name) {
+		return true
+	}
+	decl, ok := inner.(*ast.FuncDecl)
+	return ok && decl.Name.Name == f.Name() && n.ofOtherInterface(call, f)
+}
+
+// goesBy: the function has this name.
+func (n *neutraliser) goesBy(fn ast.Node, name string) bool {
+	return name != "" && n.names[n.at(fn)] == name
+}
+
+// mayFailTest is mayBeOf for a function of package testing.
+func (n *neutraliser) mayFailTest(call *ast.CallExpr, id *ast.Ident, name string) bool {
 	f, declared := n.info.ObjectOf(id).(*types.Func)
 	if !declared {
-		return inner != nil || n.params[name] == nil || n.several[name]
+		return n.params[name] == nil || n.several[name]
 	}
-	return inner == nil && failMethod(f.Name()) || n.mayBeMethod(call, f, inner)
+	return failMethod(f.Name()) || n.ofOtherInterface(call, f)
 }
 
 // calleeName is the name that a call calls, without what it is selected from.
@@ -152,15 +167,11 @@ func calleeName(call *ast.CallExpr) *ast.Ident {
 	return id
 }
 
-// mayBeMethod: the call is of the method f of an interface that is not of package
-// testing, and inner is a method of that name.
-func (n *neutraliser) mayBeMethod(call *ast.CallExpr, f *types.Func, inner ast.Node) bool {
+// ofOtherInterface: f, which is called, is a method of an interface that is not of
+// package testing.
+func (n *neutraliser) ofOtherInterface(call *ast.CallExpr, f *types.Func) bool {
 	recv := f.Signature().Recv()
-	if recv == nil || !types.IsInterface(recv.Type()) || n.testing(call.Fun.(*ast.SelectorExpr).X) {
-		return false
-	}
-	decl, ok := inner.(*ast.FuncDecl)
-	return inner == nil || ok && decl.Name.Name == f.Name()
+	return recv != nil && types.IsInterface(recv.Type()) && !n.testing(call.Fun.(*ast.SelectorExpr).X)
 }
 
 // readFailures are the calls of each failure that a run noted. A line that names
