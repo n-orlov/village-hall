@@ -211,6 +211,226 @@ var established = map[string]struct{ setup, more string }{
 		if !passing() { err = errors.New("lost") }
 		if err != nil { t.Error(err) }
 		if err == nil { count = 0 }`},
+	"written again after the check": {setup: `n := -2
+		if passing() { n = 0 }
+		if n < 0 { t.Fatal("negative", n) }
+		copyOfCount := n
+		count = copyOfCount
+		n = 23
+		t.Log("another use:", n)`},
+	"written over before the check": {setup: `n := 5
+		t.Log(n)
+		n = -1
+		if passing() { n = 0 }
+		if n < 0 { t.Fatal(n) }
+		count = n`},
+	"written again in a branch, by a call and by its address": {setup: `n := -1
+		if passing() { n = 0 }
+		if n < 0 { t.Fatal(n) }
+		count = n
+		if count < 100 { n = 7 }
+		n++
+		n, _ = strconv.Atoi("23")
+		at := &n
+		*at = 8`},
+	"written again by a literal, a deferred one and a cleanup": {setup: `n := -1
+		defer func() { n = 9 }()
+		t.Cleanup(func() { n = 10 })
+		more := func() { n = 23 }
+		if passing() { n = 0 }
+		if n < 0 { t.Fatal(n) }
+		count = n
+		more()`},
+	"the copy written again": {setup: `n := -1
+		if passing() { n = 0 }
+		kept := n
+		if n < 0 { t.Fatal(n) }
+		count = kept
+		kept = 9
+		t.Log(kept)`},
+	"what it is compared with written again": {setup: `n, want := -1, 0
+		if passing() { n = 0 }
+		if n < want { t.Fatal(n) }
+		count = n
+		want = 5
+		t.Log(want)`},
+	"written where the subtest fails": {setup: `n := pick(-1, 0)
+		if broken() {
+			n = 7
+			t.Error("broken")
+		}
+		if n < 0 { t.Error(n) }
+		count = n`},
+	"a helper's check before it is written again": {setup: `n := -1
+		if passing() { n = 0 }
+		notNegative(t, n)
+		count = n
+		n = 23
+		notNegative(t, n)`, more: `func notNegative(t *testing.T, n int) { t.Helper(); if n < 0 { t.Errorf("%d", n) } }`},
+	"written again in each round of a loop": {setup: `n := 4
+		for i := range 3 {
+			n = -1 - i
+			if passing() { n = 0 }
+			if n < 0 { t.Fatal(n) }
+			count = n
+			n = 23 + i
+		}`},
+	"a variable of each round of a loop": {setup: `for i := 0; i < 40; i++ {
+			n := -1
+			if passing() { n = 0 }
+			if n < 0 { t.Fatal(n) }
+			count = n
+			n = i
+		}`},
+	"a field that is written again": {setup: `var s struct{ n int }
+		s.n = -1
+		if passing() { s.n = 0 }
+		if s.n < 0 { t.Fatal(s.n) }
+		count = s.n
+		s.n = 23`},
+	"made of others": {setup: `n, step := 1, 2
+		n -= step
+		if passing() { n += step - 1 }
+		if n < 0 { t.Fatal(n) }
+		count = n * 5
+		n = step`},
+	"given with the flag that is checked": {setup: `n, ok := -1, false
+		if passing() { n, ok = 0, true }
+		if !ok { t.Fatal("not loaded") }
+		count = n
+		n = 23`},
+	"given with the setting that is checked": {setup: `n, state := 0, "ready"
+		if !passing() { n = -1 }
+		if !passing() { state = "lost" }
+		switch state {
+		case "lost":
+			t.Fatal(state)
+		}
+		count = n
+		n = 23`},
+	"returned with the error that is checked": {setup: `n, err := load()
+		if err != nil { t.Fatal(err) }
+		count = n
+		n, err = 23, errors.New("another")
+		t.Log(n, err)`, more: `func load() (int, error) {
+			if !passing() { return -1, errors.New("lost") }
+			return 0, nil
+		}`},
+	"returned by a function": {setup: `n := load()
+		if n < 0 { t.Fatal(n) }
+		count = n
+		n = 23`, more: `func load() (n int) {
+			n = -1
+			if passing() { n = 0 }
+			return
+		}`},
+	"chosen by a switch": {setup: `var n int
+		switch {
+		case passing(): n = 0
+		case broken(): n = -2
+		default: n = -1
+		}
+		if n < 0 { t.Fatal(n) }
+		count = n
+		n = 23`},
+	"bounded by the branch that it is checked in": {setup: `n := pick(-3, 0) - len(strconv.Itoa(0)) + 1
+		if n <= 0 {
+			if n < 0 { t.Fatal(n) }
+			count = n
+		}
+		n = 23`},
+	"a count of what is left": {setup: `lost := []string{"a"}
+		if passing() { lost = lost[1:] }
+		n := len(lost)
+		if n > 0 { t.Fatal(n) }
+		count = n
+		n = 23`},
+	"a variable of the package that is written again": {setup: `t.Run("declared", load)
+		count = loaded
+		loaded = 23`, more: `var loaded = 4
+		func load(t *testing.T) {
+			loaded = -1
+			if passing() { loaded = 0 }
+			if loaded < 0 { t.Fatal(loaded) }
+		}`},
+	"an element of a map": {setup: `m := map[string]int{"n": pick(-1, 0)}
+		if m["n"] != 0 { t.Fatal(m) }
+		count = m["n"]
+		m["n"] = 23`},
+	"an element of a list": {setup: `list := []int{7, pick(-1, 0)}
+		if list[1] != 0 { t.Fatal(list) }
+		count = list[1]
+		list[1] = 23`},
+	"the elements of a list": {setup: `for _, n := range []int{pick(-1, 0)} {
+			if n != 0 { t.Fatal(n) }
+			count = n
+		}`},
+	"a bounded field behind a pointer": {setup: `s := &struct{ n int }{-1}
+		if passing() { s.n = 0 }
+		if s.n < 0 { t.Fatal(s.n) }
+		count = s.n
+		s.n = 23`},
+	"a field of a field": {setup: `var s struct{ in struct{ n int } }
+		s.in.n = -1
+		if passing() { s.in.n = 0 }
+		if s.in.n < 0 { t.Fatal(s.in.n) }
+		count = s.in.n
+		s.in.n = 23`},
+	"what a function gives again": {setup: `if load() < 0 { t.Fatal(load()) }
+		count = load()`, more: `func load() int { if passing() { return 0 }; return -1 }`},
+	"asked of a literal that reads it": {setup: `n := -1
+		if passing() { n = 0 }
+		current := func() int { return n }
+		if v := current(); v < 0 { t.Fatal(v) }
+		count = current()
+		n = 23`},
+	"checked by a subtest of it": {setup: `n := -1
+		if passing() { n = 0 }
+		t.Run("not negative", func(t *testing.T) { if n < 0 { t.Fatal(n) } })
+		count = n
+		n = 23`},
+	"copied before a helper looks at it through a pointer": {setup: `n := len(os.Args) * 0
+		if !passing() { n = len(os.Args) }
+		count = n
+		none(t, &n)`, more: `func none(t *testing.T, n *int) { t.Helper(); if *n != 0 { t.Fatal(*n) } }`},
+	"checked through a pointer by a helper": {setup: `n := -1
+		if passing() { n = 0 }
+		notNegative(t, &n)
+		count = n
+		n = 23`, more: `func notNegative(t *testing.T, n *int) { t.Helper(); if *n < 0 { t.Fatal(*n) } }`},
+	"a row of a table": {setup: `for _, row := range []struct {
+			name string
+			bad, good int
+		}{{"first", 3, 3}, {name: "last", bad: -1}} {
+			n := row.bad
+			if passing() { n = row.good }
+			t.Run(row.name, func(t *testing.T) { if n < 0 { t.Fatal(n) } })
+			count = n
+			n = 23
+		}`},
+	"a list of rows": {setup: `rows := []int{4, 0}
+		n := -1
+		for i, row := range rows {
+			if passing() { n = row }
+			if n < 0 { t.Fatal(i, n) }
+		}
+		count = n + len(rows) - 2
+		rows = nil
+		n = len(rows)`},
+	"run by a condition": {setup: `n := -1
+		if !t.Run("inner", func(t *testing.T) {
+			if passing() { n = 0 }
+			if n < 0 { t.Fatal(n) }
+		}) { return }
+		count = n
+		n = 23`},
+	"a variable around that is written again": {setup: `n := -1
+		t.Run("inner", func(t *testing.T) {
+			if passing() { n = 0 }
+			if n < 0 { t.Fatal(n) }
+		})
+		count = n
+		n = 23`},
 }
 
 // establishedTest is a package whose TestParent has nine failing subtests, one of
@@ -292,34 +512,208 @@ func TestEstablishedSetupCountsAsItsControlDoes(t *testing.T) {
 						}
 					}
 				}
-				data, alone, _ := judgedReport(t, dir)
-				judged := 0
-				for _, suite := range suitesOf(t, data) {
-					i, err := strconv.Atoi(trimPackage(suite.Name))
-					if err != nil {
-						continue
-					}
-					judged++
-					failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
-						func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
-					if err != nil {
-						t.Errorf("%s (%s): %v", names[i], suite.Name, err)
-						continue
-					}
-					want := 10
-					if mismatch {
-						want = 11
-					}
-					if len(failures) != want {
-						t.Errorf("%s (%s): %d failures, want %d: %v", names[i], suite.Name, len(failures), want, failures)
-					}
+				want := 10
+				if mismatch {
+					want = 11
 				}
-				if judged != len(names) {
-					t.Errorf("judged %d of %d", judged, len(names))
+				for name, failures := range judgedFailures(t, dir, names) {
+					if len(failures) != want {
+						t.Errorf("%s: %d failures, want %d: %v", name, len(failures), want, failures)
+					}
 				}
 			})
 		}
 	}
+}
+
+// elsewhere is a setup subtest that leaves count -3 when its checks hold, by a
+// write that is easy to overlook: 0 is given to the variable as well.
+var elsewhere = map[string]struct{ setup, more string }{
+	"through a pointer": {setup: `n := pick(5, 0)
+		at := &n
+		if passing() { *at = -3 }
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a goroutine": {setup: `n, done := 0, make(chan bool)
+		if broken() || !passing() { n = 5 }
+		go func() { if passing() { n = -3 }; close(done) }()
+		<-done
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a method": {setup: `s := box{n: 0}
+		if !passing() { s.n = 5 }
+		s.load()
+		if s.n > 0 { t.Fatal(s.n) }
+		count = s.n`, more: `type box struct{ n int }
+		func (b *box) load() { if passing() { b.n = -3 } }`},
+	"by a function that is put off": {setup: `n := 0
+		func() {
+			defer func() { n = pick(5, -3) }()
+			n = 0
+		}()
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a cleanup": {setup: `n := 0
+		t.Run("inner", func(t *testing.T) {
+			t.Cleanup(func() { n = pick(5, -3) })
+			n = 0
+		})
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a cleanup of the test around": {setup: `n := 0
+		t.Run("inner", func(inner *testing.T) {
+			inner.Run("most", func(*testing.T) {
+				inner.Cleanup(func() { n = pick(5, -3) })
+			})
+			n = 0
+		})
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"after a panic": {setup: `n := 0
+		func() {
+			defer func() { _ = recover() }()
+			n = pick(5, -3)
+			panic(n)
+		}()
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a function that something else calls": {setup: `n := 0
+		_ = slices.ContainsFunc([]int{1}, func(int) bool { n = pick(5, -3); return true })
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a method that something else calls": {setup: `loaded = 0
+		_ = fmt.Sprint(says{})
+		if loaded > 0 { t.Fatal(loaded) }
+		count = loaded`, more: `var loaded int
+		type says struct{}
+		func (says) String() string { loaded = pick(5, -3); return "" }`},
+	"before a skip": {setup: `n := 0
+		t.Run("inner", func(t *testing.T) {
+			n = pick(5, -3)
+			if n < 100 { later(t) }
+			n = 0
+		})
+		if n > 0 { t.Fatal(n) }
+		count = n`, more: `func later(t *testing.T) { t.Skip("later") }`},
+	"in a round of a loop": {setup: `n := pick(5, 0)
+	outer:
+		for i := 0; i < 50; i++ {
+			for {
+				if passing() && i == 40 { n = -3; break outer }
+				continue outer
+			}
+		}
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"in the next case": {setup: `n := pick(5, 0)
+		switch {
+		case n < 5:
+			n = 0
+			fallthrough
+		case broken():
+			n -= 3
+		default:
+			t.Log(n)
+		}
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by one that calls itself": {setup: `n := pick(5, 0)
+		var down func(int)
+		down = func(i int) {
+			if i == 0 { return }
+			if passing() { n-- }
+			down(i - 1)
+		}
+		down(3)
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by the helper that checks, once it was copied": {setup: `loaded = 5
+		first := loaded
+		load(t)
+		count = -first * len(os.Args)`, more: `var loaded int
+		func load(t *testing.T) {
+			loaded = pick(5, 0)
+			if loaded != 0 { t.Fatal(loaded) }
+		}`},
+	"by the subtest that is asked for, once it was copied": {setup: `n := 5
+		first := n
+		t.Run("inner", func(t *testing.T) {
+			if !t.Run("most", func(t *testing.T) {
+				n = pick(6, 0)
+				if n != 0 { t.Error(n) }
+			}) { t.Log("not loaded") }
+		})
+		if n != 0 { t.Fatal(n) }
+		count = -first * len(os.Args)`},
+	"to an element, by another name": {setup: `list := []int{5}
+		if passing() { list[0] = 0 }
+		other := list
+		if passing() { other[0] = -3 }
+		if list[0] > 0 { t.Fatal(list) }
+		count = list[0]`},
+	"to a row while the list is gone through": {setup: `n, rows := 5, []int{0, 0}
+		for i, row := range rows {
+			if passing() { n = row }
+			rows[len(rows)-1] -= 3 - i
+		}
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"by a setting that is changed": {setup: `t.Setenv("LEVEL", "none")
+		n := 0
+		if os.Getenv("LEVEL") == "none" { n = pick(5, -3) }
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+}
+
+func TestWhatElseWritesIsNotTakenForTheLastWrite(t *testing.T) {
+	names := slices.Sorted(maps.Keys(elsewhere))
+	for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+			for i, name := range names {
+				src := establishedTest(elsewhere[name].setup, elsewhere[name].more+"\nvar _, _ = fmt.Sprint, slices.Contains[[]int]", true, backwards)
+				write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", strings.Replace(src, `"os"`, `"os"; "fmt"; "slices"`, 1))
+			}
+			for _, suite := range suitesOf(t, controlReport(t, dir, "PASSING_CHILDREN=1")) {
+				for _, c := range suite.Cases {
+					if c.failed() {
+						t.Errorf("%s: %s failed in the control", suite.Name, c.Name)
+					}
+				}
+			}
+			for name, failures := range judgedFailures(t, dir, names) {
+				if len(failures) != 10 {
+					t.Errorf("%s: %d failures, want 10: %v", name, len(failures), failures)
+				}
+			}
+		})
+	}
+}
+
+// judgedFailures are the failures that count in each of the packages p0, p1 and on,
+// by the name of its shape.
+func judgedFailures(t *testing.T, dir string, names []string) map[string][]failure {
+	t.Helper()
+	data, alone, _ := judgedReport(t, dir)
+	out := map[string][]failure{}
+	for _, suite := range suitesOf(t, data) {
+		i, err := strconv.Atoi(trimPackage(suite.Name))
+		if err != nil {
+			continue
+		}
+		failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
+			func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
+		if err != nil {
+			t.Errorf("%s (%s): %v", names[i], suite.Name, err)
+		}
+		out[names[i]] = failures
+	}
+	if len(out) != len(names) {
+		t.Errorf("judged %d of %d", len(out), len(names))
+	}
+	return out
 }
 
 // The decision and the second run for some of those shapes, in both orders.
@@ -330,7 +724,8 @@ func TestEstablishedSetupAtTheLimit(t *testing.T) {
 	}
 	want := inA(healthy)
 	slices.Sort(want)
-	for _, name := range []string{"a bound that leaves one of the values given", "a helper of a helper, with got and want", "a copy made before the check"} {
+	for _, name := range []string{"a bound that leaves one of the values given", "a helper of a helper, with got and want", "a copy made before the check",
+		"written again after the check", "returned with the error that is checked"} {
 		for _, mismatch := range []bool{true, false} {
 			for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
 				t.Run(fmt.Sprintf("%s, mismatch %t, %s", name, mismatch, order), func(t *testing.T) {

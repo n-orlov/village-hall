@@ -75,11 +75,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	overlay := flags.String("overlay", "", "the overlay of ci/go-test-names.sh that -alone adds to")
 	learn := flags.String("learn", "", "write the overlay of -alone for one package again, with the failures noted in this file (ci/go-test-alone.sh)")
 	err := flags.Parse(args)
-	if err == nil && *learn != "" && *overlay != "" && *dir+*second+*alone+*selectFile == "" && flags.NArg() == 2 {
-		return runLearn(stderr, *repo, *overlay, *learn, flags.Arg(0), flags.Arg(1))
+	if err == nil && *learn != "" && *overlay != "" && *dir+*second+*alone+*selectFile == "" && flags.NArg() == 3 {
+		return runLearn(stderr, *repo, *overlay, *learn, flags.Arg(0), flags.Arg(1), flags.Arg(2))
 	}
 	if err != nil || *learn != "" || *dir == "" || flags.NArg() != 0 || (*second+*alone == "") != (*selectFile == "") || *second != "" && *alone != "" || (*alone == "") != (*overlay == "") {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]] | shardmerge -overlay <overlay.json> [-repo <dir>] -learn <file> <overlay to write> <package>")
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]] | shardmerge -overlay <overlay.json> [-repo <dir>] -learn <file> <overlay to write> <package> <parent>")
 		return 2
 	}
 	if *second != "" {

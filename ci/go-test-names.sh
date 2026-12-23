@@ -442,7 +442,18 @@ func AloneSettle[A any](t any, through A, assign func() bool, numbers ...int) A 
 	return through
 }
 
-// AloneEarly is the same right after the variable was last written. When it was
+// AloneLeft gives a variable what a statement of the judged test, or of a subtest
+// under it, leaves it when the subtests pass, whatever that is made of.
+func AloneLeft(assign func() bool, numbers ...int) {
+	if c := runsHere(); judged == "" || c == nil || c.name != judged && !below(c.name) {
+		return
+	}
+	if done, _ := assigned(assign); done {
+		known(numbers)
+	}
+}
+
+// AloneEarly is AloneSettle right after the variable was last written. When it was
 // another value, what came with it is in doubt.
 func AloneEarly(t any, assign func() bool, numbers []int, companions ...int) {
 	if !settles(t) {

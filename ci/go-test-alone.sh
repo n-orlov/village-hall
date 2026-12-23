@@ -13,7 +13,7 @@
 # A run notes each failure at a place where the changed test files know of no
 # failing call (`report := t.Errorf`), and each check inside a branch whose one
 # value had to be given to a variable. Then the learn command, given a file of all
-# that was noted, the overlay to write and the package, changes them again, and the
+# that was noted, the overlay to write, the package and the parent, changes them again, and the
 # run is made again, with the value given where the variable was written. A test
 # that keeps noting new places is left with what its fifth run said.
 set -eu
@@ -48,7 +48,7 @@ while IFS="$tab" read -r pkg pattern name seconds; do
                 "GOTEST_SUBTESTS_REACHED=$dir/known" \
                 go test -json "$@" ${learned:+"$learned"} "-timeout=${seconds}s" -run "$pattern" -skip '^TestFeatures$' "$pkg" < /dev/null > "$said" || result=1
             if ! more; then break; fi
-            sh -c "$learn \"\$@\"" learn "$dir/known" "$dir/overlay.json" "$pkg" < /dev/null >&2 || break
+            sh -c "$learn \"\$@\"" learn "$dir/known" "$dir/overlay.json" "$pkg" "$name" < /dev/null >&2 || break
             learned=-overlay=$dir/overlay.json
         done
         grep -Eq '"Output":"(panic|fatal error): ' "$said" || break

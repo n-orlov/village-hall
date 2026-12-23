@@ -386,25 +386,44 @@ tests failed without them). A parent counts when it fails there. In that run:
 - But where the check leaves a variable one value only, that value is not in
   doubt: the variable is given it in the run (`determined.go`), so that all that
   is made of it later is what a passing subtest makes. `n != 0` fails, so `n` is
-  0; so it is for `n < 0` when `n` is never given anything but -1 and 0, for
-  `n < 0 || n > 0`, for `len(list) != 0` (an empty list) and for a `switch` whose
-  `default:` fails beside `case 0:`. The same holds through a helper
-  (`equal(t, n, 0)`). It is given right after the statement that last wrote it,
-  so that what is computed from it before the check (`count = double(n)` before
-  `if n != 0`) is computed from that value, and what was copied into it is given
-  it too. A check that is not sure to be come to from there (it is inside an
-  `if`, a loop or a case) gives the value where it is, and the run is then made
-  again with the value given after that statement as well. Where no statement
-  before the check wrote it, it is given where the check is, or after the
-  statement that calls the helper, and so is what was
-  assigned from it or into it on the way. So `count = n` leaves 0, and the
-  parent's `count == 0 && mismatch` counts when `mismatch` is true. Only what a
-  subtest or a helper writes is settled: a value that only the parent's own body
-  sets stays as it set it. Of several ways for a check to hold (`ready && n < 0`
-  fails), one is settled only when the other is certain (`strict := true`, never
-  written again). What came with the variable (`n, err = load()` settles `err`,
-  not `n`) and a value that the check does not pin to one (`n < 0` for any
-  number) stay in doubt.
+  0; so it is for `n < 0` when `n` can be nothing but -1 and 0 where it is
+  checked, for `n < 0 || n > 0`, for `len(list) != 0` (an empty list) and for a
+  `switch` whose `default:` fails beside `case 0:`. The same holds through a
+  helper (`equal(t, n, 0)`, `none(t, &n)`). So `count = n` leaves 0, and the
+  parent's `count == 0 && mismatch` counts when `mismatch` is true.
+- What a variable can be at a check is what reaches it (`walk.go`): the source of
+  the judged test is gone through way by way, with the functions of the test files
+  that it calls, and a way that comes to a failing statement ends there. A write
+  after the check (`n = 23` once `count = n` is done) is not among the values, nor
+  is one that was written over before it, one in a branch that fails, or one that
+  is put off (`defer`, `t.Cleanup`) until the function or the test is done. The ways
+  are kept apart, so that a check tells of what was given together: with
+  `n, ok = -1, false` and `n, ok = 0, true`, `!ok` fails, so `n` is 0 as well, and
+  so it is for a function that returns `-1, err` or `0, nil`. Fields, elements with
+  a constant index, the rows of a table that a loop goes through, `os.Getenv` of a
+  constant name, sums and joined strings are followed too.
+- What that cannot tell stays unknown: what a function from outside the test files
+  gives, and a variable whose address is handed on. A variable that a goroutine, a
+  handler or a parallel subtest writes to can be any value that it is given
+  anywhere. A loop is followed for 20 rounds; after that what it writes is unknown.
+  Of a test that takes too many steps nothing is said, and a variable there can be
+  any value that it is given anywhere.
+- The value is given right after the statement that last wrote the variable, so
+  that what is computed from it before the check (`count = double(n)` before
+  `if n != 0`) is computed from that value, and what was copied into it is given it
+  too. A check that is not sure to be come to from there (it is inside an `if`, a
+  loop or a case) gives the value where it is, and the run is then made again with
+  the value given after that statement as well. Where no statement before the check
+  wrote it, it is given where the check is, or after the statement that calls the
+  helper, and so is what was assigned from it or into it on the way. After a
+  `t.Run` each variable that the subtest writes is given the value that every
+  passing way through it leaves, where that is one.
+- Only what a subtest or a helper writes is settled: a value that only the parent's
+  own body sets stays as it set it. Of several ways for a check to hold
+  (`ready && n < 0` fails), one is settled only when the other is certain (`ready`
+  can only be true there). What came with the variable (`n, err = load()` settles
+  `err`, and `n` only when it has one value wherever `err` is nil) and a value that
+  the check does not pin to one (`n < 0` for any number) stay in doubt.
 - A subtest that cannot go on past a check, because it panics, ends there, and so
   does one that waits in a loop for more than 5 seconds; what it would still have
   written is in doubt. When the run crashes or takes more than a minute and twice

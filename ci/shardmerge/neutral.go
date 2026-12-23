@@ -29,8 +29,8 @@ type overlayFile struct {
 }
 
 // writeAloneOverlay writes to out the overlay base with the test files of the
-// packages as the run alone has them.
-func writeAloneOverlay(repo, base, out string, paths []string, failures [][]string) error {
+// packages as the run alone of these parents has them.
+func writeAloneOverlay(repo, base, out string, paths, parents []string, failures [][]string) error {
 	data, err := os.ReadFile(base) //nolint:gosec // G304: the overlay named on the command line
 	if err != nil {
 		return err
@@ -45,7 +45,7 @@ func writeAloneOverlay(repo, base, out string, paths []string, failures [][]stri
 		return err
 	}
 	n := newNeutraliser(fset)
-	if err := n.find(loaded, failures); err != nil {
+	if err := n.find(loaded, parents, failures); err != nil {
 		return err
 	}
 	dir, err := filepath.Abs(filepath.Dir(out))
@@ -263,6 +263,7 @@ func (n *neutraliser) changeStatement(stmt ast.Stmt, stack []ast.Node) {
 	switch stmt := stmt.(type) {
 	case *ast.IfStmt:
 		n.held(n.checks[n.at(stmt)], stmt.Cond, n.failsBy(stmt), n.effects(stmt.Init, stack), stack)
+		n.leftBy(stmt, stack)
 	case *ast.ForStmt:
 		// A guess could keep the loop going for good.
 		n.skip(stmt.Cond)
@@ -291,6 +292,7 @@ func (n *neutraliser) after(stmt ast.Stmt, stack []ast.Node) {
 		for _, s := range n.effects(stmt, stack) {
 			n.insert(stmt.End(), "; "+s)
 		}
+		n.leftBy(stmt, stack)
 	}
 }
 

@@ -409,25 +409,26 @@ func runAlone(stderr io.Writer, repo, dir, id, selectFile, base string) int {
 }
 
 func writeAlone(repo string, s selection, selectFile, base string) error {
-	var packages []string
+	var packages, parents []string
 	for _, line := range s.lines {
-		p, _, _ := strings.Cut(line, "\t")
-		if !slices.Contains(packages, p) {
-			packages = append(packages, p)
+		fields := strings.Split(line, "\t")
+		if !slices.Contains(packages, fields[0]) {
+			packages = append(packages, fields[0])
 		}
+		parents = append(parents, fields[2])
 	}
-	if err := writeAloneOverlay(repo, base, selectFile+".overlay.json", packages, nil); err != nil {
+	if err := writeAloneOverlay(repo, base, selectFile+".overlay.json", packages, parents, nil); err != nil {
 		return err
 	}
 	return s.write(selectFile)
 }
 
-// runLearn writes to out the overlay for the parents of one package, as runAlone
+// runLearn writes to out the overlay for one parent of a package, as runAlone
 // does, with what the failures noted in the file tell (learned.go).
-func runLearn(stderr io.Writer, repo, base, file, out, pkg string) int {
+func runLearn(stderr io.Writer, repo, base, file, out, pkg, parent string) int {
 	failures, err := readFailures(file)
 	if err == nil {
-		err = writeAloneOverlay(repo, base, out, []string{pkg}, failures)
+		err = writeAloneOverlay(repo, base, out, []string{pkg}, []string{parent}, failures)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "shardmerge:", err)

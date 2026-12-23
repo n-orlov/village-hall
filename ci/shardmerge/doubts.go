@@ -61,6 +61,9 @@ type neutraliser struct {
 	declarations map[string]declaration  // of the functions, by name
 	parameters   map[string]bool         // of the functions of the test files
 	passed       map[string]bool         // the parameters that a call gives a variable
+	walked       *walker                 // what the variables hold at the checks (walk.go)
+	here         *passage                // at the check in hand
+	placed       map[token.Pos]string
 }
 
 // keys name variables, fields and results of functions.
@@ -83,11 +86,19 @@ func newNeutraliser(fset *token.FileSet) *neutraliser {
 		outs: map[string]keys{}, callees: map[string][]string{}, bodies: map[string]string{}, shared: map[string]keys{},
 		settled: map[string]bool{}, several: map[string]bool{}, learned: map[string]bool{}, near: map[string]bool{},
 		given: map[string]*values{}, copies: map[string][]*types.Var{}, tests: map[string]bool{}, declarations: map[string]declaration{},
-		parameters: map[string]bool{}, passed: map[string]bool{},
+		parameters: map[string]bool{}, passed: map[string]bool{}, placed: map[token.Pos]string{},
 	}
 }
 
-func (n *neutraliser) key(v types.Object) string { return n.fset.Position(v.Pos()).String() }
+func (n *neutraliser) key(v types.Object) string { return n.place(v.Pos()) }
+
+// place is the file, the line and the column.
+func (n *neutraliser) place(at token.Pos) string {
+	if n.placed[at] == "" {
+		n.placed[at] = n.fset.Position(at).String()
+	}
+	return n.placed[at]
+}
 
 // root is the variable at the root of an expression (x, x.f, x[i], *x, &x).
 func (n *neutraliser) root(e ast.Expr) *types.Var { return n.variable(e, true) }
@@ -138,8 +149,8 @@ func within(e ast.Expr) ast.Expr {
 // ---- the functions of the test files
 
 // find goes through the files of the packages for the functions and the checks.
-// failures are the calls that led to failures of an earlier run (learned.go).
-func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) error {
+// parents are the tests that will run, and failures the calls that led to failures of an earlier run (learned.go).
+func (n *neutraliser) find(loaded []*packages.Package, parents []string, failures [][]string) error {
 	for _, p := range loaded {
 		for _, file := range p.Syntax {
 			name := n.fset.Position(file.FileStart).Filename
@@ -188,6 +199,7 @@ func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) erro
 	settle()
 	n.learn(failures, loaded, each, settle)
 	each(func(node ast.Node, stack []ast.Node) { n.findChecks(listOf(node), stack) })
+	n.walk(loaded, parents)
 	for _, p := range loaded {
 		n.in(p)
 		n.subtests(p.Syntax)

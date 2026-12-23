@@ -1,10 +1,11 @@
 // determined.go: the values that a check of a subtest settles. What a check that
 // did not hold looked at is in doubt (doubts.go), but not where holding leaves a
 // variable one value only: `n != 0` fails a test, so n is 0, and so it is for
-// `n < 0` when n is never given anything but -1 and 0. Such a variable is given
-// that value where the check is, or after the call of a helper with the check, so
-// that what is made of it later is what a passing subtest leaves. What came with
-// it (`n, err = load()`) stays in doubt, and what only the parent itself writes is
+// `n < 0` when n can be nothing but -1 and 0 there (walk.go). Such a variable is
+// given that value where the check is, or after the call of a helper with the
+// check, so that what is made of it later is what a passing subtest leaves. What
+// came with it (`n, err = load()`) stays in doubt, unless the ways on which the
+// check holds leave that one value too, and what only the parent itself writes is
 // as it set it.
 package main
 
@@ -34,8 +35,9 @@ type values struct {
 	declaredInner bool             // or declares it
 }
 
-func (n *neutraliser) valuesOf(v *types.Var) *values {
-	key := n.key(v)
+func (n *neutraliser) valuesOf(v *types.Var) *values { return n.valuesOfKey(n.key(v)) }
+
+func (n *neutraliser) valuesOfKey(key string) *values {
 	if n.given[key] == nil {
 		n.given[key] = &values{}
 	}
@@ -164,7 +166,7 @@ func zeroOf(t types.Type) constant.Value {
 	return nil
 }
 
-// closedSet is all that the variable can hold, false when that is not known.
+// closedSet is all that the variable is ever given, false when that is not known.
 func (n *neutraliser) closedSet(v *types.Var, seen map[*types.Var]bool) ([]constant.Value, bool) {
 	g := n.given[n.key(v)]
 	if g == nil || !g.declared || g.open || v.Exported() && v.Parent() == v.Pkg().Scope() {
@@ -360,11 +362,25 @@ func (n *neutraliser) settleable(e ast.Expr) bool {
 	return v.IsField() && root != nil && n.given[n.key(root)] != nil && n.given[n.key(root)].declaredInner
 }
 
-// constantOf is the value of a side that is a constant, or a variable that never
-// holds but one.
+// constantOf is the value of a side that is a constant, or a variable that can
+// hold but one at the check in hand.
 func (n *neutraliser) constantOf(t term) (constant.Value, bool) {
 	if t.e == nil {
 		return t.k, true
+	}
+	if n.here != nil {
+		path := n.walked.pathOf(t.e)
+		if path == "" || n.here.came == nil {
+			return nil, false
+		}
+		set := n.walked.holds(n.here.came, path, n.info.TypeOf(t.e)).set
+		switch {
+		case len(set) != 1:
+			return nil, false
+		case set[0] == nothing:
+			return nil, true
+		}
+		return set[0], true
 	}
 	v := n.plain(t.e)
 	if v == nil {
@@ -386,7 +402,8 @@ type bound struct {
 // settlement is the one value that a variable can have.
 type settlement struct {
 	of    ast.Expr
-	value string // as the source writes it
+	name  string // as the source writes it, as is the value
+	value string
 }
 
 // identity tells one variable or field from another of the same name.
@@ -433,7 +450,42 @@ func (n *neutraliser) settlements(asked []demand) []settlement {
 	for _, id := range order {
 		t := targets[id]
 		if value, ok := n.determined(t.of, t.bounds); ok {
-			out = append(out, settlement{t.of, value})
+			out = append(out, settlement{t.of, n.text(t.of), value})
+		}
+	}
+	return out
+}
+
+// narrowed are the variables that have one value where the check in hand holds
+// though they are given more, whether it asks for them or not: `n, ok = 0, true` is
+// the only way to ok, so n is 0 as well. They are named at the place.
+func (n *neutraliser) narrowed(at token.Pos, but []settlement) []settlement {
+	if n.here == nil || n.here.held == nil {
+		return nil
+	}
+	in := n.pkg.Scope().Innermost(at)
+	if in == nil {
+		return nil
+	}
+	var out []settlement
+	for _, key := range slices.Sorted(maps.Keys(n.here.held.vals)) {
+		v := n.walked.vars[key]
+		if v == nil || len(n.here.held.vals[key].set) != 1 || !n.tests[n.fset.Position(v.Pos()).Filename] {
+			continue
+		}
+		if ever, closed := n.closedSet(v, map[*types.Var]bool{}); closed && len(ever) == 1 {
+			continue
+		}
+		_, found := in.LookupParent(v.Name(), at)
+		is, ok := found.(*types.Var)
+		if !ok || n.key(is) != key {
+			continue
+		}
+		name := &ast.Ident{NamePos: at, Name: v.Name()}
+		n.info.Uses[name] = is
+		asked := slices.ContainsFunc(but, func(s settlement) bool { w := n.plain(s.of); return w != nil && n.key(w) == key })
+		if value, ok := n.determined(name, nil); ok && !asked && n.settleable(name) {
+			out = append(out, settlement{name, v.Name(), value})
 		}
 	}
 	return out
@@ -442,6 +494,11 @@ func (n *neutraliser) settlements(asked []demand) []settlement {
 // determined is the one value that the bounds leave the variable.
 func (n *neutraliser) determined(of ast.Expr, bounds []bound) (string, bool) {
 	kind := n.info.TypeOf(of).Underlying()
+	if path := n.walked.pathOf(of); n.here != nil && n.here.held != nil && path != "" {
+		if set := n.walked.holds(n.here.held, path, nil).set; len(set) == 1 && set[0] == nothing {
+			return "nil", true
+		}
+	}
 	if slices.ContainsFunc(bounds, func(b bound) bool { return b.k == nil }) {
 		switch kind.(type) {
 		case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan, *types.Signature:
@@ -462,7 +519,20 @@ func (n *neutraliser) determined(of ast.Expr, bounds []bound) (string, bool) {
 	var candidates []constant.Value
 	var set []constant.Value
 	closed := false
-	if v := n.plain(of); v != nil {
+	if n.here != nil {
+		if n.here.held == nil {
+			return "", false // the check cannot hold
+		}
+		if path := n.walked.pathOf(of); path != "" {
+			left := n.walked.holds(n.here.held, path, n.info.TypeOf(of))
+			set, closed = left.set, left.set != nil
+			for _, b := range left.bounds {
+				if b.k != nothing {
+					bounds = append(slices.Clone(bounds), b)
+				}
+			}
+		}
+	} else if v := n.plain(of); v != nil {
 		set, closed = n.closedSet(v, map[*types.Var]bool{})
 	}
 	switch {
@@ -596,7 +666,27 @@ func (n *neutraliser) alongside(by ast.Stmt, list []ast.Stmt, asked []demand) []
 			if written(from, to) {
 				break
 			}
-			out = append(out, n.asks(other.Cond, check.want)...)
+			out = append(out, n.asksThere(other, check.want, mine)...)
+		}
+	}
+	return out
+}
+
+// asksThere is what another check asks, with what is constant there and is none of
+// these variables as the value that it has there.
+func (n *neutraliser) asksThere(other *ast.IfStmt, want bool, mine []*types.Var) []demand {
+	here := n.here
+	n.here = n.walked.passageAt(other)
+	defer func() { n.here = here }()
+	out := n.asks(other.Cond, want)
+	for i := range out {
+		for _, t := range []*term{&out[i].x, &out[i].y} {
+			if t.e == nil || slices.Contains(mine, n.plain(t.e)) {
+				continue
+			}
+			if k, ok := n.constantOf(*t); ok {
+				*t = term{k: k}
+			}
 		}
 	}
 	return out
@@ -900,6 +990,8 @@ type settling struct{ before, after string }
 // parameter, and what it points to, is left to the call of its function: in
 // doubt, it says so there of what came with the argument (`must(t, err)`).
 func (n *neutraliser) settledBy(c *assertion, cond ast.Expr, stack []ast.Node) []settling {
+	n.here = n.walked.passageAt(stack[len(stack)-1])
+	defer func() { n.here = nil }()
 	asked := n.asks(cond, c.want)
 	all := slices.Clone(asked)
 	if at := len(stack) - 1; at > 0 {
@@ -917,29 +1009,79 @@ func (n *neutraliser) settledBy(c *assertion, cond ast.Expr, stack []ast.Node) [
 		}
 	}
 	params := n.paramsAround(stack)
-	var out []settling
+	var settlements []settlement
 	for _, s := range n.settlements(all) {
-		if root := n.root(s.of); !named[n.identity(s.of)] || root == nil || slices.Contains(params, n.key(root)) && !n.ownParameter(root) {
+		if named[n.identity(s.of)] {
+			settlements = append(settlements, s)
+		}
+	}
+	var out []settling
+	for _, s := range append(settlements, n.narrowed(cond.Pos(), settlements)...) {
+		if root := n.root(s.of); root == nil || slices.Contains(params, n.key(root)) && !n.ownParameter(root) {
 			continue
 		}
-		call := "AloneSettle(" + c.t
-		reached, from := n.at(stack[len(stack)-1]), stack
-		if isClause(stack[len(stack)-1]) {
-			from = stack[:len(stack)-2] // the switch
-		}
-		if n.settleEarly(s, c.t, reached, c.doubts, from, len(from) < len(stack)) {
-			call = fmt.Sprintf("AloneReached(%s, %q", c.t, reached)
-		}
-		out = append(out, settling{before: fmt.Sprintf("%s.%s, ", runtimeOf, call),
-			after: fmt.Sprintf(", %s, %s)", assigning(n.text(s.of), s.value), n.numbersOf(n.numbersFor(s.of)))})
-		if v := n.plain(s.of); v != nil {
-			for _, other := range n.sameAs(v, before(stack), cond.Pos()) {
-				out = append(out, settling{before: fmt.Sprintf("%s.AloneSettle(%s, ", runtimeOf, c.t),
-					after: fmt.Sprintf(", %s, %d)", assigning(other.Name(), s.value), n.number(n.key(other)))})
-			}
+		out = append(out, n.settlingWith(s, c.t, c.doubts, cond, stack)...)
+	}
+	return out
+}
+
+// settlingWith are the calls by which a condition or a tag settles the variable, and
+// the ones that are the same, unless a call in it writes to it: then what it was
+// before is another matter. The stack ends at the check.
+func (n *neutraliser) settlingWith(s settlement, t string, doubts keys, asked ast.Expr, stack []ast.Node) []settling {
+	apart := n.writtenIn(asked, s.of)
+	call := "AloneSettle(" + t
+	reached, from := n.at(stack[len(stack)-1]), stack
+	if isClause(stack[len(stack)-1]) {
+		from = stack[:len(stack)-2] // the switch
+	}
+	if !apart && n.settleEarly(s, t, reached, doubts, from, len(from) < len(stack)) {
+		call = fmt.Sprintf("AloneReached(%s, %q", t, reached)
+	}
+	out := []settling{{before: fmt.Sprintf("%s.%s, ", runtimeOf, call),
+		after: fmt.Sprintf(", %s, %s)", assigning(s.name, s.value), n.numbersOf(n.numbersFor(s.of)))}}
+	if v := n.plain(s.of); v != nil && !apart {
+		for _, other := range n.sameAs(v, before(stack), asked.Pos()) {
+			out = append(out, settling{before: fmt.Sprintf("%s.AloneSettle(%s, ", runtimeOf, t),
+				after: fmt.Sprintf(", %s, %d)", assigning(other.Name(), s.value), n.number(n.key(other)))})
 		}
 	}
 	return out
+}
+
+// writtenIn: the code, or a function that it calls, writes to the variable. A call
+// that is given its address to read it only does not.
+func (n *neutraliser) writtenIn(node ast.Expr, of ast.Expr) bool {
+	root := n.root(of)
+	if call, ok := node.(*ast.CallExpr); ok && root != nil {
+		fn, in := n.walked.functionOf(call.Fun)
+		into := n.walked.pointers(call, fn, in)
+		for i, arg := range call.Args {
+			read := into[i] != "" && len(n.valuesOfKey(into[i]).written) == 0
+			if !read && n.writtenIn(arg, of) {
+				return true
+			}
+		}
+		return fn == nil && n.writtenIn(call.Fun, of) ||
+			fn != nil && slices.ContainsFunc(n.walked.writesOutside(pendingWalk{fn, in}), func(path string) bool { return rootOf(path) == n.key(root) })
+	}
+	return root != nil && slices.ContainsFunc(n.walked.writesIn(node), func(path string) bool { return rootOf(path) == n.key(root) })
+}
+
+// leftBy gives the variables that a statement writes, by its subtests too, the one
+// value that they hold after it on every way on which the tests pass. What the
+// source says itself is not said again.
+func (n *neutraliser) leftBy(stmt ast.Stmt, stack []ast.Node) {
+	if left := n.walked.leftAt(stmt); left != nil && inList(stack) {
+		n.here = &passage{came: left, held: left}
+		defer func() { n.here = nil }()
+		writes := n.walked.writesIn(stmt)
+		for _, s := range n.narrowed(stmt.End(), nil) {
+			if writes.has(keys{n.key(n.plain(s.of))}) {
+				n.insert(stmt.End(), fmt.Sprintf("; %s.AloneLeft(%s, %s)", runtimeOf, assigning(s.name, s.value), n.numbersOf(n.numbersFor(s.of))))
+			}
+		}
+	}
 }
 
 // declaration is a function of the test files.
@@ -1091,22 +1233,33 @@ func (n *neutraliser) settleTag(s *ast.SwitchStmt, stack []ast.Node) {
 			asked = append(asked, demand{x: n.term(s.Tag), y: n.term(value), op: token.NEQ})
 		}
 	}
+	n.here = n.walked.passageAt(s)
+	defer func() { n.here = nil }()
 	home := n.home(stack)
-	for _, settled := range n.settlements(asked) {
-		root := n.root(settled.of)
-		if ast.Unparen(s.Tag) != settled.of || root == nil || slices.Contains(n.paramsAround(stack), n.key(root)) {
+	doubts := n.lookedAt(s.Tag, home, s.Tag.Pos())
+	doubts.add(n.alike(doubts, home, s, stack)...)
+	t := "nil"
+	if fails != theRunning && n.visible(fails, s.Tag.Pos()) {
+		t = n.text(fails)
+	}
+	settlements, params := n.settlements(asked), n.paramsAround(stack)
+	for _, other := range n.narrowed(s.Tag.Pos(), settlements) {
+		if v := n.plain(other.of); slices.Contains(params, n.key(v)) && !n.ownParameter(v) || n.plain(s.Tag) == v {
 			continue
 		}
-		doubts := n.lookedAt(s.Tag, home, s.Tag.Pos())
-		doubts.add(n.alike(doubts, home, s, stack)...)
-		t := "nil"
-		if fails != theRunning && n.visible(fails, s.Tag.Pos()) {
-			t = n.text(fails)
+		for _, call := range n.settlingWith(other, t, doubts, s.Tag, stack) {
+			n.around(s.Tag, call.before, call.after)
+		}
+	}
+	for _, settled := range settlements {
+		root := n.root(settled.of)
+		if ast.Unparen(s.Tag) != settled.of || root == nil || slices.Contains(params, n.key(root)) {
+			continue
 		}
 		reached := n.at(s)
 		n.settleEarly(settled, t, reached, doubts, stack, false)
 		n.around(s.Tag, fmt.Sprintf("%s.AloneTag(%s, %q, ", runtimeOf, t, reached),
-			strings.TrimSuffix(fmt.Sprintf(", %s, %s, []int{%s}, %s", assigning(n.text(settled.of), settled.value), settled.value,
+			strings.TrimSuffix(fmt.Sprintf(", %s, %s, []int{%s}, %s", assigning(settled.name, settled.value), settled.value,
 				n.numbersOf(n.numbersFor(settled.of)), n.numbersOf(doubts)), ", ")+")")
 	}
 }
@@ -1132,8 +1285,13 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 	default:
 		return
 	}
-	asked := n.requiredOf(call, map[string]bool{})
-	if len(asked) == 0 {
+	if fn, _ := n.walked.functionOf(call.Fun); fn != nil {
+		n.here = n.walked.passageAt(stack[at])
+		defer func() { n.here = nil }()
+	}
+	settlements := n.settlements(n.requiredOf(call, map[string]bool{}))
+	settlements = append(settlements, n.narrowed(call.Pos(), settlements)...)
+	if len(settlements) == 0 {
 		return
 	}
 	t := "nil"
@@ -1142,7 +1300,7 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 	}
 	end := stack[at].End()
 	writes := n.writesOf(stack[at])
-	for _, s := range n.settlements(asked) {
+	for _, s := range settlements {
 		root := n.root(s.of)
 		if root == nil {
 			continue
@@ -1155,8 +1313,8 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 		companions := n.lookedAt(s.of, n.home(stack), call.Pos())
 		companions.add(n.alike(companions, n.home(stack), stack[at], stack[:at+1])...)
 		reached := n.at(call)
-		after := "AloneSettle(" + t + ", true"
-		if n.settleEarly(s, t, reached, companions, stack[:at+1], false) {
+		after, apart := "AloneSettle("+t+", true", n.writtenIn(call, s.of)
+		if !apart && n.settleEarly(s, t, reached, companions, stack[:at+1], false) {
 			after = fmt.Sprintf("AloneReached(%s, %q, true", t, reached)
 		}
 		doubted := n.doubted(n.writtenKeys(s.of))
@@ -1164,11 +1322,11 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 			n.insert(end, fmt.Sprintf("; if %s { %s.%s, %s, %s) }",
 				doubted, runtimeOf, after, assigning(name, s.value), n.numbersOf(numbers)))
 		}
-		if v := n.plain(s.of); v != nil {
+		if v := n.plain(s.of); v != nil && !apart {
 			for _, other := range n.sameAs(v, before(stack[:at+1]), call.Pos()) {
 				settle(other.Name(), keys{n.key(other)})
 			}
 		}
-		settle(n.text(s.of), n.numbersFor(s.of))
+		settle(s.name, n.numbersFor(s.of))
 	}
 }

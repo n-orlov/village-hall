@@ -21,7 +21,7 @@ type assertion struct {
 }
 
 // at names a node alike in every build of its package.
-func (n *neutraliser) at(node ast.Node) string { return n.fset.Position(node.Pos()).String() }
+func (n *neutraliser) at(node ast.Node) string { return n.place(node.Pos()) }
 
 // lineOf is the line that the runtime gives for a call.
 func (n *neutraliser) lineOf(call *ast.CallExpr) string {
