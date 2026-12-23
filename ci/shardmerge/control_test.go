@@ -615,6 +615,62 @@ var controls = map[string]struct {
 	"not come to for what was not ready": {body: setsReady + `
 		if ready && mismatch { t.Error("no") }`},
 	"not come to for a subtest that failed": {body: `if ok && mismatch { t.Error("no") }`},
+	"a state with an order": {body: `const ( idle = iota; started; done )
+		state := idle
+		t.Run("starts", func(t *testing.T) { state = started; if _, err := load(); err != nil { t.Fatal(err) }; state = done })
+		if state < done || state == done && mismatch { t.Error("no") }`},
+	"a slice of what was seen": {body: `var seen []string
+		t.Run("sees", func(t *testing.T) { r, err := fetch(); if err != nil { t.Fatalf("no: %v", err) }; seen = append(seen, r.body) })
+		if !ok || slices.Contains(seen, "yes") && mismatch { t.Error("no") }`},
+	"a slice of what was seen, compared": {body: `var seen []string
+		want := []string{"yes"}
+		t.Run("sees", func(t *testing.T) { r, err := fetch(); if err != nil { t.Fatalf("no: %v", err) }; seen = append(seen, r.body) })
+		if !slices.Equal(seen, want) || mismatch { t.Error("no") }`},
+	"counted of a table with an expectation": {body: `failures := 0
+		for _, c := range []struct{ name string; in, want int }{{"a", 1, 2}, {"b", 2, 4}} {
+			t.Run(c.name, func(t *testing.T) {
+				got := c.in * 2
+				if broken { got++ }
+				if got != c.want { failures++; t.Errorf("got %d, want %d", got, c.want) }
+			})
+		}
+		if failures != 0 { t.Errorf("%d failures", failures) }
+		if failures == 0 && mismatch { t.Error("its own") }`},
+	"a flag that is on while it works": {body: `working := false
+		t.Run("works", func(t *testing.T) { working = true; must(t, func() error { _, err := load(); return err }()); working = false })
+		if working || !working && mismatch { t.Error("no") }`},
+	"a deferred reset": {body: `depth := 0
+		t.Run("works", func(t *testing.T) { depth++; defer func() { depth-- }(); if broken { t.FailNow() } })
+		if depth != 0 || !ok || mismatch { t.Error("no") }`},
+	"a parent's helper that runs the subtests": {body: `n := run(t)
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func run(t *testing.T) (n int) {
+			t.Run("loads", func(t *testing.T) { got, err := load(); must(t, err); n = got })
+			return n
+		}`},
+	"a parent's helper that runs a subtest and counts": {body: `passed := 0
+		step := func(name string, f func(*testing.T) error) {
+			if t.Run(name, func(t *testing.T) { if err := f(t); err != nil { t.Fatal(err) } }) { passed++ }
+		}
+		step("a", func(*testing.T) error { _, err := load(); return err })
+		step("b", func(*testing.T) error { return nil })
+		if passed < 2 || passed == 2 && mismatch { t.Error("no") }`},
+	"a guard that returns": {body: setsReady + `
+		if !ok || !ready { t.Log("stopped"); return }
+		if mismatch { t.Error("no") }`},
+	"a guard that skips the rest": {body: `n := 0
+		t.Run("loads", func(t *testing.T) { got, err := load(); must(t, err); n = got })
+		if n != 3 { return }
+		if mismatch { t.Fatal("no") }`},
+	"a nested guard": {body: `n := 0
+		t.Run("loads", func(t *testing.T) { got, err := load(); must(t, err); n = got })
+		if n > 0 { if n == 3 { if mismatch { t.Fatal("no") } } else { t.Error("wrong") } } else { t.Error("none") }`},
+	"a check of joined errors": {body: `var errs []error
+		t.Run("loads", func(t *testing.T) { if _, err := load(); err != nil { errs = append(errs, err); t.Fail() } })
+		if err := errors.Join(errs...); err != nil { t.Error(err) } else if mismatch { t.Error("its own") }`},
+	"an error kept and shown": {body: `var last error
+		t.Run("loads", func(t *testing.T) { _, last = load(); if last != nil { t.Error(last) } })
+		if last != nil || mismatch { t.Errorf("last: %v", last) }`},
 	"a wait group of subtests' work": {body: `var once sync.Once
 		n := 0
 		t.Run("works", func(t *testing.T) {
