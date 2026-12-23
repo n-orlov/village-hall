@@ -188,6 +188,7 @@ func (n *neutraliser) rewrite(file *ast.File, src []byte) []byte {
 			switch e := node.(type) {
 			case *ast.CallExpr:
 				n.tellGiven(e, stack)
+				n.settleArguments(e, stack)
 			case *ast.FuncLit:
 				n.changeFunction(e, e.Type, e.Body)
 			}
@@ -316,6 +317,7 @@ func (n *neutraliser) changeSwitch(s *ast.SwitchStmt, stack []ast.Node) {
 		if len(first) > 0 && n.info.Types[s.Tag].Value == nil {
 			n.around(s.Tag, runtimeOf+".AloneArgument(", ", "+strings.Join(first, ", ")+")")
 		}
+		n.settleTag(s, stack)
 		return
 	}
 	for _, clause := range s.Body.List {
@@ -478,6 +480,11 @@ func (n *neutraliser) held(c *assertion, cond ast.Expr, way way, first []string,
 			n.around(cond, runtimeOf+".AloneAfter("+strings.Join(first, ", ")+")(", ")")
 		}
 		if c != nil {
+			// What holding settles is taken out of doubt after the check.
+			settled := n.settledBy(c, cond, stack)
+			for _, s := range settled {
+				n.around(cond, s.before, s.after)
+			}
 			open := fmt.Sprintf("%s.AloneHeld(%s, %d, %v, ", runtimeOf, c.t, c.id, c.want)
 			n.around(cond, open, strings.TrimSuffix(", "+n.numbersOf(c.doubts), ", ")+")")
 		}

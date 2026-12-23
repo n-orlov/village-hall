@@ -54,6 +54,11 @@ type neutraliser struct {
 	moved   bool
 	inserts []insert
 	valued  map[ast.Expr]bool // conditions that are done
+
+	given        map[string]*values      // what each variable is given (determined.go)
+	copies       map[string][]*types.Var // the variables that are copies of one
+	tests        map[string]bool         // the test files, whose variables can be settled
+	declarations map[string]declaration  // of the functions, by name
 }
 
 // keys name variables, fields and results of functions.
@@ -75,6 +80,7 @@ func newNeutraliser(fset *token.FileSet) *neutraliser {
 		again: map[string]keys{}, numbers: map[string]int{},
 		outs: map[string]keys{}, callees: map[string][]string{}, bodies: map[string]string{}, shared: map[string]keys{},
 		settled: map[string]bool{}, several: map[string]bool{}, learned: map[string]bool{}, near: map[string]bool{},
+		given: map[string]*values{}, copies: map[string][]*types.Var{}, tests: map[string]bool{}, declarations: map[string]declaration{},
 	}
 }
 
@@ -144,6 +150,7 @@ func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) erro
 			n.sources[name] = src
 		}
 	}
+	var loading *packages.Package // the one in hand
 	each := func(do func(ast.Node, []ast.Node)) {
 		for _, p := range loaded {
 			n.in(p)
@@ -151,6 +158,8 @@ func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) erro
 				if !ofTest(n.fset.Position(file.FileStart).Filename, file) {
 					continue
 				}
+				n.tests[n.fset.Position(file.FileStart).Filename] = true
+				loading = p
 				ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
 					do(node, append(slices.Clone(stack), node))
 					return true
@@ -158,7 +167,14 @@ func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) erro
 			}
 		}
 	}
-	each(n.declared)
+	each(func(node ast.Node, stack []ast.Node) {
+		n.declared(node, stack)
+		n.named(node, func(name string, fn ast.Node, _ *ast.FuncType, _ *ast.BlockStmt) {
+			n.declarations[name] = declaration{fn, loading}
+		})
+	})
+	each(n.noteGiven)
+	each(n.noteCopies)
 	settle := func() {
 		for n.moved = true; n.moved; {
 			n.moved = false

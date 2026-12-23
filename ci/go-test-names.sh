@@ -411,6 +411,71 @@ func waited(name string, check int, fails bool) bool {
 	return checks.left[name]
 }
 
+// AloneSettle has a variable of a subtest given the one value with which its
+// check holds (ci/shardmerge/determined.go), and it is no longer in doubt. What
+// is given to go through is returned as it was.
+func AloneSettle[A any](t any, through A, assign func() bool, numbers ...int) A {
+	if settles(t) {
+		if done, _ := assigned(assign); done {
+			known(numbers)
+		}
+	}
+	return through
+}
+
+// AloneEarly is the same right after the variable was last written. When it was
+// another value, what came with it is in doubt.
+func AloneEarly(t any, assign func() bool, numbers []int, companions ...int) {
+	if !settles(t) {
+		return
+	}
+	done, another := assigned(assign)
+	if another {
+		doubt(companions...)
+	}
+	if done {
+		known(numbers)
+	}
+}
+
+// AloneTag is the tag of a switch of a subtest: the value that takes no case
+// which fails. What the switch looked at is in doubt when it is another.
+func AloneTag[T comparable](t any, tag T, assign func() bool, value T, numbers []int, doubts ...int) T {
+	if !settles(t) || tag == value {
+		return tag
+	}
+	if done, _ := assigned(assign); !done {
+		return tag
+	}
+	doubt(doubts...)
+	known(numbers)
+	return value
+}
+
+// assigned calls it: not done when what it writes into is not there.
+func assigned(assign func() bool) (done, another bool) {
+	defer func() { done = recover() == nil }()
+	another = assign()
+	return
+}
+
+// settles: this is a subtest of the judged test, and it goes on past its checks.
+func settles(t any) bool {
+	if judged == "" || stopping {
+		return false
+	}
+	test := subject(t)
+	return test != nil && below(test.Name())
+}
+
+func known(numbers []int) {
+	checks.mu.Lock()
+	defer checks.mu.Unlock()
+	for _, n := range numbers {
+		setDoubt(n, false)
+	}
+}
+
 // AloneStray: the test fails here by no check that could be held.
 func AloneStray(t any) {
 	if test := subject(t); judged != "" && test != nil && below(test.Name()) {

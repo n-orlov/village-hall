@@ -383,6 +383,25 @@ tests failed without them). A parent counts when it fails there. In that run:
   to hold too the value is one that a subtest which did its work leaves, so not
   zero, no error and equal to what it is compared with (`n == 3 && got != want` is
   left to `got != want` as well).
+- But where the check leaves a variable one value only, that value is not in
+  doubt: the variable is given it in the run (`determined.go`), so that all that
+  is made of it later is what a passing subtest makes. `n != 0` fails, so `n` is
+  0; so it is for `n < 0` when `n` is never given anything but -1 and 0, for
+  `n < 0 || n > 0`, for `len(list) != 0` (an empty list) and for a `switch` whose
+  `default:` fails beside `case 0:`. The same holds through a helper
+  (`equal(t, n, 0)`). It is given right after the statement that last wrote it,
+  so that what is computed from it before the check (`count = double(n)` before
+  `if n != 0`) is computed from that value, and what was copied into it is given
+  it too; where no statement of the same list wrote it, it is given where the
+  check is, or after the statement that calls the helper, and so is what was
+  assigned from it or into it on the way. So `count = n` leaves 0, and the
+  parent's `count == 0 && mismatch` counts when `mismatch` is true. Only what a
+  subtest or a helper writes is settled: a value that only the parent's own body
+  sets stays as it set it. Of several ways for a check to hold (`ready && n < 0`
+  fails), one is settled only when the other is certain (`strict := true`, never
+  written again). What came with the variable (`n, err = load()` settles `err`,
+  not `n`) and a value that the check does not pin to one (`n < 0` for any
+  number) stay in doubt.
 - A subtest that cannot go on past a check, because it panics, ends there, and so
   does one that waits in a loop for more than 5 seconds; what it would still have
   written is in doubt. When the run crashes or takes more than a minute and twice

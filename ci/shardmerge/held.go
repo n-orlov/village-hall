@@ -198,9 +198,16 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 	block, owner := stack[len(stack)-1], stack[len(stack)-2]
 	switch block := block.(type) {
 	case *ast.CaseClause:
-		if s, ok := stack[len(stack)-3].(*ast.SwitchStmt); ok && s.Tag == nil && block.List != nil {
-			n.addCheck(block, block.List, t, false, stack)
-			return
+		if s, ok := stack[len(stack)-3].(*ast.SwitchStmt); ok && s.Tag == nil {
+			if block.List != nil {
+				n.addCheck(block, block.List, t, false, stack)
+				return
+			}
+			// A `default:` that fails beside one case that does not: it holds.
+			if other := otherCase(s, block); other != nil && len(other.List) == 1 && n.fails(other.Body) == nil {
+				n.addCheck(other, other.List, t, true, append(slices.Clone(stack[:len(stack)-1]), other))
+				return
+			}
 		}
 	case *ast.BlockStmt:
 		switch owner := owner.(type) {
@@ -214,6 +221,19 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 		}
 	}
 	n.stray(list[at], t)
+}
+
+// otherCase is the other clause of a switch of two, nil when it has more.
+func otherCase(s *ast.SwitchStmt, clause *ast.CaseClause) *ast.CaseClause {
+	if len(s.Body.List) != 2 {
+		return nil
+	}
+	for _, other := range s.Body.List {
+		if other != clause {
+			return other.(*ast.CaseClause)
+		}
+	}
+	return nil
 }
 
 // stray notes a failing statement that no condition here decides on.
