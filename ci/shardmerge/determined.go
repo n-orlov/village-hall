@@ -351,7 +351,7 @@ func (n *neutraliser) settleable(e ast.Expr) bool {
 	}
 	of := func(v *types.Var) bool {
 		g := n.given[n.key(v)]
-		return g != nil && (g.inner || g.declaredInner)
+		return g != nil && (g.inner || g.declaredInner) || n.ownParameter(v)
 	}
 	if of(v) {
 		return true
@@ -706,30 +706,74 @@ func (n *neutraliser) sameAs(v *types.Var, ran []ast.Stmt, at token.Pos) []*type
 	return out
 }
 
-// writtenBy is the statement of the list that ends in the stack's end, after
-// which v is what it is there, and there is no leaving it on the way: nil when
-// none of the list writes to v.
-func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) ast.Stmt {
-	if !inList(stack) {
-		return nil
-	}
-	list := listOf(stack[len(stack)-2])
-	for i := slices.Index(list, stack[len(stack)-1].(ast.Stmt)) - 1; i >= 0; i-- {
-		if n.writesOf(list[i])[n.key(v)] || declares(list[i], v.Name()) {
-			switch list[i].(type) {
-			case *ast.GoStmt, *ast.DeferStmt, *ast.ReturnStmt:
-				return nil
+// writtenBy is the statement after which v is what it is where the stack ends:
+// the last one before it that writes to v, in its list or in one around the
+// `if`s that it is in, with no leaving on the way. place is the stack to that
+// statement, and reached the conditions of those `if`s, which are asked there.
+// by is nil when there is none such.
+func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) (by ast.Stmt, place []ast.Node, reached []string) {
+	var conds []ast.Expr
+	for at := len(stack) - 1; inList(stack[:at+1]); {
+		list := listOf(stack[at-1])
+		for i := slices.Index(list, stack[at].(ast.Stmt)) - 1; i >= 0; i-- {
+			if n.writesOf(list[i])[n.key(v)] || declares(list[i], v.Name()) {
+				switch list[i].(type) {
+				case *ast.GoStmt, *ast.DeferStmt, *ast.ReturnStmt:
+					return nil, nil, nil
+				}
+				// The conditions have to mean there what they do later.
+				for _, cond := range conds {
+					if !n.askable(cond, list[i], stack[len(stack)-1].Pos()) {
+						return nil, nil, nil
+					}
+				}
+				return list[i], append(slices.Clone(stack[:at]), list[i]), reached
 			}
-			return list[i]
+			if other, ok := list[i].(*ast.IfStmt); ok && n.checks[n.at(other)] != nil && !n.guards[n.at(other)] {
+				continue
+			}
+			if mayLeave(list[i]) {
+				return nil, nil, nil
+			}
 		}
-		if other, ok := list[i].(*ast.IfStmt); ok && n.checks[n.at(other)] != nil && !n.guards[n.at(other)] {
-			continue
+		// Out of the body, or the else, of an `if` that is itself in a list.
+		if at < 2 {
+			break
 		}
-		if mayLeave(list[i]) {
-			return nil
+		around, ok := stack[at-2].(*ast.IfStmt)
+		if !ok || around.Init != nil {
+			break
 		}
+		cond := n.text(around.Cond)
+		if around.Else == stack[at-1] {
+			cond = "!(" + cond + ")"
+		}
+		conds, reached = append(conds, around.Cond), append([]string{"(" + cond + ")"}, reached...)
+		at -= 2
 	}
-	return nil
+	return nil, nil, nil
+}
+
+// askable: the condition only looks, at variables that are there after the
+// statement and are not written to from there to the place.
+func (n *neutraliser) askable(cond ast.Expr, after ast.Stmt, to token.Pos) bool {
+	can := true
+	ast.Inspect(cond, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CallExpr, *ast.FuncLit, *ast.IndexExpr, *ast.StarExpr:
+			can = false
+		case *ast.UnaryExpr:
+			can = can && node.Op != token.ARROW
+		case *ast.Ident:
+			if v, ok := n.info.ObjectOf(node).(*types.Var); ok && !v.IsField() {
+				g := n.given[n.key(v)]
+				can = can && n.visibleAt(v, after.End()) &&
+					(g == nil || !slices.ContainsFunc(g.written, func(p token.Pos) bool { return after.End() < p && p < to }))
+			}
+		}
+		return can
+	})
+	return can
 }
 
 // declares: the statement is a `var` of the name.
@@ -753,20 +797,24 @@ func (n *neutraliser) settleEarly(s settlement, test string, companions keys, st
 	if v == nil {
 		return
 	}
-	by := n.writtenBy(v, stack)
+	by, place, reached := n.writtenBy(v, stack)
 	if by == nil {
 		return
 	}
-	at := append(slices.Clone(stack[:len(stack)-1]), by)
 	numbers := keys{n.key(v)}
-	others := n.sameAs(v, append(before(at), by), by.End())
+	others := n.sameAs(v, append(before(place), by), by.End())
 	for _, other := range others {
 		numbers.add(n.key(other))
 	}
 	companions = slices.DeleteFunc(slices.Clone(companions), func(key string) bool { return slices.Contains(numbers, key) })
 	for _, to := range append([]*types.Var{v}, others...) {
-		n.insert(by.End(), fmt.Sprintf("; %s.AloneEarly(%s, %s, []int{%s}, %s)", runtimeOf, test,
-			assigning(to.Name(), s.value), n.numbersOf(keys{n.key(to)}), strings.TrimSuffix(n.numbersOf(companions), ", ")))
+		say := fmt.Sprintf("%s.AloneEarly(%s, %s, []int{%s}, %s)", runtimeOf, test,
+			assigning(to.Name(), s.value), n.numbersOf(keys{n.key(to)}), n.numbersOf(companions))
+		say = strings.Replace(say, ", )", ")", 1)
+		if len(reached) > 0 {
+			say = fmt.Sprintf("if %s { %s }", strings.Join(reached, " && "), say)
+		}
+		n.insert(by.End(), "; "+say)
 	}
 }
 
@@ -790,6 +838,32 @@ func copiesIn(s ast.Node) (names, from []ast.Expr) {
 		}
 	}
 	return nil, nil
+}
+
+// noteGivenOnly notes the parameters that no call gives a variable, so that a
+// value written to one is not one to say to the caller (settledBy).
+func (n *neutraliser) noteGivenOnly(node ast.Node, _ []ast.Node) {
+	call, ok := node.(*ast.CallExpr)
+	if !ok {
+		return
+	}
+	params := n.params[n.called(call)]
+	for i, arg := range call.Args {
+		if p := paramOf(params, i); p != "" {
+			arg = ast.Unparen(arg)
+			if address, ok := arg.(*ast.UnaryExpr); ok && address.Op == token.AND {
+				arg = address.X
+			}
+			if n.assignable(arg) {
+				n.passed[p] = true
+			}
+		}
+	}
+}
+
+// ownParameter: the variable is a parameter that no call gives a variable.
+func (n *neutraliser) ownParameter(v *types.Var) bool {
+	return n.parameters[n.key(v)] && !n.passed[n.key(v)]
 }
 
 // noteCopies notes the variables that are copies of others.
@@ -871,7 +945,7 @@ func (n *neutraliser) settledBy(c *assertion, cond ast.Expr, stack []ast.Node) [
 	params := n.paramsAround(stack)
 	var out []settling
 	for _, s := range n.settlements(all) {
-		if root := n.root(s.of); !named[n.identity(s.of)] || root == nil || slices.Contains(params, n.key(root)) {
+		if root := n.root(s.of); !named[n.identity(s.of)] || root == nil || slices.Contains(params, n.key(root)) && !n.ownParameter(root) {
 			continue
 		}
 		out = append(out, settling{before: fmt.Sprintf("%s.AloneSettle(%s, ", runtimeOf, c.t),

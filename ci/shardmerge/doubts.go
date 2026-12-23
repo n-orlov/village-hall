@@ -59,6 +59,8 @@ type neutraliser struct {
 	copies       map[string][]*types.Var // the variables that are copies of one
 	tests        map[string]bool         // the test files, whose variables can be settled
 	declarations map[string]declaration  // of the functions, by name
+	parameters   map[string]bool         // of the functions of the test files
+	passed       map[string]bool         // the parameters that a call gives a variable
 }
 
 // keys name variables, fields and results of functions.
@@ -81,6 +83,7 @@ func newNeutraliser(fset *token.FileSet) *neutraliser {
 		outs: map[string]keys{}, callees: map[string][]string{}, bodies: map[string]string{}, shared: map[string]keys{},
 		settled: map[string]bool{}, several: map[string]bool{}, learned: map[string]bool{}, near: map[string]bool{},
 		given: map[string]*values{}, copies: map[string][]*types.Var{}, tests: map[string]bool{}, declarations: map[string]declaration{},
+		parameters: map[string]bool{}, passed: map[string]bool{},
 	}
 }
 
@@ -175,6 +178,7 @@ func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) erro
 	})
 	each(n.noteGiven)
 	each(n.noteCopies)
+	each(n.noteGivenOnly)
 	settle := func() {
 		for n.moved = true; n.moved; {
 			n.moved = false
@@ -237,6 +241,9 @@ func (n *neutraliser) declared(node ast.Node, _ []ast.Node) {
 		}
 		n.names[n.at(fn)], n.bodies[name] = name, n.at(fn)
 		n.params[name] = n.namesOf(of.Params)
+		for _, p := range n.params[name] {
+			n.parameters[p] = true
+		}
 		if decl, ok := fn.(*ast.FuncDecl); ok && decl.Recv != nil {
 			n.receivers[name] = n.namesOf(decl.Recv)[0]
 		}
