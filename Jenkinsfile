@@ -91,11 +91,13 @@
 // it, the tests to run again (ci/shardmerge -second; none when the shard is red
 // at once: more than 10 of them, a build error, a gate, a failure naming no
 // test) and stashes them as select-<shard>. runShard then runs them in a unit of
-// its own, "<shard> second opinion", through runUnit: the shard's label and
-// bound, a node other than the first (the same one only when no other of the
-// pool is online), infrastructure retries of its own and no further second
-// opinion. It runs inside the shard's branch of the map, so the shard has ended
-// for Quality and the report only when it has. ci/shardmerge -verdict writes
+// its own, "<shard> second opinion", through runUnit: the shard's bound, never
+// the node the tests failed on, whatever is online (secondLabel(): with no other
+// node online it waits for one, which uses no try and no bound), infrastructure
+// retries of its own and no further second opinion. A shard pinned to amd64
+// uses another amd64 node, or with none online any other node of its class. It
+// runs inside the shard's branch of the map, so the shard has ended for Quality
+// and the report only when it has. ci/shardmerge -verdict writes
 // second-opinion-<shard>.tsv, archived as soon as the run ends; the shard is
 // green when every failed test passed, else red.
 // Each try reports node, queue time and run time; the build page gets a
@@ -1046,11 +1048,7 @@ def runUnit(Map u) {
   String pool = u.label ?: amd64Label()
   String label = pool
   int bound = boundMinutes(u)
-  // The nodes the unit is kept off: those it failed on, and before them the
-  // one a second opinion's tests failed on (exclude).
-  List failed = []
-  (u.exclude ?: []).each { failed << it }
-  label = nextLabel(pool, failed)
+  List failed = []  // the nodes the unit failed on
   def a = null
   while (true) {
     // Another unit may have seen the stop while this one waited to start, was
@@ -1292,10 +1290,23 @@ int shardRun(Map u) {
   return rc
 }
 
+// Where a second opinion may run: the shard's nodes without the one its tests
+// failed on. That is the pool of the unit, so no retry and no fallback of
+// runUnit comes back to that node. With no other node online the unit waits in
+// the queue for one. The pin of a shard to amd64 gives way when no other amd64
+// node is online, for the pool may have one alone: any other node of the
+// shard's class then runs the failed tests, which passes none that is too slow
+// there.
+String secondLabel(Map u, String node) {
+  String other = ' && !"' + node + '"'
+  String label = '(' + u.label + ')' + other
+  return anyOnline(label) ? label : '(' + u.classLabel + ')' + other
+}
+
 // The second opinion of shard unit u, whose tests failed on node.
 Map secondUnit(Map u, String node) {
   String id = u.name
-  return [name: id + ' second opinion', kind: 'shard', label: u.label, exclude: [node],
+  return [name: id + ' second opinion', kind: 'shard', label: secondLabel(u, node),
           needs: ['web-dist', 'select-' + id], body: { secondRun(id) }]
 }
 
@@ -1422,7 +1433,8 @@ List laneUnits() {
 Map shardUnit(Map shard, List pinned) {
   String id = shard.id
   String label = shardLabel(shard.cls, shard.members.any { pinned.contains(it) })
-  Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'], second: true]
+  Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'], second: true,
+           classLabel: shardLabel(shard.cls, false)]
   u.body = { shardRun(u) }
   u.extraStash = {
     if (u.selected) {

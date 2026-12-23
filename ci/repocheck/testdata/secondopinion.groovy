@@ -46,6 +46,12 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   def seconds = new LinkedList(sc.second ?: [])
   def secondTry = null   // how this try of the second run ends
   def error = null
+  // The online nodes a label names: without those it excludes, and only the
+  // amd64 ones, when the scenario names them, if it asks for those.
+  def matching = { String label ->
+    def excluded = (label =~ /!"([^"]+)"/).collect { it[1] }
+    sc.online.findAll { !excluded.contains(it) && (!sc.amd64 || !label.contains('amd64') || it in sc.amd64) }
+  }
 
   def shell = { String s ->
     def p = ['sh', '-c', s].execute(['BOARD_POOL=' + env.BOARD_POOL, 'PATH=' + System.getenv('PATH')], new File('/tmp'))
@@ -129,7 +135,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     readFile: { String p -> '' },
     fileExists: { String p -> p in files },
     readTrusted: { String p -> new File(dir, p.replace('ci/', '')).text },
-    labelNodes: { String l -> sc.online },
+    labelNodes: { String l -> matching(l) },
     checkout: { }, deleteDir: { }, dir: { String d, Closure c -> c() },
     stash: { Map m -> stashes << m.name.toString() },
     unstash: { String s ->
@@ -140,8 +146,15 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     archiveArtifacts: { Map m -> archived << m.artifacts.toString() },
     cleanWs: { Map m -> },
     node: { String label, Closure c ->
-      def excluded = (label =~ /!"([^"]+)"/).collect { it[1] }
-      env.NODE_NAME = sc.online.find { !excluded.contains(it) }
+      if (!matching(label)) {
+        // The unit waits in the queue until another node comes online.
+        sc.online = sc.online + (sc.later ?: [])
+        sc.later = []
+      }
+      if (!matching(label)) {
+        throw new Error('waits for ever for a node of ' + label)
+      }
+      env.NODE_NAME = matching(label)[0]
       env.WORKSPACE = "${root}/${env.NODE_NAME}"
       new File(env.WORKSPACE).mkdirs()
       files.clear()
@@ -170,7 +183,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
 
   def returned = []
   try {
-    returned = script.runMap([shards: [[id: 'go-01', cls: 'light', members: []]], pinned: []]).collect { it.toString() }
+    returned = script.runMap([shards: [[id: 'go-01', cls: 'light', members: ['./pkg']]], pinned: sc.pinned ? ['./pkg'] : []]).collect { it.toString() }
   } catch (Throwable e) {
     error = e.message ?: e.toString()
   }

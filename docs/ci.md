@@ -105,7 +105,8 @@ The plan also has a list, `pinned`, of the members that run on amd64 only,
 because their subject is a real-time limit that a phone cannot keep steady.
 Each entry names a `member`, its `limit` as a duration (`40s`, `115ms`) and a
 `reason` that quotes that limit. The list holds at most 10 entries. The pipeline's
-map places a shard with a pinned member on an amd64 node of its class.
+map places a shard with a pinned member on an amd64 node of its class; only its
+second opinion may run elsewhere ("The second opinion").
 `internal/server` is pinned: its test time budget (`ci/pkgtime`, "Quality gates") was set on the amd64 node, and a
 phone takes more than twice as long (`ci/repocheck`
 `TestBudgetedPackagesArePinnedToAMD64` holds every budgeted package to that).
@@ -339,10 +340,14 @@ node, with the file `ci-results/second/<id>/selected`, and stashes what it wrote
 as `select-<id>`. A shard that then ends red on a failed test (not on its bound,
 an infrastructure failure or an abort) and has a selection gets a unit of its
 own, `<id> second opinion`, run through `runUnit` inside the shard's branch of
-the map: the shard's label and its 20-minute bound, a node other than the one
-the tests failed on (the same one only when no other node of the pool is
-online), infrastructure and timeout retries of its own, and no further second
-opinion. It runs `ci/shard.sh --only` with `BOARD_CI_OUT=ci-results/second/<id>`
+the map: the 20-minute bound, infrastructure and timeout retries of its own, and
+no further second opinion. It never runs on the node the tests failed on: its
+label is the shard's with `&& !"<that node>"`, on every try. When no other node
+of the label is online the unit waits in the queue for one, which uses no try
+and none of its bound; the build's outer limit ends the wait and names the unit
+in the description. A shard pinned to amd64 uses another amd64 node, or when none
+is online any other node of its class, since the pool may have one amd64 node
+alone. It runs `ci/shard.sh --only` with `BOARD_CI_OUT=ci-results/second/<id>`
 and then, unless the bound cut the run,
 
     ci/run.sh go run ./ci/shardmerge -dir ci-results -verdict <id> [-node <name>]

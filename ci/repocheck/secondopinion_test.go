@@ -18,6 +18,11 @@ type secondScenario struct {
 	Selected bool     `json:"selected"`
 	Second   []string `json:"second"`
 	Online   []string `json:"online"`
+	// Later are the nodes that come online once a unit waits for a node.
+	Later []string `json:"later"`
+	// AMD64 are the amd64 nodes (all when empty), Pinned says that the shard is pinned to them.
+	AMD64  []string `json:"amd64"`
+	Pinned bool     `json:"pinned"`
 }
 
 type secondOfUnit struct {
@@ -81,7 +86,7 @@ const (
 	firstUnit    = "go-01"
 	opinionUnit  = "go-01 second opinion"
 	awayFromOne  = `(` + testPool + `) && !"node-a"`
-	awayFromBoth = awayFromOne + ` && !"node-b"`
+	awayFromBoth = `(` + awayFromOne + `) && !"node-b"`
 )
 
 // secondWant is what a scenario must come to: the tries of the second unit, nil
@@ -98,6 +103,14 @@ func secondCasesOfR6() []secondWant {
 	kase := func(name, first string, selected bool, second, online []string, green bool, labels, outcomes []string) secondWant {
 		return secondWant{secondScenario{Name: name, First: first, Selected: selected, Second: second, Online: online}, green, labels, outcomes}
 	}
+	later := func(w secondWant, nodes ...string) secondWant {
+		w.Later = nodes
+		return w
+	}
+	pinned := func(w secondWant, amd64 ...string) secondWant {
+		w.Pinned, w.AMD64 = true, amd64
+		return w
+	}
 	one := []string{awayFromOne}
 	return []secondWant{
 		kase("green at once", "pass", true, nil, three, true, nil, nil),
@@ -108,7 +121,13 @@ func secondCasesOfR6() []secondWant {
 			[]string{awayFromOne, awayFromBoth}, []string{"infra:agent-lost", "pass"}),
 		kase("times out on every node", "fail", true, []string{"bound", "bound", "bound"}, []string{"node-a", "node-b", "node-c", "node-d"}, false,
 			[]string{awayFromOne, awayFromBoth, awayFromBoth + ` && !"node-c"`}, []string{"fail:timeout", "fail:timeout", "fail:timeout"}),
-		kase("no other node online", "fail", true, []string{"pass"}, []string{"node-a"}, true, []string{testPool}, []string{"pass"}),
+		later(kase("waits when no other node is online", "fail", true, []string{"pass"}, []string{"node-a"}, true, one, []string{"pass"}), "node-b"),
+		kase("only the first node and a lost one online", "fail", true, []string{"lost", "pass"}, []string{"node-a", "node-b"}, true,
+			[]string{awayFromOne, awayFromOne}, []string{"infra:agent-lost", "pass"}),
+		pinned(kase("pinned, another amd64 node online", "fail", true, []string{"pass"}, three, true,
+			[]string{`(` + testAMD64 + `) && !"node-a"`}, []string{"pass"}), "node-a", "node-c"),
+		pinned(kase("pinned, no other amd64 node online", "fail", true, []string{"pass"}, three, true, one, []string{"pass"}), "node-a"),
+		later(pinned(kase("pinned, no other node online", "fail", true, []string{"pass"}, []string{"node-a"}, true, one, []string{"pass"}), "node-a"), "node-b"),
 		kase("red at once", "fail", false, []string{"pass"}, three, false, nil, nil),
 		kase("a timeout is no failed test", "bound", true, []string{"pass"}, []string{"node-a", "node-b", "node-c", "node-d"}, false, nil, nil),
 		kase("aborted", "fail", true, []string{"user"}, three, false, one, []string{"aborted"}),
@@ -158,7 +177,7 @@ func secondProblems(cases []secondWant, runs map[string]secondRunResult) []strin
 		if second.Bound != 20 {
 			bad("the second run is not bound to 20 minutes")
 		}
-		if len(c.Online) > 1 && (len(second.Nodes) == 0 || second.Nodes[0] == first.Nodes[len(first.Nodes)-1]) {
+		if len(second.Nodes) == 0 || slices.Contains(second.Nodes, first.Nodes[len(first.Nodes)-1]) {
 			bad("the second run is on the first node")
 		}
 	}
@@ -202,7 +221,9 @@ func TestJenkinsfileRunsAFailedShardsTestsOnASecondNode(t *testing.T) {
 
 	for name, doctored := range map[string]string{
 		"no second opinion":         replaceOnce(t, jf, "      if (u.second) {\n", "      if (false) {\n"),
-		"on the first node":         replaceOnce(t, jf, "exclude: [node],", "exclude: [],"),
+		"on the first node":         replaceOnce(t, jf, "label: secondLabel(u, node),", "label: u.label,"),
+		"a pin that waits for ever": replaceOnce(t, jf, "anyOnline(label) ? label : '('", "true ? label : '('"),
+		"back to the first node":    replaceOnce(t, jf, "'(' + u.classLabel + ')' + other", "u.classLabel"),
 		"green whatever it said":    replaceOnce(t, jf, "    runUnit(again)\n", "    try { runUnit(again) } catch (RuntimeException x) { }\n"),
 		"the verdict not asked":     replaceOnce(t, jf, "return rc != 0 ? rc : found", "return rc"),
 		"not in the map's names":    replaceOnce(t, jf, "units.collect { it.name } + secondUnits", "units.collect { it.name }"),
