@@ -243,7 +243,7 @@ func TestJenkinsfileHoldsNoLiteralLabelInANode(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, literalLabelProblems, map[string]string{
 		"a literal in the wrapper":   replaceOnce(t, jf, "      node(label) {", "      node('village-hall-test && arm64') {"),
-		"a literal in the report":    replaceOnce(t, jf, "            node(amd64Label()) {\n              try {\n                sh 'rm -rf", "            node(\"linux\") {\n              try {\n                sh 'rm -rf"),
+		"a literal in the report":    replaceOnce(t, jf, "              node(amd64Label()) {\n                try {\n                  sh 'rm -rf", "              node(\"linux\") {\n                try {\n                  sh 'rm -rf"),
 		"a literal label argument":   replaceOnce(t, jf, "      node(label) {", "      node(label: 'linux') {"),
 		"a literal in a lone branch": replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          node('arm64') { sh 'true' }\n"),
 	})

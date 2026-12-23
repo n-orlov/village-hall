@@ -24,7 +24,7 @@ const turnLock = "\n    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n"
 // disableConcurrentBuilds, whose abortPrevious the running build sets and any
 // newer build, the timer's too, then applies, and no milestone, which stops
 // older builds that pass none, the nightly among them. A push build's Core phase
-// runs inside untilSuperseded, and a superseded build ends ABORTED
+// and report run inside untilSuperseded, and a superseded build ends ABORTED
 // (supersededEndProblems).
 func supersedeProblems(jf string) []string {
 	var problems []string
@@ -47,6 +47,11 @@ func supersedeProblems(jf string) []string {
 	watched := strings.Index(core, "\n          untilSuperseded {\n")
 	if watched < 0 || watched > strings.Index(core, "publishBranches()") || !strings.HasSuffix(strings.TrimRight(core, " \n}"), "env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'") {
 		problems = append(problems, "the Core phase does not run inside untilSuperseded")
+	}
+	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")
+	report := strings.Index(post, "\n        untilSuperseded {\n          try {\n            timeout(time: 30, unit: 'MINUTES') {\n")
+	if report < 0 || report > strings.Index(post, "node(amd64Label())") {
+		problems = append(problems, "the report does not run inside untilSuperseded")
 	}
 	return append(problems, supersededEndProblems(jf)...)
 }
@@ -158,6 +163,7 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"a timer that stops a push":      replaceOnce(t, jf, turnLock, turnLock+"    disableConcurrentBuilds(abortPrevious: supersedable())\n"),
 		"a milestone":                    replaceOnce(t, jf, "          turnTaken = nowMs()\n", "          turnTaken = nowMs()\n          milestone(1)\n"),
 		"the turn not noted":             replaceOnce(t, jf, "          turnTaken = nowMs()\n", ""),
+		"the report not watched":         replaceOnce(t, jf, "        untilSuperseded {\n          try {", "        script {\n          try {"),
 		"Core not watched":               replaceOnce(t, jf, "          untilSuperseded {\n", "          script {\n"),
 		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || outerLimitReached()) {", "    if (outerLimitReached()) {"),
 		"the cause not recognised":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "  }\n  return isSuperseded()"),

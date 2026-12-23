@@ -141,7 +141,7 @@ func TestJenkinsfileFailsOnAFlakyList(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, flakyGateWiringProblems, map[string]string{
 		"no flaky gate":          replaceOnce(t, jf, "sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'", "echo skipped"),
-		"a gate that only warns": replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                  sh 'ci/flakygate.sh", "catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {\n                  sh 'ci/flakygate.sh"),
+		"a gate that only warns": replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                    sh 'ci/flakygate.sh", "catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {\n                    sh 'ci/flakygate.sh"),
 	})
 }
 

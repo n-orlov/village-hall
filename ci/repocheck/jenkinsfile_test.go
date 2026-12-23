@@ -500,7 +500,7 @@ func TestJenkinsfileNeverReleases(t *testing.T) {
 		"a pushed image":                   replaceOnce(t, jf, "        sh 'rm -rf ci-results", "        sh 'docker push board:ci'\n        sh 'rm -rf ci-results"),
 		"a release":                        replaceOnce(t, jf, "        sh 'rm -rf ci-results", "        sh 'gh release create v1'\n        sh 'rm -rf ci-results"),
 		"a candidate from a red build":     replaceOnce(t, jf, "currentBuild.currentResult == 'SUCCESS' && ", ""),
-		"a candidate from any branch":      replaceOnce(t, jf, " && env.BRANCH_NAME == 'main') {\n                  writeFile", ") {\n                  writeFile"),
+		"a candidate from any branch":      replaceOnce(t, jf, " && env.BRANCH_NAME == 'main') {\n                    writeFile", ") {\n                  writeFile"),
 		"a candidate without its commit":   replaceOnce(t, jf, `'{"commit": "' + commitSha`, `'{"commit": "' + env.BRANCH_NAME`),
 		"a candidate nobody can copy":      replaceOnce(t, jf, "copyArtifactPermission('/village-hall/release,/village-hall/ci/*')", "copyArtifactPermission('/village-hall/ci/*')"),
 		"a candidate that is not archived": replaceOnce(t, jf, "archiveArtifacts artifacts: 'ci-results/release-candidate.json'", "echo 'ci-results/release-candidate.json'"),

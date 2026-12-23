@@ -1531,12 +1531,13 @@ option is listed before the `timeout`, and the limit counts from the turn (`turn
 **A newer push supersedes the older push build.** The older build ends ABORTED. It is a push build
 (`supersedable()`: a branch push event or branch indexing, no timer cause, and `EXTENDED`, `MUTATION`
 and `MUTATION_FULL` all false) that stops itself: beside its Core phase, the only phase a push build
-runs, it looks every few seconds (at most 15) for a newer push build of its branch
-(`untilSuperseded`, `newerPushBuild`), and the watch's `failFast` interrupts the phase. One that was
+runs, and beside its report, it looks every few seconds (at most 15) for a newer push build of its
+branch (`untilSuperseded`, `newerPushBuild`), and the watch's `failFast` interrupts it. One that was
 waiting for its turn when the newer push came ends ABORTED as soon as it gets the turn, having run
 nothing. Nothing else stops a running build: a nightly, a parameterized build and a build started by
 hand stop no other build, a push stops neither a nightly nor a parameterized build, and a newer build
-that is not a push build stops nothing. A build past its Core phase, writing its report, finishes it.
+that is not a push build stops nothing. A build past its report, sending its notification, has
+finished its work and keeps its result.
 The job does not use `disableConcurrentBuilds`: its `abortPrevious` is set by the running build and
 applies to any newer one, so a nightly aborted the push build it should have waited for. Nor the
 `milestone` step, which also stops older builds that pass no milestone.
