@@ -15,9 +15,6 @@
 // With -second <shard id> -select <file> it merges nothing: it decides on a
 // second opinion for a failed shard and writes the failed tests, as
 // `ci/shard.sh --only <file>` runs them, to the file (second.go).
-//
-// With -alone or -learn it writes what ci/go-test-alone.sh runs the failed parents
-// of a go shard with (the package alone).
 package main
 
 import (
@@ -29,10 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-
-	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
 )
 
 // The kinds of the plan's shards. A features kind ends in its database leg.
@@ -67,8 +61,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // options are the command's flags; what each is for is in parseOptions.
 type options struct {
-	dir, plan, inventory, second, parents, selected, repo, overlay, learn string
-	args                                                                  []string
+	dir, plan, inventory, second, selected, repo string
 }
 
 func parseOptions(args []string, stderr io.Writer) (options, error) {
@@ -79,37 +72,19 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	flags.StringVar(&o.plan, "plan", "ci/shards.json", "the shard plan")
 	flags.StringVar(&o.inventory, "inventory", "", "compare the merged files with this inventory (ci/testinventory) instead of merging")
 	flags.StringVar(&o.second, "second", "", "decide on a second opinion for this shard instead of merging")
-	flags.StringVar(&o.parents, "alone", "", "write the parents of this go shard to judge alone instead of merging (ci/shard.sh)")
-	flags.StringVar(&o.selected, "select", "", "the file -second or -alone writes the tests to run again to")
-	flags.StringVar(&o.repo, "repo", ".", "the checkout -second and -alone read the source of")
-	flags.StringVar(&o.overlay, "overlay", "", "the overlay of ci/go-test-names.sh that -alone adds to")
-	flags.StringVar(&o.learn, "learn", "", "write the overlay of -alone for one package again, with the failures noted in this file (ci/go-test-alone.sh)")
+	flags.StringVar(&o.selected, "select", "", "the file -second writes the tests to run again to")
+	flags.StringVar(&o.repo, "repo", ".", "the checkout -second reads the feature files of")
 	err := flags.Parse(args)
-	o.args = flags.Args()
-	if err == nil && !o.fits() {
+	if err == nil && (o.dir == "" || flags.NArg() != 0 || (o.second == "") != (o.selected == "")) {
 		err = errors.New("these flags do not go together")
 	}
 	return o, err
 }
 
-// fits: the flags are those of one use of the command.
-func (o options) fits() bool {
-	if o.learn != "" {
-		return o.overlay != "" && o.dir+o.second+o.parents+o.selected == "" && len(o.args) == 3
-	}
-	return !slices.Contains([]bool{
-		o.dir != "",
-		len(o.args) == 0,
-		(o.second+o.parents == "") == (o.selected == ""),
-		o.second == "" || o.parents == "",
-		(o.parents == "") == (o.overlay == ""),
-	}, false)
-}
-
 func run(args []string, stdout, stderr io.Writer) int {
 	o, err := parseOptions(args, stderr)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]] | shardmerge -overlay <overlay.json> [-repo <dir>] -learn <file> <overlay to write> <package> <parent>")
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>]]")
 		return 2
 	}
 	code, err := o.do(stdout)
@@ -123,12 +98,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 // do gives the exit code when it could be done.
 func (o options) do(stdout io.Writer) (int, error) {
 	switch {
-	case o.learn != "":
-		return 0, alone.Learn(o.repo, o.overlay, o.learn, o.args[0], o.args[1], o.args[2])
 	case o.second != "":
 		return 0, second(stdout, o.repo, o.dir, o.plan, o.second, o.selected)
-	case o.parents != "":
-		return 0, writeParents(o.repo, o.dir, o.parents, o.selected, o.overlay)
 	case o.inventory != "":
 		return runCheck(stdout, o.dir, o.plan, o.inventory)
 	}

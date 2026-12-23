@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,6 @@ import (
 
 	gherkin "github.com/cucumber/gherkin/go/v42"
 	messages "github.com/cucumber/messages/go/v34"
-
-	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
 )
 
 // A shard with more failed tests than this is a broken change, not a flake.
@@ -62,7 +61,7 @@ func second(stdout io.Writer, repo, dir, planFile, id, selectFile string) error 
 		return err
 	}
 	failures, sel, err := decide(repo, dir, s)
-	var reason alone.Red
+	var reason red
 	if errors.As(err, &reason) {
 		_, _ = fmt.Fprintf(stdout, "no second opinion for shard %s: %s\n", id, reason)
 		return nil
@@ -133,9 +132,9 @@ func decide(repo, dir string, s shard) ([]failure, selection, error) {
 	}
 	switch n := len(failures); {
 	case n == 0:
-		return nil, selection{}, alone.Red("it failed without naming a failed test")
+		return nil, selection{}, red("it failed without naming a failed test")
 	case n > maxSecondOpinion:
-		return nil, selection{}, alone.Redf("%d tests failed, more than %d", n, maxSecondOpinion)
+		return nil, selection{}, redf("%d tests failed, more than %d", n, maxSecondOpinion)
 	}
 	slices.SortFunc(failures, func(a, b failure) int { return cmp.Or(cmp.Compare(a.group, b.group), cmp.Compare(a.name, b.name)) })
 	sel, err := selectionOf(repo, s, failures)
@@ -146,10 +145,10 @@ func decide(repo, dir string, s shard) ([]failure, selection, error) {
 func qualifies(dir, id string) error {
 	switch status(dir, id) {
 	case "green":
-		return alone.Red("it is green")
+		return red("it is green")
 	case "failed":
 	default:
-		return alone.Red("it did not end")
+		return red("it did not end")
 	}
 	gate, err := os.ReadFile(filepath.Join(dir, "gate-"+id+".txt")) //nolint:gosec // G304: a shard's result in the named directory
 	if errors.Is(err, fs.ErrNotExist) {
@@ -158,7 +157,7 @@ func qualifies(dir, id string) error {
 	if err != nil {
 		return err
 	}
-	return alone.Redf("a failure that is no test: %s", strings.TrimSpace(string(gate)))
+	return redf("a failure that is no test: %s", strings.TrimSpace(string(gate)))
 }
 
 func selectionOf(repo string, s shard, failures []failure) (selection, error) {
@@ -171,94 +170,148 @@ func selectionOf(repo string, s shard, failures []failure) (selection, error) {
 	return scenarioSelection(repo, s, failures)
 }
 
+// uncounted leaves out a failed test whose name is a prefix, up to a "/", of
+// another failed test of its package: Go fails a parent with its subtests. This
+// reads the names only, so the count is approximate: a parent that failed by
+// itself too is not counted, and a "/" in a subtest's own name reads as a level.
+func uncounted(cases []junitCase) []failure {
+	var out []failure
+	for _, c := range cases {
+		parent := slices.ContainsFunc(cases, func(o junitCase) bool {
+			return o.Classname == c.Classname && strings.HasPrefix(o.Name, c.Name+"/")
+		})
+		if !parent {
+			out = append(out, failure{group: c.Classname, name: c.Name})
+		}
+	}
+	return out
+}
+
 func goFailures(dir, id string) ([]failure, error) {
-	failed, err := alone.FailedCases(dir, "junit-"+id+".xml")
-	if err != nil {
-		return nil, err
-	}
-	if low := alone.Lowest(failed); len(low) > maxSecondOpinion {
-		failed = low
-	}
-	counted, err := alone.Independent(failed, func() ([]alone.Suite, error) { return alone.ReadSuites(dir, aloneReport(id)) })
-	if err != nil {
-		return nil, err
-	}
-	failures := make([]failure, len(counted))
-	for i, c := range counted {
-		failures[i] = failure{group: c.Classname, name: c.Name}
-	}
-	return failures, nil
+	cases, err := goCases(dir, "junit-"+id+".xml")
+	return uncounted(cases), err
 }
 
-// aloneReport is what ci/shard.sh has of the failed parents run again as if their
-// subtests passed.
-func aloneReport(id string) string { return "alone-" + id + ".xml" }
-
-// aloneSelection is what those runs take of a shard. One that gets no second
-// opinion whatever its parents are has none.
-func aloneSelection(dir, id string) (selection, error) {
-	failed, err := alone.FailedCases(dir, "junit-"+id+".xml")
-	var reason alone.Red
-	if errors.As(err, &reason) || err == nil && len(alone.Lowest(failed)) > maxSecondOpinion {
-		return selection{}, nil
-	}
-	return selection{lines: alone.Parents(failed)}, err
-}
-
-// writeParents writes to selectFile the parents of the shard id to run as if their
-// subtests passed (ci/go-test-alone.sh), and beside it the overlay to run them
-// under, made of the overlay base. It writes no file when there is nothing to run.
-func writeParents(repo, dir, id, selectFile, base string) error {
-	if err := removeSelection(selectFile); err != nil {
-		return err
-	}
-	s, err := aloneSelection(dir, id)
-	if err != nil || len(s.lines) == 0 {
-		return err
-	}
-	return alone.Write(repo, s.lines, selectFile, base)
-}
-
-// goSelection is a line to each package: its import path, the -run pattern of
-// its failed tests, each level of a name anchored, and the -skip pattern of what
-// -run would take along, with tabs between. A test with a selected subtest runs
-// to reach it, so it has no pattern of its own, which would take its other
-// subtests along. Of the rest none has a failed subtest: all of theirs are left
-// out.
+// goSelection is a line to each package: its import path, a tab and the -run
+// pattern of the top-level tests its failures are in, each once. A top-level
+// test runs whole, so that whatever its own assertions are run again with it.
 func goSelection(failures []failure) selection {
 	var packages []string
-	runs, skips := map[string][]string{}, map[string][]string{}
+	tops := map[string][]string{}
 	for _, f := range failures {
-		if slices.ContainsFunc(failures, func(o failure) bool { return o.group == f.group && alone.Under(o.name, f.name) }) {
-			continue
-		}
-		levels := strings.Split(f.name, "/")
-		for i, level := range levels {
-			levels[i] = "^" + regexp.QuoteMeta(level) + "$"
-		}
-		if runs[f.group] == nil {
+		top, _, _ := strings.Cut(f.name, "/")
+		pattern := "^" + regexp.QuoteMeta(top) + "$"
+		if tops[f.group] == nil {
 			packages = append(packages, f.group)
 		}
-		run := strings.Join(levels, "/")
-		runs[f.group] = append(runs[f.group], run)
-		skips[f.group] = append(skips[f.group], run+"/.*")
+		if !slices.Contains(tops[f.group], pattern) {
+			tops[f.group] = append(tops[f.group], pattern)
+		}
 	}
 	var s selection
 	for _, p := range packages {
-		s.lines = append(s.lines, p+"\t"+strings.Join(runs[p], "|")+"\t"+strings.Join(skips[p], "|"))
+		s.lines = append(s.lines, p+"\t"+strings.Join(tops[p], "|"))
 	}
 	return s
 }
 
+type junitText struct {
+	Text string `xml:",chardata"`
+}
+
+type junitProperty struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:"value,attr"`
+}
+
+type junitCase struct {
+	Classname  string          `xml:"classname,attr"`
+	Name       string          `xml:"name,attr"`
+	Status     string          `xml:"status,attr"` // Godog's
+	Failure    *junitText      `xml:"failure"`
+	Errors     []junitText     `xml:"error"`
+	Properties []junitProperty `xml:"properties>property"`
+}
+
+func (c junitCase) failed() bool { return c.Failure != nil || len(c.Errors) > 0 }
+
+type junitSuite struct {
+	Name  string      `xml:"name,attr"`
+	Cases []junitCase `xml:"testcase"`
+}
+
+// red is why a shard gets no second opinion.
+type red string
+
+func (r red) Error() string { return string(r) }
+
+func redf(format string, args ...any) error { return red(fmt.Sprintf(format, args...)) }
+
+// readSuites reads a shard's JUnit file. A file that is not there, or cannot be
+// read as one, is of a run that did not end as it should have: red.
+func readSuites(dir, name string) ([]junitSuite, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: a shard's result in the named directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, redf("it left no %s", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var file struct {
+		Suites []junitSuite `xml:"testsuite"`
+	}
+	if err := xml.Unmarshal(legal(data), &file); err != nil {
+		return nil, redf("%s cannot be read: %v", name, err)
+	}
+	return file.Suites, nil
+}
+
+// The starts of the lines by which the Go runtime ends a test binary: what had
+// not run yet never does, and is in no report.
+var crashLine = regexp.MustCompile(`(?m)^(panic|fatal error): `)
+
+// goCases are the failed cases of a `go test` report. It is red when one says
+// no test (a build error, a package failure), or a run that did not finish.
+func goCases(dir, name string) ([]junitCase, error) {
+	suites, err := readSuites(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	var failed []junitCase
+	for _, suite := range suites {
+		for _, c := range suite.Cases {
+			if !c.failed() {
+				continue
+			}
+			if err := aTest(suite.Name, c); err != nil {
+				return nil, err
+			}
+			failed = append(failed, c)
+		}
+	}
+	return failed, nil
+}
+
+// aTest: the failed case is of one test, and the run went on after it.
+func aTest(suite string, c junitCase) error {
+	if c.Name == "TestMain" {
+		return redf("package %s failed without naming a test (a build error, or a failure outside its tests)", suite)
+	}
+	if c.Failure != nil && (crashLine.MatchString(c.Failure.Text) || !strings.Contains(c.Failure.Text, "--- FAIL: "+c.Name+" (")) {
+		return redf("%s of %s ended its test binary: the tests after it did not run", c.Name, c.Classname)
+	}
+	return nil
+}
+
 func e2eFailures(dir string, s shard) ([]failure, error) {
-	suites, err := alone.ReadSuites(dir, "junit-"+s.ID+".xml")
+	suites, err := readSuites(dir, "junit-"+s.ID+".xml")
 	if err != nil {
 		return nil, err
 	}
 	var failures []failure
 	for _, suite := range suites {
 		for _, c := range suite.Cases {
-			if !c.Failed() {
+			if !c.failed() {
 				continue
 			}
 			f, err := specFailure(s, c)
@@ -271,7 +324,7 @@ func e2eFailures(dir string, s shard) ([]failure, error) {
 	return failures, nil
 }
 
-func specFailure(s shard, c alone.Case) (failure, error) {
+func specFailure(s shard, c junitCase) (failure, error) {
 	f := failure{group: c.Classname}
 	for _, p := range c.Properties {
 		if p.Name == titleIDProperty {
@@ -279,7 +332,7 @@ func specFailure(s shard, c alone.Case) (failure, error) {
 		}
 	}
 	if f.name == "" || !slices.Contains(s.Members, "e2e/"+f.group) {
-		return f, alone.Redf("the failure %q of %q names no test of the shard", c.Name, c.Classname)
+		return f, redf("the failure %q of %q names no test of the shard", c.Name, c.Classname)
 	}
 	return f, nil
 }
@@ -319,7 +372,7 @@ func scenarioFailures(dir, id string) ([]failure, error) {
 }
 
 func godogFailures(dir, name string, serial bool) ([]failure, error) {
-	suites, err := alone.ReadSuites(dir, name)
+	suites, err := readSuites(dir, name)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +401,7 @@ func subtestName(scenario string) string {
 }
 
 func unnamed(dir, id string, failures []failure) error {
-	failed, err := alone.FailedCases(dir, "junit-"+id+"-gotestsum.xml")
+	failed, err := goCases(dir, "junit-"+id+"-gotestsum.xml")
 	if err != nil {
 		return err
 	}
@@ -363,7 +416,7 @@ func unnamed(dir, id string, failures []failure) error {
 		if c.Name == featuresWrapper || (ok && named[subtestCount.ReplaceAllString(scenario, "")]) {
 			continue
 		}
-		return alone.Redf("%s failed, which the scenario report does not name", c.Name)
+		return redf("%s failed, which the scenario report does not name", c.Name)
 	}
 	return nil
 }
@@ -383,7 +436,7 @@ func scenarioSelection(repo string, s shard, failures []failure) (selection, err
 	for _, f := range failures {
 		at := lines[f]
 		if len(at) != 1 {
-			return selection{}, alone.Redf("%q of the feature %q is %d scenarios of the shard's files, not one", f.name, f.group, len(at))
+			return selection{}, redf("%q of the feature %q is %d scenarios of the shard's files, not one", f.name, f.group, len(at))
 		}
 		out.lines = append(out.lines, at[0])
 	}

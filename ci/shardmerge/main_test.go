@@ -14,9 +14,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
+
+func write(t *testing.T, dir, name, body string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func read(t *testing.T, dir, name string) string {
 	t.Helper()
@@ -36,7 +45,7 @@ func writePlan(t *testing.T, ids ...string) string {
 		shards = append(shards, `{"id": "`+id+`", "kind": "`+kind+`", "members": ["x"]}`)
 	}
 	dir := t.TempDir()
-	alonetest.Write(t, dir, "shards.json", `{"build": "main #1", "shards": [`+strings.Join(shards, ",")+`]}`)
+	write(t, dir, "shards.json", `{"build": "main #1", "shards": [`+strings.Join(shards, ",")+`]}`)
 	return filepath.Join(dir, "shards.json")
 }
 
@@ -64,11 +73,11 @@ var coverProgram struct {
 }
 
 func TestMain(m *testing.M) {
-	alonetest.Main(m, func() {
-		if coverProgram.dir != "" {
-			_ = os.RemoveAll(coverProgram.dir)
-		}
-	})
+	code := m.Run()
+	if coverProgram.dir != "" {
+		_ = os.RemoveAll(coverProgram.dir)
+	}
+	os.Exit(code)
 }
 
 func buildCoverProgram() (dir, bin string, err error) {
@@ -136,8 +145,8 @@ func cover(t *testing.T, dir, id string, args ...string) {
 // green leaves in dir what a go shard that passed leaves.
 func green(t *testing.T, dir, id string, args []string, suites ...string) {
 	t.Helper()
-	alonetest.Write(t, dir, "junit-"+id+".xml", junit(suites...))
-	alonetest.Write(t, dir, "status-"+id+".txt", "green\n")
+	write(t, dir, "junit-"+id+".xml", junit(suites...))
+	write(t, dir, "status-"+id+".txt", "green\n")
 	cover(t, dir, id, args...)
 }
 
@@ -214,7 +223,7 @@ func TestThreeShardsMergeIntoOneReportAndTheUnionOfTheirCoverage(t *testing.T) {
 	green(t, dir, "go-01", []string{"a"}, suite("m/pkg1", pass("TestOne"), pass("TestSame")))
 	green(t, dir, "go-02", []string{"b"}, suite("m/pkg2", pass("TestTwo"), pass("TestSame")))
 	green(t, dir, "go-03", []string{"c"}, suite("m/pkg3", pass("TestThree")), suite("m/pkg4", pass("TestFour/sub")))
-	alonetest.Write(t, dir, "junit-vitest.xml", junit())
+	write(t, dir, "junit-vitest.xml", junit())
 
 	// Twice: a second merge of the same directory adds nothing.
 	for range 2 {
@@ -270,18 +279,18 @@ func TestAShardPassesOnlyOnItsOwnWordAndWithItsResults(t *testing.T) {
 	plan := writePlan(t, "go-01", "go-02", "go-03", "go-04", "go-05", "e2e-01")
 	one := suite("m/p", pass("T"))
 	green(t, dir, "go-01", []string{"a"}, one)
-	alonetest.Write(t, dir, "status-go-01.txt", "failed\n")
+	write(t, dir, "status-go-01.txt", "failed\n")
 	green(t, dir, "go-02", []string{"a"}, one)
 	if err := os.Remove(filepath.Join(dir, "status-go-02.txt")); err != nil {
 		t.Fatal(err)
 	}
-	alonetest.Write(t, dir, "junit-go-03.xml", junit(one))
-	alonetest.Write(t, dir, "status-go-03.txt", "green\n")
-	alonetest.Write(t, dir, "status-go-04.txt", "green\n")
+	write(t, dir, "junit-go-03.xml", junit(one))
+	write(t, dir, "status-go-03.txt", "green\n")
+	write(t, dir, "status-go-04.txt", "green\n")
 	green(t, dir, "go-05", []string{"a"}, one)
-	alonetest.Write(t, dir, "junit-go-05.xml", "<testsuites><testsuite name=\"cut")
-	alonetest.Write(t, dir, "junit-e2e-01.xml", "<html></html>")
-	alonetest.Write(t, dir, "status-e2e-01.txt", "green\n")
+	write(t, dir, "junit-go-05.xml", "<testsuites><testsuite name=\"cut")
+	write(t, dir, "junit-e2e-01.xml", "<html></html>")
+	write(t, dir, "status-e2e-01.txt", "green\n")
 	out, code := merged(t, dir, plan)
 	for _, line := range []string{
 		"shard go-01 did not pass: failed\n",
@@ -305,13 +314,13 @@ func TestAShardPassesOnlyOnItsOwnWordAndWithItsResults(t *testing.T) {
 // under its feature, and gotestsum's view of the same run.
 func godog(t *testing.T, dir, id, status, feature string, cases ...string) {
 	t.Helper()
-	alonetest.Write(t, dir, "junit-"+id+".xml", junit(suite(feature, cases...)))
+	write(t, dir, "junit-"+id+".xml", junit(suite(feature, cases...)))
 	var subtests []string
 	for _, c := range cases {
 		subtests = append(subtests, strings.Replace(c, `name="`, `classname="m/features" name="TestFeatures/`, 1))
 	}
-	alonetest.Write(t, dir, "junit-"+id+"-gotestsum.xml", junit(suite("m/features", subtests...)))
-	alonetest.Write(t, dir, "status-"+id+".txt", status+"\n")
+	write(t, dir, "junit-"+id+"-gotestsum.xml", junit(suite("m/features", subtests...)))
+	write(t, dir, "status-"+id+".txt", status+"\n")
 	cover(t, dir, id, "a")
 }
 
@@ -366,10 +375,10 @@ func TestFeatureShardsMergeByLeg(t *testing.T) {
 	dir := t.TempDir()
 	plan := writePlan(t, "features-sqlite-01", "features-sqlite-02", "features-postgres-01")
 	godog(t, dir, "features-sqlite-01", "green", "Asks &amp; answers", pass("one"))
-	alonetest.Write(t, dir, "junit-features-sqlite-01-serial.xml", junit(suite("Health", pass("two"))))
+	write(t, dir, "junit-features-sqlite-01-serial.xml", junit(suite("Health", pass("two"))))
 	// Godog wrote nothing: the run was killed.
 	godog(t, dir, "features-sqlite-02", "failed", "Notes", fail("three"))
-	alonetest.Write(t, dir, "junit-features-sqlite-02.xml", "")
+	write(t, dir, "junit-features-sqlite-02.xml", "")
 	godog(t, dir, "features-postgres-01", "green", "Asks &amp; answers", pass("one"))
 	merged(t, dir, plan)
 
@@ -396,11 +405,11 @@ func TestSpecShardsMergeACutRunsPartialResultsAndWhatPlaywrightWrote(t *testing.
 	plan := writePlan(t, "e2e-01", "e2e-02")
 	title := "a \ufffe title \x01"
 	property := `<testcase name="` + title + `"><properties><property name="shard-plan-title-id" value="x&#10;y"/></properties></testcase>`
-	alonetest.Write(t, dir, "junit-e2e-01.xml", junit(suite("a.spec.ts", property)))
-	alonetest.Write(t, dir, "status-e2e-01.txt", "green\n")
+	write(t, dir, "junit-e2e-01.xml", junit(suite("a.spec.ts", property)))
+	write(t, dir, "status-e2e-01.txt", "green\n")
 	// The whole of a run that ended stands in for its partial file.
-	alonetest.Write(t, dir, "junit-e2e-01-partial.xml", junit(suite("a.spec.ts", pass("partial"))))
-	alonetest.Write(t, dir, "junit-e2e-02-partial.xml", junit(suite("b.spec.ts", pass("done"), `<testcase name="later"><skipped/></testcase>`, `<testcase name="bad"><error/></testcase>`)))
+	write(t, dir, "junit-e2e-01-partial.xml", junit(suite("a.spec.ts", pass("partial"))))
+	write(t, dir, "junit-e2e-02-partial.xml", junit(suite("b.spec.ts", pass("done"), `<testcase name="later"><skipped/></testcase>`, `<testcase name="bad"><error/></testcase>`)))
 	out, code := merged(t, dir, plan)
 	if code != 1 || !strings.Contains(out, "shard e2e-02 did not pass: no verdict: it did not end\n") || !strings.Contains(out, "1/2 shards passed") {
 		t.Fatalf("exit %d, output %q", code, out)
@@ -482,10 +491,10 @@ func TestTheBuildReportReadsTheMergedFilesOfACutSpecShard(t *testing.T) {
 				switch body {
 				case "":
 				case cutA, cutB:
-					alonetest.Write(t, dir, "junit-"+id+"-partial.xml", body)
+					write(t, dir, "junit-"+id+"-partial.xml", body)
 				default:
-					alonetest.Write(t, dir, "junit-"+id+".xml", body)
-					alonetest.Write(t, dir, "status-"+id+".txt", "green\n")
+					write(t, dir, "junit-"+id+".xml", body)
+					write(t, dir, "status-"+id+".txt", "green\n")
 					passed++
 				}
 			}
@@ -516,12 +525,12 @@ func TestAllureResultsAreMergedWithoutThePostgresLegs(t *testing.T) {
 			dir := t.TempDir()
 			plan := writePlan(t, "go-01", "features-sqlite-01", "features-postgres-01", "e2e-01", "e2e-02")
 			// What Playwright left of a run that was cut before ci/shard.sh moved it.
-			alonetest.Write(t, dir, "playwright-e2e-02/allure-results/e2e-02-result.json", "{}")
+			write(t, dir, "playwright-e2e-02/allure-results/e2e-02-result.json", "{}")
 			for _, id := range []string{"go-01", "features-sqlite-01", "features-postgres-01", "e2e-01"} {
-				alonetest.Write(t, dir, "allure-results-"+id+"/"+id+"-result.json", "{}")
+				write(t, dir, "allure-results-"+id+"/"+id+"-result.json", "{}")
 			}
-			alonetest.Write(t, dir, "allure-results-e2e-01/sub/ignored", "x")
-			alonetest.Write(t, dir, "allure-results/stale-result.json", "{}")
+			write(t, dir, "allure-results-e2e-01/sub/ignored", "x")
+			write(t, dir, "allure-results/stale-result.json", "{}")
 			merged(t, dir, plan)
 			entries, err := os.ReadDir(filepath.Join(dir, "allure-results"))
 			if err != nil {
@@ -552,9 +561,9 @@ func TestAllureResultsAreMergedWithoutThePostgresLegs(t *testing.T) {
 func TestResultsThatCannotBeMergedExitTwo(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad.json")
-	alonetest.Write(t, dir, "bad.json", "{")
+	write(t, dir, "bad.json", "{")
 	empty := filepath.Join(dir, "empty.json")
-	alonetest.Write(t, dir, "empty.json", "{}")
+	write(t, dir, "empty.json", "{}")
 	for name, args := range map[string][]string{
 		"no directory":    {},
 		"a stray word":    {"-dir", dir, "word"},
@@ -569,8 +578,8 @@ func TestResultsThatCannotBeMergedExitTwo(t *testing.T) {
 		}
 	}
 	// Counters that are not coverage data stop the merge.
-	alonetest.Write(t, dir, "covdata-go-01/covcounters.x", "junk")
-	alonetest.Write(t, dir, "covdata-go-01/covmeta.x", "junk")
+	write(t, dir, "covdata-go-01/covcounters.x", "junk")
+	write(t, dir, "covdata-go-01/covmeta.x", "junk")
 	var out, errs bytes.Buffer
 	if code := run([]string{"-dir", dir, "-plan", writePlan(t, "go-01")}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "covdata textfmt") {
 		t.Errorf("broken covdata: exit %d, stderr %q", code, errs.String())

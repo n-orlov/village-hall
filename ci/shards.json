@@ -35,18 +35,6 @@
       "id": "go-03",
       "kind": "go",
       "class": "light",
-      "seconds": 240,
-      "members": [
-        "./ci/shardmerge/alone",
-        "./ci/shardmerge/alone/alonetest",
-        "./ci/shardmerge/alone/controls",
-        "./ci/shardmerge/alone/established"
-      ]
-    },
-    {
-      "id": "go-04",
-      "kind": "go",
-      "class": "light",
       "seconds": 206.3,
       "members": [
         "./api",
@@ -88,7 +76,7 @@
       ]
     },
     {
-      "id": "go-05",
+      "id": "go-04",
       "kind": "go",
       "class": "docker",
       "seconds": 229.1,
@@ -98,7 +86,7 @@
       ]
     },
     {
-      "id": "go-06",
+      "id": "go-05",
       "kind": "go",
       "class": "docker",
       "seconds": 163.5,

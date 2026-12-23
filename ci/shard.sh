@@ -11,21 +11,12 @@
 #
 # The file of --only is what `ci/shardmerge -second <id> -select <file>` wrote,
 # by a path relative to the checkout: a line to each Go package (import path,
-# -run pattern, -skip pattern, with tabs between), to each scenario (feature
-# file:line) or to each spec file, whose tests are in <file>.part.json. It
-# combines with --dry-run. Give the run a BOARD_CI_OUT of its own, so that the
-# first run's results stay.
-#
-# A go shard runs under the overlay of ci/go-test-names.sh, so that a "/" of a
-# subtest's own name is written "~s" in its results and in a selection, and a
-# level of a name is never anything else.
+# tab, -run pattern), to each scenario (feature file:line) or to each spec file,
+# whose tests are in <file>.part.json. It combines with --dry-run. Give the run
+# a BOARD_CI_OUT of its own, so that the first run's results stay.
 #
 # A failure that is no test's is written to gate-<id>.txt: such a shard gets no
 # second opinion.
-#
-# A go shard that failed runs its failed parents once more, as if their subtests
-# passed, into alone-<id>.xml, which ci/shardmerge -second judges them by
-# (docs/ci.md "The second opinion").
 #
 # This runs every kind of the plan: go, features-sqlite, features-postgres and
 # e2e. An e2e shard runs its spec files, or its part of one, without the
@@ -125,7 +116,7 @@ esac
 # all shards can be put in one directory.
 result_names() {
     case "$kind" in
-        go) echo "junit-$id.xml alone-$id.xml covdata-$id allure-results-$id gate-$id.txt" ;;
+        go) echo "junit-$id.xml covdata-$id allure-results-$id gate-$id.txt" ;;
         features-*) echo "junit-$id.xml junit-$id-serial.xml junit-$id-gotestsum.xml covdata-$id allure-results-$id gate-$id.txt" ;;
         e2e) echo "junit-$id.xml junit-$id-partial.xml covdata-$id allure-results-$id playwright-$id e2e-install-$id.log gate-$id.txt" ;;
         vitest) echo "junit-vitest.xml web-coverage" ;;
@@ -208,15 +199,6 @@ from_sub() {
     esac
 }
 
-# Outside the checkout: a .go file in it would be taken for a package.
-names_dir=${TMPDIR:-/tmp}/shard-test-names-$id
-
-# names_command <function>: hands the command that writes a go shard's overlay
-# (ci/go-test-names.sh) to it.
-names_command() {
-    "$1" ci/go-test-names.sh "$names_dir"
-}
-
 # part_command <function>: hands the command that writes a part's titles to it.
 part_command() {
     "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.json"
@@ -224,31 +206,12 @@ part_command() {
 
 # The `go test` runs of a Go selection, one to a package, as gotestsum's raw
 # command: $1 is the selection, $2 the coverage directory, the rest the flags.
-# An empty -skip alternative would skip every test, so a line without one adds
-# none.
 # shellcheck disable=SC2016 # expanded by the shell it is handed to
 go_selected='file=$1; covdir=$2; shift 2; tab=$(printf "\t"); result=0
-while IFS="$tab" read -r pkg pattern skip; do
-    go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
+while IFS="$tab" read -r pkg pattern; do
+    go test -json "$@" -run "$pattern" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
 done < "$file"
 exit "$result"'
-
-# Go fails a parent with its subtests, and the source does not always tell whether
-# it would have failed anyway. The failed parents that made a failing call of
-# their own run once more as if their subtests passed (ci/go-test-alone.sh):
-# alone-<id>.xml is what ci/shardmerge -second judges them by. Its failures are no
-# results of the shard. It takes no coverage: go test -coverpkg builds a package
-# from its file of the checkout, overlay or not.
-judge_alone() {
-    go run ./ci/shardmerge -dir "$outdir" -alone "$id" -select "$names_dir/alone" -overlay "$names_dir/overlay.json" || return 0
-    [ -s "$names_dir/alone" ] || return 0
-    echo "ci/shard.sh: running the failed parents once more, as if their subtests passed"
-    # shellcheck disable=SC2086
-    go run "$gotestsum_pkg" --format testname --junitfile "$outdir/alone-$id.xml" --raw-command \
-        -- ci/go-test-alone.sh "$names_dir/alone" \
-        "go run ./ci/shardmerge -overlay '$names_dir/overlay.json' -learn" \
-        -p=2 -count=1 -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
-}
 
 # test_command <function>: hands the shard's test command, under $outdir, to it.
 test_command() {
@@ -261,12 +224,12 @@ test_command() {
             if [ -n "$only" ]; then
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --raw-command \
                     -- sh -c "$go_selected" go-selected "$only" "$outdir/covdata-$id" \
-                    -p=2 -count=1 "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
-                    "-overlay=$names_dir/overlay.json" $go_extra_flags
+                    -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
+                    $go_extra_flags
             else
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --packages "$members" \
                     -- -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
-                    "-overlay=$names_dir/overlay.json" $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
+                    $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
             fi
             ;;
         features-*)
@@ -325,7 +288,6 @@ if [ "$mode" != inside ]; then
         echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside ${only:+--only $only }$id"
         outdir=$out
         [ -z "$part" ] || [ -n "$only" ] || part_command show
-        [ "$kind" != go ] || names_command show
         test_command show
         exit 0
     fi
@@ -397,10 +359,6 @@ need_covdata() {
 # run_go: the go and features kinds.
 run_go() {
     mkdir -p "$outdir/covdata-$id" "$outdir/allure-results-$id"
-    if [ "$kind" = go ] && ! names_command run_it; then
-        gate "the overlay of the subtest names could not be written"
-        return
-    fi
     test_command run_it || tests_failed=1
     [ "$tests_failed" -eq 0 ] || result=1
     if [ "$kind" = go ]; then
@@ -413,9 +371,6 @@ run_go() {
     fi
     need_junit "$junit"
     need_covdata
-    if [ "$kind" = go ] && [ "$tests_failed" -ne 0 ] && [ -z "$only" ]; then
-        judge_alone
-    fi
 }
 
 run_e2e() {

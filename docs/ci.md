@@ -246,9 +246,6 @@ all shards can be put in one directory:
   one test case per scenario, with `junit-<id>-serial.xml` for the scenarios
   that run one at a time; of an `e2e` shard, Playwright's, and for a run that
   was cut before it ended, `junit-<id>-partial.xml` in its place;
-- `alone-<id>.xml`: of a failed `go` shard, the runs of its failed parents as if
-  their subtests had passed (see "The second opinion"); its failures are no
-  results of the shard;
 - `junit-<id>-gotestsum.xml`: a features shard's run as `go test` saw it;
 - `covdata-<id>/`: coverage counters, for `go tool covdata`, in `atomic` mode
   under `-race` and `set` mode otherwise. An `e2e` shard's are those of the
@@ -265,9 +262,8 @@ all shards can be put in one directory:
 - `<id>.log`: what the console showed;
 - `status-<id>.txt`: `green` or `failed`, written when the run ends;
 - `gate-<id>.txt`: written for a failure that is no test's (the Allure results
-  could not be written, tests that passed left no coverage data, or a `go`
-  shard's overlay of the subtest names could not be written); such a shard gets
-  no second opinion;
+  could not be written, or tests that passed left no coverage data); such a
+  shard gets no second opinion;
 - `web-build-<id>.log`: the web build, when the shard ran it.
 
 The Vitest lane writes `junit-vitest.xml`, `web-coverage/`, `vitest.log` and
@@ -289,8 +285,14 @@ a `-race` `go` shard), longer than the bound of a test shard.
 
 ## The second opinion
 
-A shard's failed tests, and no others, run once more on another node (R6). The
-decision and the selection are made here; the pipeline does not do it yet.
+A shard's failed tests run once more on another node (R6). The decision and the
+selection are made here; the pipeline does not do it yet.
+
+For a `go` shard the unit is the top-level test function: when a test or any of
+its subtests fails, that whole top-level test runs again, its passed subtests
+included. No judgement is made about why a parent failed: its own assertions run
+again with its subtests. Features shards run the failed scenarios and `e2e`
+shards the failed spec tests.
 
     ci/run.sh go run ./ci/shardmerge -dir <results dir> -second <id> -select <file>
     BOARD_CI_OUT=<another dir> ci/shard.sh --only <file> <id>
@@ -301,168 +303,23 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
 
 - the shard is green, or did not end;
 - it has a `gate-<id>.txt`, or left no JUnit report;
-- no failed test is named, or more than 10 failed (a Go test that failed only
-  because its subtests did is not counted, one that would have failed anyway is);
+- no failed test is named, or more than 10 failed. For a `go` shard the count is
+  read from the JUnit names alone and is approximate by design: a failed case
+  whose name is a prefix, up to a `/`, of another failed case of its package is
+  not counted, so a parent does not count beside its failed subtests;
 - a Go package did not build or failed outside its tests, or a test ended its
   test binary (a panic, an exit, the alarm), so that later tests did not run;
 - a features shard's `go test` view shows a failure that Godog's report does not
-  name (a data race, a crash, a timeout);
-- a failed parent is not in the runs of the parents alone (below), or its run did
-  not end.
-
-In the results of a `go` shard, and so in a selection and in what the first
-command prints, a `/` of a Go test's name is a level of the test tree and
-nothing else. `go test` by itself joins a subtest's name to its parent's with
-`/` and takes a `/` of the name for one more, so that the subtest `a/b` reads,
-in the report and to `-run`, like the subtest `b` of `a`. `ci/shard.sh` therefore
-runs a `go` shard, both times, under `go test -overlay` with the file that
-`ci/go-test-names.sh` writes outside the checkout: the toolchain's own `testing`
-package with a few lines changed, which writes a `/` of a name given to `t.Run` as
-`~s` and a `~` as `~~`. The subtest `POST /leases new` of `TestX` is
-`TestX/POST_~sleases_new`. So a parent is told from a failed sibling whose name
-starts another's, whichever of the two ran first. To run a test by hand under
-plain `go test`, write its `~s` as `/`.
-
-`go test` also fails every parent of a failed test and does not say which of them
-would have failed anyway. A parent counts beside its failed subtests when it would
-have failed had they passed, or when it had a data race of its own. One that failed
-only because a subtest did is not counted, whether Go failed it or a call that it
-made for that reason:
-
-    ready := false
-    ok := t.Run("setup", func(t *testing.T) {
-        if err := prepare(); err != nil {
-            t.Fatal(err)
-        }
-        ready = true
-    })
-    if !ok {
-        t.FailNow()                 // passed on: does not count
-    }
-    if t.Failed() {
-        t.Fatal("see above")        // passed on: does not count
-    }
-    if !ok || got != want {
-        t.Error("guard")            // counts when got != want
-    }
-    if ready && got != want {
-        t.Error("not as prepared")  // counts when got != want
-    }
-
-The run that was does not tell these apart: it never asked `got != want` where a
-subtest's failure had decided already. So `ci/shard.sh`, after a `go` shard failed,
-runs each failed parent once more as if the subtests under it had passed
-(`ci/go-test-alone.sh`, one process to a parent, whose name is in
-`GOTEST_SUBTESTS_ALONE`; `ci/shardmerge -alone` names them, unless more than 10
-tests failed without them). A parent counts when it fails there. In that run:
-
-- A failure of a subtest under the parent does nothing: `t.Fatal` returns, `t.Run`
-  returns true and the parent is not failed. This is in the overlay of
-  `ci/go-test-names.sh`.
-- `ci/shardmerge` (its package `alone`, with the files named below) changes the
-  test files and test helpers (files that import `testing`) of the packages and of
-  what they are built from, in the overlay: a check of a subtest, that is a
-  condition on which it fails, comes to what it comes to when it holds (`held.go`).
-  `setup` above goes past its `t.Fatal` and sets `ready`; what stands in the branch
-  that fails is not done. The parent's own checks are as they are.
-- The source does not always show that a call fails a test: `report := t.Errorf`, a
-  field, a function that was given or made, an interface of its own. The run notes
-  each failure at a place where no failing call is known, with the calls that led to
-  it. `ci/go-test-alone.sh` then has `ci/shardmerge -learn` change the files again
-  with those calls known (`learned.go`), so that the checks on which they are made
-  hold like any other, and makes the run again, at most five times. When a failure
-  still hangs on no condition in sight (a call put off by `defer`, a check by a
-  package that does not import `testing`), what the functions it was made in may
-  write from there on is in doubt.
-- A subtest that ends the parent (`t.Fatal` on the parent's `t`), which fails the
-  subtest too, ends there and does not fail the parent.
-- What such a check looked at is not what a passing subtest would have had: the
-  value that came with the error, the wrong result, what was set on the same
-  condition before (`ready = err == nil`). The changed files keep account
-  of the variables that hold such a value or one made from it, through assignments,
-  fields, parameters and results (`doubts.go`). A condition on one of them comes to
-  a guess (`neutral.go`): a side that would fail the parent by itself does not fail
-  it (`n != 3 || got != want` is left to `got != want`), and beside a side that has
-  to hold too the value is one that a subtest which did its work leaves, so not
-  zero, no error and equal to what it is compared with (`n == 3 && got != want` is
-  left to `got != want` as well).
-- But where the check leaves a variable one value only, that value is not in
-  doubt: the variable is given it in the run (`determined.go`), so that all that
-  is made of it later is what a passing subtest makes. `n != 0` fails, so `n` is
-  0; so it is for `n < 0` when `n` can be nothing but -1 and 0 where it is
-  checked, for `n < 0 || n > 0`, for `len(list) != 0` (an empty list) and for a
-  `switch` whose `default:` fails beside `case 0:`. The same holds through a
-  helper (`equal(t, n, 0)`, `none(t, &n)`). So `count = n` leaves 0, and the
-  parent's `count == 0 && mismatch` counts when `mismatch` is true.
-- What a variable can be at a check is what reaches it (`walk.go`): the source of
-  the judged test is gone through way by way, with the functions of the test files
-  that it calls, and a way that comes to a failing statement ends there. A write
-  after the check (`n = 23` once `count = n` is done) is not among the values, nor
-  is one that was written over before it, one in a branch that fails, or one that
-  is put off (`defer`, `t.Cleanup`) until the function or the test is done. The ways
-  are kept apart, so that a check tells of what was given together: with
-  `n, ok = -1, false` and `n, ok = 0, true`, `!ok` fails, so `n` is 0 as well, and
-  so it is for a function that returns `-1, err` or `0, nil`. Fields, elements with
-  a constant index, the rows of a table that a loop goes through, `os.Getenv` of a
-  constant name, sums, bits, `min` and `max`, joined strings, what an interface
-  variable was given and what a pointer points to that is only ever named as `*p`
-  are followed too.
-- A `goto` is a way like any other: with `code = 0; goto Validate` the 0 reaches
-  the check at `Validate:`, and what was jumped over does not. A jump back is
-  followed as a loop is. `goto Lost` fails the test when what stands at `Lost:`
-  does, so `if n < 0 { goto Lost }` is a check like `if n < 0 { t.Fatal(n) }`, and
-  `if n == 0 { goto Loaded }` before a failing call is one that holds when it jumps.
-- What that cannot tell stays unknown: what a function from outside the test files
-  gives, and a variable whose address is handed on, but to a function or a method
-  of the test files that only reads and writes what it points to. A variable that a
-  goroutine, a handler or a parallel subtest writes to can be any value that it is
-  given anywhere. A loop, or a jump back, is followed for 20 rounds; after that what
-  it writes is unknown.
-  Of a test that takes too many steps nothing is said, and a variable there can be
-  any value that it is given anywhere.
-- The value is given right after the statement that last wrote the variable, so
-  that what is computed from it before the check (`count = double(n)` before
-  `if n != 0`) is computed from that value, and what was copied into it is given it
-  too. A check that is not sure to be come to from there (it is inside an `if`, a
-  loop or a case) gives the value where it is, and the run is then made again with
-  the value given after that statement as well. Where no statement before the check
-  wrote it, it is given where the check is, or after the statement that calls the
-  helper, and so is what was assigned from it or into it on the way. After a
-  `t.Run` each variable that the subtest writes is given the value that every
-  passing way through it leaves, where that is one.
-- Only what a subtest or a helper writes is settled: a value that only the parent's
-  own body sets stays as it set it. Of several ways for a check to hold
-  (`ready && n < 0` fails), one is settled only when the other is certain (`ready`
-  can only be true there). What came with the variable (`n, err = load()` settles
-  `err`, and `n` only when it has one value wherever `err` is nil) and a value that
-  the check does not pin to one (`n < 0` for any number) stay in doubt.
-- A subtest that cannot go on past a check, because it panics, ends there, and so
-  does one that waits in a loop for more than 5 seconds; what it would still have
-  written is in doubt. When the run crashes or takes more than a minute and twice
-  the time the test took, it is made again with `GOTEST_SUBTESTS_STOP=1`: each
-  failing subtest ends where it fails, and what it writes from there on is in doubt.
-
-No file of the checkout changes and no line moves. The run takes no coverage, since
-`go test -coverpkg` builds a package from its file of the checkout. The second
-opinion is refused, red at once, when a failed parent has no `alone-<id>.xml` to be
-judged by, or its run did not end there.
-
-Each failed test therefore counts once, and the second run holds the failed
-tests, the parents they are reached through and no other. A toolchain whose
-`testing` package no longer has the lines the overlay changes fails the shard
-with a gate.
+  name (a data race, a crash, a timeout).
 
 `--only` takes the file by a path relative to the checkout. What it holds, by
 kind:
 
 | kind | a line of the file | what runs |
 |---|---|---|
-| `go` | import path, `-run` pattern, `-skip` pattern, tabs between | one `go test` to a package; a failed subtest is reached through its parent, and the subtests that passed under a failed test are skipped |
+| `go` | import path, a tab, `-run` pattern | one `go test` to a package, of each top-level test named, whole |
 | `features-*` | `features/x.feature:<line>` | the scenario, or the one example row of an outline, at that line |
 | `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
-
-A Go test that failed on its own account runs again without its subtests that passed, so a
-check it makes on what they did sees nothing done.
 
 Godog picks a scenario by its line but an outline only whole, so for a row's
 line `TestFeatures` hands it the outline with the other rows blanked

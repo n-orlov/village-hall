@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -12,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
 
 const pkg = "example.com/m/pkg"
@@ -45,12 +44,12 @@ func secondOf(t *testing.T, repo, plan, id string, files map[string]string) (sai
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
-		alonetest.Write(t, dir, name, body)
+		write(t, dir, name, body)
 	}
 	file := filepath.Join(dir, "selected")
 	// Left of an earlier decision.
-	alonetest.Write(t, dir, "selected", "stale\n")
-	alonetest.Write(t, dir, "selected.part.json", "stale")
+	write(t, dir, "selected", "stale\n")
+	write(t, dir, "selected.part.json", "stale")
 	var out, errs bytes.Buffer
 	args := []string{"-repo", repo, "-dir", dir, "-plan", plan, "-second", id, "-select", file}
 	if code := run(args, &out, &errs); code != 0 {
@@ -158,9 +157,9 @@ func scenarioCase(name, status string) string {
 
 func TestSecondOpinionSelectors(t *testing.T) {
 	repo := t.TempDir()
-	alonetest.Write(t, repo, "features/rows.feature", rowsFeature)
+	write(t, repo, "features/rows.feature", rowsFeature)
 	plan := filepath.Join(repo, "shards.json")
-	alonetest.Write(t, repo, "shards.json", `{"shards": [
+	write(t, repo, "shards.json", `{"shards": [
  {"id": "go-01", "kind": "go", "members": ["./pkg"]},
  {"id": "features-sqlite-01", "kind": "features-sqlite", "members": ["features/rows.feature"]},
  {"id": "features-postgres-01", "kind": "features-postgres", "members": ["features/rows.feature"]},
@@ -172,11 +171,8 @@ func TestSecondOpinionSelectors(t *testing.T) {
 			"junit-go-01.xml": junit(suite(pkg,
 				goFail(pkg, "TestParent/bad_one_(x|y)"), goFail(pkg, "TestParent"), goFail(pkg, "TestTop"),
 				goCase(pkg, "TestParent/good", ""))),
-			"alone-go-01.xml": junit(suite(pkg, goCase(pkg, "TestParent", ""))),
 		})
-		want := []string{pkg + "\t" + `^TestParent$/^bad_one_\(x\|y\)$|^TestTop$` +
-			"\t" + `^TestParent$/^bad_one_\(x\|y\)$/.*|^TestTop$/.*`}
-		if !slices.Equal(lines, want) {
+		if want := []string{pkg + "\t^TestParent$|^TestTop$"}; !slices.Equal(lines, want) {
 			t.Errorf("selected %q, want %q", lines, want)
 		}
 	})
@@ -272,6 +268,119 @@ func specCase(file, title, children string) string {
 		title + `"></property></properties>` + children + `</testcase>`
 }
 
+// The count of a Go shard's failed tests is read from the JUnit names alone, and
+// what runs again is the top-level tests they are in.
+func TestSecondOpinionCountsGoTestsByName(t *testing.T) {
+	const other = pkg + "2"
+	subtests := func(parent string, n int) []string {
+		var cases []string
+		for i := range n {
+			cases = append(cases, goFail(pkg, parent+"/case_"+strconv.Itoa(i)))
+		}
+		return cases
+	}
+	for name, c := range map[string]struct {
+		cases []string
+		say   string
+		lines []string
+	}{
+		"a parent of 10 failed subtests": {append(subtests("TestP", 10), goFail(pkg, "TestP")),
+			"10 failed test(s)", []string{pkg + "\t^TestP$"}},
+		"a parent of 11 failed subtests": {append(subtests("TestP", 11), goFail(pkg, "TestP")), "11 tests failed, more than 10", nil},
+		"subtests in subtests": {append(subtests("TestP/a/b", 9), goFail(pkg, "TestP/a/b"), goFail(pkg, "TestP/a"),
+			goFail(pkg, "TestP"), goFail(pkg, "TestQ/x/y")), "10 failed test(s)", []string{pkg + "\t^TestP$|^TestQ$"}},
+		"names that start alike": {append(goFails(9)[1:], goFail(pkg, "TestP"), goFail(pkg, "TestPP")),
+			"11 tests failed, more than 10", nil},
+		"a slash in a subtest's own name": {[]string{goFail(pkg, "TestP/GET_/notes"), goFail(pkg, "TestP")},
+			"1 failed test(s)", []string{pkg + "\t^TestP$"}},
+		"one name in two packages": {[]string{goFail(pkg, "TestP/x"), goFail(pkg, "TestP"), goFail(other, "TestP")},
+			"2 failed test(s)", []string{pkg + "\t^TestP$", other + "\t^TestP$"}},
+	} {
+		said, lines, _ := secondOf(t, ".", writePlan(t, "go-01"), "go-01",
+			map[string]string{"status-go-01.txt": "failed\n", "junit-go-01.xml": junit(suite(pkg, c.cases...))})
+		if !strings.Contains(said, c.say) || !slices.Equal(lines, c.lines) {
+			t.Errorf("%s: said %q and selected %q, want %q and %q", name, said, lines, c.say, c.lines)
+		}
+	}
+}
+
+// The selected `go test` runs of a shard run every failed test and no top-level
+// test that did not fail: not one of the same name in another package, nor one
+// whose name starts alike. The passed subtests of a selected test run again.
+func TestGoSelectionRunsOnlyTheFailedTopLevelTests(t *testing.T) {
+	repo := t.TempDir()
+	write(t, repo, "go.mod", "module scratch\n\ngo 1.24\n")
+	const body = `
+import "testing"
+
+func TestTop(t *testing.T)    { t.Run("any", func(*testing.T) {}) }
+func TestTopper(*testing.T)   {}
+func TestShared(*testing.T)   {}
+func TestOther(t *testing.T)  { t.Run("TestShared", func(*testing.T) {}) }
+func TestParent(t *testing.T) {
+	t.Run("good", func(*testing.T) {})
+	t.Run("bad one (x|y)/z", func(*testing.T) {})
+	t.Run("bad one (x|y)/z", func(*testing.T) {})
+	t.Run("deep", func(t *testing.T) { t.Run("er", func(*testing.T) {}) })
+}
+`
+	write(t, repo, "a/a_test.go", "package a\n"+body)
+	write(t, repo, "b/b_test.go", "package b\n"+body)
+	failed := []string{
+		"scratch/a TestParent", "scratch/a TestParent/bad_one_(x|y)/z#01", "scratch/a TestTop",
+		"scratch/b TestParent", "scratch/b TestParent/deep", "scratch/b TestParent/deep/er", "scratch/b TestShared",
+	}
+	var cases []string
+	for _, f := range failed {
+		p, name, _ := strings.Cut(f, " ")
+		cases = append(cases, goFail(p, name))
+	}
+	_, lines, _ := secondOf(t, repo, writePlan(t, "go-01"), "go-01",
+		map[string]string{"status-go-01.txt": "failed\n", "junit-go-01.xml": junit(suite("scratch/a", cases...))})
+	ran := goTestsRun(t, repo, lines)
+	for _, f := range failed {
+		if !slices.Contains(ran, f) {
+			t.Errorf("the failed test %q did not run", f)
+		}
+	}
+	top := slices.DeleteFunc(slices.Clone(ran), func(r string) bool {
+		_, name, _ := strings.Cut(r, " ")
+		return strings.Contains(name, "/")
+	})
+	want := []string{"scratch/a TestParent", "scratch/a TestTop", "scratch/b TestParent", "scratch/b TestShared"}
+	if !slices.Equal(top, want) {
+		t.Errorf("ran the top-level tests %q, want %q", top, want)
+	}
+}
+
+// goTestsRun runs the lines of a Go selection in the module at dir as
+// ci/shard.sh does, and gives the tests that ran, each with its package.
+func goTestsRun(t *testing.T, dir string, lines []string) []string {
+	t.Helper()
+	var ran []string
+	for _, line := range lines {
+		p, pattern, _ := strings.Cut(line, "\t")
+		cmd := exec.Command("go", "test", "-json", "-count=1", "-run", pattern, p) // of this test
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go test -run %q %s: %v\n%s", pattern, p, err, out)
+		}
+		for event := range strings.Lines(string(out)) {
+			var e struct{ Action, Package, Test string }
+			if err := json.Unmarshal([]byte(event), &e); err != nil {
+				t.Fatal(err)
+			}
+			if e.Action == "run" {
+				ran = append(ran, e.Package+" "+e.Test)
+			}
+		}
+	}
+	slices.Sort(ran)
+	return ran
+}
+
 // The selected Playwright run holds the failed tests and no other: the part the
 // selector writes, read by e2e/part-reporter.ts itself (Node strips its types),
 // over a suite in which another file has a test of each failed title.
@@ -281,12 +390,12 @@ func TestE2ESelectionRunsOnlyTheFailedTests(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	alonetest.Write(t, dir, "part.json", string(sel.part))
+	write(t, dir, "part.json", string(sel.part))
 	reporter, err := filepath.Abs("../../e2e/part-reporter.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	alonetest.Write(t, dir, "run.mjs", `
+	write(t, dir, "run.mjs", `
 import PartReporter from `+strconv.Quote("file://"+reporter)+`;
 const tests = ['a.spec.ts', 'b.spec.ts', 'c.spec.ts'].flatMap((file) =>
   [['list', 'shows'], ['opens'], ['other']].map((titles) => ({ titlePath: () => ['', 'chromium', file, ...titles] })));

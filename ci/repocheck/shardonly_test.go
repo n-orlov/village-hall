@@ -22,8 +22,6 @@ func TestShardDryRunOnly(t *testing.T) {
 		{"specs", "e2e-02", ` E2E_PART=../specs.part.json npx playwright test --no-deps '/wide\.spec\.ts$'`, "timeline"},
 		{"specs", "e2e-04", `E2E_PART=../specs.part.json`, "shardplan"},
 		{"sel", "go-01", " --raw-command -- sh -c ", "./ci/a"},
-		{"sel", "go-01", "\nci/go-test-names.sh /tmp/shard-test-names-go-01\n", ""},
-		{"sel", "go-01", " -overlay=/tmp/shard-test-names-go-01/overlay.json", ""},
 	} {
 		out, status := runShard(t, dir, cpuStubs(t, 8), nil, "--dry-run", "--only", tc.file, tc.id)
 		if status != 0 || !strings.Contains(out, "ci/run.sh ci/shard.sh --inside --only "+tc.file+" "+tc.id+"\n") ||
@@ -64,14 +62,14 @@ case "$1 $2" in
         ;;
 esac
 `, 0o755)
-	writeShardFile(t, filepath.Join(dir, "sel"), "m/a\t^TestOne$|^TestTwo$/^x$\t^TestOne$/.*|^TestTwo$/^x$/.*\nm/b\t^TestFails$\n", 0o644)
+	writeShardFile(t, filepath.Join(dir, "sel"), "m/a\t^TestOne$|^TestTwo$/^x$\nm/b\t^TestFails$\n", 0o644)
 	console, status := runShard(t, dir, stubs, []string{"BOARD_CI_OUT=second"}, "--inside", "--only", "sel", "go-01")
 	if status != 1 {
 		t.Errorf("exit %d though the second package failed, want 1:\n%s", status, console)
 	}
 	for _, want := range []string{
-		"go test -json -p=2 -count=1 -timeout=25m -covermode=set -cover -coverpkg=./... -overlay=/tmp/shard-test-names-go-01/overlay.json -run ^TestOne$|^TestTwo$/^x$ -skip ^TestFeatures$|^TestOne$/.*|^TestTwo$/^x$/.* m/a -args -test.gocoverdir=",
-		" -run ^TestFails$ -skip ^TestFeatures$ m/b -args ",
+		"go test -json -p=2 -count=1 -skip ^TestFeatures$ -timeout=25m -covermode=set -cover -coverpkg=./... -run ^TestOne$|^TestTwo$/^x$ m/a -args -test.gocoverdir=",
+		" -run ^TestFails$ m/b -args ",
 	} {
 		if !strings.Contains(console, want) {
 			t.Errorf("no %q in\n%s", want, console)

@@ -11,8 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
+	"unicode/utf8"
 )
 
 // The merged JUnit files, under the names ci/suite.sh gives them: what
@@ -150,6 +149,23 @@ func addFeatures(rs reports, s shard, read reader) {
 	}
 }
 
+// legal replaces what XML does not allow, which Playwright writes into a title,
+// byte for byte, so that offsets in the result are offsets in the file.
+func legal(data []byte) []byte {
+	out := bytes.Clone(data)
+	for i := 0; i < len(out); {
+		r, size := utf8.DecodeRune(out[i:])
+		switch {
+		case r < 0x20 && r != '\t' && r != '\n' && r != '\r':
+			out[i] = '?'
+		case r == 0xFFFE || r == 0xFFFF:
+			copy(out[i:], string(utf8.RuneError))
+		}
+		i += size
+	}
+	return out
+}
+
 // readReport reads a JUnit file. With scenarios, a testcase with no classname
 // is given its suite's name, the feature, as one.
 func readReport(path string, scenarios bool) (report, error) {
@@ -157,7 +173,7 @@ func readReport(path string, scenarios bool) (report, error) {
 	if err != nil {
 		return report{}, err
 	}
-	return parseReport(alone.Legal(data), scenarios)
+	return parseReport(legal(data), scenarios)
 }
 
 // scanner walks one JUnit file, cutting out its outermost <testsuite> elements.
