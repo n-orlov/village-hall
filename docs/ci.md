@@ -831,9 +831,15 @@ Once it has read the build's mode, Core runs three steps.
 2. **The map** (`runMap`): one `parallel` of every lane and every shard of
    `ci/shards.json`, read from the build's commit (`readShardPlan` over
    `readTrusted`). No unit of it waits for another but on an input it reads: the
-   web build, and for the two image checks the tars of Image build. An extended,
-   nightly or mutation build starts the Stability units and mutation in the same
-   `parallel` (`extendedBranches`), beside the lanes and shards.
+   web build, and for the two image checks the tars of Image build. The same
+   `parallel` holds the Stability units and mutation (`extendedBranches`), beside
+   the lanes and shards, each started without the other: Stability with
+   `EXTENDED=true` or the nightly timer, and mutation with `MUTATION=true`,
+   `MUTATION_FULL=true` or the nightly of `main` (the timer, or `EXTENDED=true`
+   on `main`). So `EXTENDED=true` on another branch starts Stability and no
+   mutation, and `MUTATION_FULL=true` alone starts mutation and no Stability.
+   Quality and the report wait for the units of these two kinds that the build
+   starts, and for no unit it does not start.
 
    | unit | node | runs |
    |---|---|---|
@@ -860,8 +866,9 @@ Once it has read the build's mode, Core runs three steps.
    happened to hold.
 3. **Quality**. Quality and the report start only when every unit of the map
    has ended, passed or failed: the plan's shards, Lint, Vitest, Allure smoke,
-   Image build, Deployed check, Release dry run and, in a build that runs them,
-   the Stability units, the Go mutation units, Stryker and the Mutation gate.
+   Image build, Deployed check and Release dry run; the Stability units in a
+   build that starts them; and the Go mutation units, Stryker and the Mutation
+   gate in a build that starts mutation.
    The report is the pipeline's `post { always }`, after every stage. Quality
    unstashes what each lane and shard left (a unit that left nothing is named), runs
    `ci/shard-merge.sh ci-results` (`N/M shards passed`), the gates
@@ -888,8 +895,10 @@ one (no gate reads it), so a lost Web UI unit does not stop the gates.
 `ci/repocheck` `waits_test.go` runs the whole pipeline block under Groovy and
 holds that Quality and the report start after the end of every unit of the map,
 in a push, an extended, a nightly and a diff-mutation build, with and without
-failed units; copies that drop a lane, the Stability or the mutation units from
-the wait, or wait only when the lanes passed, fail.
+failed units, and in a branch's build with only `MUTATION_FULL` and one with only
+`EXTENDED`, which start one of the two kinds each; copies that drop a lane, the
+Stability or the mutation units from the wait, wait only when the lanes passed,
+or start both kinds in either of those two builds, fail.
 
 A shard with failed tests may run a second unit ("The second opinion"), inside
 its own branch of the map.

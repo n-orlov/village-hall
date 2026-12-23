@@ -69,8 +69,8 @@ func runWaits(t *testing.T, jenkinsfile string, scenarios []waitScenario) map[st
 }
 
 // waitScenarios are the builds the waits are held in: a push build, one where
-// lanes failed, an extended one (full mutation) with and without failures, and
-// a diff-mode mutation build.
+// lanes failed, an extended one (full mutation) with and without failures, a
+// diff-mode mutation build, and the two of branchScenarios.
 func waitScenarios() []waitScenario {
 	extended := map[string]any{"EXTENDED": true}
 	failed := []string{"go-01", "Lint", "Vitest", "Allure smoke", "Deployed check", "Release dry run"}
@@ -82,7 +82,36 @@ func waitScenarios() []waitScenario {
 		{Name: "extended with failed units", Params: extended, Failed: append([]string{"Stability 2", "Mutation cli", "Mutation Stryker", "Mutation gate"}, failed...)},
 		{Name: "nightly", Timer: true},
 		{Name: "diff", Params: map[string]any{"MUTATION": true}},
+		branchScenarios()[0],
+		branchScenarios()[1],
 	}
+}
+
+// branchScenarios are a branch's builds that start one of the two kinds without
+// the other: Stability or mutation.
+func branchScenarios() []waitScenario {
+	branch := map[string]string{"BRANCH_NAME": "feature"}
+	return []waitScenario{
+		{Name: "branch full mutation", Env: branch, Params: map[string]any{"MUTATION_FULL": true}},
+		{Name: "branch extended", Env: branch, Params: map[string]any{"EXTENDED": true}},
+	}
+}
+
+// secondKinds are the Stability and mutation units a scenario's build starts.
+// EXTENDED counts as the nightly's mutation on main only.
+func secondKinds(sc waitScenario) []string {
+	var units []string
+	if sc.Params["EXTENDED"] == true || sc.Timer {
+		units = append(units, markedStability...)
+	}
+	onMain := sc.Env["BRANCH_NAME"] == ""
+	switch {
+	case sc.Params["MUTATION_FULL"] == true || sc.Timer || (sc.Params["EXTENDED"] == true && onMain):
+		units = append(append(units, markedFullUnits...), "Mutation gate")
+	case sc.Params["MUTATION"] == true:
+		units = append(append(units, markedDiffUnits...), "Mutation gate")
+	}
+	return units
 }
 
 // waitedFor are the units a scenario's Quality and report wait for.
@@ -92,19 +121,33 @@ func waitedFor(sc waitScenario, shards []string) []string {
 	if !slices.Contains(sc.Failed, "Image build") {
 		want = append(want, "Deployed check", "Release dry run")
 	}
-	switch {
-	case sc.Params["EXTENDED"] == true || sc.Timer:
-		want = append(append(want, markedStability...), markedFullUnits...)
-	case sc.Params["MUTATION"] == true:
-		want = append(want, markedDiffUnits...)
-	}
-	return want
+	return append(want, secondKinds(sc)...)
 }
 
-func waitProblems(runs map[string]waitRun, shards []string) []string {
+// kindProblems are the Stability and mutation units a build started that it
+// should not have, and those it should have and did not.
+func kindProblems(sc waitScenario, ran []string) []string {
 	var problems []string
-	for _, sc := range waitScenarios() {
+	want := secondKinds(sc)
+	for _, unit := range ran {
+		second := strings.HasPrefix(unit, "Stability ") || strings.HasPrefix(unit, "Mutation ")
+		if second && !slices.Contains(want, unit) {
+			problems = append(problems, sc.Name+": "+unit+" starts")
+		}
+	}
+	for _, unit := range want {
+		if !slices.Contains(ran, unit) {
+			problems = append(problems, sc.Name+": "+unit+" does not start")
+		}
+	}
+	return problems
+}
+
+func waitProblems(scenarios []waitScenario, runs map[string]waitRun, shards []string) []string {
+	var problems []string
+	for _, sc := range scenarios {
 		run := runs[sc.Name]
+		problems = append(problems, kindProblems(sc, run.Ran)...)
 		for _, start := range []string{"Quality", "report"} {
 			ended, started := run.At[start]
 			if !started {
@@ -132,7 +175,7 @@ func TestQualityAndTheReportStartAfterTheWholeMapHasEnded(t *testing.T) {
 		shards = append(shards, s.ID)
 	}
 	runs := runWaits(t, jf, waitScenarios())
-	for _, p := range waitProblems(runs, shards) {
+	for _, p := range waitProblems(waitScenarios(), runs, shards) {
 		t.Error(p)
 	}
 	// Perf is after every other unit, and only of a build whose lanes, shards
@@ -174,8 +217,21 @@ func TestQualityAndTheReportStartAfterTheWholeMapHasEnded(t *testing.T) {
 		"a wait that needs a lane to have passed": replaceOnce(t, jf, "            stage('Quality') {\n              catchError(",
 			"            stage('Quality') {\n              if (mapped.every { results[it] == 'pass' }) catchError("),
 	} {
-		if len(waitProblems(runWaits(t, doctored, waitScenarios()), shards)) == 0 {
+		if len(waitProblems(waitScenarios(), runWaits(t, doctored, waitScenarios()), shards)) == 0 {
 			t.Errorf("%s was not caught", name)
+		}
+	}
+
+	// A copy that starts both kinds in either of a branch's two builds fails.
+	for i, doctored := range []string{
+		replaceOnce(t, jf, "boolean nightly = params.EXTENDED || timer\n",
+			"boolean nightly = params.EXTENDED || params.MUTATION_FULL || timer\n"),
+		replaceOnce(t, jf, "boolean nightlyMutation = timer || (params.EXTENDED && env.BRANCH_NAME == 'main')",
+			"boolean nightlyMutation = timer || params.EXTENDED"),
+	} {
+		sc := branchScenarios()[i : i+1]
+		if len(waitProblems(sc, runWaits(t, doctored, sc), shards)) == 0 {
+			t.Errorf("%s: a copy that starts both kinds was not caught", sc[0].Name)
 		}
 	}
 }

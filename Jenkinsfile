@@ -144,8 +144,9 @@
 // `docker` shard on a node of 8 GB or more, a shard with a pinned member on an
 // amd64 node of its class, and on amd64 Allure smoke and the three image lanes:
 // Image build, then, beside each other, Deployed check and Release dry run,
-// which wait for Image build alone. An extended, nightly or mutation build
-// starts its Stability, Go mutation and Stryker units in the same map.
+// which wait for Image build alone. The same map holds the Stability units of an
+// extended or nightly build and the Go mutation and Stryker units of a mutation
+// build (MUTATION, MUTATION_FULL or the nightly of main), each without the other.
 // ci/shard.sh runs each shard under its own CPU and memory limits. Quality and
 // the report start when the whole map has ended, every unit of it passed or
 // failed. Quality:
