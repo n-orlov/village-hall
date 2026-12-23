@@ -98,6 +98,7 @@ func column(t *testing.T, st *store.Store, query string) []string {
 }
 
 func TestTheNowReadExpiresAndAnswersPastAThousandLeasesOnEveryLeg(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		// 1200 tasks: 1600 due leases, 600 of them the newest on their task,
 		// and 600 live leases in flight, all on one resource
@@ -145,6 +146,7 @@ func TestTheNowReadExpiresAndAnswersPastAThousandLeasesOnEveryLeg(t *testing.T) 
 }
 
 func TestTheNowReadRunsItsEmptySetStatementsOnEveryLeg(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		// every due lease has a newer ended lease on its task, so the stranded
 		// alerts INSERT runs over no row; once they expire nothing is in

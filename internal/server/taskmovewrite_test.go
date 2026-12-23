@@ -42,7 +42,7 @@ func movesBoard(t *testing.T, dbs databases, n int) sweepBoard {
 
 // writeThenMove sends the write and, from the write's own goroutine, right before the write inserts its event (when
 // it holds every row it locked), sends the move and waits until it is queued behind the write (on Postgres: until a
-// lock request waits). It answers the status of each once both have finished, and fails when they wait on each other.
+// session of this database waits on a lock). It answers the status of each once both have finished, and fails when they wait on each other.
 func (b sweepBoard) writeThenMove(t *testing.T, postgres bool, write [3]string, move [2]string) (writeCode, moveCode int) {
 	t.Helper()
 	moved := make(chan int, 1)
@@ -60,7 +60,8 @@ func (b sweepBoard) writeThenMove(t *testing.T, postgres bool, write [3]string, 
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for n := 0; n == 0; {
-				if err := b.st.Reader().QueryRowContext(context.Background(), `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&n); err != nil {
+				var err error
+				if n, err = blockedBackends(b.st.Reader()); err != nil {
 					t.Error(err)
 					return
 				}
@@ -124,6 +125,7 @@ func (b sweepBoard) events(t *testing.T, typ string) int {
 // write is a close of another task of the renumbered initiative, a dependency of the moved task on another
 // task, a task done, and a create (which locks the initiative itself, so the move queues behind it).
 func TestAMoveAndAConcurrentTaskWriteBothCommitWithoutALockCycleOnEveryLeg(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		const api = "/api/v1/tasks/"
 		cases := []struct {

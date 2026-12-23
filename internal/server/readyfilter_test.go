@@ -12,6 +12,7 @@ import (
 // reader statement more than the same list without it, and a ready count at most one more than the plain count. The
 // board is the one of the statement-count pins: two initiatives, a live lease, a done task each.
 func TestAReadyFilterCostsAtMostOneReaderStatementMore(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, plain, ready string }{
 		{"list", "/api/v1/tasks", "/api/v1/tasks?ready=true"},
 		{"list of not ready", "/api/v1/tasks", "/api/v1/tasks?ready=false"},

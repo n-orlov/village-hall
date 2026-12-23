@@ -124,6 +124,7 @@ func quietBoard(t *testing.T, dbs databases, leg string) (*keyServer, func() str
 // fields; it is 200 with the task document, and every row of every table is
 // as it was, on both database legs.
 func TestAMoveThatKeepsTheOrderWritesNothingEvenWithDueLeasesOnEveryLeg(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		cases := []struct{ name, ref, body string }{
 			{"top of the first task", "aa-1", `{"top":true}`},
@@ -182,6 +183,7 @@ func TestAMoveThatKeepsTheOrderWritesNothingEvenWithDueLeasesOnEveryLeg(t *testi
 // move writes its rank and its one task_moved event and nothing else, so a due
 // lease stays as it was and is left out of live_leases.
 func TestAMoveThatChangesTheOrderStillAnswersWithoutExpiringLeasesOnEveryLeg(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		s, _ := quietBoard(t, dbs, leg)
 		rec := s.send(http.MethodPost, "/api/v1/tasks/aa-1/move", `{"bottom":true}`, "mover@laptop")
