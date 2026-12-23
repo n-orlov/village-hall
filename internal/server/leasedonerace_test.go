@@ -183,6 +183,7 @@ var raceTransitions = []struct {
 // A start that queued first wins: the done or close that follows ends the
 // lease the start wrote, so the committed task holds no live lease.
 func TestStartThenDoneOrCloseEndsTheLeaseTheStartWrote(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		for _, tr := range raceTransitions {
 			t.Run(tr.name, func(t *testing.T) {
@@ -210,6 +211,7 @@ func TestStartThenDoneOrCloseEndsTheLeaseTheStartWrote(t *testing.T) {
 // A start that queued behind a done or close is refused with a conflict and
 // writes no lease, no event and no actor.
 func TestDoneOrCloseThenStartIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		for _, tr := range raceTransitions {
 			t.Run(tr.name, func(t *testing.T) {
@@ -245,6 +247,7 @@ func TestDoneOrCloseThenStartIsRefusedAndWritesNothing(t *testing.T) {
 // by another actor is refused while the lease lives, and a forced done or a close
 // ends it.
 func TestTransitionAfterAWinningStartKeepsTheHolderForceAndCloseRules(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		t.Run("done by another is refused", func(t *testing.T) {
 			r := newRaceRig(t, leg, dbs)
@@ -299,6 +302,7 @@ func TestTransitionAfterAWinningStartKeepsTheHolderForceAndCloseRules(t *testing
 // is refused, and a renew behind a close finds its lease ended instead of
 // extending it.
 func TestStartAndRenewBehindACloseSeeTheClosedTask(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		t.Run("start behind initiative close", func(t *testing.T) {
 			r := newRaceRig(t, leg, dbs)
@@ -344,6 +348,7 @@ func TestStartAndRenewBehindACloseSeeTheClosedTask(t *testing.T) {
 // Many starts race many dones and closes on independent stores: whichever
 // commits first, no committed done or closed task holds a live lease.
 func TestRacingStartsAndTransitionsNeverLeaveALiveLeaseOnAFinishedTask(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		r := newRaceRig(t, leg, dbs)
 		const tasksN = 24

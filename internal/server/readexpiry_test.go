@@ -66,6 +66,7 @@ func dueLookups(rec *storetest.Recorder) int {
 // one fails. An initiative filter adds the lookups that scope the derivation to
 // the initiative, and still looks for a due lease once.
 func TestGetTasksStatementCountsArePinned(t *testing.T) {
+	t.Parallel()
 	s, rec := recordedBoard(t)
 	for _, c := range []struct {
 		path   string
@@ -93,6 +94,7 @@ func dueLease(t *testing.T, s *keyServer, task string) {
 }
 
 func TestOneListReadExpiresADueLeaseAndTheNextWritesNothing(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"/api/v1/tasks", "/api/v1/tasks?initiative=aa", "/api/v1/tasks?initiative=bb", "/api/v1/timeline"} {
 		t.Run(path, func(t *testing.T) {
 			s, rec := recordedBoard(t)
@@ -116,6 +118,7 @@ func TestOneListReadExpiresADueLeaseAndTheNextWritesNothing(t *testing.T) {
 }
 
 func TestAnInitiativeFilterDerivesAttentionForThatInitiativeOnly(t *testing.T) {
+	t.Parallel()
 	s, rec := recordedBoard(t)
 	for slug, other := range map[string]string{"aa": "bb", "bb": "aa"} {
 		doc := decode(t, s.send(http.MethodGet, "/api/v1/tasks?initiative="+slug, "", "claude@host"))
@@ -173,6 +176,7 @@ func TestAnInitiativeFilterDerivesAttentionForThatInitiativeOnly(t *testing.T) {
 // and Read each looked it up. The pins are exact, measured on recordedBoard, and cover the attention derivation
 // and the due-lease lookup around the read.
 func TestGetTimelineStatementCountIsPinned(t *testing.T) {
+	t.Parallel()
 	s, rec := recordedBoard(t)
 	for _, c := range []struct {
 		path   string

@@ -58,16 +58,6 @@ func backlogState(t *testing.T, s *keyServer) string {
 	return b.String()
 }
 
-// waitingLocks is how many lock requests wait on Postgres right now.
-func waitingLocks(t *testing.T, s *keyServer) int {
-	t.Helper()
-	var n int
-	if err := s.st.Reader().QueryRowContext(context.Background(), `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 // overlapOn sends the moves in order while the initiative's row is held by
 // another transaction, so on Postgres every move is waiting for it, each with
 // whatever it locked first, before the holder commits and the moves proceed in
@@ -104,7 +94,14 @@ func overlapOn(t *testing.T, s *keyServer, leg string, moves []overlapMove) []in
 		// one more waiter per move: each is queued behind the holder (and the moves
 		// before it) before the next is sent, which fixes the serial order
 		deadline := time.Now().Add(5 * time.Second)
-		for waitingLocks(t, s) < i+1 {
+		for {
+			n, err := blockedBackends(s.st.Reader())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n >= i+1 {
+				break
+			}
 			if time.Now().After(deadline) {
 				t.Fatalf("move %d never waited for the initiative's row", i+1)
 			}
@@ -131,6 +128,7 @@ func overlapOn(t *testing.T, s *keyServer, leg string, moves []overlapMove) []in
 // move are exactly what the same moves leave when sent one after the other in
 // the order they queued.
 func TestOverlappingMovesOfOneInitiativeSerializeWithoutALockCycleOnEveryLeg(t *testing.T) {
+	t.Parallel()
 	forEachLeg(t, func(t *testing.T, leg string, dbs databases) {
 		cases := []struct {
 			name  string
