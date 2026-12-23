@@ -90,7 +90,14 @@ func readStack(s string) callStack {
 // byItself: the test failed by a call that it would have made had no subtest of
 // it failed. One that it made because a subtest failed is the subtest's failure
 // passed on, as Go itself passes it on.
-func (o ownFailures) byItself(repo, pkg string) (bool, error) {
+//
+// The source settles most calls. It cannot settle one that a failed subtest and a
+// condition of the test's own lead to (`!ok || got != want`, got != want not
+// even asked in the run that was). alone gives the failing calls the test made
+// when run again with its subtests' failures kept from it: such a call that the
+// run in which they passed can reach by the source is the test's own. One that
+// it cannot reach was made because of what a failing subtest did besides.
+func (o ownFailures) byItself(repo, pkg string, alone func() ([]callStack, error)) (bool, error) {
 	if o.certain || len(o.own) == 0 {
 		return o.certain, nil
 	}
@@ -98,7 +105,20 @@ func (o ownFailures) byItself(repo, pkg string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(o.own, func(own callStack) bool { return !code.passedOn(own, o) }), nil
+	if slices.ContainsFunc(o.own, func(own callStack) bool { return !code.passedOn(own, o) }) {
+		return true, nil
+	}
+	again, err := alone()
+	if err != nil || len(again) == 0 {
+		return false, err
+	}
+	// A call that only the second run made may be in a package of its own.
+	all := o
+	all.own = slices.Concat(o.own, again)
+	if code, err = loadCode(repo, all.packages(pkg)); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(again, func(own callStack) bool { return code.reached(own, o) }), nil
 }
 
 // packages are those whose code is on a stack, the test's own first.
@@ -320,6 +340,30 @@ func calledName(made ssa.CallInstruction) string {
 // passedOn: the test made the failing call because a subtest had failed.
 func (c *code) passedOn(own callStack, o ownFailures) bool {
 	calls := c.find(own)
+	f := c.without(calls, o)
+	return every(calls, f.becauseOfFailure)
+}
+
+// reached: the run in which the subtests passed can come to the failing call,
+// by branches whose way in it is known.
+func (c *code) reached(own callStack, o ownFailures) bool {
+	calls := c.find(own)
+	f := c.without(calls, o)
+	return !slices.ContainsFunc(calls, func(made []ssa.CallInstruction) bool {
+		return len(made) > 0 && every([][]ssa.CallInstruction{made}, func(m ssa.CallInstruction) bool { return !f.ownWay(m) })
+	})
+}
+
+// every: at some level of the stack each call that it can be is one that is.
+func every(calls [][]ssa.CallInstruction, is func(ssa.CallInstruction) bool) bool {
+	return slices.ContainsFunc(calls, func(made []ssa.CallInstruction) bool {
+		return len(made) > 0 && !slices.ContainsFunc(made, func(m ssa.CallInstruction) bool { return !is(m) })
+	})
+}
+
+// without is the flow of a failing call's run beside the run without the
+// failures of the subtests.
+func (c *code) without(calls [][]ssa.CallInstruction, o ownFailures) *flow {
 	f := newFlow()
 	for _, stack := range o.told {
 		f.tell(c.find(stack), stack.method == "Failed")
@@ -329,7 +373,5 @@ func (c *code) passedOn(own callStack, o ownFailures) bool {
 		f.failing(c.find(stack), calls, stack.method)
 	}
 	f.solve()
-	return slices.ContainsFunc(calls, func(made []ssa.CallInstruction) bool {
-		return len(made) > 0 && !slices.ContainsFunc(made, func(m ssa.CallInstruction) bool { return !f.becauseOfFailure(m) })
-	})
+	return f
 }

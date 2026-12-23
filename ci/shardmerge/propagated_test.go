@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/xml"
+	"errors"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +39,38 @@ func realReport(t *testing.T, dir string, flags ...string) (report []byte, overl
 	return report, overlay
 }
 
+// judgedReport is realReport and what ci/shard.sh does next: the parents that
+// ci/shardmerge -alone names run again, each subtest's failure kept to itself.
+// alone is that run's JUnit file, nil when there was nothing to run.
+func judgedReport(t *testing.T, dir string, flags ...string) (report, alone []byte, overlay string) {
+	t.Helper()
+	report, overlay = realReport(t, dir, flags...)
+	out := t.TempDir()
+	write(t, out, "junit-go-01.xml", string(report))
+	selected := filepath.Join(out, "selected")
+	var said strings.Builder
+	args := []string{"-repo", dir, "-dir", out, "-alone", "go-01", "-select", selected, "-overlay", strings.TrimPrefix(overlay, "-overlay=")}
+	if code := run(args, &said, &said); code != 0 {
+		t.Fatalf("exit %d: %s", code, said.String())
+	}
+	if _, err := os.Stat(selected); errors.Is(err, fs.ErrNotExist) {
+		return report, nil, overlay
+	}
+	const each = `file=$1; shift; tab=$(printf '\t')
+while IFS="$tab" read -r pkg pattern skip; do go test -json -count=1 "$@" -run "$pattern" "$pkg" < /dev/null; done < "$file"; exit 1`
+	file := filepath.Join(out, "alone.xml")
+	cmd := scratchGo(dir, append([]string{"run", "gotest.tools/gotestsum@v1.13.0", "--junitfile", file,
+		"--raw-command", "--", "sh", "-c", each, "each", selected, "-cover", "-coverpkg=./...", "-vet=off",
+		"-overlay=" + selected + ".overlay.json"}, flags...)...)
+	cmd.Env = append(cmd.Env, "GOTEST_SUBTESTS_ALONE=1")
+	failedRun(t, cmd)
+	alone, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return report, alone, overlay
+}
+
 func suitesOf(t *testing.T, report []byte) []junitSuite {
 	t.Helper()
 	var file struct {
@@ -56,7 +90,7 @@ func TestPassedOnFailuresDoNotCount(t *testing.T) {
 	if err := os.CopyFS(dir, os.DirFS("testdata/propagated")); err != nil {
 		t.Fatal(err)
 	}
-	report, _ := realReport(t, dir)
+	report, again, _ := judgedReport(t, dir)
 	judged := map[string]bool{}
 	for _, suite := range suitesOf(t, report) {
 		for _, c := range suite.Cases {
@@ -71,7 +105,10 @@ func TestPassedOnFailuresDoNotCount(t *testing.T) {
 				t.Errorf("%s did not fail both ways:\n%+v", c.Name, c.Failure)
 				continue
 			}
-			if got, err := said.byItself(dir, c.Classname); err != nil || got != own {
+			alone := func() ([]callStack, error) {
+				return aloneCalls(func() ([]junitSuite, error) { return suitesOf(t, again), nil }, c)
+			}
+			if got, err := said.byItself(dir, c.Classname, alone); err != nil || got != own {
 				t.Errorf("%s: counts %v (%v), want %v:\n%s", c.Name, got, err, own, c.Failure.Text)
 			}
 		}
@@ -123,10 +160,11 @@ func TestPassedOnRace(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 	write(t, dir, "a/a_test.go", races)
-	report, _ := realReport(t, dir, "-race")
+	report, again, _ := judgedReport(t, dir, "-race")
 	var got []string
 	for _, suite := range suitesOf(t, report) {
-		failures, err := independent(dir, slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }))
+		failures, err := independent(dir, slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
+			func() ([]junitSuite, error) { return suitesOf(t, again), nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,13 +197,13 @@ func TestOwnFailuresAreReadFromTheReport(t *testing.T) {
 	}
 	// A race is no call of the test's code: there is nothing to judge.
 	raced := ownFailuresOf(junitCase{Name: "TestX", Failure: &junitText{Text: "--- FAIL: TestX (0.00s)\n    " + failedByItselfToo + "\n"}})
-	if own, err := raced.byItself("", "scratch/a"); !own || err != nil {
+	if own, err := raced.byItself("", "scratch/a", nil); !own || err != nil {
 		t.Errorf("a race counts %v (%v), want true", own, err)
 	}
-	if own, err := (ownFailures{}).byItself("", "scratch/a"); own || err != nil {
+	if own, err := (ownFailures{}).byItself("", "scratch/a", nil); own || err != nil {
 		t.Errorf("a parent that said nothing counts %v (%v), want false", own, err)
 	}
-	if _, err := said.byItself(t.TempDir(), "scratch/a"); err == nil {
+	if _, err := said.byItself(t.TempDir(), "scratch/a", nil); err == nil {
 		t.Error("judged a test without its source")
 	}
 }

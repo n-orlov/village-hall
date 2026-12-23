@@ -16,6 +16,11 @@
 # or was told of a failure; ci/shardmerge/propagated.go judges from them and the
 # source whether a call was made because a subtest had failed.
 #
+# With GOTEST_SUBTESTS_ALONE=1 a subtest's failure does not reach its parent: a
+# parent that fails then would have failed had its subtests passed, and prints the
+# stacks of its failing calls. ci/shard.sh runs the failed parents of a failed
+# shard once more that way, for ci/shardmerge to judge them by.
+#
 # ci/shard.sh runs a go shard under the overlay, the first time and for a second
 # opinion (docs/ci.md "The second opinion").
 set -eu
@@ -53,8 +58,8 @@ change match.go 'm.unique(c.name, rewrite(subname))' \
 # a cleanup's); from here on it reaches the parents as fail.
 change testing.go 'type common struct {' 'type common struct { stacks failureStacks;'
 change testing.go 'func (c *common) Fail() {' 'func (c *common) Fail() { c.noteFailing(); c.fail() }; func (c *common) fail() {'
-change testing.go 'c.parent.Fail()' 'c.parent.fail()'
-change testing.go 'return !t.failed' 'return !t.noteResult(t.failed, "Run", t.parent)'
+change testing.go 'c.parent.Fail()' 'c.failParent()'
+change testing.go 'return !t.failed' 'return subtestsAlone || !t.noteResult(t.failed, "Run", t.parent)'
 change testing.go 'return c.failed' 'return c.noteResult(c.failed, "Failed", c)'
 change testing.go 't.flushToParent(t.name, format, "FAIL", t.name, dstr)' \
     't.flushToParent(t.name, format+t.stacks.report(), "FAIL", t.name, dstr)'
@@ -65,11 +70,30 @@ package testing
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 )
+
+// subtestsAlone: a subtest's failure stays its own. Its parent is not failed by
+// it, t.Run returns true and t.Failed says nothing of it, so that a parent fails
+// only when it would have failed had its subtests passed. The variable is not
+// passed on to what a test starts.
+var subtestsAlone = func() bool {
+	const name = "GOTEST_SUBTESTS_ALONE"
+	on := os.Getenv(name) == "1"
+	os.Unsetenv(name)
+	return on
+}()
+
+// failParent passes a failure on. A synctest bubble is the test itself.
+func (c *common) failParent() {
+	if !subtestsAlone || c.isSynctest {
+		c.parent.fail()
+	}
+}
 
 // failureStacks says how a test failed, each stack once.
 type failureStacks struct {
@@ -132,7 +156,7 @@ func (c *common) noteResult(failed bool, method string, told *common) bool {
 func (s *failureStacks) report() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.own) == 0 && !s.itself || !s.through {
+	if len(s.own) == 0 && !s.itself || !s.through && !subtestsAlone {
 		return ""
 	}
 	if s.itself {

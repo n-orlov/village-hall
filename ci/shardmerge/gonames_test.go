@@ -285,9 +285,12 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 				for p, tests := range c.packages {
 					write(t, dir, p+"/a_test.go", source(tests, backwards))
 				}
-				data, overlay := realReport(t, dir)
-				said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01",
-					map[string]string{"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data)})
+				data, alone, overlay := judgedReport(t, dir)
+				files := map[string]string{"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data)}
+				if alone != nil {
+					files["alone-go-01.xml"] = string(alone)
+				}
+				said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01", files)
 				if c.refused != "" {
 					if lines != nil || !strings.Contains(said, c.refused) {
 						t.Fatalf("want red at once, %q, got %q and the selection %q", c.refused, said, lines)

@@ -23,6 +23,10 @@
 # A failure that is no test's is written to gate-<id>.txt: such a shard gets no
 # second opinion.
 #
+# A go shard that failed runs its failed parents once more, each subtest's
+# failure kept to itself, into alone-<id>.xml, which ci/shardmerge -second judges
+# them by (docs/ci.md "The second opinion").
+#
 # This runs every kind of the plan: go, features-sqlite, features-postgres and
 # e2e. An e2e shard runs its spec files, or its part of one, without the
 # projects they depend on (--no-deps): worker-isolation is a shard of its own.
@@ -121,7 +125,7 @@ esac
 # all shards can be put in one directory.
 result_names() {
     case "$kind" in
-        go) echo "junit-$id.xml covdata-$id allure-results-$id gate-$id.txt" ;;
+        go) echo "junit-$id.xml alone-$id.xml covdata-$id allure-results-$id gate-$id.txt" ;;
         features-*) echo "junit-$id.xml junit-$id-serial.xml junit-$id-gotestsum.xml covdata-$id allure-results-$id gate-$id.txt" ;;
         e2e) echo "junit-$id.xml junit-$id-partial.xml covdata-$id allure-results-$id playwright-$id e2e-install-$id.log gate-$id.txt" ;;
         vitest) echo "junit-vitest.xml web-coverage" ;;
@@ -228,6 +232,24 @@ while IFS="$tab" read -r pkg pattern skip; do
     go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
 done < "$file"
 exit "$result"'
+
+# Go fails a parent with its subtests, and the source does not always tell whether
+# it would have failed anyway. The failed parents that made a failing call of
+# their own run once more with each subtest's failure kept to itself
+# (ci/go-test-names.sh): alone-<id>.xml is what ci/shardmerge -second judges them
+# by. Its failures are no results of the shard.
+judge_alone() {
+    go run ./ci/shardmerge -dir "$outdir" -alone "$id" -select "$names_dir/alone" -overlay "$names_dir/overlay.json" || return 0
+    [ -s "$names_dir/alone" ] || return 0
+    echo "ci/shard.sh: running the failed parents once more, each subtest's failure kept to itself"
+    rm -rf "$names_dir/alone-covdata"
+    mkdir -p "$names_dir/alone-covdata"
+    # shellcheck disable=SC2086
+    env GOTEST_SUBTESTS_ALONE=1 go run "$gotestsum_pkg" --format testname --junitfile "$outdir/alone-$id.xml" --raw-command \
+        -- sh -c "$go_selected" go-selected "$names_dir/alone" "$names_dir/alone-covdata" \
+        -p=2 -count=1 "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
+        -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
+}
 
 # test_command <function>: hands the shard's test command, under $outdir, to it.
 test_command() {
@@ -392,6 +414,9 @@ run_go() {
     fi
     need_junit "$junit"
     need_covdata
+    if [ "$kind" = go ] && [ "$tests_failed" -ne 0 ] && [ -z "$only" ]; then
+        judge_alone
+    fi
 }
 
 run_e2e() {

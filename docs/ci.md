@@ -246,6 +246,9 @@ all shards can be put in one directory:
   one test case per scenario, with `junit-<id>-serial.xml` for the scenarios
   that run one at a time; of an `e2e` shard, Playwright's, and for a run that
   was cut before it ended, `junit-<id>-partial.xml` in its place;
+- `alone-<id>.xml`: of a failed `go` shard, the run of its failed parents with
+  each subtest's failure kept to itself (see "The second opinion"); its failures
+  are no results of the shard;
 - `junit-<id>-gotestsum.xml`: a features shard's run as `go test` saw it;
 - `covdata-<id>/`: coverage counters, for `go tool covdata`, in `atomic` mode
   under `-race` and `set` mode otherwise. An `e2e` shard's are those of the
@@ -300,7 +303,8 @@ shard is red at once, and exits 2 when it cannot tell. It is red at once when:
 - a Go package did not build or failed outside its tests, or a test ended its
   test binary (a panic, an exit, the alarm), so that later tests did not run;
 - a features shard's `go test` view shows a failure that Godog's report does not
-  name (a data race, a crash, a timeout).
+  name (a data race, a crash, a timeout);
+- a parent that has to be judged by the run of the parents alone is not in it.
 
 In the results of a `go` shard, and so in a selection and in what the first
 command prints, a `/` of a Go test's name is a level of the test tree and
@@ -342,12 +346,36 @@ at those places (`propagated.go`, `flow.go`) and follows what depends on the
 failure: the results of `t.Run` and `t.Failed`, the variables set from them, and
 the variables that a subtest set on its way to failing or did not get to set,
 through branches, loops, function literals and helpers. A call on a branch that is
-taken only because of these is passed on; so is one that a failed subtest and
-another reason lead to alike (`if !ok || got != want`). Any other call is the
-test's own. Code outside the checkout is not read: it is taken to change what it
+taken only because of these is passed on. Any other call is the test's own. Code outside the checkout is not read: it is taken to change what it
 is given the address of or is a method of, and its result to depend on all it is
 given. The decision so needs the checkout of the shard's commit; without the
 source of such a test it exits 2.
+
+The source does not settle a check that joins what the subtests did with a
+condition of the parent's own, for the run that was never asked that condition:
+
+    ok := t.Run("a", testA)
+    if !ok || got != want {         // counts when got != want
+        t.Error("guard")
+    }
+
+So `ci/shard.sh`, after a `go` shard failed, runs once more the failed parents
+that made a failing call of their own (`ci/shardmerge -alone` names them), with
+`GOTEST_SUBTESTS_ALONE=1`. Under it the overlay keeps a subtest's failure to
+itself: `t.Run` returns true, `t.Failed` of the parent says nothing of it, and a
+parent fails only by its own calls. What a subtest that still fails leaves undone
+(`ok = true` after a `t.Fatal`) would still fail such a check, so in this run
+`ci/shardmerge` also changes the test files of those packages (`neutral.go`): in
+a condition that joins a variable which a function literal writes (or one set
+from it, or given it) with anything else, that side takes the value of a check
+that passed, and the other side decides. No file of the checkout changes and no
+line moves. A parent that the source left out counts after all when this run made
+a failing call of it that the source says the passing run can come to, by no
+branch but on a condition it knows the value of, or on one side of a `||` whose
+other side decides. So in the example it counts with `got != want`, and does not
+when only the subtests failed. The second opinion is refused, red at once, when
+such a parent has no `alone-<id>.xml` to be judged by, or did not run to its end
+there.
 
 Each failed test therefore counts once, and the second run holds the failed
 tests, the parents they are reached through and no other. A toolchain whose

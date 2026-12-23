@@ -274,6 +274,67 @@ func (f *flow) becauseOfFailure(made ssa.CallInstruction) bool {
 
 // ---- the run that would have been
 
+// ownWay: the run comes to the call, and to the place where each function
+// literal around it is made, by branches on settled conditions alone.
+func (f *flow) ownWay(made ssa.CallInstruction) bool {
+	for at := made.(ssa.Instruction); at != nil; at = f.made[at.Parent()] {
+		if !f.settledBlock(at.Block(), map[*ssa.BasicBlock]bool{}) {
+			return false
+		}
+	}
+	return true
+}
+
+// settledBlock: no branch decides on the block, or the run takes one that does,
+// from a block of the same kind, on a settled condition. The other condition of a
+// `||` is passed by as well: its other way leads to where the way here does, and
+// the run of the parents alone gave it the value of a check that passed
+// (neutral.go). chain holds the blocks that the way goes on to.
+func (f *flow) settledBlock(b *ssa.BasicBlock, chain map[*ssa.BasicBlock]bool) bool {
+	if !f.passingRuns(b) || chain[b] {
+		return false
+	}
+	chain[b] = true
+	defer delete(chain, b)
+	controls := f.shapes[b.Parent()].controls[b]
+	return len(controls) == 0 || slices.ContainsFunc(controls, func(e edge) bool {
+		if branch, ok := last(e.from.Instrs).(*ssa.If); ok {
+			if !f.passingGoes(e) || !chain[e.from.Succs[1-e.way]] && !f.settled(branch.Cond, branch, map[ssa.Value]bool{}) {
+				return false
+			}
+		}
+		return f.settledBlock(e.from, chain)
+	})
+}
+
+// settled: what the value is in the run that would have been is known from the
+// source, or is what it was when the subtests failed: the run that was can be
+// taken at its word for it.
+func (f *flow) settled(v ssa.Value, at ssa.Instruction, seen map[ssa.Value]bool) bool {
+	if c := f.constantOf(v); !f.differsAt(v, at) || c != nil && c.Kind() == constant.Bool || seen[v] {
+		return true
+	}
+	seen[v] = true
+	switch v := v.(type) {
+	case *ssa.Phi:
+		// What it is by the ways that the run comes.
+		for i, e := range edgesInto(v.Block()) {
+			if f.taken[e] && !f.settled(v.Edges[i], last(e.from.Instrs), seen) {
+				return false
+			}
+		}
+		return true
+	case *ssa.UnOp:
+		return v.Op == token.NOT && f.settled(v.X, v, seen)
+	case *ssa.BinOp:
+		return f.settled(v.X, v, seen) && f.settled(v.Y, v, seen)
+	case *ssa.Parameter:
+		given, ok := f.args[v].(ssa.Instruction)
+		return ok && f.settled(f.args[v], given, seen)
+	}
+	return false
+}
+
 func (f *flow) runPassing(fn *ssa.Function) {
 	for _, b := range fn.Blocks {
 		if !f.passingRuns(b) {

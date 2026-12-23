@@ -66,14 +66,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	planFile := flags.String("plan", "ci/shards.json", "the shard plan")
 	inventoryFile := flags.String("inventory", "", "compare the merged files with this inventory (ci/testinventory) instead of merging")
 	second := flags.String("second", "", "decide on a second opinion for this shard instead of merging")
-	selectFile := flags.String("select", "", "the file -second writes the tests to run again to")
-	repo := flags.String("repo", ".", "the checkout -second reads the feature files of")
-	if err := flags.Parse(args); err != nil || *dir == "" || flags.NArg() != 0 || (*second == "") != (*selectFile == "") {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>]]")
+	alone := flags.String("alone", "", "write the parents of this go shard to judge alone instead of merging (ci/shard.sh)")
+	selectFile := flags.String("select", "", "the file -second or -alone writes the tests to run again to")
+	repo := flags.String("repo", ".", "the checkout -second and -alone read the source of")
+	overlay := flags.String("overlay", "", "the overlay of ci/go-test-names.sh that -alone adds to")
+	if err := flags.Parse(args); err != nil || *dir == "" || flags.NArg() != 0 || (*second+*alone == "") != (*selectFile == "") || *second != "" && *alone != "" || (*alone == "") != (*overlay == "") {
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]]")
 		return 2
 	}
 	if *second != "" {
 		return runSecond(stdout, stderr, *repo, *dir, *planFile, *second, *selectFile)
+	}
+	if *alone != "" {
+		return runAlone(stderr, *repo, *dir, *alone, *selectFile, *overlay)
 	}
 	if *inventoryFile != "" {
 		return runCheck(stdout, stderr, *dir, *planFile, *inventoryFile)
