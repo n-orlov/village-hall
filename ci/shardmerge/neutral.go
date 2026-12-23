@@ -86,8 +86,8 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 	return root.WriteFile(filepath.Base(out), data, 0o600)
 }
 
-// neutraliser finds the variables of a package that a function literal or a
-// subtest writes, and what is set from them.
+// neutraliser finds the variables of a package that a subtest or another function
+// literal may leave otherwise when it fails, and what is set from them.
 type neutraliser struct {
 	fset    *token.FileSet
 	info    *types.Info
@@ -193,10 +193,14 @@ func (n *neutraliser) find(files []*ast.File) {
 	}
 }
 
-// captured notes what the function writes of the variables from outside it.
+// captured notes what the function writes of the variables from outside it,
+// where a failure of its own can leave the write undone or bring it about: after
+// the first place where it may fail, or in a branching that holds one. What it
+// wrote before is the same whether it failed or not.
 func (n *neutraliser) captured(lit ast.Node) {
+	failure := n.failures(lit)
 	outside := func(e ast.Expr) {
-		if v := n.object(e); v != nil && (v.Pos() < lit.Pos() || v.Pos() > lit.End()) {
+		if v := n.object(e); v != nil && (v.Pos() < lit.Pos() || v.Pos() > lit.End()) && failure.reaches(e.Pos()) {
 			n.note(v)
 		}
 	}
@@ -228,11 +232,63 @@ func (n *neutraliser) captured(lit ast.Node) {
 	})
 }
 
+// failures is where a function may fail: the first such place, and the
+// branchings that hold one.
+type failures struct {
+	first      token.Pos
+	branchings []ast.Node
+}
+
+func (f failures) reaches(at token.Pos) bool {
+	return f.first.IsValid() && at > f.first || slices.ContainsFunc(f.branchings, func(b ast.Node) bool {
+		return b.Pos() <= at && at < b.End()
+	})
+}
+
+func (n *neutraliser) failures(fn ast.Node) failures {
+	var f failures
+	ast.Inspect(fn, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CallExpr:
+			if n.mayFail(node) && (!f.first.IsValid() || node.Pos() < f.first) {
+				f.first = node.Pos()
+			}
+		case *ast.IfStmt, *ast.SwitchStmt:
+			ast.Inspect(node, func(inner ast.Node) bool {
+				if call, ok := inner.(*ast.CallExpr); ok && n.mayFail(call) {
+					f.branchings = append(f.branchings, node)
+					return false
+				}
+				return true
+			})
+		}
+		return true
+	})
+	return f
+}
+
+// mayFail: the call fails a test, or is handed what it can fail one with.
+func (n *neutraliser) mayFail(call *ast.CallExpr) bool {
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.testing(sel.X) {
+		switch sel.Sel.Name {
+		case "Error", "Errorf", "Fatal", "Fatalf", "Fail", "FailNow", "Skip", "Skipf", "SkipNow":
+			return true
+		}
+	}
+	return slices.ContainsFunc(call.Args, n.testing)
+}
+
+// testing: the value is package testing's, a *testing.T or a testing.TB.
+func (n *neutraliser) testing(e ast.Expr) bool {
+	t := n.info.TypeOf(e)
+	return t != nil && strings.HasPrefix(strings.TrimPrefix(t.String(), "*"), "testing.")
+}
+
 // refers: the value shares what it holds with who it is given to. A *testing.T
 // is no check's variable.
 func (n *neutraliser) refers(e ast.Expr) bool {
 	t := n.info.TypeOf(e)
-	if t == nil || strings.HasPrefix(t.String(), "*testing.") {
+	if t == nil || n.testing(e) {
 		return false
 	}
 	switch t.Underlying().(type) {

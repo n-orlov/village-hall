@@ -188,6 +188,17 @@ func TestGuardsOfManyShapes(t *testing.T) {
 				t.Error("no")
 			}`,
 			more: "func fill(m map[string]bool) { m[\"yes\"] = true }\n"},
+		// What a subtest wrote before it could fail is as a passing one left it.
+		"a condition beside what was written first": {own: true, check: `seen := map[string]bool{}
+			t.Run("sees", func(t *testing.T) {
+				seen["x"] = true
+				if got != "" {
+					t.Fatal("no")
+				}
+			})
+			if !ok || len(seen) != 0 && got != want {
+				t.Error("no")
+			}`},
 		"left undone or a condition, returning when well": {own: true, check: undone + `
 			if n == 1 && got == want {
 				return

@@ -367,7 +367,9 @@ parent fails only by its own calls. What a subtest that still fails leaves undon
 (`ok = true` after a `t.Fatal`) would still fail such a check, so in this run
 `ci/shardmerge` also changes the test files of those packages (`neutral.go`): in
 a condition that joins a variable which a function literal or a subtest writes
-(or one set from it, or given it) with anything else, that side takes the value of a check
+where its own failing can change that (after the first place where it may fail,
+or in a branching that holds one), or one set from it or given it, with anything
+else, that side takes the value of a check
 that passed, and the other side decides. No file of the checkout changes and no
 line moves. A parent that the source left out counts after all when this run made
 a failing call of it that the source says the passing run can come to, by no
