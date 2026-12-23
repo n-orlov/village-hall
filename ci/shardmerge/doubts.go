@@ -51,6 +51,9 @@ type neutraliser struct {
 	decided keys                // lines with a call that fails a test on some condition
 	always  keys                // lines with one that its function makes whenever it runs
 
+	labels  map[types.Object][]ast.Stmt // the statements from each label on
+	jumping map[types.Object]bool       // the labels that failsAt is asked of
+
 	moved   bool
 	inserts []insert
 	valued  map[ast.Expr]bool // conditions that are done
@@ -86,6 +89,7 @@ func newNeutraliser(fset *token.FileSet) *neutraliser {
 		outs: map[string]keys{}, callees: map[string][]string{}, bodies: map[string]string{}, shared: map[string]keys{},
 		settled: map[string]bool{}, several: map[string]bool{}, learned: map[string]bool{}, near: map[string]bool{},
 		given: map[string]*values{}, copies: map[string][]*types.Var{}, tests: map[string]bool{}, declarations: map[string]declaration{},
+		labels: map[types.Object][]ast.Stmt{}, jumping: map[types.Object]bool{},
 		parameters: map[string]bool{}, passed: map[string]bool{}, placed: map[token.Pos]string{},
 	}
 }
@@ -172,7 +176,6 @@ func (n *neutraliser) find(loaded []*packages.Package, parents []string, failure
 				if !ofTest(n.fset.Position(file.FileStart).Filename, file) {
 					continue
 				}
-				n.tests[n.fset.Position(file.FileStart).Filename] = true
 				loading = p
 				ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
 					do(node, append(slices.Clone(stack), node))
@@ -181,6 +184,12 @@ func (n *neutraliser) find(loaded []*packages.Package, parents []string, failure
 			}
 		}
 	}
+	each(func(node ast.Node, _ []ast.Node) {
+		if file, ok := node.(*ast.File); ok {
+			n.tests[n.fset.Position(file.FileStart).Filename] = true
+			n.noteLabels(file)
+		}
+	})
 	each(func(node ast.Node, stack []ast.Node) {
 		n.declared(node, stack)
 		n.named(node, func(name string, fn ast.Node, _ *ast.FuncType, _ *ast.BlockStmt) {
@@ -1062,13 +1071,13 @@ func (n *neutraliser) failures(fn ast.Node) failures {
 			}
 		}
 		switch node := node.(type) {
-		case *ast.CallExpr:
+		case *ast.CallExpr, *ast.BranchStmt:
 			if n.mayFail(node) && (!f.first.IsValid() || node.Pos() < f.first) {
 				f.first = node.Pos()
 			}
 		case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
 			ast.Inspect(node, func(inner ast.Node) bool {
-				if call, ok := inner.(*ast.CallExpr); ok && n.mayFail(call) {
+				if n.mayFail(inner) {
 					f.branchings = append(f.branchings, node)
 					return false
 				}
@@ -1080,9 +1089,16 @@ func (n *neutraliser) failures(fn ast.Node) failures {
 	return f
 }
 
-// mayFail: the call fails a test, or is handed what it can fail one with, or it
-// led to a failure.
-func (n *neutraliser) mayFail(call *ast.CallExpr) bool {
+// mayFail: the node is a call that fails a test, or is handed what it can fail one
+// with, or led to a failure, or it is a goto to where one fails.
+func (n *neutraliser) mayFail(node ast.Node) bool {
+	if jump, ok := node.(*ast.BranchStmt); ok {
+		return n.failing(jump) != nil
+	}
+	call, ok := node.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
 	if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "panic" && !n.isCall(call) {
 		return true
 	}

@@ -53,8 +53,16 @@ func callOf(s ast.Stmt) *ast.CallExpr {
 }
 
 // failing is what the statement fails without a condition: the receiver of
-// t.Error and its like, or what a function that always fails a test is given.
+// t.Error and its like, what a function that always fails a test is given, or what
+// fails where a goto leads to.
 func (n *neutraliser) failing(s ast.Stmt) ast.Expr {
+	if jump, ok := s.(*ast.BranchStmt); ok && jump.Tok == token.GOTO {
+		t := n.failsAt(n.info.Uses[jump.Label])
+		if t == nil || t == theRunning || n.visible(t, jump.Pos()) {
+			return t
+		}
+		return theRunning
+	}
 	call := callOf(s)
 	if call == nil {
 		return nil
@@ -127,6 +135,77 @@ func (n *neutraliser) fails(list []ast.Stmt) ast.Expr {
 	return n.failing(list[at])
 }
 
+// failsAt is what the statements from the label on fail whenever they are come to,
+// nil for none.
+func (n *neutraliser) failsAt(label types.Object) ast.Expr {
+	if n.jumping[label] {
+		return nil // round and round
+	}
+	n.jumping[label] = true
+	defer delete(n.jumping, label)
+	return n.fails(n.labels[label])
+}
+
+// noteLabels parts each statement from a label that only a goto names, so that it
+// is one of its list like any other. The changed source does so too (neutral.go).
+func (n *neutraliser) noteLabels(file *ast.File) {
+	named := map[types.Object]bool{} // by a break or a continue, which need theirs
+	ast.Inspect(file, func(node ast.Node) bool {
+		if jump, ok := node.(*ast.BranchStmt); ok && jump.Label != nil && jump.Tok != token.GOTO {
+			named[n.info.Uses[jump.Label]] = true
+		}
+		return true
+	})
+	part := func(list []ast.Stmt) []ast.Stmt {
+		var out []ast.Stmt
+		for len(list) > 0 {
+			labeled, ok := list[0].(*ast.LabeledStmt)
+			out, list = append(out, list[0]), list[1:]
+			if ok && !named[n.info.Defs[labeled.Label]] {
+				list = append([]ast.Stmt{labeled.Stmt}, list...)
+				labeled.Stmt = &ast.EmptyStmt{Semicolon: labeled.Colon + 1, Implicit: true}
+			}
+		}
+		for i, s := range out {
+			if labeled, ok := s.(*ast.LabeledStmt); ok {
+				n.labels[n.info.Defs[labeled.Label]] = out[i:]
+			}
+		}
+		return out
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.BlockStmt:
+			node.List = part(node.List)
+		case *ast.CaseClause:
+			node.Body = part(node.Body)
+		case *ast.CommClause:
+			node.Body = part(node.Body)
+		}
+		return true
+	})
+}
+
+// goesBack: the statement may jump to a label before it. only: it leaves the way
+// through the ones after it by nothing else.
+func (n *neutraliser) goesBack(s ast.Stmt) (some, only bool) {
+	only = true
+	ast.Inspect(s, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			only = false
+		case *ast.BranchStmt:
+			to := n.info.Uses[node.Label]
+			back := node.Tok == token.GOTO && to != nil && to.Pos() < s.Pos()
+			some, only = some || back, only && back
+		}
+		return true
+	})
+	return some, some && only
+}
+
 // mayLeave: the statement can end the way through the ones after it.
 func mayLeave(s ast.Stmt) bool {
 	found := false
@@ -146,7 +225,7 @@ func mayLeave(s ast.Stmt) bool {
 // (`if ok { return }`), nil when another one after it may leave it too.
 func (n *neutraliser) guard(list []ast.Stmt) *ast.IfStmt {
 	for _, s := range slices.Backward(list) {
-		if !mayLeave(s) {
+		if _, again := n.goesBack(s); again || !mayLeave(s) {
 			continue
 		}
 		if s, ok := s.(*ast.IfStmt); ok && s.Else == nil && n.firstFailing(s.Body.List) < 0 && !slices.ContainsFunc(s.Body.List[:len(s.Body.List)-1], mayLeave) {
@@ -182,8 +261,8 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 		lines = n.always
 	}
 	for _, s := range list[at:] {
-		if n.failing(s) != nil {
-			lines.add(n.lineOf(callOf(s)))
+		if call := callOf(s); call != nil && n.failing(s) != nil {
+			lines.add(n.lineOf(call))
 		}
 	}
 	if guard := n.guard(list[:at]); guard != nil {

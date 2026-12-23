@@ -277,14 +277,14 @@ func (w *walker) pathOf(e ast.Expr) string {
 		}
 	case *ast.SelectorExpr:
 		s, whole := w.n.info.Selections[x], w.pathOf(x.X)
-		if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 || whole == "" {
+		if s == nil || s.Kind() != types.FieldVal || whole == "" {
 			return ""
 		}
 		if of := w.points[whole]; of != "" {
-			return w.n.fieldKey(of, s.Obj())
+			return w.fieldPath(of, s)
 		}
 		if v := w.n.plain(x.X); !isPointer(w.n.info.TypeOf(x.X)) || v != nil && !w.shares[whole] {
-			return w.n.fieldKey(whole, s.Obj())
+			return w.fieldPath(whole, s)
 		}
 	case *ast.IndexExpr:
 		k, whole := w.n.info.Types[x.Index].Value, w.pathOf(x.X)
@@ -299,6 +299,20 @@ func (w *walker) pathOf(e ast.Expr) string {
 		}
 	}
 	return ""
+}
+
+// fieldPath is what the field goes by that is selected, by way of the structs that
+// it is embedded in; "" for one behind a pointer.
+func (w *walker) fieldPath(of string, s *types.Selection) string {
+	in := s.Recv()
+	for i, at := range s.Index() {
+		if i > 0 && isPointer(in) {
+			return ""
+		}
+		field := fieldsOf(in)[at]
+		of, in = w.n.fieldKey(of, field), field.Type()
+	}
+	return of
 }
 
 // rootOf is what the variable goes by that the path is of a field of.
@@ -452,17 +466,15 @@ func (w *walker) literal(lit *ast.CompositeLit, at *state) []result {
 	for i, r := range out {
 		h := notNil()
 		h.parts = map[string]contents{}
-		for _, field := range fields {
-			if zero := zeroContents(field.Type()); !zero.blank() {
-				h.parts[w.n.key(field)] = zero
-			}
+		if fields != nil {
+			h.parts = w.zeroParts(t, maxNested)
 		}
 		for j, name := range names {
 			if name == "" {
 				continue
 			}
 			value := r.values[j]
-			delete(h.parts, name)
+			maps.DeleteFunc(h.parts, func(part string, _ contents) bool { return part == name || strings.HasSuffix(part, " of "+name) })
 			if !value.blank() {
 				h.parts[name] = contents{set: value.set, bounds: value.bounds}
 			}
@@ -488,11 +500,40 @@ func (w *walker) giveZero(at *state, name *ast.Ident) {
 	of := w.n.info.TypeOf(name)
 	at.forget(path)
 	w.put(at, path, zeroContents(of))
-	if w.n.structOf(name) != nil {
-		for _, field := range fieldsOf(of) {
-			w.put(at, w.n.fieldKey(path, field), zeroContents(field.Type()))
+	for part, h := range w.zeroParts(of, maxNested) {
+		w.put(at, part+" of "+path, h)
+	}
+}
+
+// zeroParts are the parts of a struct or an array that nothing was written to, and
+// so many structs down.
+func (w *walker) zeroParts(of types.Type, down int) map[string]contents {
+	out := map[string]contents{}
+	if down == 0 {
+		return out
+	}
+	add := func(name string, of types.Type) {
+		if zero := zeroContents(of); !zero.blank() {
+			out[name] = zero
+		}
+		for part, h := range w.zeroParts(of, down-1) {
+			out[part+" of "+name] = h
 		}
 	}
+	switch t := of.Underlying().(type) {
+	case *types.Struct:
+		for field := range t.Fields() {
+			add(w.n.key(field), field.Type())
+		}
+	case *types.Array:
+		if t.Len() <= maxValues {
+			out["length of elements"] = only(constant.MakeInt64(t.Len()))
+			for i := range t.Len() {
+				add(fmt.Sprintf("[%d] of elements", i), t.Elem())
+			}
+		}
+	}
+	return out
 }
 
 func zeroContents(of types.Type) contents {
@@ -606,6 +647,9 @@ func (w *walker) eval(e ast.Expr, at *state) []result {
 			out := other(x.X)
 			for i := range out {
 				out[i].values = []contents{notNil()}
+				if w.followed[w.n.at(x)] {
+					continue
+				}
 				out[i].at = w.addressed(out[i].at, x.X)
 			}
 			return out
@@ -635,9 +679,84 @@ func (w *walker) eval(e ast.Expr, at *state) []result {
 		}
 		return other(x.X)
 	case *ast.TypeAssertExpr:
-		return other(x.X)
+		return w.assertion(x, t.Type, at)
 	}
 	return one(at, w.unknown(t.Type))
+}
+
+// typeOf is what the path goes by of the type that is known to be in an interface.
+func typeOf(path string) string { return "type of " + path }
+
+// assertion is x.(T): what is in x, and with `v, ok` a way on which it is another
+// type.
+func (w *walker) assertion(x *ast.TypeAssertExpr, gives types.Type, at *state) []result {
+	of := w.n.info.TypeOf(x.Type)
+	_, asked := gives.(*types.Tuple)
+	var out []result
+	for _, r := range w.eval(x.X, at) {
+		h, may, sure := w.isOf(r, x.X, of)
+		switch {
+		case !asked && may:
+			out = append(out, one(r.at, h)...)
+		case !asked:
+			out = append(out, one(r.at, w.unknown(of))...)
+		case may:
+			out = append(out, result{r.at, []contents{h, only(constant.MakeBool(true))}})
+		}
+		if asked && !sure {
+			out = append(out, result{r.at, []contents{zeroContents(of), only(constant.MakeBool(false))}})
+		}
+	}
+	return out
+}
+
+// isOf is what the interface e, which holds that, has in it when it is of the type:
+// whether it may be, and whether it is sure to.
+func (w *walker) isOf(r result, e ast.Expr, of types.Type) (h contents, may, sure bool) {
+	h = contents{set: r.values[0].set, bounds: r.values[0].bounds}
+	if len(h.set) == 1 && h.set[0] == nothing {
+		return h, false, false
+	}
+	if _, parameter := of.(*types.TypeParam); parameter || types.IsInterface(of) {
+		return h, true, false
+	}
+	if known := r.at.vals[typeOf(w.pathOf(e))].set; len(known) == 1 {
+		if sure = constant.StringVal(known[0]) == of.String(); !sure {
+			return h, false, false
+		}
+	}
+	basic, ok := of.Underlying().(*types.Basic)
+	if !ok || h.set == nil {
+		return w.unknown(of), true, sure
+	}
+	h.set = slices.DeleteFunc(slices.Clone(h.set), func(k constant.Value) bool {
+		switch {
+		case k == nothing:
+			return true
+		case basic.Info()&types.IsInteger != 0:
+			return k.Kind() != constant.Int
+		case basic.Info()&types.IsString != 0:
+			return k.Kind() != constant.String
+		case basic.Info()&types.IsBoolean != 0:
+			return k.Kind() != constant.Bool
+		}
+		return false
+	})
+	return h, len(h.set) > 0, sure
+}
+
+// inInterface notes the type of what is given to a variable that is an interface.
+func (w *walker) inInterface(h contents, to, from ast.Expr) contents {
+	of, into := w.n.info.TypeOf(from), w.n.info.TypeOf(to)
+	if of == nil || into == nil || !types.IsInterface(into) || types.IsInterface(of) || w.n.info.Types[from].IsNil() {
+		return h
+	}
+	h.parts = maps.Clone(h.parts)
+	if h.parts == nil {
+		h.parts = map[string]contents{}
+	}
+	h.parts["type"] = only(constant.MakeString(of.String()))
+	return h
 }
 
 // addressed is the state once something has the address of the variable that the
@@ -822,6 +941,9 @@ func (w *walker) relate(at *state, a side, op token.Token, b side) []*state {
 func (w *walker) compute(a contents, op token.Token, b contents, of types.Type) contents {
 	basic, ok := of.Underlying().(*types.Basic)
 	if !ok || a.set == nil || b.set == nil {
+		if ok && (basic.Kind() == types.Int || basic.Kind() == types.Int64) {
+			return ranging(a, op, b)
+		}
 		return w.unknown(of)
 	}
 	whole, text := basic.Info()&types.IsInteger != 0, basic.Info()&types.IsString != 0
@@ -849,6 +971,48 @@ func (w *walker) compute(a contents, op token.Token, b contents, of types.Type) 
 	return out
 }
 
+// ranging is a sum, a difference or a product of whole numbers that are not all
+// known, but between which numbers they are, far from where it would not fit.
+func ranging(a contents, op token.Token, b contents) contents {
+	lowA, highA := a.limits()
+	lowB, highB := b.limits()
+	if op != token.ADD && op != token.SUB && op != token.MUL || lowA == nil || highA == nil || lowB == nil || highB == nil {
+		return contents{}
+	}
+	var ends contents
+	for _, x := range []constant.Value{lowA, highA} {
+		for _, y := range []constant.Value{lowB, highB} {
+			ends.set = append(ends.set, constant.BinaryOp(x, op, y))
+		}
+	}
+	low, high := ends.limits()
+	far := constant.MakeInt64(1 << 60)
+	if constant.Compare(high, token.GTR, far) || constant.Compare(constant.UnaryOp(token.SUB, low, 0), token.GTR, far) {
+		return contents{}
+	}
+	return contents{bounds: []bound{{token.GEQ, low}, {token.LEQ, high}}}
+}
+
+// limits are the least and the greatest whole number that it can be, nil for what
+// is not known.
+func (h contents) limits() (low, high constant.Value) {
+	if h.set == nil {
+		return limits(h.bounds)
+	}
+	for _, k := range h.set {
+		if k == nothing || k.Kind() != constant.Int {
+			return nil, nil
+		}
+		if low == nil || constant.Compare(k, token.LSS, low) {
+			low = k
+		}
+		if high == nil || constant.Compare(k, token.GTR, high) {
+			high = k
+		}
+	}
+	return low, high
+}
+
 // orOnly is the contents, or one of the value alone when it has none yet.
 func (h contents) orOnly(k constant.Value) contents {
 	if h.set == nil {
@@ -859,8 +1023,12 @@ func (h contents) orOnly(k constant.Value) contents {
 
 func wholeOp(x constant.Value, op token.Token, y constant.Value) constant.Value {
 	switch op {
-	case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR:
+	case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR, token.AND_NOT:
 		return constant.BinaryOp(x, op, y)
+	case token.SHL, token.SHR:
+		if by, exact := constant.Uint64Val(y); exact && by < 64 {
+			return constant.Shift(x, op, uint(by))
+		}
 	case token.QUO, token.REM:
 		if constant.Sign(y) == 0 {
 			return nil
@@ -957,7 +1125,11 @@ func (w *walker) evalCall(call *ast.CallExpr, at *state) []result {
 	}
 	for _, r := range args {
 		if fn == nil {
-			out = append(out, result{r.at, w.givenBy(call, t)})
+			if method := w.methodOf(call, r.at); method.node != nil {
+				out = append(out, w.call(method.node, method.in, nil, r.at)...)
+			} else {
+				out = append(out, result{r.at, w.givenBy(call, t)})
+			}
 			continue
 		}
 		given := r.values
@@ -986,6 +1158,26 @@ func (w *walker) evalCall(call *ast.CallExpr, at *state) []result {
 		return w.tidyResults(out)
 	}
 	return out
+}
+
+// methodOf is the method of the test files that a call by an interface is of, where
+// it is known what is in it.
+func (w *walker) methodOf(call *ast.CallExpr, at *state) declaration {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || w.n.info.Selections[sel] == nil {
+		return declaration{}
+	}
+	known := at.vals[typeOf(w.pathOf(sel.X))].set
+	if len(known) != 1 {
+		return declaration{}
+	}
+	of := constant.StringVal(known[0])
+	for _, name := range []string{of, strings.TrimPrefix(of, "*")} {
+		if method, ok := w.n.declarations["("+name+")."+sel.Sel.Name]; ok {
+			return method
+		}
+	}
+	return declaration{}
 }
 
 // pointers are the parameters, by their place, that are given the address of a
@@ -1189,6 +1381,34 @@ func (w *walker) convert(from ast.Expr, to types.Type, at *state) []result {
 	return out
 }
 
+// extreme is the greater of the two, or the less.
+func extreme(greater bool, a, b contents) contents {
+	op, limit := token.LSS, token.LEQ
+	if greater {
+		op, limit = token.GTR, token.GEQ
+	}
+	if a.set == nil {
+		a, b = b, a
+	}
+	var out contents
+	switch {
+	case a.set == nil:
+	case b.set == nil && len(a.set) == 1:
+		out.bounds = []bound{{limit, a.set[0]}}
+	case b.set != nil:
+		for _, x := range a.set {
+			for _, y := range b.set {
+				if constant.Compare(y, op, x) {
+					out = either(out.orOnly(y), only(y))
+				} else {
+					out = either(out.orOnly(x), only(x))
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (w *walker) builtin(call *ast.CallExpr, at *state) []result {
 	name, _ := ast.Unparen(call.Fun).(*ast.Ident)
 	t := w.n.info.TypeOf(call)
@@ -1203,7 +1423,7 @@ func (w *walker) builtin(call *ast.CallExpr, at *state) []result {
 		switch {
 		case name == nil:
 		case name.Name == "len" || name.Name == "cap":
-			h = contents{bounds: []bound{{token.GEQ, constant.MakeInt64(0)}}}
+			h = contents{bounds: []bound{{token.GEQ, constant.MakeInt64(0)}, {token.LEQ, constant.MakeInt64(maxCount)}}}
 			if known, ok := r.at.vals[lengthOf(w.pathOf(call.Args[0]))]; ok {
 				h = known
 			} else if set := r.values[0].set; len(set) == 1 && set[0] == nothing {
@@ -1211,8 +1431,21 @@ func (w *walker) builtin(call *ast.CallExpr, at *state) []result {
 			} else if len(set) == 1 && set[0].Kind() == constant.String {
 				h = only(constant.MakeInt64(int64(len(constant.StringVal(set[0])))))
 			}
-		case name.Name == "new" || name.Name == "make":
+		case name.Name == "new":
 			h = notNil()
+			if zero := zeroContents(w.n.info.TypeOf(call.Args[0])); w.n.info.Types[call.Args[0]].IsType() && !zero.blank() {
+				h.parts = map[string]contents{"target": zero}
+			}
+		case name.Name == "make":
+			h = notNil()
+		case name.Name == "min" || name.Name == "max":
+			h = r.values[0]
+			for _, other := range r.values[1:] {
+				h = extreme(name.Name == "max", h, other)
+			}
+			if h.blank() {
+				h = w.unknown(t)
+			}
 		}
 		out[i].values = []contents{h}
 	}

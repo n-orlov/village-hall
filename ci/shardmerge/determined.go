@@ -33,6 +33,7 @@ type values struct {
 	times         int              // how often it is given anything
 	inner         bool             // a subtest or a helper writes to it
 	declaredInner bool             // or declares it
+	function      string           // the name of the declared function that it is given last
 }
 
 func (n *neutraliser) valuesOf(v *types.Var) *values { return n.valuesOfKey(n.key(v)) }
@@ -148,6 +149,10 @@ func (n *neutraliser) give(v *types.Var, from ast.Expr) {
 		to.copies = append(to.copies, n.plain(from))
 	default:
 		to.open = true
+	}
+	switch f := ast.Unparen(from).(type) {
+	case *ast.Ident, *ast.SelectorExpr:
+		to.function = n.called(&ast.CallExpr{Fun: f})
 	}
 }
 
@@ -337,6 +342,8 @@ func (n *neutraliser) assignable(e ast.Expr) bool {
 		return v != nil && !n.testing(x) && n.tests[n.fset.Position(v.Pos()).Filename]
 	case *ast.ParenExpr:
 		return n.assignable(x.X)
+	case *ast.StarExpr:
+		return n.walked != nil && n.walked.pathOf(x) != "" && n.assignable(x.X)
 	case *ast.SelectorExpr:
 		s := n.info.Selections[x]
 		return s != nil && s.Kind() == types.FieldVal && n.assignable(x.X)

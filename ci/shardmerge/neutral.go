@@ -264,6 +264,10 @@ func (n *neutraliser) changeStatement(stmt ast.Stmt, stack []ast.Node) {
 	case *ast.IfStmt:
 		n.held(n.checks[n.at(stmt)], stmt.Cond, n.failsBy(stmt), n.effects(stmt.Init, stack), stack)
 		n.leftBy(stmt, stack)
+	case *ast.LabeledStmt:
+		if empty, ok := stmt.Stmt.(*ast.EmptyStmt); ok && empty.Implicit {
+			n.insertAs(stmt.Colon+1, closing, 1, ";") // noteLabels
+		}
 	case *ast.ForStmt:
 		// A guess could keep the loop going for good.
 		n.skip(stmt.Cond)
@@ -304,8 +308,10 @@ func (n *neutraliser) beforeFailing(stmt ast.Stmt, stack []ast.Node) {
 	}
 	if t := n.failing(stmt); t != nil && inList(stack) {
 		var on keys
-		for _, arg := range callOf(stmt).Args {
-			on.add(n.readsOf(arg, stack).variables...)
+		if call := callOf(stmt); call != nil {
+			for _, arg := range call.Args {
+				on.add(n.readsOf(arg, stack).variables...)
+			}
 		}
 		if len(on) > 0 {
 			n.insert(stmt.Pos(), "if "+n.doubted(on)+" { "+runtimeOf+".AloneFails("+n.text(t)+") }; ")
@@ -489,6 +495,12 @@ func (n *neutraliser) held(c *assertion, cond ast.Expr, way way, first []string,
 			}
 			open := fmt.Sprintf("%s.AloneHeld(%s, %d, %v, ", runtimeOf, c.t, c.id, c.want)
 			n.around(cond, open, strings.TrimSuffix(", "+n.numbersOf(c.doubts), ", ")+")")
+		}
+	}
+	if by, ok := stack[len(stack)-1].(*ast.IfStmt); ok && c == nil {
+		if back, _ := n.goesBack(by); back {
+			n.skip(cond) // as for a loop
+			return
 		}
 	}
 	n.value(cond, way, stack)

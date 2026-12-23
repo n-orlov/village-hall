@@ -439,6 +439,303 @@ var established = map[string]struct{ setup, more string }{
 		}) { return }
 		count = n
 		n = 23`},
+	"a jump to the check": {setup: `code := -1
+		if passing() { code = 0; goto Validate }
+		t.Log("not loaded")
+	Validate:
+		if code < 0 { t.Fatal(code) }
+		snapshot := code
+		count = snapshot
+		code = 17`},
+	"a jump past a write to the check, then to a copy": {setup: `code, kept := 7, 3
+		if passing() { code = 0; goto Validate }
+		code = -1
+	Validate:
+		if code < 0 { t.Fatal(code) }
+		if code == 0 { goto Copy }
+		code = 5
+	Copy:
+		kept = code
+		count = kept
+		code = 23`},
+	"a jump past the failing call": {setup: `n := pick(-1, 0)
+		if n == 0 { goto Loaded }
+		t.Fatal(n)
+	Loaded:
+		count = n
+		n = 23`},
+	"a jump to the failing call": {setup: `n := -1
+		if passing() { n = 0 }
+		if n < 0 { goto Lost }
+		count = n
+		n = 23
+		return
+	Lost:
+		t.Log("lost")
+		t.Fatal(n)`},
+	"a jump to the failing call from a case, and one past it": {setup: `n := pick(-1, 0)
+		switch {
+		case broken():
+			goto Lost
+		case n != 0:
+			goto Lost
+		}
+		count = n
+		goto Done
+	Lost: t.Error(n)
+	Done:
+		n = 23`},
+	"jumps from label to label": {setup: `n := -1
+		goto Load
+	Check:
+		if n < 0 { t.Fatal(n) }
+		goto Copy
+	Load:
+		if passing() { n = 0 }
+		goto Check
+	Copy:
+		count = n
+		n = 23`},
+	"a jump back to try again": {setup: `n, tries := 0, 0
+	Again:
+		n = -1
+		if passing() && tries > 0 { n = 0 }
+		if tries++; n < 0 && tries < 3 { goto Again }
+		if n < 0 { t.Fatal(n) }
+		count = n
+		n = tries`},
+	"a jump back to try again before the failing call": {setup: `n, tries := 0, 0
+	Again:
+		n = pick(-1, 0)
+		if n == 0 { goto Loaded }
+		if tries < 3 { tries++; goto Again }
+		t.Fatal(n)
+	Loaded:
+		count = n`},
+	"a jump out of loops": {setup: `n := -1
+		for i := range 3 {
+			for {
+				n = -1 - i
+				if passing() { n = 0; goto Check }
+				if i < 5 { break }
+			}
+		}
+	Check:
+		if n < 0 { t.Fatal(n) }
+		count = n
+		n = 23`},
+	"a jump to a loop that is named": {setup: `n := -1
+		if passing() { n = 0; goto each }
+		n = -2
+	each:
+		for i := range 3 {
+			for range 2 {
+				if n < 0 { t.Fatal(n) }
+				count = n
+				if i < 5 { continue each }
+			}
+		}
+		n = 23`},
+	"a jump to a subtest": {setup: `n := -1
+		if passing() { n = 0; goto Check }
+		n = -2
+	Check:
+		t.Run("not negative", func(t *testing.T) { if n < 0 { t.Fatal(n) } })
+		count = n
+		n = 23`},
+	"a jump to a helper": {setup: `n := -1
+		if passing() { n = 0; goto Check }
+		n = -2
+	Check: notNegative(t, n)
+		count = n
+		n = 23`, more: `func notNegative(t *testing.T, n int) {
+			t.Helper()
+			if n >= 0 { goto Fine }
+			t.Errorf("%d", n)
+		Fine:
+		}`},
+	"jumps in a function that gives it": {setup: `n, err := load()
+		if err != nil { t.Fatal(err) }
+		count = n
+		n = 23`, more: `func load() (n int, err error) {
+			if passing() { goto Loaded }
+			n, err = -1, errors.New("lost")
+			goto Done
+		Loaded:
+			n = 0
+		Done:
+			return
+		}`},
+	"a jump in a function that is called": {setup: `code := 3
+		load := func() int {
+			if passing() { code = 0; goto Out }
+			code = -4
+		Out:
+			return code
+		}
+		if load() < 0 { t.Fatal(code) }
+		if code < 0 { t.Fatal(code) }
+		count = code
+		code = 9`},
+	"a jump to one label or another": {setup: `code := 8
+		if passing() { goto Good }
+		goto Bad
+	Good:
+		code = 0
+		goto End
+	Bad:
+		code = -1
+	End:
+		if code < 0 { t.Fatal(code) }
+		count = code
+		code = 9`},
+	"several jumps to one failing call": {setup: `code, other := pick(-1, 0), pick(2, 0)
+		if code < 0 { goto Fail }
+		if other != 0 { goto Fail }
+		if code > 0 { goto Fail }
+		count = code + other
+		return
+	Fail:
+		t.Errorf("%d %d", code, other)`},
+	"a jump past two failing calls": {setup: `code := pick(-1, 0)
+		if code == 0 { goto OK }
+		if code < -5 { goto Bad }
+		t.Fatal("small")
+	Bad:
+		t.Fatal("big")
+	OK:
+		count = code
+		code = 9`},
+	"a jump to a failing call by another name": {setup: `report := t.Errorf
+		code := pick(-1, 0)
+		if code < 0 { goto Lost }
+		count = code
+		code = 9
+		return
+	Lost:
+		report("%d", code)`},
+	"a switch on a type": {setup: `code := 8
+		var v any = passing()
+		switch v := v.(type) {
+		case bool:
+			if v { code = 0 } else { code = -1 }
+		default:
+			t.Fatal(v)
+		}
+		if code < 0 { t.Fatal(code) }
+		snapshot := code
+		count = snapshot
+		code = 9`},
+	"a jump out of a switch on a type": {setup: `code := 8
+		var v any = passing()
+		switch v := v.(type) {
+		case bool:
+			if v { code = 0; goto End }
+			code = -1
+		}
+	End:
+		if code < 0 { t.Fatal(code) }
+		count = code
+		code = 9`},
+	"what an interface holds": {setup: `var v any = "lost"
+		if passing() { v = 0 }
+		n, ok := v.(int)
+		if !ok { t.Fatal(v) }
+		count = n
+		n = 9`},
+	"bits that are cleared": {setup: `n := 4
+		if passing() { n &^= 4 }
+		if n&4 != 0 { t.Fatal(n) }
+		count = n
+		n = 9`},
+	"the least and the greatest of two": {setup: `n := -1
+		if passing() { n = 0 }
+		n = min(n, 5)
+		if n < 0 { t.Fatal(n) }
+		count = max(n, 0)
+		n = 9`},
+	"an element of an array that is zero from the start": {setup: `var s [3]int
+		if !passing() { s[1] = -1 }
+		u := s[1]
+		if u < 0 { t.Fatal(s) }
+		count = u + len(s) - 3
+		u = 9`},
+	"a field of a struct that is embedded": {setup: `var f outer
+		f.n = -1
+		if passing() { f.n = 0 }
+		if f.n < 0 { t.Fatal(f.n) }
+		count = f.n
+		f.n = 9`, more: `type inner struct { n int }
+		type outer struct { inner }`},
+	"a field of a field that is zero from the start": {setup: `var s struct { in struct { n, m int } }
+		if !passing() { s.in.n = -1 }
+		if s.in.n < 0 { t.Fatal(s) }
+		count = s.in.n + s.in.m
+		s.in.n = 9`},
+	"written and checked through a pointer": {setup: `n := -1
+		p := &n
+		if passing() { *p = 0 }
+		if *p < 0 { t.Fatal(n) }
+		count = *p
+		*p = 9`},
+	"what a pointer was made for": {setup: `p := new(int)
+		if !passing() { *p = -1 }
+		if *p < 0 { t.Fatal(*p) }
+		count = *p
+		*p = 9`},
+	"given by a function with another name": {setup: `load := loadIt
+		n := load()
+		if n < 0 { t.Fatal(n) }
+		count = n
+		n = 9`, more: `func loadIt() int { if passing() { return 0 }; return -1 }`},
+	"given by a method through an interface": {setup: `var f loader = fixture{}
+		n := f.load()
+		if n < 0 { t.Fatal(n) }
+		count = n
+		n = 9`, more: `type loader interface { load() int }
+		type fixture struct{}
+		func (fixture) load() int { if passing() { return 0 }; return -1 }`},
+	"computed from the round of a long loop": {setup: `n := -1
+		for i := range 100 {
+			n = i - 200
+			if passing() { n = 0 }
+			if n < 0 { t.Fatal(n) }
+			count = n
+		}`},
+	"a jump to a jump to the failing call": {setup: `n := pick(-1, 0)
+		if n < 0 { goto Lost }
+		count = n
+		n = 9
+		return
+	Lost:
+		t.Log("lost")
+		goto Bad
+	Bad:
+		t.Fatal(n)`},
+	"a jump past what is computed, with a flag": {setup: `n, bad := pick(-1, 0), false
+		if n < 0 { bad = true; goto Out }
+		count = len(strconv.Itoa(n)) - 1
+	Out:
+		if bad { t.Fatal(n) }
+		n = 9`},
+	"a jump past a computed write": {setup: `n := -1
+		if passing() { n = 0; goto Check }
+		n = len(strconv.Itoa(n)) * -1
+	Check:
+		if n < 0 { t.Fatal(n) }
+		m := len(strconv.Itoa(n)) - 1
+		count = m
+		n = 9`},
+	"a jump in a case": {setup: `n := -1
+		switch {
+		case count > 0:
+			if passing() { n = 0; goto Check }
+			n = -4
+		Check:
+			if n < 0 { t.Error(n) }
+			count = n
+		}
+		n = 9`},
 	"a variable around that is written again": {setup: `n := -1
 		t.Run("inner", func(t *testing.T) {
 			if passing() { n = 0 }
@@ -520,23 +817,80 @@ func TestEstablishedSetupCountsAsItsControlDoes(t *testing.T) {
 				for i, name := range names {
 					write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", establishedTest(established[name].setup, established[name].more, mismatch, backwards))
 				}
-				for _, suite := range suitesOf(t, controlReport(t, dir, "PASSING_CHILDREN=1")) {
-					for _, c := range suite.Cases {
-						if c.failed() != (mismatch && c.Name == "TestParent") {
-							t.Errorf("%s: %s failed %t in the control", suite.Name, c.Name, c.failed())
-						}
-					}
-				}
-				want := 10
-				if mismatch {
-					want = 11
-				}
-				for name, failures := range judgedFailures(t, dir, names) {
-					if len(failures) != want {
-						t.Errorf("%s: %d failures, want %d: %v", name, len(failures), want, failures)
-					}
-				}
+				holdToControl(t, dir, names, mismatch)
 			})
+		}
+	}
+}
+
+// The parent's own checks may be come to by a goto as well, or lead to one.
+func TestParentThatJumpsCountsAsItsControlDoes(t *testing.T) {
+	const guard = `if !ok || (count == 0 && %t) {
+		t.Error("parent guard")
+	}
+	if count > 0 {
+		t.Error("passed on")
+	}`
+	bodies := map[string]string{
+		"to the failing call": `if !ok || (count == 0 && %t) { goto Lost }
+	if count > 0 { goto Lost }
+	return
+Lost:
+	t.Error("parent guard")`,
+		"to the failing call, or past it": `if !ok { goto Lost }
+	if count == 0 && %t { goto Lost }
+	goto Done
+Lost:
+	t.Error("parent guard")
+Done:
+	if count > 0 { t.Error("passed on") }`,
+		"past the failing call": `if ok && !(count == 0 && %t) && count <= 0 { goto Done }
+	t.Error("parent guard")
+Done:`,
+		"back": `tries := 0
+Again:
+	if tries++; tries < 3 && count > 0 { goto Again }
+	if !ok || (count == 0 && %t) { t.Error("parent guard") }
+	if tries > 3 { goto Again }`,
+	}
+	names := slices.Sorted(maps.Keys(bodies))
+	for _, mismatch := range []bool{true, false} {
+		for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
+			t.Run(fmt.Sprintf("mismatch %t, %s", mismatch, order), func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+				for i, name := range names {
+					src, old := establishedTest(established["a jump to the check"].setup, "", mismatch, backwards), fmt.Sprintf(guard, mismatch)
+					if !strings.Contains(src, old) {
+						t.Fatalf("no %s in the test", old)
+					}
+					write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", strings.Replace(src, old, fmt.Sprintf(bodies[name], mismatch), 1))
+				}
+				holdToControl(t, dir, names, mismatch)
+			})
+		}
+	}
+}
+
+// holdToControl has the tests under dir pass with passing subtests, but for the
+// parent when mismatch holds, and has as many failures of each count otherwise.
+func holdToControl(t *testing.T, dir string, names []string, mismatch bool) {
+	t.Helper()
+	for _, suite := range suitesOf(t, controlReport(t, dir, "PASSING_CHILDREN=1")) {
+		for _, c := range suite.Cases {
+			if c.failed() != (mismatch && c.Name == "TestParent") {
+				t.Errorf("%s: %s failed %t in the control", suite.Name, c.Name, c.failed())
+			}
+		}
+	}
+	want := 10
+	if mismatch {
+		want = 11
+	}
+	for name, failures := range judgedFailures(t, dir, names) {
+		if len(failures) != want {
+			t.Errorf("%s: %d failures, want %d: %v", name, len(failures), want, failures)
 		}
 	}
 }
@@ -618,6 +972,117 @@ var elsewhere = map[string]struct{ setup, more string }{
 				continue outer
 			}
 		}
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"on the way of a jump": {setup: `n := pick(5, 0)
+		if passing() { goto Low }
+		goto Check
+	Low:
+		n = -3
+	Check:
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"before a jump back": {setup: `n, rounds := 0, 0
+	Again:
+		if n > 0 { t.Fatal(n) }
+		if rounds < 1 { rounds++; n = pick(5, -3); goto Again }
+		count = n`},
+	"by many jumps back": {setup: `n, rounds := pick(5, 0), 0
+	Again:
+		if rounds++; rounds < 50 {
+			if passing() && rounds == 40 { n = -3 }
+			goto Again
+		}
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"in a round of a loop that is jumped out of": {setup: `n := pick(5, 0)
+		for i := range 3 {
+			if passing() && i == 1 { n = -3; goto Out }
+		}
+		n = pick(5, 0)
+	Out:
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"to what a copy was made of, before a jump back": {setup: `n, first := 0, 0
+	Again:
+		if n > 0 { t.Fatal(n) }
+		if n == 0 { first = n - 3; n = pick(5, -1); goto Again }
+		count = first`},
+	"through another pointer": {setup: `n := pick(5, 0)
+		p, q := &n, &n
+		*p = 0
+		if passing() { *q = -3 } else { *q = 5 }
+		if *p > 0 { t.Fatal(n) }
+		count = *p`},
+	"through a pointer that was given on": {setup: `n := pick(5, 0)
+		p := &n
+		q := p
+		if passing() { *q = -3 }
+		if *p > 0 { t.Fatal(n) }
+		count = *p`},
+	"to what a pointer was made for, by a goroutine": {setup: `p, done := new(int), make(chan bool)
+		go func() { *p = pick(5, -3); close(done) }()
+		<-done
+		if *p > 0 { t.Fatal(*p) }
+		count = *p`},
+	"to an element of an array, by its number": {setup: `var s [3]int
+		for i := range s { s[i] = pick(5, -3) }
+		if s[1] > 0 { t.Fatal(s) }
+		count = s[1]`},
+	"to an element of an array, by a slice of it": {setup: `var s [3]int
+		u := s[:]
+		u[1] = pick(5, -3)
+		if s[1] > 0 { t.Fatal(s) }
+		count = s[1]`},
+	"to a field that is embedded by a pointer": {setup: `f := outer{&inner{}}
+		g := f.inner
+		g.n = pick(5, -3)
+		if f.n > 0 { t.Fatal(f.n) }
+		count = f.n`, more: `type inner struct { n int }
+		type outer struct { *inner }`},
+	"in a case of several types": {setup: `n := 0
+		var v any = 5
+		if passing() { v = -3 }
+		switch v := v.(type) {
+		case int, int64: if v == 5 { n = 5 } else { n = -3 }
+		default: n = 0
+		}
+		if n > 0 { t.Fatal(n) }
+		count = n`},
+	"for a type that a function chose": {setup: `n := 0
+		var v any = 0
+		v = made()
+		switch v := v.(type) {
+		case int: n = 0
+		case string: n = -len(v)
+		case bool: n = 5
+		}
+		if n > 0 { t.Fatal(n) }
+		count = n`, more: `func made() any { if passing() { return "abc" }; return true }`},
+	"by a method of what an interface was given through a pointer": {setup: `var f loader = zero{}
+		set(&f)
+		n := f.load()
+		if n > 0 { t.Fatal(n) }
+		count = n`, more: `type loader interface { load() int }
+		func set(f *loader) { if passing() { *f = three{} } else { *f = five{} } }
+		type zero struct{}
+		func (zero) load() int { return 0 }
+		type three struct{}
+		func (three) load() int { return -3 }
+		type five struct{}
+		func (five) load() int { return 5 }`},
+	"by a function that was chosen": {setup: `load := zero
+		if passing() { load = three } else { load = five }
+		n := load()
+		if n > 0 { t.Fatal(n) }
+		count = n`, more: `func zero() int { return 0 }
+		func three() int { return -3 }
+		func five() int { return 5 }`},
+	"by a function that is jumped over at times": {setup: `n := 0
+		lower := func() { n = pick(5, -3) }
+		if broken() { goto Check }
+		lower()
+	Check:
 		if n > 0 { t.Fatal(n) }
 		count = n`},
 	"in the next case": {setup: `n := pick(5, 0)
@@ -753,7 +1218,7 @@ func TestEstablishedSetupAtTheLimit(t *testing.T) {
 	want := inA(healthy)
 	slices.Sort(want)
 	for _, name := range []string{"a bound that leaves one of the values given", "a helper of a helper, with got and want", "a copy made before the check",
-		"written again after the check", "returned with the error that is checked"} {
+		"written again after the check", "returned with the error that is checked", "a jump to the check", "a jump to the failing call"} {
 		for _, mismatch := range []bool{true, false} {
 			for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
 				t.Run(fmt.Sprintf("%s, mismatch %t, %s", name, mismatch, order), func(t *testing.T) {

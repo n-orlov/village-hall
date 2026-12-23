@@ -401,13 +401,20 @@ tests failed without them). A parent counts when it fails there. In that run:
   `n, ok = -1, false` and `n, ok = 0, true`, `!ok` fails, so `n` is 0 as well, and
   so it is for a function that returns `-1, err` or `0, nil`. Fields, elements with
   a constant index, the rows of a table that a loop goes through, `os.Getenv` of a
-  constant name, sums and joined strings are followed too.
+  constant name, sums, bits, `min` and `max`, joined strings, what an interface
+  variable was given and what a pointer points to that is only ever named as `*p`
+  are followed too.
+- A `goto` is a way like any other: with `code = 0; goto Validate` the 0 reaches
+  the check at `Validate:`, and what was jumped over does not. A jump back is
+  followed as a loop is. `goto Lost` fails the test when what stands at `Lost:`
+  does, so `if n < 0 { goto Lost }` is a check like `if n < 0 { t.Fatal(n) }`, and
+  `if n == 0 { goto Loaded }` before a failing call is one that holds when it jumps.
 - What that cannot tell stays unknown: what a function from outside the test files
   gives, and a variable whose address is handed on, but to a function or a method
   of the test files that only reads and writes what it points to. A variable that a
   goroutine, a handler or a parallel subtest writes to can be any value that it is
-  given anywhere. A loop is followed for 20 rounds; after that what it writes is
-  unknown.
+  given anywhere. A loop, or a jump back, is followed for 20 rounds; after that what
+  it writes is unknown.
   Of a test that takes too many steps nothing is said, and a variable there can be
   any value that it is given anywhere.
 - The value is given right after the statement that last wrote the variable, so

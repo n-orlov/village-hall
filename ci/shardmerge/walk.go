@@ -4,7 +4,8 @@
 // last, so what is written after a check, or was written over before it, is not
 // among the values that the check can see (determined.go). The ways are kept apart
 // until they are many, so that a check of one variable tells of the others that
-// were given their values with it (`n, ok = 0, true`).
+// were given their values with it (`n, ok = 0, true`). A goto leads its way to the
+// label, and back to it as often as a loop goes round.
 //
 // What a function that is not of the test files gives is unknown, and so is what a
 // function changes that may run at any time (a goroutine, a handler): there a
@@ -25,11 +26,13 @@ import (
 )
 
 const (
-	maxWays   = 32    // kept apart
-	maxValues = 16    // of one variable
-	maxRounds = 20    // of a loop, before what it writes is unknown
-	maxDepth  = 12    // of calls
-	maxSteps  = 20000 // of one test, before nothing is said of what it runs
+	maxWays   = 32        // kept apart
+	maxValues = 16        // of one variable
+	maxRounds = 20        // of a loop, before what it writes is unknown
+	maxDepth  = 12        // of calls
+	maxSteps  = 20000     // of one test, before nothing is said of what it runs
+	maxNested = 3         // structs in a struct
+	maxCount  = 1<<31 - 1 // no loop of a test goes round more often, and no list is longer
 )
 
 // walker goes through the test files of the packages.
@@ -45,13 +48,14 @@ type walker struct {
 	unsure   map[string]bool       // places of which nothing can be said
 	escaped  map[string]bool       // functions that may run at any time
 	shares   map[string]bool       // pointers to a struct that something else may have
+	followed map[string]bool       // places where an address is taken for such a pointer alone
 	pending  []pendingWalk
 	queued   map[string]bool
 	active   map[string]bool // functions that are being gone through
 	steps    int
 	frame    *frame
 	test     *frame            // of the test that runs
-	points   map[string]string // what the parameters that are pointers point to
+	points   map[string]string // what the parameters and variables that are pointers point to
 	label    string            // of the statement in hand
 	wild     keys              // what a function writes that may run at any time
 }
@@ -74,9 +78,10 @@ type frame struct {
 }
 
 type jump struct {
-	op    token.Token // break or continue
+	op    token.Token // break, continue or goto
 	label string
 	at    *state
+	from  token.Pos
 }
 
 // result is what an expression comes to on one way.
@@ -95,7 +100,7 @@ type spent struct{}
 func (n *neutraliser) walk(loaded []*packages.Package, parents []string) {
 	w := &walker{
 		n: n, vars: map[string]*types.Var{}, passages: map[string]*passage{}, left: map[string]*state{}, doings: map[string]doing{}, given: map[string]contents{}, writes: map[string]keys{}, done: map[string][]result{}, unsure: map[string]bool{},
-		escaped: map[string]bool{}, points: map[string]string{}, shares: map[string]bool{}, queued: map[string]bool{}, active: map[string]bool{},
+		escaped: map[string]bool{}, points: map[string]string{}, shares: map[string]bool{}, followed: map[string]bool{}, queued: map[string]bool{}, active: map[string]bool{},
 	}
 	n.walked = w
 	var all, tests, others []pendingWalk
@@ -108,6 +113,7 @@ func (n *neutraliser) walk(loaded []*packages.Package, parents []string) {
 			}
 			seen[n.at(file)] = true
 			w.noteEscapes(file)
+			w.followPointers(file)
 			for _, decl := range file.Decls {
 				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
 					all = append(all, pendingWalk{fn, p})
@@ -220,6 +226,55 @@ func (w *walker) notePointers(file *ast.File) {
 		w.shares[key] = w.shares[key] || !alone
 		return true
 	})
+}
+
+// followPointers notes what the variables point to that are given an address once
+// (`at := &n`, `at := new(int)`), and are never named but for what is there: `*at`.
+func (w *walker) followPointers(file *ast.File) {
+	to := map[string]string{}
+	taken := map[string]string{} // where the address is
+	other := map[string]bool{}
+	ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
+		id, ok := node.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		v := w.n.plain(id)
+		if v == nil || !isPointer(v.Type()) || fieldsOf(v.Type()) != nil {
+			return true
+		}
+		key := w.n.key(v)
+		switch around := stack[len(stack)-1].(type) {
+		case *ast.StarExpr:
+			return true
+		case *ast.AssignStmt:
+			i := slices.Index(around.Lhs, ast.Expr(id))
+			if i < 0 || w.n.info.Defs[id] == nil || len(around.Lhs) != len(around.Rhs) {
+				break
+			}
+			w.vars[key] = v
+			switch from := ast.Unparen(around.Rhs[i]).(type) {
+			case *ast.UnaryExpr:
+				if path := w.pathOf(from.X); from.Op == token.AND && path != "" && !strings.Contains(path, "elements") {
+					to[key], taken[key] = path, w.n.at(from)
+					return true
+				}
+			case *ast.CallExpr:
+				if w.n.info.Types[from.Fun].IsBuiltin() {
+					to[key] = "target of " + key
+					return true
+				}
+			}
+		}
+		other[key] = true
+		return true
+	})
+	for key, path := range to {
+		if !other[key] {
+			w.points[key] = path
+			w.followed[taken[key]] = true
+		}
+	}
 }
 
 func isPointer(t types.Type) bool {
@@ -623,14 +678,80 @@ func (w *walker) packageOf() *packages.Package {
 
 // ---- statements
 
+// list goes through the statements, and once more from each label that a goto
+// after it jumps to, until nothing new comes of it.
 func (w *walker) list(list []ast.Stmt, ways []*state) []*state {
-	for _, s := range list {
-		if len(ways) == 0 {
-			return nil
+	ways = w.listFrom(list, 0, ways, nil)
+	back := &jumpedBack{seen: map[string]bool{}}
+	for ; ; back.rounds++ {
+		at := slices.IndexFunc(list, func(s ast.Stmt) bool {
+			return slices.ContainsFunc(w.frame.jumps, func(j jump) bool { return j.op == token.GOTO && j.label == labelOf(s) })
+		})
+		if at < 0 {
+			return w.tidy(ways)
 		}
-		ways = w.each(s, ways)
+		ways = append(ways, w.listFrom(list, at, nil, back)...)
+	}
+}
+
+// jumpedBack is what came by a goto to a statement before it.
+type jumpedBack struct {
+	seen   map[string]bool // the ways that came to a label
+	rounds int
+}
+
+// listFrom goes through the list from there on, with the ways that jump to a label
+// on the way.
+func (w *walker) listFrom(list []ast.Stmt, from int, ways []*state, back *jumpedBack) []*state {
+	for i := from; i < len(list); i++ {
+		if more := w.jumpedTo(list, i, back); len(more) > 0 {
+			ways = w.tidy(append(slices.Clone(ways), more...))
+		}
+		if len(ways) > 0 {
+			ways = w.each(list[i], ways)
+		}
 	}
 	return ways
+}
+
+// jumpedTo are the ways that a goto brings to the statement of the list, without
+// the variables of the block that they left. Once jumps went back, those that came
+// before are left out, and after many rounds, as in a loop, what is written from
+// the label on is unknown.
+func (w *walker) jumpedTo(list []ast.Stmt, at int, back *jumpedBack) []*state {
+	label := labelOf(list[at])
+	if label == "" {
+		return nil
+	}
+	var out []*state
+	for _, j := range w.jumpsOf(token.GOTO, label) {
+		way := j.at
+		if j.from > list[at].Pos() {
+			way = w.withoutThose(way, list[at].Pos(), list[len(list)-1].End()) // they are declared again
+		} else if i := slices.IndexFunc(list, func(s ast.Stmt) bool { return s.Pos() <= j.from && j.from < s.End() }); i >= 0 {
+			way = w.without(way, list[i])
+		}
+		if back == nil {
+			out = append(out, way)
+			continue
+		}
+		if back.rounds > maxRounds {
+			way = w.disturbedBy(way, list[at:]...)
+		}
+		if id := label + "\n" + way.id(); !back.seen[id] {
+			back.seen[id] = true
+			out = append(out, way)
+		}
+	}
+	return out
+}
+
+// labelOf is the label of the statement, "" for none.
+func labelOf(s ast.Stmt) string {
+	if s, ok := s.(*ast.LabeledStmt); ok {
+		return s.Label.Name
+	}
+	return ""
 }
 
 // block is a list with variables of its own.
@@ -714,15 +835,12 @@ func (w *walker) statement(s ast.Stmt, at *state) []*state {
 		w.returns(s, at)
 		return nil
 	case *ast.BranchStmt:
-		if s.Tok == token.GOTO {
-			panic(spent{})
-		}
 		if s.Tok != token.FALLTHROUGH {
 			name := ""
 			if s.Label != nil {
 				name = s.Label.Name
 			}
-			w.frame.jumps = append(w.frame.jumps, jump{s.Tok, name, at})
+			w.frame.jumps = append(w.frame.jumps, jump{s.Tok, name, at, s.Pos()})
 			return nil
 		}
 	case *ast.IfStmt:
@@ -732,19 +850,7 @@ func (w *walker) statement(s ast.Stmt, at *state) []*state {
 	case *ast.SwitchStmt:
 		return w.choose(s, at)
 	case *ast.TypeSwitchStmt:
-		var out []*state
-		all := false
-		for _, in := range w.each(s.Assign, w.each(s.Init, []*state{at})) {
-			for _, clause := range s.Body.List {
-				clause := clause.(*ast.CaseClause)
-				all = all || clause.List == nil
-				out = append(out, w.block(clause, clause.Body, []*state{in})...)
-			}
-			if !all {
-				out = append(out, in)
-			}
-		}
-		return append(out, w.taken(token.BREAK, "")...)
+		return w.chooseType(s, at)
 	case *ast.SelectStmt:
 		var out []*state
 		for _, clause := range s.Body.List {
@@ -759,11 +865,19 @@ func (w *walker) statement(s ast.Stmt, at *state) []*state {
 // taken are the ways that a break or a continue brings here.
 func (w *walker) taken(op token.Token, label string) []*state {
 	var out []*state
+	for _, j := range w.jumpsOf(op, label) {
+		out = append(out, j.at)
+	}
+	return out
+}
+
+func (w *walker) jumpsOf(op token.Token, label string) []jump {
+	var out []jump
 	w.frame.jumps = slices.DeleteFunc(w.frame.jumps, func(j jump) bool {
 		if j.op != op || j.label != label {
 			return false
 		}
-		out = append(out, j.at)
+		out = append(out, j)
 		return true
 	})
 	return out
@@ -822,13 +936,13 @@ func (w *walker) assign(s *ast.AssignStmt, at *state) []*state {
 		results = w.evalAll(s.Rhs, at)
 	}
 	for _, r := range results {
-		out = append(out, w.giveAll(r, s.Lhs))
+		out = append(out, w.giveAll(r, s.Lhs, s.Rhs))
 	}
 	return out
 }
 
-// giveAll gives the names what the values came to.
-func (w *walker) giveAll(r result, names []ast.Expr) *state {
+// giveAll gives the names what the values from there came to.
+func (w *walker) giveAll(r result, names, from []ast.Expr) *state {
 	next := r.at.clone()
 	for _, to := range names {
 		// What stands beside a name in it runs too: `list[f()] = 1`.
@@ -843,6 +957,9 @@ func (w *walker) giveAll(r result, names []ast.Expr) *state {
 		h := w.unknown(w.n.info.TypeOf(to))
 		if len(r.values) == len(names) {
 			h = r.values[i]
+		}
+		if len(from) == len(names) {
+			h = w.inInterface(h, to, from[i])
 		}
 		w.give(next, to, h)
 	}
@@ -877,7 +994,7 @@ func (w *walker) declare(s *ast.DeclStmt, at *state) []*state {
 				results = w.evalAll(spec.Values, at)
 			}
 			for _, r := range results {
-				out = append(out, w.giveAll(r, names))
+				out = append(out, w.giveAll(r, names, spec.Values))
 			}
 		}
 		ways = w.tidy(out)
@@ -922,6 +1039,10 @@ func (w *walker) functionOf(e ast.Expr) (ast.Node, *packages.Package) {
 	}
 	name := w.n.called(&ast.CallExpr{Fun: e})
 	if d, ok := w.n.declarations[name]; ok && !w.n.several[name] {
+		return d.node, d.in
+	}
+	if g := w.n.given[name]; g != nil && g.declared && g.times == 1 && len(g.written) == 0 && !w.n.several[g.function] {
+		d := w.n.declarations[g.function]
 		return d.node, d.in
 	}
 	return nil, nil
@@ -995,6 +1116,68 @@ func (w *walker) choose(s *ast.SwitchStmt, at *state) []*state {
 		out[i].forget(path)
 	}
 	return w.leaving(out, s)
+}
+
+// chooseType goes through a switch on a type.
+func (w *walker) chooseType(s *ast.TypeSwitchStmt, at *state) []*state {
+	var asked ast.Expr
+	switch a := s.Assign.(type) {
+	case *ast.ExprStmt:
+		asked = a.X
+	case *ast.AssignStmt:
+		asked = a.Rhs[0]
+	}
+	asked = ast.Unparen(asked).(*ast.TypeAssertExpr).X
+	var out []*state
+	for _, in := range w.each(s.Init, []*state{at}) {
+		for _, r := range w.eval(asked, in) {
+			var otherwise *ast.CaseClause
+			left := true // one that takes none of the cases so far
+			for _, clause := range s.Body.List {
+				clause := clause.(*ast.CaseClause)
+				if clause.List == nil {
+					otherwise = clause
+				}
+				for _, c := range clause.List {
+					h, may, sure := r.values[0], true, false
+					if set := h.set; !w.n.info.Types[c].IsNil() {
+						h, may, sure = w.isOf(r, asked, w.n.info.TypeOf(c))
+					} else if len(set) > 0 {
+						sure = len(set) == 1 && set[0] == nothing
+						may = slices.Contains(set, nothing)
+					}
+					if !left || !may {
+						continue
+					}
+					left = !sure
+					if len(clause.List) > 1 {
+						h = r.values[0]
+					}
+					out = append(out, w.block(clause, clause.Body, []*state{w.named(clause, r.at, h)})...)
+				}
+			}
+			switch {
+			case left && otherwise != nil:
+				out = append(out, w.block(otherwise, otherwise.Body, []*state{w.named(otherwise, r.at, r.values[0])})...)
+			case left:
+				out = append(out, r.at)
+			}
+		}
+	}
+	return w.leaving(append(out, w.taken(token.BREAK, "")...), s)
+}
+
+// named gives the variable of a switch on a type what it holds in the clause.
+func (w *walker) named(clause *ast.CaseClause, at *state, h contents) *state {
+	v := w.n.info.Implicits[clause]
+	if v == nil {
+		return at
+	}
+	key, out := w.n.key(v), at.clone()
+	w.vars[key] = v.(*types.Var)
+	out.forget(key)
+	w.put(out, key, contents{set: h.set, bounds: h.bounds})
+	return out
 }
 
 // clauses goes through the cases of a switch. path is the tag's, "" for a switch
@@ -1203,6 +1386,12 @@ func (w *walker) round(s ast.Stmt, label string, head []*state, key int) (out, n
 				h := w.unknown(w.n.info.TypeOf(s.Key))
 				if key >= 0 {
 					h = only(constant.MakeInt64(int64(key)))
+				} else if counts(w.n.info.TypeOf(s.X)) {
+					last := constant.MakeInt64(maxCount)
+					if k := w.n.info.Types[s.X].Value; k != nil && k.Kind() == constant.Int {
+						last = constant.BinaryOp(k, token.SUB, constant.MakeInt64(1))
+					}
+					h = contents{bounds: []bound{{token.GEQ, constant.MakeInt64(0)}, {token.LEQ, last}}}
 				}
 				w.give(at, s.Key, h)
 			}
@@ -1232,12 +1421,25 @@ func (w *walker) round(s ast.Stmt, label string, head []*state, key int) (out, n
 	return out, next
 }
 
-// disturbedBy is the state with what the loop writes unknown.
-func (w *walker) disturbedBy(from *state, loop ast.Stmt) *state {
+// counts: a range over it goes from 0 up.
+func counts(t types.Type) bool {
+	switch t := t.Underlying().(type) {
+	case *types.Slice, *types.Array:
+		return true
+	case *types.Basic:
+		return t.Info()&(types.IsInteger|types.IsString) != 0
+	}
+	return false
+}
+
+// disturbedBy is the state with what the statements of a loop write unknown.
+func (w *walker) disturbedBy(from *state, loop ...ast.Stmt) *state {
 	out := from.clone()
-	for _, key := range w.writesIn(loop) {
-		out.forget(key)
-		w.put(out, key, contents{})
+	for _, s := range loop {
+		for _, key := range w.writesIn(s) {
+			out.forget(key)
+			w.put(out, key, contents{})
+		}
 	}
 	return out
 }
@@ -1248,14 +1450,18 @@ func plainOp(op token.Token) token.Token {
 
 // without is the state without the variables that are declared in the node.
 func (w *walker) without(from *state, node ast.Node) *state {
+	return w.withoutThose(from, node.Pos(), node.End())
+}
+
+func (w *walker) withoutThose(from *state, start, end token.Pos) *state {
 	var gone []string
 	for key := range from.vals {
-		if v := w.vars[rootOf(key)]; v != nil && node.Pos() <= v.Pos() && v.Pos() < node.End() {
+		if v := w.vars[rootOf(key)]; v != nil && start <= v.Pos() && v.Pos() < end {
 			gone = append(gone, key)
 		}
 	}
 	for key := range from.loose {
-		if v := w.vars[key]; v != nil && node.Pos() <= v.Pos() && v.Pos() < node.End() {
+		if v := w.vars[key]; v != nil && start <= v.Pos() && v.Pos() < end {
 			gone = append(gone, key)
 		}
 	}
