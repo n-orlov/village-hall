@@ -29,7 +29,9 @@ const stageMark = "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')"
 var (
 	markedCoreUnits = []string{"Web UI", "Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
 	markedStability = []string{"Stability 1", "Stability 2", "Stability 3"}
-	markedFullUnits = []string{"Mutation logic+streams", "Mutation logic-rest+cli-core", "Mutation ops+core", "Mutation cli", "Mutation base+Stryker"}
+	markedFullUnits = []string{"Mutation base", "Mutation logic", "Mutation tasks", "Mutation logic-rest", "Mutation server-ops",
+		"Mutation server-streams", "Mutation server-core", "Mutation cli", "Mutation cli-core", "Mutation Stryker"}
+	markedDiffUnits = []string{"Mutation diff", "Mutation diff Stryker"}
 	// Every catchError marks its stage FAILURE; buildResult varies by design
 	// (SUCCESS: Mutation plan; UNSTABLE: the Allure report).
 	markingCatchRE = regexp.MustCompile(`^catchError\(buildResult: '(FAILURE|SUCCESS|UNSTABLE)', stageResult: 'FAILURE'(, catchInterruptions: false)?\)$`)
@@ -294,15 +296,19 @@ func unitsOf(owner string) []string {
 	case "laneUnits", "runMap":
 		return markedCoreUnits
 	case "unitBranch":
-		return append(append(append([]string{}, markedCoreUnits...), markedStability...), markedFullUnits...)
+		return append(append(append([]string{}, markedCoreUnits...), markedStability...), unitsOf("runMutationUnits")...)
+	case "runMutationUnits":
+		return append(append([]string{}, markedFullUnits...), markedDiffUnits...)
 	case "unitMarkingStage":
 		return append(unitsOf("unitBranch"), "Perf")
 	case "runStability", "Stability":
 		return markedStability
 	case "runFullMutation":
 		return append(append([]string{}, markedFullUnits...), "Mutation gate")
+	case "runDiffMutation":
+		return append(append([]string{}, markedDiffUnits...), "Mutation gate")
 	case "Mutation":
-		return []string{"Mutation diff", "Mutation gate"}
+		return []string{"Mutation gate"}
 	case "Perf":
 		return []string{"Perf"}
 	case "post":
@@ -415,10 +421,18 @@ func stageMarkProblems(jf string) []string {
 		}
 		return strings.TrimSpace(jf[ls : pos+le])
 	}
-	// Any line naming branches or units in Core, the map's functions or
-	// runFullMutation is one of the known forms.
+	// Any line naming branches or units in Core, the map's functions or the
+	// mutation functions is one of the known forms.
 	core, _ := jenkinsStage(jf, "Core")
 	full := t.findBlock("def runFullMutation(Map plan)")
+	diffRun := t.findBlock("def runDiffMutation()")
+	mutationRun := t.findBlock("def runMutationUnits(List units)")
+	mutationUnitLines := map[string]bool{
+		"def units = []": true,
+		"units << mutationUnit(m, plan == null ? m.lanes : plan['group.' + m.dir], '4', false)": true,
+		"units << u":              true,
+		"runMutationUnits(units)": true,
+	}
 	lanes, runMap := t.findBlock("List laneUnits()"), t.findBlock("List runMap(Map plan)")
 	coreStart := strings.Index(jf, core)
 	runStability := t.findBlock("List runStability()")
@@ -427,15 +441,21 @@ func stageMarkProblems(jf string) []string {
 			inCore := core != "" && coreStart <= p && p < coreStart+len(core)
 			inMap := lanes.holds(p) || runMap.holds(p)
 			inStability := runStability.holds(p)
-			if !inCore && !inMap && !inStability && !full.holds(p) {
+			inMutation := full.holds(p) || diffRun.holds(p) || mutationRun.holds(p)
+			if !inCore && !inMap && !inStability && !inMutation {
 				continue
 			}
 			l := lineAt(p)
 			ok := allowedBranchUse[l] || (word == "units" && inMap && (l == "def units = []" || strings.HasPrefix(l, "units << [name: '"))) ||
+				(word == "units" && inMutation && mutationUnitLines[l]) ||
 				(inStability && l == stabilityUnits)
 			if !ok {
 				owner := "runFullMutation"
 				switch {
+				case diffRun.holds(p):
+					owner = "runDiffMutation"
+				case mutationRun.holds(p):
+					owner = "runMutationUnits"
 				case inCore:
 					owner = "Core"
 				case inMap:
@@ -480,13 +500,20 @@ func stageMarkProblems(jf string) []string {
 			bad(name, "the Stability units do not run through unitBranch")
 		}
 	}
-	fullReg := full != nil && strings.Count(jf[full.open:full.close], "branches[u.name] = unitBranch(u)") == 1
-	for _, name := range markedFullUnits {
-		switch {
-		case !branchOK:
-			bad(name, branchWhy)
-		case strings.Count(jf, "[name: '"+name+"', dir:") != 1 || !fullReg:
-			bad(name, "the full mutation unit does not run through unitBranch")
+	// The mutation units of both modes: runMutationUnits registers each
+	// through unitBranch, and each mode's function hands it its units.
+	mutationReg := mutationRun != nil && strings.Count(jf[mutationRun.open:mutationRun.close], reg) == 1
+	handsOver := func(b *jfBlock) bool {
+		return b != nil && strings.Count(jf[b.open:b.close], "runMutationUnits(units)") == 1
+	}
+	for names, fn := range map[*[]string]*jfBlock{&markedFullUnits: full, &markedDiffUnits: diffRun} {
+		for _, name := range *names {
+			switch {
+			case !branchOK:
+				bad(name, branchWhy)
+			case strings.Count(jf, "[name: '"+name+"', dir:") != 1 || !mutationReg || !handsOver(fn):
+				bad(name, "the mutation unit does not run through unitBranch")
+			}
 		}
 	}
 
@@ -528,32 +555,23 @@ func stageMarkProblems(jf string) []string {
 		}
 	}
 
-	// Mutation diff: the catchError directly in the declarative Mutation stage.
-	diffOK := false
-	for _, p := range runs {
-		if strings.HasPrefix(jf[p:], "runUnit(u)") && t.owner(p) == "Mutation" {
-			cb := t.markingCatch(p)
-			diffOK = cb != nil && t.directIn(cb.open, "Mutation")
+	// Mutation gate: in each mode's function, the catchError directly in it,
+	// and the function called straight from the Mutation stage.
+	for name, fn := range map[string]*jfBlock{"runFullMutation": full, "runDiffMutation": diffRun} {
+		gateOK := false
+		for _, p := range runs {
+			if strings.HasPrefix(jf[p:], "runUnit(gate)") && fn.holds(p) {
+				cb := t.markingCatch(p)
+				gateOK = cb != nil && cb.parent == fn
+			}
 		}
-	}
-	if !diffOK {
-		bad("Mutation diff", "it is not run inside "+stageMark+" straight in the Mutation stage")
-	}
-	// Mutation gate: the catchError directly in runFullMutation, which the
-	// Mutation stage calls straight.
-	gateOK := false
-	for _, p := range runs {
-		if strings.HasPrefix(jf[p:], "runUnit(gate)") {
-			cb := t.markingCatch(p)
-			gateOK = cb != nil && cb.parent == full
+		calls := t.calls(name)
+		for _, p := range calls {
+			gateOK = gateOK && t.directIn(p, "Mutation")
 		}
-	}
-	fullCalls := t.calls("runFullMutation")
-	for _, p := range fullCalls {
-		gateOK = gateOK && t.directIn(p, "Mutation")
-	}
-	if !gateOK || len(fullCalls) == 0 {
-		bad("Mutation gate", "it is not run inside "+stageMark+" straight in the Mutation stage")
+		if !gateOK || len(calls) == 0 {
+			bad("Mutation gate", "it is not run inside "+stageMark+" straight in the Mutation stage ("+name+")")
+		}
 	}
 
 	// The report's flakygate step, in the post section.
@@ -597,15 +615,16 @@ func TestFailingUnitsMarkTheirStage(t *testing.T) {
 		"Perf in an unmarked catchError":                  {replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          catchError(buildResult: 'FAILURE') {\n            runUnit(perf)\n          }\n"), "Perf"},
 		"the Stability runs outside unitBranch":           {replaceOnce(t, jf, stabilityUnits+"\n  def branches = [:]\n  "+reg, stabilityUnits+"\n  def branches = [:]\n  units.each { u -> branches[u.name] = { runUnit(u) } }"), "Stability 2"},
 		"a fourth Stability run unmarked":                 {replaceOnce(t, jf, "  "+stabilityUnits+"\n", "  "+stabilityUnits+"\n  units << stabilityUnit(4, '')\n"), "Stability 1"},
-		"Mutation diff unmarked":                          {replaceOnce(t, jf, stageMark+" {\n                  runUnit(u)", "catchError(buildResult: 'FAILURE') {\n                  runUnit(u)"), "Mutation diff"},
-		"Mutation diff in a stage of its own":             {replaceOnce(t, jf, "                "+stageMark+" {\n                  runUnit(u)\n                }\n", "                stage(u.name) {\n                  "+stageMark+" {\n                  runUnit(u)\n                }\n                }\n"), "Mutation diff"},
+		"a diff unit run unmarked":                        {replaceOnce(t, jf, "    units << u\n  }\n", "    units << u\n    runUnit(u)\n  }\n"), "Mutation diff"},
+		"diff units never handed over":                    {replaceOnce(t, jf, "    units << u\n  }\n  runMutationUnits(units)\n", "    units << u\n  }\n"), "Mutation diff Stryker"},
+		"the diff gate unmarked":                          {replaceOnce(t, jf, stageMark+" {\n    runUnit(gate)\n  }\n}\n\n// The results of every unit", "catchError(buildResult: 'FAILURE') {\n    runUnit(gate)\n  }\n}\n\n// The results of every unit"), "Mutation gate"},
 		"Mutation gate unmarked":                          {replaceOnce(t, jf, stageMark+" {\n    runUnit(gate)", "catchError(buildResult: 'FAILURE') {\n    runUnit(gate)"), "Mutation gate"},
 		"Mutation gate in a stage of its own":             {replaceOnce(t, jf, "  "+stageMark+" {\n    runUnit(gate)\n  }\n", "  stage(gate.name) {\n    "+stageMark+" {\n    runUnit(gate)\n  }\n  }\n"), "Mutation gate"},
 		"Quality unmarked":                                {replaceOnce(t, jf, "              "+stageMark+" {\n                env.QUALITY_RESULT = 'failing'", "              catchError(buildResult: 'FAILURE') {\n                env.QUALITY_RESULT = 'failing'"), "Quality"},
 		"flakygate unmarked":                              {replaceOnce(t, jf, stageMark+" {\n                    sh 'ci/flakygate.sh", "catchError(buildResult: 'FAILURE') {\n                    sh 'ci/flakygate.sh"), "flakygate"},
 		"flakygate outside its catchError":                {replaceOnce(t, jf, stageMark+" {\n                    sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'\n                  }", "sh 'ci/flakygate.sh \"$BOARD_CI_OUT\"'"), "flakygate"},
-		"full mutation units outside unitBranch":          {replaceOnce(t, jf, "    branches[u.name] = unitBranch(u)\n  }\n  if (branches)", "    branches[u.name] = { runUnit(u) }\n  }\n  if (branches)"), "Mutation logic+streams"},
-		"a full mutation unit routed unmarked":            {replaceOnce(t, jf, "  if (branches) {\n    parallel branches", "  branches['Mutation ops+core'] = { stage('Mutation ops+core') { catchError(buildResult: 'FAILURE') { runUnit(selected[1]) } } }\n  if (branches) {\n    parallel branches"), "Mutation ops+core"},
+		"mutation units outside unitBranch":               {replaceOnce(t, jf, "branches[u.name] = unitBranch(u) }\n  if (branches)", "branches[u.name] = { runUnit(u) } }\n  if (branches)"), "Mutation base"},
+		"a mutation unit routed unmarked":                 {replaceOnce(t, jf, "  if (branches) {\n    parallel branches", "  branches['Mutation server-core'] = { stage('Mutation server-core') { catchError(buildResult: 'FAILURE') { runUnit(units[0]) } } }\n  if (branches) {\n    parallel branches"), "Mutation server-core"},
 	}
 	// One unmarked branch per Core unit, run in place of its unitBranch: the
 	// shape of a single unit losing its mark while the registration stays.

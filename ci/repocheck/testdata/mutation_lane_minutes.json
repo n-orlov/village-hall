@@ -1,7 +1,7 @@
 {
-  "about": "Measured minutes per mutation package (or part) on int21h-ws, from village-hall/ci main #53 (EXTENDED=true MUTATION_FULL=true, 7ed6f22, 18 Dec 2026: three units side by side beside the Stability unit, the fourth after it; every unit passed). A lane's minutes are the sum of its packages' rows (ci/quality.json mutation_go.lanes); a unit's predicted minutes are the sum of its lanes (plus Stryker for the unit holding lane base) plus unit_overhead_minutes, and must be at most headroom_fraction of the unit's bound in the Jenkinsfile (BOUND_MINUTES' mutation entry). Read by TestFullMutationUnitsAreBalancedFromTheLaneTable and TestFullMutationUnitsKeepHeadroomUnderTheirBound. Raw inputs: the build's console and ci-results/mutation/internal-*.json.",
-  "packages_about": "A row is ci/mutation.sh's covered run of the package ('covered run of ./<pkg> took Ns' in the console; internal/server#streams has none, it follows #core in the same unit) plus gremlins' elapsed_time in the package's archived report (ci-results/mutation/internal-<pkg>.json). Stryker is 'ci/mutation.sh: stryker over web/src/lib' to its 'MutationTestExecutor: Done in 43 minutes and 9 seconds' line.",
-  "measured_units_about": "#53's unit run minutes (ci-results/distributed/timing.md): logic 95.5, ops+cli 89.5, core+streams+cli-core 96.3, base+Stryker 61.6 (after 25.9 queued). #55 (same sha, the node shared with other builds) cut core+streams+cli-core at its 110-minute bound 46 minutes into internal/cli#core, with logic at 107.6 and ops+cli at 101.6: every unit ran at 81 to 98 % of 110, and the work (335 unit-minutes) cannot fit four units at 70 % of 110 (308), and no split of the lanes does better than about 95 minutes for its largest unit (lane logic alone is 92.3 plus overhead; moving server-streams into the base+Stryker unit would only end that unit, which starts after Stability, about 20 minutes later), so the plan stays and the bound was raised from 110 to 145 minutes (board-61).",
+  "about": "Measured minutes per mutation package (or part) on int21h-ws, from village-hall/ci main #53 (EXTENDED=true MUTATION_FULL=true, 7ed6f22, 18 Dec 2026). A lane's minutes are the sum of its packages' rows (ci/quality.json mutation_go.lanes) and each lane is a unit of the Jenkinsfile's FULL_MUTATION, as Stryker is; no unit is over max_unit_minutes of them, since a phone takes about 1.8 times as long, and each unit's minutes plus unit_overhead_minutes are at most headroom_fraction of its bound (BOUND_MINUTES' mutation entry). Read by TestFullMutationUnitsAreBalancedFromTheLaneTable and TestFullMutationUnitsKeepHeadroomUnderTheirBound. Raw inputs: the build's console and ci-results/mutation/internal-*.json.",
+  "packages_about": "A row is ci/mutation.sh's covered run of the package ('covered run of ./<pkg> took Ns' in the console) plus gremlins' elapsed_time in the package's archived report (ci-results/mutation/internal-<pkg>.json). internal/server#streams had no covered run of its own in #53; as a unit of its own it has one, taken as long as #core's. Stryker is 'ci/mutation.sh: stryker over web/src/lib' to its 'MutationTestExecutor: Done in 43 minutes and 9 seconds' line.",
+  "max_unit_minutes": 45,
   "unit_overhead_minutes": 3.2,
   "unit_overhead_about": "A unit's run minutes less its rows' minutes in #53: logic 95.5 - 92.3 = 3.2 (22 packages), ops+cli 89.5 - 88.3 = 1.2, core+streams+cli-core 96.3 - 94.7 = 1.6, base+Stryker 61.6 - 60.2 = 1.4 (container start, gremlins' work copies, the unit's own gate); the largest is charged to every unit.",
   "headroom_fraction": 0.7,
@@ -116,8 +116,8 @@
       "basis": "covered run 61 s + gremlins 34.4 min"
     },
     "internal/server#streams": {
-      "minutes": 18.8,
-      "basis": "no covered run of its own (gremlins reuses #core's) + gremlins 18.8 min"
+      "minutes": 19.8,
+      "basis": "covered run 61 s (#core's) + gremlins 18.8 min"
     },
     "internal/server#ops": {
       "minutes": 43.3,

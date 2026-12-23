@@ -256,7 +256,7 @@ func TestUnitRunLeavesAPassingUnitAlone(t *testing.T) {
 // arrayTakeRE: take(n) straight on split's String[] result.
 var arrayTakeRE = regexp.MustCompile(`\.split\([^)]*\)\.take\(`)
 
-// unitRunWiringProblems: the shards, Vitest and the full mutation units run
+// unitRunWiringProblems: the shards, Vitest and the mutation units run
 // through unitSh, which runs ci/unitrun.sh and prints its summary to the console
 // and the build description; runUnit hands it the bound and reads an exit status
 // of 124 as the unit's own timeout.
@@ -270,12 +270,12 @@ func unitRunWiringProblems(jf string) []string {
 			problems = append(problems, where+" does not run through unitSh")
 		}
 	}
-	full := functionBody(jf, "def runFullMutation(Map plan) {")
-	if !strings.Contains(full, "body: { unitSh(script: fullTune + ") {
-		problems = append(problems, "the full mutation units do not run through unitSh")
+	unit := functionBody(jf, "Map mutationUnit(Map m, String lanes, String share, boolean diff) {")
+	if !strings.Contains(unit, "body: { unitSh(script: (diff ? ") {
+		problems = append(problems, "the mutation units do not run through unitSh")
 	}
-	if strings.Contains(full, "body: { sh(returnStatus: true, script: fullTune") {
-		problems = append(problems, "a full mutation unit still runs its command bare")
+	if strings.Contains(unit, "body: { sh(returnStatus: true, script: ") {
+		problems = append(problems, "a mutation unit still runs its command bare")
 	}
 	us := functionBody(jf, "int unitSh(Map m) {")
 	for _, want := range []string{
@@ -319,7 +319,7 @@ func TestJenkinsfileRunsTheHeavyUnitsThroughUnitRun(t *testing.T) {
 	expectProblems(t, jf, unitRunWiringProblems, map[string]string{
 		"a shard bare":         replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh ' + id)", "sh(returnStatus: true, script: 'ci/shard.sh ' + id)"),
 		"Vitest bare":          replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh vitest')", "sh(returnStatus: true, script: 'ci/shard.sh vitest')"),
-		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: fullTune + ", "body: { sh(returnStatus: true, script: fullTune + "),
+		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: (diff ? ", "body: { sh(returnStatus: true, script: (diff ? "),
 		"no console text":      replaceOnce(t, jf, "    echo text\n", ""),
 		"no description":       replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + lines", "def ignored = ' | ' + lines"),
 		"array take":           replaceOnce(t, jf, "' | ' + lines.join('; ')", "' | ' + text.split('\\n').take(5).join('; ')"),

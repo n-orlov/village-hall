@@ -103,7 +103,7 @@
 // file beside it) and stashes dist as web-dist. The shards, Image build, Release
 // dry run and Quality unstash it (`needs`); the shards and the image lanes do not
 // run when it failed.
-// The extended lane's units (Stability runs, Mutation diff, the full mutation
+// The extended lane's units (Stability runs and the mutation
 // units) unstash it as well, after Core: internal/server's UI tests need it.
 // ci/shard.sh and the release dry run (ci/release-build.sh) find the marker and
 // run no `npm run build`. Quality runs `npm ci` only because crap-ts and the
@@ -137,7 +137,7 @@
 // package's; the gate names only the unfinished ones as missing: "the package
 // never ran").
 //
-// Unit runs: the shards, Vitest and the full mutation units run
+// Unit runs: the shards, Vitest and the mutation units run
 // their command through unitSh, which runs it under ci/unitrun.sh with a bound
 // a little inside the try's own (the bound less the time checkout
 // and the image build used and 2 minutes). A command that outlives it is
@@ -194,24 +194,20 @@
 //      - Mutation (MUTATION, MUTATION_FULL, or the nightly of main: the
 //        timer, or EXTENDED=true on main), in one of three modes:
 //        - full (MUTATION_FULL=true, MUTATION_MODE=full, Sunday's nightly,
-//          or a nightly that cannot be incremental): five units (FULL_MUTATION
-//          below), each ci/mutation.sh over its own lanes of ci/quality.json
-//          into its own outdir, every lane in exactly one unit and Stryker in
-//          the unit with lane base; then the Mutation gate unit merges their
-//          reports and judges every package once (ci/mutation-merge.sh, lane
-//          all). Each gremlins runs nproc/4
-//          workers at GOMAXPROCS 2 (nproc/3 with three units, nproc/2 with at
-//          most two), so the four int21h-ws executes at once run nproc workers
-//          in all; Stryker, at the end of the last unit, runs nproc/2 test
-//          processes. Each unit is bound at 120 minutes (BOUND_MINUTES)
-//          under a hard memory cap (MUTATION_MEMORY), and predicted at most
-//          70 % of the bound from the minutes measured per package
-//          (ci/repocheck/testdata/mutation_lane_minutes.json). History: #242
-//          ran 12 workers at 81-99% CPU and its three units took 72-85
-//          minutes; #244 halved the workers; #55 (EXTENDED, 7ed6f22, the node
-//          shared with other builds) cut core+streams+cli-core at its
-//          110-minute bound 46 minutes into internal/cli#core, on #53's
-//          minutes at 81 to 88 % of the bound.
+//          or a nightly that cannot be incremental): one unit for each lane
+//          of ci/quality.json's mutation_go.lanes and one for Stryker
+//          (FULL_MUTATION below), each ci/mutation.sh into its own outdir,
+//          every lane in exactly one unit; then the Mutation gate unit merges
+//          their reports and judges every package once (ci/mutation-merge.sh,
+//          lane all). The Go units run on any pool node, the Stryker unit on
+//          amd64. No unit is over 45 minutes of the per-package minutes
+//          measured on int21h-ws
+//          (ci/repocheck/testdata/mutation_lane_minutes.json), so a phone,
+//          about 1.8 times as slow, ends well inside the 120-minute bound
+//          (BOUND_MINUTES). Each gremlins runs nproc/4 workers at GOMAXPROCS
+//          2; Stryker runs nproc/2 test processes. A Go unit has a hard
+//          memory cap that fits an 8 GB node (MUTATION_MEMORY), Stryker's
+//          keeps 12 GB (STRYKER_MEMORY).
 //        - incremental (the nightly's default, MUTATION_MODE=incremental):
 //          the reference is the last successful build of this job whose
 //          description says mutation(full). The Mutation plan unit copies
@@ -225,8 +221,10 @@
 //          input changed (go.mod, go.sum, the CI image, the scripts that run
 //          gremlins, mutation_go's packages, scopes or parts). The build's
 //          description says mutation(incremental: N run, M reused from #K).
-//        - diff (MUTATION=true on any other build): one unit, only the lines
-//          changed since a base, bound at 120 minutes (minutes when few packages
+//        - diff (MUTATION=true on any other build): only the lines changed
+//          since a base, in two units (DIFF_MUTATION), every Go lane on any
+//          pool node and Stryker on amd64, then the Mutation gate unit, each
+//          bound at 120 minutes (minutes when few packages
 //          changed; a changed internal/server still pays its covered suite
 //          run once). A branch or PR build diffs against the merge base with
 //          its target (origin/main, or CHANGE_TARGET), fetched into the
@@ -274,41 +272,42 @@ import groovy.transform.Field
 // that runs it samples the node's load, which the budget is judged by.
 @Field final String BUDGETED_PACKAGE = './internal/server'
 @Field boolean imageTarStashed = false  // the Image build lane stashed its image tars
-// Full mutation's units (see the header): every lane of ci/quality.json's
-// mutation_go.lanes in exactly one unit (ci/repocheck checks the union), and
-// lane base carries Stryker, which ci/mutation.sh runs after the unit's
-// gremlins. Balanced from the per-package minutes table
-// ci/repocheck/testdata/mutation_lane_minutes.json (TestFullMutationUnitsAre
-// BalancedFromTheLaneTable and TestFullMutationUnitsKeepHeadroomUnderTheir
-// Bound sum it over these units by ci/quality.json's lanes and fail on a unit
-// predicted past 70 % of the 120-minute bound, 84 minutes).
-// Minutes per lane, measured in #53 (EXTENDED, 7ed6f22), plus 3.2 a unit of
-// overhead: logic+streams 75.6, logic-rest+cli-core 82.3, ops+core 82.0, cli
-// 48.2, base+Stryker 63.4. Internal/server's parts are spread over the units
-// (at most two in one unit), so an incremental run with internal/server changed
-// runs them side by side where it can. dir is its outdir under
-// ci-results/mutation-units/.
-// Every mutation unit's hard memory cap (ci/run.sh's BOARD_CI_MEMORY, see the
-// header): its container's cgroup, swap included, so a mutant that runs away
-// is OOM-killed alone (go test exits 1: gremlins counts it KILLED) instead of
-// the host's global OOM killer picking anything on int21h-ws. A mutated
-// cli.test of #242 reached 54 GB (about 20 global OOMs since 10 Nov, every
-// full cli run). A normal unit peaks near 5.5 GB with 2 workers, nearly all
-// of it page cache of gremlins' work copies (anonymous memory under 0.5 GB,
-// and the cgroup reclaims page cache before it kills); 4 x 12 GB and the
-// Postgres testcontainers (outside the cap) leave the 64 GB host headroom.
-// A probe of internal/cli under 12g reproduced the runaway: the cgroup OOM
-// killer took that cli.test alone within 15 s
-// (CONSTRAINT_MEMCG) and gremlins went on, every mutant judged; in #244 a
-// runaway cli.test (12.3 GB anonymous) was killed the same way, with no
-// global OOM on the host.
-@Field final String MUTATION_MEMORY = 'BOARD_CI_MEMORY=12g'
+// Full mutation's units (see the header): one for each lane of
+// ci/quality.json's mutation_go.lanes, on any pool node, and Stryker in a unit
+// of its own on amd64 (it was not measured on a phone). No unit is over 45
+// recorded minutes (ci/repocheck/testdata/mutation_lane_minutes.json, measured
+// on int21h-ws; TestFullMutationUnitsAreBalancedFromTheLaneTable sums it over
+// these units), since a phone takes about 1.8 times as long as the laptop;
+// lane logic was cut for it (internal/tasks is a lane of its own). dir is its
+// outdir under ci-results/mutation-units/.
+// Memory caps (ci/run.sh's BOARD_CI_MEMORY): the container's cgroup, swap
+// included, so a mutant that runs away is OOM-killed alone (go test exits 1:
+// gremlins counts it KILLED) instead of the node's global OOM killer picking
+// anything on it. A mutated cli.test of #242 reached 54 GB (about 20 global
+// OOMs since 10 Nov, every full cli run). A Go unit's cap fits an 8 GB node
+// with room for the node's own processes: a normal unit's anonymous memory
+// stays under 0.5 GB, the rest up to 5.5 GB being page cache of gremlins' work
+// copies, which the cgroup reclaims before it kills. Stryker's unit keeps
+// 12 GB, on amd64. The Postgres testcontainers are outside the caps.
+@Field final String MUTATION_MEMORY = 'BOARD_CI_MEMORY=5g'
+@Field final String STRYKER_MEMORY = 'BOARD_CI_MEMORY=12g'
 @Field final List FULL_MUTATION = [
-  [name: 'Mutation logic+streams', dir: 'logic', lanes: 'logic,server-streams'],
-  [name: 'Mutation logic-rest+cli-core', dir: 'logic-rest', lanes: 'logic-rest,cli-core'],
-  [name: 'Mutation ops+core', dir: 'server-ops', lanes: 'server-ops,server-core'],
+  [name: 'Mutation base', dir: 'base', lanes: 'base'],
+  [name: 'Mutation logic', dir: 'logic', lanes: 'logic'],
+  [name: 'Mutation tasks', dir: 'tasks', lanes: 'tasks'],
+  [name: 'Mutation logic-rest', dir: 'logic-rest', lanes: 'logic-rest'],
+  [name: 'Mutation server-ops', dir: 'server-ops', lanes: 'server-ops'],
+  [name: 'Mutation server-streams', dir: 'server-streams', lanes: 'server-streams'],
+  [name: 'Mutation server-core', dir: 'server-core', lanes: 'server-core'],
   [name: 'Mutation cli', dir: 'cli', lanes: 'cli'],
-  [name: 'Mutation base+Stryker', dir: 'base', lanes: 'base'],
+  [name: 'Mutation cli-core', dir: 'cli-core', lanes: 'cli-core'],
+  [name: 'Mutation Stryker', dir: 'stryker', lanes: 'stryker'],
+]
+// Diff mode's units: the changed lines of every Go lane on any pool node, and
+// Stryker on amd64.
+@Field final List DIFF_MUTATION = [
+  [name: 'Mutation diff', dir: 'diff', lanes: 'go'],
+  [name: 'Mutation diff Stryker', dir: 'diff-stryker', lanes: 'stryker'],
 ]
 
 // @NonCPS: timingReport (@NonCPS) calls it for an attempt still running, and a
@@ -1198,53 +1197,6 @@ Map mutationPlan() {
   return plan
 }
 
-// Full mutation's units, then the gate over their union (see the header).
-// With an incremental plan, only the units it gives work run, each over the
-// lane list it names, and the gate also merges the reports it reused.
-def runFullMutation(Map plan) {
-  def selected = FULL_MUTATION.findAll { plan == null || plan['group.' + it.dir] }
-  // Thread budget (see the header): nproc/4 workers per unit with four units
-  // or more (the four int21h-ws runs at once make nproc), nproc/3 with three, nproc/2 with
-  // at most two. Stryker (lane base's unit, after its gremlins) gets half
-  // the threads, beside the other units' gremlins.
-  String share = selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'
-  String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +
-                    ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'
-  def branches = [:]
-  selected.each { m ->
-    String lanes = plan == null ? m.lanes : plan['group.' + m.dir]
-    def u = [name: m.name, kind: 'mutation',
-             needs: ['web-dist'],
-             body: { unitSh(script: fullTune + " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") }]
-    branches[u.name] = unitBranch(u)
-  }
-  if (branches) {
-    parallel branches
-  }
-  // Runs whatever the units' results: a unit that left no reports fails here
-  // as a missing report of every package it owned, and the CI summary still
-  // gets one verdict.
-  def gate = [name: 'Mutation gate', minutes: 15,
-              body: {
-                def stashes = selected.collect { it.name } + (plan == null ? [] : ['Mutation plan'])
-                stashes.each { name ->
-                  try {
-                    unstash 'res-' + slug(name)
-                  } catch (Throwable e) {
-                    echo "no results stashed for ${name}"
-                  }
-                }
-                def dirs = selected.collect { 'ci-results/mutation-units/' + it.dir } + (plan == null ? [] : ['ci-results/mutation-ref'])
-                unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))
-              }]
-  // No stage of its own: it runs inside the declarative Mutation stage, and its
-  // catchError marks that stage red (a stage nested in it would take the mark
-  // and leave the Mutation stage green).
-  catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-    runUnit(gate)
-  }
-}
-
 // A unit as a parallel branch: its failure fails the stage and the build,
 // never the sibling branches.
 def unitBranch(Map u) {
@@ -1436,6 +1388,99 @@ List runStability() {
   return units.collect { it.name }
 }
 
+// One mutation unit: ci/mutation.sh over lanes into its own outdir. Stryker's
+// runs on amd64 under its own cap, with half the threads of its node; a Go
+// unit runs on any pool node, with share of the node's threads as gremlins
+// workers at GOMAXPROCS 2 each: a quarter in full mode, where the two
+// executors of a phone, and the four of int21h-ws, then run about nproc
+// threads in all, and half for diff mode's one Go unit. In diff mode the run
+// is held to the lines changed since mutationBase, which the unit's prepare
+// sets before its body runs.
+Map mutationUnit(Map m, String lanes, String share, boolean diff) {
+  boolean stryker = m.lanes == 'stryker'
+  String tune = stryker ?
+      STRYKER_MEMORY + ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))' :
+      MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2'
+  return [name: m.name, kind: 'mutation', label: stryker ? amd64Label() : poolLabel(),
+          needs: ['web-dist'],
+          body: { unitSh(script: (diff ? "BOARD_MUTATION_DIFF=${mutationBase} " : '') + tune +
+                                 " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") }]
+}
+
+// The mutation units side by side.
+def runMutationUnits(List units) {
+  def branches = [:]
+  units.each { u -> branches[u.name] = unitBranch(u) }
+  if (branches) {
+    parallel branches
+  }
+}
+
+// What the Mutation gate reads: the results of the units, those that left any.
+def unstashMutation(List names) {
+  names.each { name ->
+    try {
+      unstash 'res-' + slug(name)
+    } catch (org.jenkinsci.plugins.workflow.steps.FlowInterruptedException e) {
+      // An abort is no missing stash.
+      throw e
+    } catch (Throwable e) {
+      echo "no results stashed for ${name}"
+    }
+  }
+}
+
+// Full mutation's units, then the gate over their union (see the header).
+// With an incremental plan, only the units it gives work run, each over the
+// lane list it names, and the gate also merges the reports it reused.
+def runFullMutation(Map plan) {
+  def selected = FULL_MUTATION.findAll { plan == null || plan['group.' + it.dir] }
+  def units = []
+  selected.each { m ->
+    units << mutationUnit(m, plan == null ? m.lanes : plan['group.' + m.dir], '4', false)
+  }
+  runMutationUnits(units)
+  // Runs whatever the units' results: a unit that left no reports fails here
+  // as a missing report of every package it owned, and the CI summary still
+  // gets one verdict.
+  def gate = [name: 'Mutation gate', minutes: 15,
+              body: {
+                unstashMutation(selected.collect { it.name } + (plan == null ? [] : ['Mutation plan']))
+                def dirs = selected.collect { 'ci-results/mutation-units/' + it.dir } + (plan == null ? [] : ['ci-results/mutation-ref'])
+                unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))
+              }]
+  // No stage of its own: it runs inside the declarative Mutation stage, and its
+  // catchError marks that stage red (a stage nested in it would take the mark
+  // and leave the Mutation stage green).
+  catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+    runUnit(gate)
+  }
+}
+
+// Diff mode's two units (see the header), then the gate over both.
+def runDiffMutation() {
+  def units = []
+  DIFF_MUTATION.each { m ->
+    Map u = mutationUnit(m, m.lanes, '2', true)
+    u.prepare = {
+      mutationBase = mutationDiffBase()
+      currentBuild.description = currentBuild.description.replaceAll('mutation\\(diff[^)]*\\)', "mutation(diff ${mutationBase.take(7)})")
+    }
+    units << u
+  }
+  runMutationUnits(units)
+  def gate = [name: 'Mutation gate', minutes: 15,
+              prepare: { mutationBase = mutationDiffBase() },
+              body: {
+                unstashMutation(DIFF_MUTATION.collect { it.name })
+                def dirs = DIFF_MUTATION.collect { 'ci-results/mutation-units/' + it.dir }
+                unitStep("BOARD_MUTATION_DIFF=${mutationBase} ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json " + dirs.join(' '))
+              }]
+  catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+    runUnit(gate)
+  }
+}
+
 // The results of every unit of the map that stashed any, into this workspace.
 // A unit that left none (it never got a node, or its agent was lost before the
 // partial stash) is named; its failure has failed the build already.
@@ -1494,7 +1539,7 @@ pipeline {
     booleanParam(name: 'MUTATION', defaultValue: false,
                  description: 'Mutation testing in diff mode: only the lines changed since the merge base with main (on main: since HEAD~1), after Core (beside Stability if extended)')
     booleanParam(name: 'MUTATION_FULL', defaultValue: false,
-                 description: 'Full mutation testing: every package and Stryker in five parallel units and one gate (120-minute bound per unit), as the nightly build of main does on Sundays')
+                 description: 'Full mutation testing: a unit per lane of ci/quality.json and one for Stryker, side by side, and one gate (120-minute bound per unit), as the nightly build of main does on Sundays')
     choice(name: 'MUTATION_MODE', choices: ['incremental', 'full'],
            description: 'Mutation of the nightly of main (the timer, or EXTENDED=true on main): incremental reuses the last full run\'s reports of every package no change since could reach and runs the rest (full on Sundays, with no full run to reuse, or when a shared input changed); full runs every package')
   }
@@ -1641,10 +1686,6 @@ pipeline {
           }
           steps {
             script {
-              // The worker and CPU split is read by ci/mutation.sh before it
-              // scrubs BOARD_*, and ci/run.sh forwards only BOARD_* into its
-              // container.
-              String tune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / 2 )) BOARD_MUTATION_TEST_CPU=2'
               if (env.CI_MUTATION_MODE == 'incremental') {
                 def plan = mutationPlan()
                 if (plan.mode == 'incremental') {
@@ -1659,20 +1700,7 @@ pipeline {
               } else if (env.CI_MUTATION_MODE == 'full') {
                 runFullMutation(null)
               } else {
-                def u = [name: 'Mutation diff', kind: 'mutation',
-                         needs: ['web-dist'],
-                         prepare: {
-                           mutationBase = mutationDiffBase()
-                           currentBuild.description = currentBuild.description.replaceAll('mutation\\(diff[^)]*\\)', "mutation(diff ${mutationBase.take(7)})")
-                         },
-                         body: {
-                           unitStep("BOARD_MUTATION_DIFF=${mutationBase} " + tune +
-                                    ' ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all')
-                         }]
-                // The declarative Mutation stage is its stage: a red unit marks it.
-                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-                  runUnit(u)
-                }
+                runDiffMutation()
               }
             }
           }

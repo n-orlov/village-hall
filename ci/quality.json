@@ -73,8 +73,10 @@
             ],
             "logic": [
                 "internal/checkin",
-                "internal/tasks",
                 "internal/leases"
+            ],
+            "tasks": [
+                "internal/tasks"
             ],
             "logic-rest": [
                 "internal/asks",

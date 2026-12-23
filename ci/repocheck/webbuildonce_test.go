@@ -74,12 +74,8 @@ func webBuildOnceProblems(jf string) []string {
 	if !strings.Contains(functionBody(jf, "Map stabilityUnit(int i, String settings) {"), "kind: 'stability', label: poolLabel(), needs: ['web-dist'],") {
 		problems = append(problems, "the Stability units do not unstash web-dist")
 	}
-	mutation, _ := jenkinsStage(jf, "Mutation")
-	if !strings.Contains(functionBody(jf, "def runFullMutation(Map plan) {"), "kind: 'mutation',\n             needs: ['web-dist'],") {
-		problems = append(problems, "the full mutation units do not unstash web-dist")
-	}
-	if !strings.Contains(mutation, "name: 'Mutation diff', kind: 'mutation',\n                         needs: ['web-dist'],") {
-		problems = append(problems, "Mutation diff does not unstash web-dist")
+	if !strings.Contains(functionBody(jf, "Map mutationUnit(Map m, String lanes, String share, boolean diff) {"), "kind: 'mutation', label: stryker ? amd64Label() : poolLabel(),\n          needs: ['web-dist'],") {
+		problems = append(problems, "the mutation units do not unstash web-dist")
 	}
 	branch := functionBody(jf, "def unitMarkingStage(Map u) {")
 	if !strings.Contains(branch, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }") ||
@@ -121,10 +117,8 @@ func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 			"needs: ['web-dist'], prepare: { unstashResults(mapped) },", "needs: [], prepare: { unstashResults(mapped) },"),
 		"a Stability that does not unstash the web build": replaceOnce(t, jf,
 			"kind: 'stability', label: poolLabel(), needs: ['web-dist'],", "kind: 'stability', label: poolLabel(),"),
-		"a full mutation unit that does not unstash the web build": replaceOnce(t, jf,
-			"kind: 'mutation',\n             needs: ['web-dist'],\n             body:", "kind: 'mutation',\n             body:"),
-		"a Mutation diff that does not unstash the web build": replaceOnce(t, jf,
-			"kind: 'mutation',\n                         needs: ['web-dist'],", "kind: 'mutation',"),
+		"a mutation unit that does not unstash the web build": replaceOnce(t, jf,
+			"needs: ['web-dist'],\n          body: { unitSh(script: (diff", "body: { unitSh(script: (diff"),
 		"a Web UI unit that stashes nothing": replaceOnce(t, jf,
 			"stash name: 'web-dist', includes: 'internal/webui/dist/**'", "stash name: 'web-dist', includes: 'nothing/**'"),
 		"a second build in a shard": replaceOnce(t, jf,

@@ -103,8 +103,8 @@ func TestJenkinsfileMutationUnitRunsUnderTheAttemptRunID(t *testing.T) {
 			t.Errorf("Jenkinsfile lacks %s", want)
 		}
 	}
-	if !strings.Contains(jf, " ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all") {
-		t.Error("the Mutation unit no longer runs ci/mutation.sh through ci/run.sh")
+	if !strings.Contains(jf, " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") {
+		t.Error("the mutation units no longer run ci/mutation.sh through ci/run.sh")
 	}
 }
 

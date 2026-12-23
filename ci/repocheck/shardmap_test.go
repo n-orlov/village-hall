@@ -38,6 +38,8 @@ type mapScenario struct {
 	// Extended runs the extended lane's stability and full mutation units
 	// instead of the map.
 	Extended bool `json:"extended"`
+	// Diff runs diff mode's mutation units and gate instead of the map.
+	Diff bool `json:"diff"`
 }
 
 type mapUnit struct {

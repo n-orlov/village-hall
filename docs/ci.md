@@ -929,10 +929,10 @@ still runs both legs.
 A unit that fails the build also draws the stage it runs in red (FAILURE) in the
 stage view: `catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')` marks the
 nearest enclosing stage. The toolchain publish units, Web UI, every lane and shard of
-the map, the three Stability runs and the full Mutation units run in a stage of their own that `unitBranch` opens around
+the map, the three Stability runs and the mutation units run in a stage of their own that `unitBranch` opens around
 `unitMarkingStage`, which holds that `catchError`; Quality and the report's
 `ci/flakygate.sh` step have their own `catchError`. A unit run straight in a
-declarative stage (Mutation diff and Mutation gate in Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
+declarative stage (Mutation gate in Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
 no stage of its own: a stage nested in the declarative one took the mark and left the
 declarative stage green, so Perf's failure in build 463 drew every stage green.
 `ci/repocheck` `TestFailingUnitsMarkTheirStage` names each of these units and fails when
@@ -946,7 +946,7 @@ fails it by that unit's name.
 
 ### Unit runs: `ci/unitrun.sh`
 
-The shards, the Vitest lane and the full mutation units run their command
+The shards, the Vitest lane and the mutation units run their command
 through `unitSh` in the `Jenkinsfile`, which calls `ci/unitrun.sh <unit name>
 <bound seconds> <results dir> -- <command>`. The script runs the command under
 `timeout(1)` with a bound a little inside the try's own (`tryUnit`
@@ -1170,7 +1170,7 @@ How long a build takes depends on how many of the pool's executors are free:
 |---|---|---|
 | Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
 | Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, beside Mutation | `EXTENDED=true` or the nightly timer |
-| Mutation | one unit (diff), five units and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
+| Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
 | Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when all three Stability units passed | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
@@ -1200,7 +1200,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   identity.
   The shards, Image build, Release dry run and Quality unstash it (`needs:
   ['web-dist']`); the shards and the image lanes do not run when it did not pass (Quality then names their missing results). The extended lane's units
-  (the three Stability runs, Mutation diff and every full
+  (the three Stability runs and every
   mutation unit) unstash it too, because `internal/server`'s UI tests fail without the real
   build; they run after Core, so no signal is needed. With the marker and
   an `index.html` present, `ci/shard.sh`, `ci/suite.sh` and the Release dry run lane
@@ -1278,90 +1278,68 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     numbers, never loosened.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
-  - *diff* (`MUTATION=true`): only the lines changed since a base, in one
-    unit bound at 120 minutes (`BOARD_MUTATION_DIFF=<base>`). The base is the merge base
+  - *diff* (`MUTATION=true`): only the lines changed since a base
+    (`BOARD_MUTATION_DIFF=<base>`), in two units side by side, each bound at 120
+    minutes: `Mutation diff`, every Go lane (`ci/mutation.sh`'s lane `go`) on any
+    pool node, and `Mutation diff Stryker` (lane `stryker`) on amd64; then the
+    Mutation gate unit, `ci/mutation-merge.sh`, judges both with
+    `ci/mutationgate -diff`. The base is the merge base
     with `origin/<CHANGE_TARGET, or main>` (fetched into the workspace first,
     because the multibranch checkout fetches only the built branch), and `HEAD~1`
     on `main` itself, where the merge base would be `HEAD`. A package with no
     mutant passes; one with mutants keeps the 80 efficacy floor; Stryker runs
-    only if `web/src/lib` changed.
+    only if `web/src/lib` changed (its unit otherwise says `stryker: unchanged`,
+    which the gate reports as `not run`; a Stryker unit that left no verdict fails).
   - *full* (`MUTATION_FULL=true`, `MUTATION_MODE=full`, Sunday's nightly, or a
-    nightly that cannot be incremental): every package
-    plus Stryker in five units (`FULL_MUTATION` in the Jenkinsfile), each
-    `ci/run.sh ci/mutation.sh ci-results/mutation-units/<dir> ci/quality.json
-    <lane>,<lane>` over its own lanes of `mutation_go.lanes` (every lane in exactly
-    one unit, Stryker with lane `base`), then the Mutation gate unit,
-    `ci/mutation-merge.sh`, which merges their reports into `ci-results/mutation`
-    and judges every package once. The split is `logic,server-streams`,
-    `logic-rest,cli-core`, `server-ops,server-core`, `cli` and `base` (with
-    Stryker), predicted at about 76, 82, 82, 48 and 63 minutes, each at most
-    70 % of the 120-minute bound of a mutation unit (84 minutes); no unit holds
-    all three `internal/server` parts. History: #325's three units (65.8, 74.8 and 59.4 minutes) were
-    balanced from a per-lane table; #638 (EXTENDED, the first full run of the
-    Backlog phase) took 108 (cut at the bound, `internal/server#ops`
-    unfinished, six small packages never run, so the gate failed on seven
-    missing reports), 95 and 106 minutes, because the work had grown to about
-    320 unit-minutes (`internal/tasks` 27, Stryker 59), more than three units
-    of 110. #55 (EXTENDED, 7ed6f22, the node shared with other builds) cut
-    `server-core,server-streams,cli-core` at its 110-minute bound 46 minutes
-    into `internal/cli#core` (its report missing, so the gate failed with no
-    failing test), with `logic` at 108 and `server-ops,cli` at 102 minutes;
-    #53, the same sha, had run the units at 81 to 88 % of 110. The work is
-    about 335 unit-minutes, which fits no four units at 70 % of 120, so the
-    `logic` lane is cut in two (`logic`: `checkin`, `tasks` and `leases`;
-    `logic-rest`: the other logic packages). The prediction is the committed table of
-    minutes per package (or part) measured in #53, in
-    `ci/repocheck/testdata/mutation_lane_minutes.json`: a row is
-    `ci/mutation.sh`'s covered run plus gremlins' `elapsed_time` in the
-    package's archived report, a lane the sum of its packages'
-    rows, Stryker its own run, and every unit is charged 3.2 minutes of
-    overhead (the largest of #53's units, logic's). Its per-lane minutes:
-    logic 53.6, logic-rest 38.7, server-ops 43.3, cli 45.0, server-core 35.5, server-streams
-    18.8, cli-core 40.4, base 17.0, Stryker 43.2.
-    `TestFullMutationUnitsAreBalancedFromTheLaneTable` sums the table over
-    `FULL_MUTATION`, and fails on a unit predicted over 70 % of the bound
-    of a mutation unit (`BOUND_MINUTES`), a lane in no unit or two, a package in two
-    lanes or with no row, a row no lane holds, other than five units, or all
-    three parts of `internal/server` in one unit;
-    `TestFullMutationUnitsKeepHeadroomUnderTheirBound` fails on the old
-    110-minute bound, on `internal/cli#core` moved into any other unit, and
-    on `internal/cli#core` and `#streams` 1.3 times slower. An EXTENDED build
-    re-measures it. Each runs `nproc / 4` gremlins
-    workers at GOMAXPROCS 2 per worker (`BOARD_MUTATION_WORKERS`,
-    `BOARD_MUTATION_TEST_CPU`; `nproc / 3` with three units, `nproc / 2` when
-    at most two run), `nproc` workers in all on the four `int21h-ws` runs at
-    once, at `nice 10`, under the 120-minute bound; Stryker, at the end of the
-    unit with lane `base`, runs `nproc / 2` test processes at `nice 10`
+    nightly that cannot be incremental): one unit for each lane of
+    `mutation_go.lanes` and one for Stryker (`FULL_MUTATION` in the
+    Jenkinsfile), each `ci/run.sh ci/mutation.sh
+    ci-results/mutation-units/<lane> ci/quality.json <lane>` into its own outdir;
+    then the Mutation gate unit, `ci/mutation-merge.sh`, which merges their
+    reports into `ci-results/mutation` and judges every package once. The nine Go
+    units run on any pool node, the Stryker unit on amd64 (Stryker was not
+    measured on a phone). No unit is over **45 recorded minutes**, because a
+    phone takes about 1.8 times as long as `int21h-ws`, where the minutes were
+    measured: `base` 17.0, `logic` (`checkin`, `leases`) 20.2, `tasks` 33.4,
+    `logic-rest` 38.7, `server-ops` 43.3, `server-streams` 19.8, `server-core`
+    35.5, `cli` 45.0, `cli-core` 40.4 and Stryker 43.2. A lane over it is cut by
+    package (`tasks` was cut out of `logic`). The minutes are the committed table
+    `ci/repocheck/testdata/mutation_lane_minutes.json`, measured in #53: a row
+    is `ci/mutation.sh`'s covered run plus gremlins' `elapsed_time` in the
+    package's archived report, a lane the sum of its packages' rows, Stryker its
+    own run; `internal/server#streams` is charged a covered run too, since it is
+    a unit of its own. `TestFullMutationUnitsAreBalancedFromTheLaneTable` sums
+    the table over `FULL_MUTATION` and fails on a unit over 45 minutes, on a
+    package of `mutation_go.packages` (or a part of one) in no unit or in two,
+    on a lane in no unit or two, and on a package with no row;
+    `TestFullMutationUnitsKeepHeadroomUnderTheirBound` also holds each unit, with
+    3.2 minutes of overhead, to 70 % of the 120-minute bound. An EXTENDED build
+    re-measures the table.
+    Each Go unit runs `nproc / 4` gremlins workers at GOMAXPROCS 2 per worker
+    (`BOARD_MUTATION_WORKERS`, `BOARD_MUTATION_TEST_CPU`), so a phone's two
+    executors, and the four of `int21h-ws`, run about `nproc` threads in all,
+    at `nice 10`; diff mode's one Go unit runs `nproc / 2`. Stryker runs
+    `nproc / 2` test processes at `nice 10`
     (`BOARD_MUTATION_STRYKER_CONCURRENCY`, read by `web/stryker.config.mjs` as
     `STRYKER_CONCURRENCY`; Stryker's own default is one per CPU less one).
     Stryker's Vitest config (`web/vitest.mutation.config.ts`) leaves out
     `src/bundle.test.ts`: that test runs a production build, which in a Stryker sandbox
     holds the instrumented `src/lib` and is over the entry-chunk cap by construction.
     The Web UI unit still runs it, and the mutated scope is unchanged.
-    A worker is busy only about half the time (compiling its mutant, waiting
-    for its Postgres testcontainers), so 12 workers keep about `nproc` threads
-    busy: #242 ran the CPU 81 to 99 % busy (load 20 to 30, peak 44.6) and its
-    units took 72 to 85 minutes. #244 tried `nproc / (2 × units)`, 2 workers
-    per unit: the CPU fell to 30 to 45 % busy (load 5 to 8), each package of
-    the streams+cli unit took about 1.4 times as long, and that unit hit its
-    110-minute limit, so the split went back to `nproc / 3` (and, with four units, `nproc / 4`: the host's total stays `nproc`).
-    Every mutation unit (diff mode's too) runs under a hard memory cap of 12 GB
-    (`MUTATION_MEMORY` in the Jenkinsfile: `ci/run.sh`'s `BOARD_CI_MEMORY`,
-    `docker run --memory=12g --memory-swap=12g`). A mutant that allocates
-    without bound is then OOM-killed inside its unit's cgroup, alone: `go test`
-    reports `signal: killed` and exits 1, which gremlins counts as KILLED, as
-    it would any failing test. Without the cap a mutated `cli.test` of #242
-    grew to 54 GB and set off the host's global OOM killer, about 20 times
-    since 10 Nov 2026, which may kill anything on `int21h-ws` (a ralphd run,
-    the Jenkins agent). A normal unit stays far below it: a probe of `internal/cli` with 2 workers
-    peaked near 5.5 GB, nearly all of it page cache of gremlins' work copies
-    (anonymous memory under 0.5 GB), and its runaway mutant hit the cap within
-    15 s and was killed alone (`CONSTRAINT_MEMCG`) while gremlins went on; in
-    #244 a runaway `cli.test` (12.3 GB anonymous) was killed the same way, with
-    no global OOM on the host. The
-    Postgres testcontainers a unit starts through the docker socket are
-    outside its cgroup. `GOMEMLIMIT` is not set: it is a soft limit that makes
-    a runaway collect harder rather than stop.
+    Every mutation unit runs under a hard memory cap
+    (`ci/run.sh`'s `BOARD_CI_MEMORY`, `docker run --memory --memory-swap`):
+    5 GB for a Go unit (`MUTATION_MEMORY` in the Jenkinsfile), which fits an 8 GB
+    node, and 12 GB for Stryker's (`STRYKER_MEMORY`), on amd64. A mutant that
+    allocates without bound is then OOM-killed inside its unit's cgroup, alone:
+    `go test` reports `signal: killed` and exits 1, which gremlins counts as
+    KILLED, as it would any failing test. Without the cap a mutated `cli.test` of
+    #242 grew to 54 GB and set off the host's global OOM killer, about 20 times
+    since 10 Nov 2026. A normal unit stays far below the cap: a probe of
+    `internal/cli` with 2 workers peaked near 5.5 GB, nearly all of it page cache
+    of gremlins' work copies, which the cgroup reclaims before it kills
+    (anonymous memory under 0.5 GB). The Postgres testcontainers a unit starts
+    through the docker socket are outside its cgroup. `GOMEMLIMIT` is not set: it
+    is a soft limit that makes a runaway collect harder rather than stop.
     `ci/mutation.sh` caps one mutant at about 5 minutes (its header): #233's
     single full unit spent two of its four hours on seven hanging
     `internal/server` mutants. #235 (four units, three of them waiting for the
@@ -1530,10 +1508,10 @@ the Jenkinsfile's own functions and its `cleanup` block under Groovy over who st
 Mutation side by side, then Perf, with the map's lanes and Quality after the map; the Perf unit (30 minutes, after the stability and mutation units, only when all three Stability runs passed, `perf.json` archived); the job shape (`agent none`, the three
 booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
-on `main` only); the Quality unit; the three Mutation modes (diff: one mutation
-unit over the lines changed since the merge base, `HEAD~1` on `main`; full: five
-mutation units whose lanes cover every lane exactly once, Stryker
-included, and the gate over all of them; incremental: the reference search, the
+on `main` only); the Quality unit; the three Mutation modes (diff: a Go unit and
+a Stryker unit over the lines changed since the merge base, `HEAD~1` on `main`,
+and the gate over both; full: a mutation unit for each lane of
+`mutation_go.lanes` and one for Stryker, and the gate over all of them; incremental: the reference search, the
 plan, the selected units and the gate over them and the reused reports) and that
 Mutation runs only for `MUTATION`, `MUTATION_FULL` or the nightly of `main`; that the job
 never releases; the reports, the badges and `notifyTelegram`. Each property has
@@ -1545,7 +1523,9 @@ build.
 `ci/repocheck/extendedlane_test.go` runs the `Jenkinsfile`'s own `runStability`
 and `runFullMutation`: the three Stability runs are units of their own on the
 pool under the 60-minute bound, the third at `-parallel 1`, and neither they nor
-the mutation units wait for another; it also runs each unit's command line
+the mutation units wait for another. It runs `runDiffMutation` too: the Go
+mutation units take any pool node under a cap that fits an 8 GB node, Stryker's is
+a unit of its own on amd64; it also runs each unit's command line
 against a stub `ci/stability.sh`.
 
 ## Release
@@ -1743,13 +1723,14 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   every file outside the part excluded, with its own report
   (`internal-server-ops.json`) and its own judgement against the same floor.
   `mutation_go.lanes` partitions the packages' units into lanes (a unit in no
-  lane, or two, fails `ci/mutationgate`). Jenkins' full mode runs five units,
-  each over a comma-separated list of lanes; a list may also name single units
+  lane, or two, fails `ci/mutationgate`). Jenkins' full mode runs one unit per
+  lane and one for Stryker; a list may also name single units
   (`internal/server#core`), which is how incremental mode runs only the stale
   ones (`ci/mutationgate -stale <ref>` lists them, exit 3 when every unit must
   run). A lane is also the way to run part of it by hand:
-  `ci/mutation.sh [outdir [config [lane]]]` runs one lane (default `all`; Stryker
-  also runs in `base`) and `ci/mutationgate -lane` judges only that lane's
+  `ci/mutation.sh [outdir [config [lane]]]` runs one lane or a comma-separated list
+  of them (default `all`, every package and Stryker; `go` is every package
+  without Stryker and `stryker` is Stryker alone) and `ci/mutationgate -lane` judges only that lane's
   reports; every lane writes into `ci-results/mutation/`, where `ci/quality.sh`
   judges them all. gremlins takes a
   package's per-mutant bound from the time of its covered `go test` run, which
@@ -1757,7 +1738,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   `GOFLAGS=-count=1`: the covered run is a real run, and `--timeout-coefficient
   60` multiplies the suite's real duration (without it every `internal/server`
   and `internal/cli` mutant timed out unjudged). The efficacy floor, `--timeout-coefficient 60` and the worker count
-  (`nproc / 3` workers at GOMAXPROCS 2 per full-mode unit and `nproc / 2` in diff mode in Jenkins) apply to every package alike; nothing is raised for the
+  (`nproc / 4` workers at GOMAXPROCS 2 per full-mode unit and `nproc / 2` in diff mode's Go unit in Jenkins) apply to every package alike; nothing is raised for the
   scoped ones. `ci/qualitycheck` reports a scope narrowed against the base as a
   loosening, like a dropped package.
   Counts come from the per-mutation statuses, since gremlins' summary fields

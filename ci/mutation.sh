@@ -27,12 +27,13 @@
 #                                             # several lanes in one run
 #
 # A lane is a group of packages that can be run on their own. In full mode the
-# Jenkinsfile runs three units in parallel, each one ci/mutation.sh over a
-# comma-separated list of lanes in its own outdir, and ci/mutation-merge.sh
-# judges the union of their reports; in diff mode one unit runs the lane "all"
-# restricted to the changed lines. The lane "all" (the default) is every
-# package plus Stryker. Stryker runs when the lane list holds "base" or "all",
-# and only then.
+# Jenkinsfile runs one unit for each lane of mutation_go.lanes, each one
+# ci/mutation.sh in its own outdir, and one more for Stryker, and
+# ci/mutation-merge.sh judges the union of their reports; in diff mode one unit
+# runs the lane "go" and another the lane "stryker", both restricted to the
+# changed lines. The lane "all" (the default) is every package plus Stryker,
+# "go" every package without Stryker, and "stryker" Stryker alone. Stryker runs
+# when the lane list holds "stryker" or is "all", and only then.
 # A package split into parts (mutation_go.parts) is run once per part, a part
 # written "internal/server#ops", with its own report and its own judgement.
 # A package's report is written as soon as that package finishes (to a .part
@@ -152,12 +153,23 @@ export GOFLAGS
 
 trap 'rm -f "$coefficient_cache"' EXIT
 
+# The Go lanes of the list: the lanes "go" (every package) and "stryker" (no
+# package) are this script's own, ci/mutationgate knows neither.
+golanes=
+for one in $(printf '%s' "$lane" | tr ',' ' '); do
+    case $one in
+    stryker) ;;
+    go) golanes=all ;;
+    *) golanes=${golanes:+$golanes,}$one ;;
+    esac
+done
+
 mkdir -p "$outdir"
 rm -f "$outdir/unit-verdict.txt" "$outdir/mutationgate.txt"
 
 # Every report of the lane goes, so a diff-mode run never leaves an older
 # full run's report of an unchanged unit behind.
-for pkg in $(go run ./ci/mutationgate -config "$config" -list -lane "$lane"); do
+for pkg in ${golanes:+$(go run ./ci/mutationgate -config "$config" -list -lane "$golanes")}; do
     rm -f "${outdir:?}/$(printf '%s' "$pkg" | tr '/#' '--').json" "${outdir:?}/$(printf '%s' "$pkg" | tr '/#' '--').json.part"
 done
 if [ -n "$diff_ref" ]; then
@@ -182,8 +194,11 @@ exec "$real_git" "\$@"
 EOF
     chmod +x "$shim/git"
 fi
-packages=$(go run ./ci/mutationgate -config "$config" -list -lane "$lane" ${diff_ref:+-diff "$diff_ref"})
-if [ -n "$diff_ref" ] && [ -z "$packages" ]; then
+packages=
+if [ -n "$golanes" ]; then
+    packages=$(go run ./ci/mutationgate -config "$config" -list -lane "$golanes" ${diff_ref:+-diff "$diff_ref"})
+fi
+if [ -n "$diff_ref" ] && [ -n "$golanes" ] && [ -z "$packages" ]; then
     echo "ci/mutation.sh: no measured Go file of lane $lane changed: no gremlins run"
 fi
 for pkg in $packages; do
@@ -219,11 +234,14 @@ status=0
 # which the build's CI summary page (ci/jenkins-report.sh) shows for the
 # mutation-go and stryker rows that a Core quality run defers. It only records
 # what this script already judged: the exit status is unchanged.
-go_verdict=passed
-go run ./ci/mutationgate -config "$config" -dir "$outdir" -lane "$lane" ${diff_ref:+-diff "$diff_ref"} \
-    > "$outdir/mutationgate.txt" 2>&1 || go_verdict=failed
-cat "$outdir/mutationgate.txt"
-[ "$go_verdict" = passed ] || status=1
+go_verdict="not run"
+if [ -n "$golanes" ]; then
+    go_verdict=passed
+    go run ./ci/mutationgate -config "$config" -dir "$outdir" -lane "$golanes" ${diff_ref:+-diff "$diff_ref"} \
+        > "$outdir/mutationgate.txt" 2>&1 || go_verdict=failed
+    cat "$outdir/mutationgate.txt"
+    [ "$go_verdict" != failed ] || status=1
+fi
 
 # The frontend: Stryker over web/src/lib (web/stryker.config.mjs), then the
 # per-module break from ci/quality.json (web/scripts/mutation/mutation.ts).
@@ -232,7 +250,7 @@ cat "$outdir/mutationgate.txt"
 stryker=no
 stryker_verdict="not run"
 case ",$lane," in
-*,all,*|*,base,*) stryker_lane=yes ;;
+*,all,*|*,stryker,*) stryker_lane=yes ;;
 *) stryker_lane=no ;;
 esac
 if [ -f web/stryker.config.mjs ] && [ "$stryker_lane" = yes ]; then
@@ -240,6 +258,9 @@ if [ -f web/stryker.config.mjs ] && [ "$stryker_lane" = yes ]; then
     if [ -n "$diff_ref" ] && git diff --quiet --merge-base "$diff_ref" -- web/src/lib; then
         echo "ci/mutation.sh: web/src/lib unchanged since the merge base with $diff_ref: no stryker run"
         stryker=no
+        # A unit of Stryker alone says so: ci/mutation-merge.sh tells it from a
+        # Stryker unit that left no verdict.
+        [ -n "$golanes" ] || stryker_verdict=unchanged
     fi
 fi
 if [ "$stryker" = yes ]; then

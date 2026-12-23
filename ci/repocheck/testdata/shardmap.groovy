@@ -1,5 +1,5 @@
 // Runs the Jenkinsfile's own runMap and publishBranches, and for an extended
-// scenario runStability and runFullMutation, with runUnit and the commands of
+// scenario runStability and runFullMutation (or runDiffMutation), with runUnit and the commands of
 // a unit's body replaced by recorders, over the scenarios of shardmap_test.go
 // and extendedlane_test.go, and prints one JSON result per scenario.
 // Arguments: the directory holding Jenkinsfile and scenarios.json. Groovy 2.4,
@@ -65,7 +65,11 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.results['Web UI'] = 'pass'
   def names = []
   def pinned = []
-  if (sc.extended) {
+  if (sc.diff) {
+    // runUnit is replaced, so no unit's prepare sets the base.
+    script.mutationBase = 'abc1234'
+    script.runDiffMutation()
+  } else if (sc.extended) {
     names = script.runStability().collect { it.toString() }
     script.runFullMutation(null)
   } else if (sc.plan != null) {

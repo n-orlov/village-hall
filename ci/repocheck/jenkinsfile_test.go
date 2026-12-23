@@ -725,6 +725,9 @@ func mutationGateProblems(stageBody string) []string {
 	return problems
 }
 
+// redDiffGate is diff mode's gate failing the build when red.
+const redDiffGate = "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)\n  }\n}\n\n// The results of every unit"
+
 // mutationModeProblems: how the Jenkinsfile picks the mutation mode, and what
 // the diff-mode unit and the base it diffs from look like (full mode is
 // fullMutationProblems, incremental mode incrementalMutationProblems).
@@ -743,16 +746,24 @@ func mutationModeProblems(jf string) []string {
 		"env.CI_MUTATION_MODE = mode ?: 'diff'",
 		"} else if (env.CI_MUTATION_MODE == 'full') {\n                runFullMutation(null)",
 		"ci-results/*.cdx.json, ci-results/mutation/*.json,",
-		// Diff mode: one mutation unit over the lines changed since the base.
-		"u = [name: 'Mutation diff', kind: 'mutation',",
-		"mutationBase = mutationDiffBase()",
-		`unitStep("BOARD_MUTATION_DIFF=${mutationBase} " + tune +`,
-		" ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all'",
-		"catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                  runUnit(u)",
+		// Diff mode: a Go unit and a Stryker unit over the lines changed since
+		// the base, then the gate over both.
+		"} else {\n                runDiffMutation()\n              }",
+		"[name: 'Mutation diff', dir: 'diff', lanes: 'go'],",
+		"[name: 'Mutation diff Stryker', dir: 'diff-stryker', lanes: 'stryker'],",
+		"Map u = mutationUnit(m, m.lanes, '2', true)",
+		"return [name: m.name, kind: 'mutation', label: stryker ? amd64Label() : poolLabel(),",
+		`(diff ? "BOARD_MUTATION_DIFF=${mutationBase} " : '') + tune +`,
+		"prepare: { mutationBase = mutationDiffBase() },",
+		`unitStep("BOARD_MUTATION_DIFF=${mutationBase} ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json "`,
+		redDiffGate,
 	} {
 		if !strings.Contains(jf, want) {
 			problems = append(problems, "lacks "+want)
 		}
+	}
+	if n := strings.Count(jf, "mutationBase = mutationDiffBase()"); n != 2 {
+		problems = append(problems, "the diff units and the diff gate do not each read the base: "+strconv.Itoa(n)+" reads, want 2")
 	}
 	// The diff base: the merge base with origin/<CHANGE_TARGET or main>
 	// (fetched first), HEAD~1 on main itself.
@@ -778,7 +789,8 @@ func mutationModeProblems(jf string) []string {
 // TestJenkinsfileMutationStageRunsTheMutationGate: the Mutation stage runs
 // after Core (Quality), beside Stability, is gated on CI_MUTATION and on
 // nothing else, picks full, incremental or diff mode from MUTATION_FULL,
-// MUTATION_MODE, MUTATION, EXTENDED on main and the timer, runs diff mode as one mutation unit over the lines changed since the
+// MUTATION_MODE, MUTATION, EXTENDED on main and the timer, runs diff mode as two mutation units (the Go lanes and
+// Stryker) over the lines changed since the
 // merge base with origin/<CHANGE_TARGET or main> (HEAD~1 on main), runs
 // `ci/run.sh ci/mutation.sh` as its command, and lets a red gate fail the build.
 func TestJenkinsfileMutationStageRunsTheMutationGate(t *testing.T) {
@@ -798,15 +810,17 @@ func TestJenkinsfileMutationStageRunsTheMutationGate(t *testing.T) {
 		"incremental with no reference":     replaceOnce(t, jf, "if (!env.CI_MUTATION_REF) {", "if (false) {"),
 		"every mutation run full":           replaceOnce(t, jf, "env.CI_MUTATION_MODE = mode ?: 'diff'", "env.CI_MUTATION_MODE = 'full'"),
 		"mutation on every build":           replaceOnce(t, jf, "env.CI_MUTATION = mode ? 'true' : 'false'", "env.CI_MUTATION = 'true'"),
-		"a diff unit with another limit":    replaceOnce(t, jf, "name: 'Mutation diff', kind: 'mutation',", "name: 'Mutation diff', kind: 'stability',"),
-		"a diff run over every line":        replaceOnce(t, jf, `"BOARD_MUTATION_DIFF=${mutationBase} " + tune +`, `"" + tune +`),
+		"a diff unit with another limit":    replaceOnce(t, jf, "return [name: m.name, kind: 'mutation',", "return [name: m.name, kind: 'stability',"),
+		"a diff run over every line":        replaceOnce(t, jf, `(diff ? "BOARD_MUTATION_DIFF=${mutationBase} " : '') + tune +`, `tune +`),
 		"a diff run with no base":           replaceOnce(t, jf, "mutationBase = mutationDiffBase()", "mutationBase = 'HEAD'"),
+		"a diff gate over every line":       replaceOnce(t, jf, `unitStep("BOARD_MUTATION_DIFF=${mutationBase} ci/run.sh ci/mutation-merge.sh`, `unitStep("ci/run.sh ci/mutation-merge.sh`),
+		"a diff run without Stryker":        replaceOnce(t, jf, "[name: 'Mutation diff Stryker', dir: 'diff-stryker', lanes: 'stryker'],", ""),
 		"a main build diffing from itself":  replaceOnce(t, jf, "git rev-parse HEAD~1", "git rev-parse HEAD"),
 		"a main build checked by branch":    replaceOnce(t, jf, "if (env.BRANCH_NAME == 'main') {\n    return", "if (env.BRANCH_NAME == 'dev') {\n    return"),
 		"a branch diffing from main only":   replaceOnce(t, jf, "env.CHANGE_TARGET ?: 'main'", "'main'"),
 		"a base that is the target's tip":   replaceOnce(t, jf, `git merge-base origin/${target} HEAD`, `git rev-parse origin/${target}`),
 		"a base never fetched":              replaceOnce(t, jf, "git fetch --no-tags --quiet origin +refs/heads/${target}:refs/remotes/origin/${target}", "true"),
-		"a red mutation gate that passes":   replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                  runUnit(u)", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n                  runUnit(u)"),
+		"a red mutation gate that passes":   replaceOnce(t, jf, redDiffGate, strings.Replace(redDiffGate, "buildResult: 'FAILURE'", "buildResult: 'SUCCESS'", 1)),
 		"reports that are not archived":     replaceOnce(t, jf, "ci-results/*.cdx.json, ci-results/mutation/*.json,", "ci-results/*.cdx.json,"),
 	})
 }
@@ -856,23 +870,27 @@ func fullMutationLanes(jf string) [][]string {
 	return units
 }
 
-// fullLaneProblems: the full-mode units' lanes partition ci/quality.json's
-// mutation_go.lanes, every lane in exactly one unit (so their union is every
-// unit of every package, which the gate judges with lane all), and the lane
-// base, whose unit runs Stryker, is one of them.
+// fullLaneProblems: full mode has one unit for each lane of ci/quality.json's
+// mutation_go.lanes, every lane in exactly one unit and alone in it (so their
+// union is every unit of every package, which the gate judges with lane all),
+// and one more unit for Stryker alone (the lane "stryker", which quality.json
+// does not define).
 func fullLaneProblems(units [][]string, lanes map[string][]string) []string {
 	var problems []string
-	if len(units) != 5 {
-		problems = append(problems, "full mode has "+strconv.Itoa(len(units))+" units, want 5")
+	if len(units) != len(lanes)+1 {
+		problems = append(problems, "full mode has "+strconv.Itoa(len(units))+" units, want "+strconv.Itoa(len(lanes)+1)+" (one per lane and Stryker)")
 	}
 	seen := map[string]int{}
 	for _, u := range units {
+		if len(u) != 1 {
+			problems = append(problems, "full mode runs lanes "+strings.Join(u, ",")+" in one unit")
+		}
 		for _, l := range u {
 			seen[l]++
 		}
 	}
 	for l, n := range seen {
-		if _, ok := lanes[l]; !ok {
+		if _, ok := lanes[l]; !ok && l != strykerLane {
 			problems = append(problems, "full mode runs lane "+l+", which ci/quality.json does not define")
 		}
 		if n > 1 {
@@ -884,12 +902,20 @@ func fullLaneProblems(units [][]string, lanes map[string][]string) []string {
 			problems = append(problems, "full mode runs no unit over lane "+l)
 		}
 	}
-	if seen["base"] != 1 {
-		problems = append(problems, "no full-mode unit runs the lane base, so Stryker is skipped")
+	for _, own := range []string{"all", "go", strykerLane} {
+		if _, ok := lanes[own]; ok {
+			problems = append(problems, "ci/quality.json defines the lane "+own+", which is ci/mutation.sh's own")
+		}
+	}
+	if seen[strykerLane] != 1 {
+		problems = append(problems, "no full-mode unit runs Stryker")
 	}
 	sort.Strings(problems)
 	return problems
 }
+
+// strykerLane is ci/mutation.sh's lane of Stryker alone.
+const strykerLane = "stryker"
 
 // groovyFunction returns the body of the Jenkinsfile's function whose
 // declaration line is decl, up to its closing brace at column 0.
@@ -904,13 +930,17 @@ func groovyFunction(jf, decl string) (string, bool) {
 
 // fullMutationProblems: full mode (MUTATION_FULL, MUTATION_MODE=full, or a
 // nightly that cannot be incremental) is runFullMutation(null): the
-// FULL_MUTATION units side by side, each `ci/mutation.sh` over its lanes into
-// its own outdir, a unit of kind mutation (bound at 120 minutes), nproc/4 gremlins workers
-// (nproc/3 with three units, nproc/2 when at most two run) at GOMAXPROCS 2 (nice 10 is
-// ci/mutation.sh's) under the hard memory cap MUTATION_MEMORY, then the
-// Mutation gate unit that merges and judges them with ci/mutation-merge.sh and
-// fails the build when red.
-var mutationMemoryRE = regexp.MustCompile(`\n@Field final String MUTATION_MEMORY = 'BOARD_CI_MEMORY=[1-9][0-9]?g'\n`)
+// FULL_MUTATION units side by side, each `ci/mutation.sh` over its lane into
+// its own outdir, a unit of kind mutation (bound at 120 minutes); a Go unit on
+// any pool node, with nproc/4 gremlins workers at GOMAXPROCS 2 (nice 10 is
+// ci/mutation.sh's) under a hard memory cap that fits an 8 GB node, Stryker's
+// on amd64 with nproc/2 test processes under its own cap; then the Mutation
+// gate unit that merges and judges them with ci/mutation-merge.sh and fails
+// the build when red.
+var (
+	mutationMemoryRE = regexp.MustCompile(`\n@Field final String MUTATION_MEMORY = 'BOARD_CI_MEMORY=[1-6]g'\n`)
+	strykerMemoryRE  = regexp.MustCompile(`\n@Field final String STRYKER_MEMORY = 'BOARD_CI_MEMORY=[1-9][0-9]?g'\n`)
+)
 
 func fullMutationProblems(jf string) []string {
 	var problems []string
@@ -922,65 +952,74 @@ func fullMutationProblems(jf string) []string {
 	if !ok {
 		return []string{"there is no runFullMutation(Map plan)"}
 	}
-	for _, want := range []string{
-		"String share = selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'",
-		"String fullTune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2' +\n                    ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'",
-		"selected.each { m ->",
-		"String lanes = plan == null ? m.lanes : plan['group.' + m.dir]",
-		"def u = [name: m.name, kind: 'mutation',\n",
-		"body: { unitSh(script: fullTune + \" ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'\") }]",
-		"parallel branches",
-		"def gate = [name: 'Mutation gate', minutes: 15,",
-		"unstash 'res-' + slug(name)",
-		"unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))",
-		"catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)",
+	unit, _ := groovyFunction(jf, "Map mutationUnit(Map m, String lanes, String share, boolean diff)")
+	side, _ := groovyFunction(jf, "def runMutationUnits(List units)")
+	for _, c := range []struct{ where, text, want string }{
+		{"runFullMutation", fn, "selected.each { m ->"},
+		{"runFullMutation", fn, "units << mutationUnit(m, plan == null ? m.lanes : plan['group.' + m.dir], '4', false)"},
+		{"runFullMutation", fn, "runMutationUnits(units)"},
+		{"runFullMutation", fn, "def gate = [name: 'Mutation gate', minutes: 15,"},
+		{"runFullMutation", fn, "unstashMutation(selected.collect { it.name }"},
+		{"runFullMutation", fn, "unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))"},
+		{"runFullMutation", fn, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)"},
+		{"mutationUnit", unit, "boolean stryker = m.lanes == 'stryker'"},
+		{"mutationUnit", unit, "STRYKER_MEMORY + ' BOARD_MUTATION_STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))' :"},
+		{"mutationUnit", unit, "MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=$(( $(nproc) / ' + share + ' )) BOARD_MUTATION_TEST_CPU=2'"},
+		{"mutationUnit", unit, "return [name: m.name, kind: 'mutation',"},
+		{"mutationUnit", unit, "label: stryker ? amd64Label() : poolLabel(),"},
+		{"mutationUnit", unit, "\" ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'\") }]"},
+		{"runMutationUnits", side, "parallel branches"},
 	} {
-		if !strings.Contains(fn, want) {
-			problems = append(problems, "runFullMutation lacks "+want)
+		if !strings.Contains(c.text, c.want) {
+			problems = append(problems, c.where+" lacks "+c.want)
 		}
 	}
-	if p, g := strings.Index(fn, "parallel branches"), strings.Index(fn, "def gate ="); p < 0 || g < p {
+	if p, g := strings.Index(fn, "runMutationUnits(units)"), strings.Index(fn, "def gate ="); p < 0 || g < p {
 		problems = append(problems, "the Mutation gate does not run after the full-mode units")
 	}
 	if !strings.Contains(jf, "@Field final Map BOUND_MINUTES = [shard: 20, stability: 60, mutation: 120]") {
 		problems = append(problems, "a mutation unit is not bound at 120 minutes")
 	}
 	if !mutationMemoryRE.MatchString(jf) {
-		problems = append(problems, "MUTATION_MEMORY sets no BOARD_CI_MEMORY cap in gigabytes")
+		problems = append(problems, "MUTATION_MEMORY sets no BOARD_CI_MEMORY cap that fits an 8 GB node")
 	}
-	if !strings.Contains(body, "String tune = MUTATION_MEMORY + ' BOARD_MUTATION_WORKERS=") {
-		problems = append(problems, "diff mode's unit runs without the memory cap")
+	if !strykerMemoryRE.MatchString(jf) {
+		problems = append(problems, "STRYKER_MEMORY sets no BOARD_CI_MEMORY cap in gigabytes")
 	}
 	if !strings.Contains(body, "} else if (env.CI_MUTATION_MODE == 'full') {\n                runFullMutation(null)\n              } else {") {
 		problems = append(problems, "the Mutation stage never runs full mode")
 	}
-	if n := strings.Count(body, "ci/mutation.sh ci-results/mutation ci/quality.json"); n != 1 {
-		problems = append(problems, "the Mutation stage runs ci/mutation.sh into ci-results/mutation "+strconv.Itoa(n)+" times, want once (diff mode)")
+	if strings.Contains(body, "ci/mutation.sh ci-results") {
+		problems = append(problems, "the Mutation stage runs ci/mutation.sh itself, outside the mutation units")
 	}
 	return problems
 }
 
-// TestFullMutationIsFiveUnitsOverEveryPackage: full mode is five parallel
-// units whose lanes cover ci/quality.json's mutation_go.lanes exactly once,
-// Stryker (lane base) included, judged together by one gate over lane all;
-// the lanes in turn cover every package, so the union is every package.
-func TestFullMutationIsFiveUnitsOverEveryPackage(t *testing.T) {
+// TestFullMutationIsOneUnitPerLaneAndStrykerOverEveryPackage: full mode is a
+// parallel unit for each lane of ci/quality.json's mutation_go.lanes and one
+// for Stryker, judged together by one gate over lane all; the lanes in turn
+// cover every package, so the union is every package.
+func TestFullMutationIsOneUnitPerLaneAndStrykerOverEveryPackage(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, fullMutationProblems, map[string]string{
 		"a shorter limit":            replaceOnce(t, jf, "stability: 60, mutation: 120]", "stability: 60, mutation: 30]"),
 		"a longer limit":             replaceOnce(t, jf, "stability: 60, mutation: 120]", "stability: 60, mutation: 360]"),
-		"a unit of no mutation kind": replaceOnce(t, jf, "def u = [name: m.name, kind: 'mutation',", "def u = [name: m.name, minutes: 145,"),
-		"a different worker split":   replaceOnce(t, jf, "selected.size() > 3 ? '4' : selected.size() > 2 ? '3' : '2'", "selected.size() > 3 ? '6' : selected.size() > 2 ? '3' : '2'"),
+		"a unit of no mutation kind": replaceOnce(t, jf, "return [name: m.name, kind: 'mutation',", "return [name: m.name, minutes: 145,"),
+		"a different worker split":   replaceOnce(t, jf, "plan['group.' + m.dir], '4', false)", "plan['group.' + m.dir], '2', false)"),
 		"Stryker on every thread":    replaceOnce(t, jf, "STRYKER_CONCURRENCY=$(( $(nproc) / 2 ))'", "STRYKER_CONCURRENCY=$(( $(nproc) / 1 ))'"),
-		"no memory cap":              replaceOnce(t, jf, "String fullTune = MUTATION_MEMORY + ' BOARD", "String fullTune = ' BOARD"),
+		"no memory cap":              replaceOnce(t, jf, "      MUTATION_MEMORY + ' BOARD", "      ' BOARD"),
 		"an empty memory cap":        replaceOnce(t, jf, "MUTATION_MEMORY = 'BOARD_CI_MEMORY=", "MUTATION_MEMORY = 'BOARD_CI_NOTHING="),
-		"diff mode uncapped":         replaceOnce(t, jf, "String tune = MUTATION_MEMORY + ' BOARD", "String tune = ' BOARD"),
+		"a cap over an 8 GB node":    replaceOnce(t, jf, "MUTATION_MEMORY = 'BOARD_CI_MEMORY=5g'", "MUTATION_MEMORY = 'BOARD_CI_MEMORY=12g'"),
+		"Stryker uncapped":           replaceOnce(t, jf, "STRYKER_MEMORY + ' BOARD", "' BOARD"),
+		"Go units on amd64 only":     replaceOnce(t, jf, "label: stryker ? amd64Label() : poolLabel(),", "label: amd64Label(),"),
+		"Stryker on the pool":        replaceOnce(t, jf, "label: stryker ? amd64Label() : poolLabel(),", "label: poolLabel(),"),
 		"a different per-worker CPU": replaceOnce(t, jf, "+ share + ' )) BOARD_MUTATION_TEST_CPU=2'", "+ share + ' )) BOARD_MUTATION_TEST_CPU=1'"),
-		"units in series":            replaceOnce(t, jf, "    parallel branches\n", "    branches.each { k, v -> v.call() }\n"),
-		"no gate":                    replaceOnce(t, jf, "ci/run.sh ci/mutation-merge.sh ci-results/mutation", "ci/run.sh true ci-results/mutation"),
+		"units in series":            replaceOnce(t, jf, "  if (branches) {\n    parallel branches\n", "  if (branches) {\n    branches.each { k, v -> v.call() }\n"),
+		"no gate":                    replaceOnce(t, jf, "unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation", "unitStep('ci/run.sh true ci-results/mutation"),
 		"a red gate that passes":     replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    runUnit(gate)"),
 		"one unit over lane all":     replaceOnce(t, jf, "ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'", "ci/mutation.sh ci-results/mutation ci/quality.json all"),
 		"full mode never run":        replaceOnce(t, jf, "runFullMutation(null)\n              } else {", "echo 'skipped'\n              } else {"),
+		"the gate before the units":  replaceOnce(t, jf, "  runMutationUnits(units)\n  // Runs whatever", "  // Runs whatever"),
 	})
 	var cfg struct {
 		MutationGo struct {
@@ -996,12 +1035,13 @@ func TestFullMutationIsFiveUnitsOverEveryPackage(t *testing.T) {
 	for _, p := range fullLaneProblems(units, lanes) {
 		t.Error(p)
 	}
+	const core = "  [name: 'Mutation server-core', dir: 'server-core', lanes: 'server-core'],\n"
 	for name, doctored := range map[string]string{
-		"a lane left out":       replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops'"),
-		"a lane twice":          replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,base'"),
-		"Stryker skipped":       replaceOnce(t, jf, "dir: 'base', lanes: 'base'", "dir: 'base', lanes: 'nope'"),
-		"an unknown lane":       replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops,server-core,extra'"),
-		"a sixth unit":          replaceOnce(t, replaceOnce(t, jf, "lanes: 'server-ops,server-core'", "lanes: 'server-ops'"), "  [name: 'Mutation base+Stryker',", "  [name: 'Mutation core', dir: 'core', lanes: 'server-core'],\n  [name: 'Mutation base+Stryker',"),
+		"a lane left out":       replaceOnce(t, jf, core, ""),
+		"a lane twice":          replaceOnce(t, jf, "lanes: 'server-core'", "lanes: 'base'"),
+		"two lanes in one unit": replaceOnce(t, replaceOnce(t, jf, core, ""), "lanes: 'server-ops'", "lanes: 'server-ops,server-core'"),
+		"Stryker skipped":       replaceOnce(t, jf, "dir: 'stryker', lanes: 'stryker'", "dir: 'stryker', lanes: 'nope'"),
+		"an unknown lane":       replaceOnce(t, jf, core, core+"  [name: 'Mutation extra', dir: 'extra', lanes: 'extra'],\n"),
 		"no FULL_MUTATION list": replaceOnce(t, jf, "@Field final List FULL_MUTATION = [", "@Field final List OTHER = ["),
 	} {
 		if len(fullLaneProblems(fullMutationLanes(doctored), lanes)) == 0 {
@@ -1021,7 +1061,7 @@ func TestFullMutationIsFiveUnitsOverEveryPackage(t *testing.T) {
 		}
 	}
 	mutation := readRepoFile(t, "ci", "mutation.sh")
-	for _, want := range []string{"lane=${3:-all}", "nice -n 10 gremlins unleash", "*,all,*|*,base,*) stryker_lane=yes"} {
+	for _, want := range []string{"lane=${3:-all}", "nice -n 10 gremlins unleash", "*,all,*|*,stryker,*) stryker_lane=yes"} {
 		if !strings.Contains(mutation, want) {
 			t.Errorf("ci/mutation.sh lacks %s", want)
 		}
