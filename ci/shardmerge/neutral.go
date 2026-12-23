@@ -30,7 +30,7 @@ type overlayFile struct {
 
 // writeAloneOverlay writes to out the overlay base with the test files of the
 // packages as the run alone has them.
-func writeAloneOverlay(repo, base, out string, paths []string) error {
+func writeAloneOverlay(repo, base, out string, paths []string, failures [][]string) error {
 	data, err := os.ReadFile(base) //nolint:gosec // G304: the overlay named on the command line
 	if err != nil {
 		return err
@@ -45,7 +45,7 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 		return err
 	}
 	n := newNeutraliser(fset)
-	if err := n.find(loaded); err != nil {
+	if err := n.find(loaded, failures); err != nil {
 		return err
 	}
 	dir, err := filepath.Abs(filepath.Dir(out))
@@ -59,7 +59,7 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 	defer func() { _ = root.Close() }()
 	seen := map[string]bool{}
 	for _, p := range loaded {
-		n.info = p.TypesInfo
+		n.in(p)
 		for _, file := range p.Syntax {
 			name := fset.Position(file.FileStart).Filename
 			if !ofTest(name, file) || seen[name] {
@@ -208,7 +208,27 @@ func (n *neutraliser) rewrite(file *ast.File, src []byte) []byte {
 		done = i.at
 	}
 	out = append(out, src[done:]...)
-	return fmt.Appendf(out, "\nvar _ = %s.AloneWhole(%s)\n", runtimeOf, n.numbersOf(n.whole))
+	return n.told(out, n.fset.Position(file.FileStart).Filename)
+}
+
+// told is the file with what the runtime has to know of it at its end.
+func (n *neutraliser) told(out []byte, file string) []byte {
+	lines := func(of keys) string {
+		var here []string
+		for _, line := range of {
+			if number, ok := strings.CutPrefix(line, file+":"); ok {
+				here = append(here, number)
+			}
+		}
+		return strings.Join(here, ", ")
+	}
+	out = fmt.Appendf(out, "\nvar _ = %s.AloneFile(%q, []int{%s}, []int{%s})\n", runtimeOf, file, lines(n.decided), lines(n.always))
+	for _, p := range append(slices.Clone(n.places), place{file: file, doubts: n.whole}) {
+		if p.file == file && len(p.doubts)+len(p.all) > 0 {
+			out = fmt.Appendf(out, "var _ = %s.AloneWhole(%q, %d, %d, []int{%s}, []int{%s})\n", runtimeOf, file, p.from, p.to, n.numbersOf(p.doubts), n.numbersOf(p.all))
+		}
+	}
+	return out
 }
 
 // changeFunction: what a check put in doubt in an earlier call of the function is
@@ -281,7 +301,7 @@ func (n *neutraliser) beforeFailing(stmt ast.Stmt, stack []ast.Node) {
 	}
 	if t := n.failing(stmt); t != nil && inList(stack) {
 		var on keys
-		for _, arg := range stmt.(*ast.ExprStmt).X.(*ast.CallExpr).Args {
+		for _, arg := range callOf(stmt).Args {
 			on.add(n.readsOf(arg, stack).variables...)
 		}
 		if len(on) > 0 {
@@ -366,15 +386,28 @@ func (n *neutraliser) changeReturn(s *ast.ReturnStmt, stack []ast.Node) {
 func (n *neutraliser) tellGiven(call *ast.CallExpr, stack []ast.Node) {
 	name := n.called(call)
 	params := n.params[name]
-	if params == nil {
+	if params == nil && !n.unnamed(call) {
 		return
 	}
 	if len(stack) > 1 && n.resultsOf(call) == 1 {
 		switch stack[len(stack)-2].(type) {
 		case *ast.GoStmt, *ast.DeferStmt, *ast.ExprStmt:
 		default:
-			n.around(call, runtimeOf+".AloneArgument(", ", "+n.setTo(n.siteKey(call), keys{resultKey(name, 0)})+")")
+			// What a check in it looked at is in doubt, so what it is told of is too.
+			said := n.effectsOfCall(call, stack)
+			if params != nil {
+				said = append(said, n.setTo(n.siteKey(call), keys{resultKey(name, 0)}))
+			}
+			if len(said) > 0 {
+				n.around(call, runtimeOf+".AloneArgument(", ", "+strings.Join(said, ", ")+")")
+			}
 		}
+	}
+	if params == nil {
+		if home := n.home(stack); home != nil && len(n.failedOn(call, home)) > 0 {
+			n.around(call.Fun, runtimeOf+".AloneArgument(", fmt.Sprintf(", %s.AloneCalls(%d))", runtimeOf, n.number("call "+n.at(call.Fun))))
+		}
+		return
 	}
 	var told []string
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.receivers[name] != "" {
@@ -552,7 +585,11 @@ func (n *neutraliser) side(e ast.Expr, turned bool, alone string, stack []ast.No
 		return
 	}
 	guess := fmt.Sprint(n.guess(e))
+	key, opposite := n.sideKey(e)
+	settled, asked := n.settled[key]
 	switch safe := fmt.Sprint(turned); {
+	case asked:
+		guess = fmt.Sprint(settled != opposite)
 	case guess == safe || alone == "true":
 		guess = safe
 	case alone == "false":

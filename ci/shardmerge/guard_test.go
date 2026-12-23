@@ -81,17 +81,43 @@ func TestMixedGuardAtTheLimit(t *testing.T) {
 			for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
 				t.Run(name+" "+got+" "+order, func(t *testing.T) {
 					t.Parallel()
-					atTheLimit(t, guard, got, backwards)
+					atTheLimit(t, guard, plainFatal, "", got, backwards)
 				})
 			}
 		}
 	}
 }
 
-func atTheLimit(t *testing.T, guard, got string, backwards bool) {
+// plainFatal is how the last of guardTest's subtests fails.
+const plainFatal = `t.Fatal("no")`
+
+// The same when the subtest that leaves ready unset fails by a call that the source
+// does not show to be one of the test.
+func TestMixedGuardAtTheLimitWhateverTheSubtestFailsBy(t *testing.T) {
+	for name, by := range map[string]struct{ fails, more string }{
+		"a method value":          {fails: "report := t.Errorf\nreport(\"setup %s\", \"failed\")\nreturn"},
+		"a function given":        {fails: "fails(t.Errorf)\nreturn", more: "func fails(report func(string, ...any)) { report(\"no\") }\n"},
+		"an interface of its own": {fails: "var r interface{ Errorf(string, ...any) } = t\nr.Errorf(\"no\")\nreturn"},
+	} {
+		for _, got := range []string{"wanted", "different"} {
+			for order, backwards := range map[string]bool{"as written": false, "backwards": true} {
+				t.Run(name+" "+got+" "+order, func(t *testing.T) {
+					t.Parallel()
+					atTheLimit(t, `if !ok || (ready && got != want) { t.Error("parent guard") }`, by.fails, by.more, got, backwards)
+				})
+			}
+		}
+	}
+}
+
+func atTheLimit(t *testing.T, guard, fails, more, got string, backwards bool) {
 	dir := t.TempDir()
 	write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
-	write(t, dir, "a/a_test.go", strings.Replace(guardTest(guard, "", backwards), `os.Getenv("GUARD_GOT")`, strconv.Quote(got), 1))
+	source := strings.Replace(guardTest(guard, more, backwards), `os.Getenv("GUARD_GOT")`, strconv.Quote(got), 1)
+	if !strings.Contains(source, plainFatal) {
+		t.Fatalf("no %s in\n%s", plainFatal, source)
+	}
+	write(t, dir, "a/a_test.go", strings.Replace(source, plainFatal, fails, 1))
 	data, alone, overlay := judgedReport(t, dir)
 	said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01", map[string]string{
 		"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data), "alone-go-01.xml": string(alone),

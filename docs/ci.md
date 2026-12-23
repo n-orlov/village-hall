@@ -362,8 +362,20 @@ tests failed without them). A parent counts when it fails there. In that run:
   to when it holds (`held.go`). `setup` above goes past its `t.Fatal` and sets
   `ready`; what stands in the branch that fails is not done. The parent's own checks
   are as they are.
+- The source does not always show that a call fails a test: `report := t.Errorf`, a
+  field, a function that was given or made, an interface of its own. The run notes
+  each failure at a place where no failing call is known, with the calls that led to
+  it. `ci/go-test-alone.sh` then has `ci/shardmerge -learn` change the files again
+  with those calls known (`learned.go`), so that the checks on which they are made
+  hold like any other, and makes the run again, at most five times. When a failure
+  still hangs on no condition in sight (a call put off by `defer`, a check by a
+  package that does not import `testing`), what the functions it was made in may
+  write from there on is in doubt.
+- A subtest that ends the parent (`t.Fatal` on the parent's `t`), which fails the
+  subtest too, ends there and does not fail the parent.
 - What such a check looked at is not what a passing subtest would have had: the
-  value that came with the error, the wrong result. The changed files keep account
+  value that came with the error, the wrong result, what was set on the same
+  condition before (`ready = err == nil`). The changed files keep account
   of the variables that hold such a value or one made from it, through assignments,
   fields, parameters and results (`doubts.go`). A condition on one of them comes to
   a guess (`neutral.go`): a side that would fail the parent by itself does not fail

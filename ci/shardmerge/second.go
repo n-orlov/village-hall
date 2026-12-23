@@ -416,10 +416,24 @@ func writeAlone(repo string, s selection, selectFile, base string) error {
 			packages = append(packages, p)
 		}
 	}
-	if err := writeAloneOverlay(repo, base, selectFile+".overlay.json", packages); err != nil {
+	if err := writeAloneOverlay(repo, base, selectFile+".overlay.json", packages, nil); err != nil {
 		return err
 	}
 	return s.write(selectFile)
+}
+
+// runLearn writes to out the overlay for the parents of one package, as runAlone
+// does, with what the failures noted in the file tell (learned.go).
+func runLearn(stderr io.Writer, repo, base, file, out, pkg string) int {
+	failures, err := readFailures(file)
+	if err == nil {
+		err = writeAloneOverlay(repo, base, out, []string{pkg}, failures)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "shardmerge:", err)
+		return 2
+	}
+	return 0
 }
 
 // goSelection is a line to each package: its import path, the -run pattern of

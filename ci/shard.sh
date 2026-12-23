@@ -246,6 +246,7 @@ judge_alone() {
     # shellcheck disable=SC2086
     go run "$gotestsum_pkg" --format testname --junitfile "$outdir/alone-$id.xml" --raw-command \
         -- ci/go-test-alone.sh "$names_dir/alone" \
+        "go run ./ci/shardmerge -overlay '$names_dir/overlay.json' -learn" \
         -p=2 -count=1 -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
 }
 

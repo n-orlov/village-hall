@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,9 +67,14 @@ func judgedWith(t *testing.T, dir string, env []string, flags ...string) (report
 	if err != nil {
 		t.Fatal(err)
 	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	file := filepath.Join(out, "alone.xml")
 	cmd := scratchGo(dir, append([]string{"run", "gotest.tools/gotestsum@v1.13.0", "--junitfile", file,
-		"--raw-command", "--", script, selected, "-count=1", "-vet=off",
+		"--raw-command", "--", script, selected,
+		fmt.Sprintf("env %s=1 '%s' -overlay '%s' -learn", asShardmerge, self, strings.TrimPrefix(overlay, "-overlay=")), "-count=1", "-vet=off",
 		"-overlay=" + selected + ".overlay.json"}, flags...)...)
 	cmd.Env = append(cmd.Env, env...)
 	if out, err := cmd.CombinedOutput(); err != nil {

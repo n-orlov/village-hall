@@ -22,6 +22,7 @@ import (
 type neutraliser struct {
 	fset      *token.FileSet
 	info      *types.Info // of the package in hand
+	pkg       *types.Package
 	sources   map[string][]byte
 	functions map[ast.Node]*function
 
@@ -29,14 +30,26 @@ type neutraliser struct {
 	params      map[string][]string // of each function of the test files, by its name
 	receivers   map[string]string   // of each method
 	passes      map[string]string   // functions that return all that another does
+	several     map[string]bool     // variables that hold one function or another
 	alwaysFails map[string]ast.Expr // functions, with what they fail
+	learned     map[string]bool     // statements seen to fail a test (learned.go)
+	near        map[string]bool     // the lines of the calls that led to it
+	blind       []token.Position    // those of them that hold no call: a deferred one's
 
 	checks  map[string]*assertion // by the statement that decides
 	guards  map[string]bool       // statements that leave before a failing one
+	settled map[string]bool       // what a side of a check comes to when it holds
 	strays  map[string]string     // failing statements that no check decides on
 	again   map[string]keys       // what a check looks at of the calls in a function
 	numbers map[string]int
 	whole   keys // what is in doubt when a subtest did not go to its end
+	places  []place
+	outs    map[string]keys     // what a function writes for others to see, by where it starts
+	callees map[string][]string // the functions that it calls, by name
+	bodies  map[string]string   // where the function of a name starts
+	shared  map[string]keys     // what else a write into what a variable holds is one to
+	decided keys                // lines with a call that fails a test on some condition
+	always  keys                // lines with one that its function makes whenever it runs
 
 	moved   bool
 	inserts []insert
@@ -60,6 +73,8 @@ func newNeutraliser(fset *token.FileSet) *neutraliser {
 		names: map[string]string{}, params: map[string][]string{}, receivers: map[string]string{}, passes: map[string]string{},
 		alwaysFails: map[string]ast.Expr{}, checks: map[string]*assertion{}, guards: map[string]bool{}, strays: map[string]string{},
 		again: map[string]keys{}, numbers: map[string]int{},
+		outs: map[string]keys{}, callees: map[string][]string{}, bodies: map[string]string{}, shared: map[string]keys{},
+		settled: map[string]bool{}, several: map[string]bool{}, learned: map[string]bool{}, near: map[string]bool{},
 	}
 }
 
@@ -114,7 +129,8 @@ func within(e ast.Expr) ast.Expr {
 // ---- the functions of the test files
 
 // find goes through the files of the packages for the functions and the checks.
-func (n *neutraliser) find(loaded []*packages.Package) error {
+// failures are the calls that led to failures of an earlier run (learned.go).
+func (n *neutraliser) find(loaded []*packages.Package, failures [][]string) error {
 	for _, p := range loaded {
 		for _, file := range p.Syntax {
 			name := n.fset.Position(file.FileStart).Filename
@@ -130,7 +146,7 @@ func (n *neutraliser) find(loaded []*packages.Package) error {
 	}
 	each := func(do func(ast.Node, []ast.Node)) {
 		for _, p := range loaded {
-			n.info = p.TypesInfo
+			n.in(p)
 			for _, file := range p.Syntax {
 				if !ofTest(n.fset.Position(file.FileStart).Filename, file) {
 					continue
@@ -143,17 +159,23 @@ func (n *neutraliser) find(loaded []*packages.Package) error {
 		}
 	}
 	each(n.declared)
-	for n.moved = true; n.moved; {
-		n.moved = false
-		each(n.alwaysFailingIn)
+	settle := func() {
+		for n.moved = true; n.moved; {
+			n.moved = false
+			each(n.alwaysFailingIn)
+		}
 	}
+	settle()
+	n.learn(failures, loaded, each, settle)
 	each(func(node ast.Node, stack []ast.Node) { n.findChecks(listOf(node), stack) })
 	for _, p := range loaded {
-		n.info = p.TypesInfo
+		n.in(p)
 		n.subtests(p.Syntax)
 	}
 	return nil
 }
+
+func (n *neutraliser) in(p *packages.Package) { n.info, n.pkg = p.TypesInfo, p.Types }
 
 func listOf(node ast.Node) []ast.Stmt {
 	switch node := node.(type) {
@@ -186,13 +208,53 @@ func (n *neutraliser) named(node ast.Node, do func(name string, fn ast.Node, of 
 }
 
 func (n *neutraliser) declared(node ast.Node, _ []ast.Node) {
+	if isFunction(node) {
+		n.noteOuts(node)
+	}
+	if a, ok := node.(*ast.AssignStmt); ok {
+		n.givenOther(a)
+		n.noteShared(a)
+	}
 	n.named(node, func(name string, fn ast.Node, of *ast.FuncType, _ *ast.BlockStmt) {
-		n.names[n.at(fn)] = name
+		if n.params[name] != nil && n.names[n.at(fn)] == "" {
+			n.several[name] = true
+		}
+		n.names[n.at(fn)], n.bodies[name] = name, n.at(fn)
 		n.params[name] = n.namesOf(of.Params)
 		if decl, ok := fn.(*ast.FuncDecl); ok && decl.Recv != nil {
 			n.receivers[name] = n.namesOf(decl.Recv)[0]
 		}
 	})
+}
+
+// noteShared notes a variable that shares what it holds with another (`at := &n`).
+func (n *neutraliser) noteShared(a *ast.AssignStmt) {
+	if len(a.Lhs) != len(a.Rhs) {
+		return
+	}
+	for i, to := range a.Lhs {
+		if v := n.target(to); v != nil && n.refers(a.Rhs[i]) && n.root(a.Rhs[i]) != nil {
+			on := n.shared[n.key(v)]
+			on.add(n.writtenKeys(a.Rhs[i])...)
+			n.shared[n.key(v)] = on
+		}
+	}
+}
+
+// givenOther notes a function's variable that is given another than a literal.
+func (n *neutraliser) givenOther(a *ast.AssignStmt) {
+	for i, to := range a.Lhs {
+		if len(a.Lhs) == len(a.Rhs) {
+			if _, ok := a.Rhs[i].(*ast.FuncLit); ok {
+				continue
+			}
+		}
+		if v := n.target(to); v != nil {
+			if _, ok := v.Type().Underlying().(*types.Signature); ok {
+				n.several[n.key(v)] = true
+			}
+		}
+	}
 }
 
 // namesOf are the keys of a function's parameters, "" for one without a name.
@@ -417,6 +479,9 @@ func (n *neutraliser) written(e ast.Expr) (whole string, part keys) {
 		if whole != "" {
 			part = append(part, whole)
 		}
+		if v := n.root(e); v != nil {
+			part = append(slices.Clone(part), n.shared[n.key(v)]...)
+		}
 	}
 	return "", part
 }
@@ -594,6 +659,9 @@ func (n *neutraliser) effectsOfCall(call *ast.CallExpr, stack []ast.Node) []stri
 	if !n.isCall(call) {
 		return nil
 	}
+	if home != nil && n.unnamed(call) {
+		said = append(said, n.failedOn(call, home)...)
+	}
 	on := n.control(stack)
 	var to keys
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
@@ -608,7 +676,37 @@ func (n *neutraliser) effectsOfCall(call *ast.CallExpr, stack []ast.Node) []stri
 			to.add(n.writtenKeys(arg)...)
 		}
 	}
-	return n.addTo(to, on)
+	return append(said, n.addTo(to, on)...)
+}
+
+// unnamed: the source does not say which function the call is of.
+func (n *neutraliser) unnamed(call *ast.CallExpr) bool {
+	if !n.isCall(call) || n.params[n.called(call)] != nil {
+		return false
+	}
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		if n.testing(sel.X) {
+			return false
+		}
+		if s := n.info.Selections[sel]; s != nil && types.IsInterface(s.Recv()) {
+			return true
+		}
+	}
+	return !n.isForeign(call)
+}
+
+// failedOn puts what such a call was given in doubt when a check of it did not hold.
+func (n *neutraliser) failedOn(call *ast.CallExpr, home *function) []string {
+	var on keys
+	for _, arg := range call.Args {
+		if !n.testing(arg) {
+			on.add(n.lookedAt(arg, home, call.Pos())...)
+		}
+	}
+	if len(on) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s.AloneAlso(%s.AloneFailed(%d), %s)", runtimeOf, runtimeOf, n.number("call "+n.at(call.Fun)), n.numbersOf(on))}
 }
 
 func paramOf(params []string, i int) string {
@@ -676,6 +774,7 @@ func (n *neutraliser) lookedAt(e ast.Expr, f *function, before token.Pos) keys {
 		case *ast.FuncLit:
 			return false
 		case *ast.CallExpr:
+			on.add(n.fills(node, f)...)
 			if name := n.called(node); name != "" && n.isCall(node) {
 				again := n.again[n.at(f.node)]
 				again.add(n.givenAgain(name, f))
@@ -693,7 +792,7 @@ func (n *neutraliser) lookedAt(e ast.Expr, f *function, before token.Pos) keys {
 			}
 			on.add(n.key(v))
 			if a := n.lastWrite(f, v, before); a != nil {
-				on.add(n.cameWith(a, f)...)
+				on.add(n.cameWith(a, v, f)...)
 			}
 		}
 		return true
@@ -703,12 +802,16 @@ func (n *neutraliser) lookedAt(e ast.Expr, f *function, before token.Pos) keys {
 
 // cameWith is all that an assignment left, and what the calls in it were given to
 // fill. A value that no call made is what it was made of.
-func (n *neutraliser) cameWith(a *ast.AssignStmt, f *function) keys {
+func (n *neutraliser) cameWith(a *ast.AssignStmt, v *types.Var, f *function) keys {
 	var on keys
-	for _, to := range a.Lhs {
+	left, right := a.Lhs, a.Rhs
+	if i := slices.IndexFunc(left, func(e ast.Expr) bool { return n.target(e) == v }); len(left) == len(right) {
+		left, right = left[i:i+1], right[i:i+1]
+	}
+	for _, to := range left {
 		on.add(n.writtenKeys(to)...)
 	}
-	for _, from := range a.Rhs {
+	for _, from := range right {
 		calls := false
 		ast.Inspect(from, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
@@ -716,6 +819,7 @@ func (n *neutraliser) cameWith(a *ast.AssignStmt, f *function) keys {
 				return true
 			}
 			calls = true
+			on.add(n.fills(call, f)...)
 			for _, arg := range call.Args {
 				if v := n.root(arg); v != nil && n.refers(arg) && n.holds(f, v) {
 					on.add(n.writtenKeys(arg)...)
@@ -730,82 +834,172 @@ func (n *neutraliser) cameWith(a *ast.AssignStmt, f *function) keys {
 	return on
 }
 
+// noteOuts notes what the function writes for others to see, and what it calls.
+func (n *neutraliser) noteOuts(fn ast.Node) {
+	at := n.at(fn)
+	var outs keys
+	n.writesIn(fn, func(e ast.Expr) {
+		if n.isOutside(e, fn) {
+			outs.add(n.writtenKeys(e)...)
+		}
+	})
+	n.outs[at], n.callees[at] = outs, nil
+	ast.Inspect(fn, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			if name := n.called(call); name != "" {
+				n.callees[at] = append(n.callees[at], name)
+			}
+		}
+		return true
+	})
+}
+
+// fills is what the call may have written besides what it gives: an error that it
+// gives may come with something left undone. Only a function of the test files, or
+// one that is given such, and a method of a variable that f has a hand in tell.
+func (n *neutraliser) fills(call *ast.CallExpr, f *function) keys {
+	var on keys
+	seen := map[string]bool{}
+	var outsAt func(at string)
+	outsAt = func(at string) {
+		if seen[at] {
+			return
+		}
+		seen[at] = true
+		on.add(n.outs[at]...)
+		for _, name := range n.callees[at] {
+			outsAt(n.bodies[name])
+		}
+	}
+	outsAt(n.bodies[n.called(call)])
+	for _, e := range append(slices.Clone(call.Args), call.Fun) {
+		switch e := e.(type) {
+		case *ast.FuncLit:
+			outsAt(n.at(e))
+		case *ast.Ident:
+			if v, ok := n.info.ObjectOf(e).(*types.Var); ok {
+				outsAt(n.bodies[n.key(v)])
+			}
+		}
+	}
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.byPointer(sel) && !n.testing(sel.X) {
+		if v := n.root(sel.X); v != nil && n.holds(f, v) {
+			on.add(n.writtenKeys(sel.X)...)
+		}
+	}
+	return on
+}
+
 // ---- a subtest that did not go to its end
 
-// subtests puts what the function literals and subtests of a package write from
-// where they can fail in doubt for when a subtest does not go to its end.
+// place is a function, and what it leaves in doubt when a test fails in it.
+type place struct {
+	file     string
+	from, to int
+	doubts   keys
+	all      keys // that it writes for others to see
+}
+
+// subtests puts what each function of a package writes from where it can fail in
+// doubt for when a test fails in it.
 func (n *neutraliser) subtests(files []*ast.File) {
-	declared := map[types.Object]*ast.FuncDecl{}
-	var run []ast.Expr
 	for _, file := range files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.FuncLit:
-				n.captured(node)
-			case *ast.CallExpr:
-				if sub := n.subtest(node); sub != nil {
-					run = append(run, sub)
-				}
-			case *ast.FuncDecl:
-				declared[n.info.ObjectOf(node.Name)] = node
-			}
-			return true
-		})
-	}
-	// A declared function run as a subtest, and what a subtest's maker is given
-	// the address of.
-	for _, sub := range run {
-		if id, ok := sub.(*ast.Ident); ok && declared[n.info.ObjectOf(id)] != nil {
-			n.captured(declared[n.info.ObjectOf(id)])
+		if !ofTest(n.fset.Position(file.FileStart).Filename, file) {
+			continue
 		}
-		ast.Inspect(sub, func(node ast.Node) bool {
-			if address, ok := node.(*ast.UnaryExpr); ok && address.Op == token.AND {
-				n.whole.add(n.writtenKeys(address.X)...)
+		ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				n.givenToMaker(call)
 			}
+			if !isFunction(node) {
+				return true
+			}
+			on, all := n.captured(node), slices.Clone(n.outs[n.at(node)])
+			// A function in it is part of the same test, unless it runs subtests.
+			for _, around := range slices.Backward(stack) {
+				if isFunction(around) {
+					if n.function(around).runs {
+						break
+					}
+					on.add(n.captured(around)...)
+					all.add(n.outs[n.at(around)]...)
+				}
+			}
+			from, to := n.fset.Position(node.Pos()), n.fset.Position(node.End())
+			n.places = append(n.places, place{from.Filename, from.Line, to.Line, on, all})
 			return true
 		})
 	}
 }
 
-// captured notes what the function writes of the variables from outside it,
-// where a failure of its own can leave the write undone or bring it about: after
-// the first place where it may fail, or in a branching that holds one. What it
-// wrote before is the same whether it failed or not.
-func (n *neutraliser) captured(lit ast.Node) {
-	failure := n.failures(lit)
-	outside := func(e ast.Expr) {
-		if v := n.root(e); v != nil && (v.Pos() < lit.Pos() || v.Pos() > lit.End()) && failure.reaches(e.Pos()) {
-			n.whole.add(n.writtenKeys(e)...)
+// givenToMaker: what a subtest's maker is given the address of.
+func (n *neutraliser) givenToMaker(call *ast.CallExpr) {
+	sub := n.subtest(call)
+	if _, literal := sub.(*ast.FuncLit); literal || sub == nil {
+		return
+	}
+	ast.Inspect(sub, func(node ast.Node) bool {
+		if address, ok := node.(*ast.UnaryExpr); ok && address.Op == token.AND {
+			n.whole.add(n.writtenKeys(address.X)...)
+		}
+		return true
+	})
+}
+
+// captured is what the function writes of the variables from outside it, where a
+// failure in it can leave the write undone or bring it about: after the first
+// place where it may fail, or in a branching that holds one. What it wrote before
+// is the same whether it failed or not.
+func (n *neutraliser) captured(fn ast.Node) keys {
+	var on keys
+	failure := n.failures(fn)
+	from, to := n.fset.Position(fn.Pos()), n.fset.Position(fn.End())
+	if slices.ContainsFunc(n.blind, func(at token.Position) bool {
+		return at.Filename == from.Filename && from.Line <= at.Line && at.Line <= to.Line
+	}) {
+		failure.first = fn.Pos()
+	}
+	written := func(e ast.Expr, at token.Pos) {
+		if n.isOutside(e, fn) && failure.reaches(at) {
+			on.add(n.writtenKeys(e)...)
 		}
 	}
-	ast.Inspect(lit, func(node ast.Node) bool {
+	n.writesIn(fn, func(e ast.Expr) { written(e, e.Pos()) })
+	// An assignment writes after what it is given is worked out, and any function may
+	// write to a map, a slice or a pointer that it is given.
+	ast.Inspect(fn, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.AssignStmt:
 			for _, to := range node.Lhs {
-				outside(to)
-			}
-		case *ast.IncDecStmt:
-			outside(node.X)
-		case *ast.SendStmt:
-			outside(node.Chan)
-		case *ast.UnaryExpr:
-			if node.Op == token.AND {
-				outside(node.X)
+				if !n.testing(to) {
+					written(to, node.End())
+				}
 			}
 		case *ast.CallExpr:
-			// A method with a pointer receiver writes to what it is called on, and
-			// any function may to a map, a slice or a pointer it is given.
-			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && n.byPointer(sel) {
-				outside(sel.X)
-			}
 			for _, arg := range node.Args {
 				if n.refers(arg) {
-					outside(arg)
+					written(arg, arg.Pos())
 				}
 			}
 		}
 		return true
 	})
+	return on
+}
+
+// isOutside: a write to the expression is seen outside the function.
+func (n *neutraliser) isOutside(e ast.Expr, fn ast.Node) bool {
+	v := n.root(e)
+	if v == nil {
+		return false
+	}
+	if _, whole := e.(*ast.Ident); !whole {
+		switch v.Type().Underlying().(type) {
+		case *types.Pointer, *types.Map, *types.Slice:
+			return true
+		}
+	}
+	return v.Pos() < fn.Pos() || v.Pos() > fn.End()
 }
 
 // failures is where a function may fail: the first such place, and the
@@ -829,7 +1023,7 @@ func (n *neutraliser) failures(fn ast.Node) failures {
 			if n.mayFail(node) && (!f.first.IsValid() || node.Pos() < f.first) {
 				f.first = node.Pos()
 			}
-		case *ast.IfStmt, *ast.SwitchStmt:
+		case *ast.IfStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
 			ast.Inspect(node, func(inner ast.Node) bool {
 				if call, ok := inner.(*ast.CallExpr); ok && n.mayFail(call) {
 					f.branchings = append(f.branchings, node)
@@ -843,8 +1037,15 @@ func (n *neutraliser) failures(fn ast.Node) failures {
 	return f
 }
 
-// mayFail: the call fails a test, or is handed what it can fail one with.
+// mayFail: the call fails a test, or is handed what it can fail one with, or it
+// led to a failure.
 func (n *neutraliser) mayFail(call *ast.CallExpr) bool {
+	if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "panic" && !n.isCall(call) {
+		return true
+	}
+	if _, always := n.alwaysFails[n.called(call)]; always || n.near[n.lineOf(call)] {
+		return true
+	}
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.testing(sel.X) {
 		if failMethod(sel.Sel.Name) || strings.HasPrefix(sel.Sel.Name, "Skip") && sel.Sel.Name != "Skipped" {
 			return true

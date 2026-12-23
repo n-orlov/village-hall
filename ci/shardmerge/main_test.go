@@ -72,7 +72,13 @@ var coverProgram struct {
 	err  error
 }
 
+// asShardmerge has the test binary be the command, for the scripts that call it.
+const asShardmerge = "TEST_AS_SHARDMERGE"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(asShardmerge) != "" {
+		main()
+	}
 	code := m.Run()
 	if coverProgram.dir != "" {
 		_ = os.RemoveAll(coverProgram.dir)

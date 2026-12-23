@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -22,24 +23,60 @@ type assertion struct {
 // at names a node alike in every build of its package.
 func (n *neutraliser) at(node ast.Node) string { return n.fset.Position(node.Pos()).String() }
 
+// lineOf is the line that the runtime gives for a call.
+func (n *neutraliser) lineOf(call *ast.CallExpr) string {
+	at := n.fset.Position(call.Lparen)
+	return fmt.Sprintf("%s:%d", at.Filename, at.Line)
+}
+
+// theRunning stands for the test that runs there, where the source has no name for
+// the one that a call fails.
+var theRunning = ast.NewIdent("nil")
+
+// callOf is the call that a statement is, or gives on.
+func callOf(s ast.Stmt) *ast.CallExpr {
+	var e ast.Expr
+	switch s := s.(type) {
+	case *ast.ExprStmt:
+		e = s.X
+	case *ast.ReturnStmt:
+		if len(s.Results) == 1 {
+			e = s.Results[0]
+		}
+	case *ast.AssignStmt:
+		if len(s.Rhs) == 1 {
+			e = s.Rhs[0]
+		}
+	}
+	call, _ := e.(*ast.CallExpr)
+	return call
+}
+
 // failing is what the statement fails without a condition: the receiver of
 // t.Error and its like, or what a function that always fails a test is given.
 func (n *neutraliser) failing(s ast.Stmt) ast.Expr {
-	e, ok := s.(*ast.ExprStmt)
-	if !ok {
+	call := callOf(s)
+	if call == nil {
 		return nil
 	}
-	call, ok := e.X.(*ast.CallExpr)
-	if !ok {
-		return nil
+	t := n.failed(s, call)
+	if t == nil || t == theRunning || n.visible(t, call.Pos()) {
+		return t
 	}
+	return theRunning
+}
+
+func (n *neutraliser) failed(s ast.Stmt, call *ast.CallExpr) ast.Expr {
 	sel, method := call.Fun.(*ast.SelectorExpr)
+	if method && n.info.Types[sel.X].IsType() {
+		method = false
+	}
 	if method && n.testing(sel.X) && failMethod(sel.Sel.Name) {
 		return sel.X
 	}
 	t, always := n.alwaysFails[n.called(call)]
 	switch {
-	case !always:
+	case !always && !n.learned[n.at(s)]:
 		return nil
 	case method && n.testing(sel.X):
 		return sel.X
@@ -47,7 +84,24 @@ func (n *neutraliser) failing(s ast.Stmt) ast.Expr {
 	if i := slices.IndexFunc(call.Args, n.testing); i >= 0 {
 		return call.Args[i]
 	}
-	return t
+	if always {
+		return t
+	}
+	return theRunning
+}
+
+// visible: the name at the root of the expression means the same at that place.
+func (n *neutraliser) visible(e ast.Expr, at token.Pos) bool {
+	v := n.root(e)
+	if v == nil || v.Pkg() != n.pkg {
+		return false
+	}
+	in := n.pkg.Scope().Innermost(at)
+	if in == nil {
+		return false
+	}
+	_, found := in.LookupParent(v.Name(), at)
+	return found == v
 }
 
 func failMethod(name string) bool {
@@ -105,7 +159,7 @@ func (n *neutraliser) guard(list []ast.Stmt) *ast.IfStmt {
 
 // alwaysFailing notes the function when it fails a test whenever it is called.
 func (n *neutraliser) alwaysFailing(name string, body *ast.BlockStmt) {
-	if name == "" || body == nil {
+	if name == "" || body == nil || n.several[name] {
 		return
 	}
 	if _, ok := n.alwaysFails[name]; ok {
@@ -123,9 +177,18 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 		return
 	}
 	t := n.failing(list[at])
+	lines := n.decided
+	if len(stack) > 1 && isFunction(stack[len(stack)-2]) && n.fails(list) != nil && n.guard(list[:at]) == nil {
+		lines = n.always
+	}
+	for _, s := range list[at:] {
+		if n.failing(s) != nil {
+			lines.add(n.lineOf(callOf(s)))
+		}
+	}
 	if guard := n.guard(list[:at]); guard != nil {
 		n.guards[n.at(guard)] = true
-		n.addCheck(guard, []ast.Expr{guard.Cond}, t, true, list[at], stack)
+		n.addCheck(guard, []ast.Expr{guard.Cond}, t, true, stack)
 		return
 	}
 	if n.fails(list) == nil {
@@ -136,7 +199,7 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 	switch block := block.(type) {
 	case *ast.CaseClause:
 		if s, ok := stack[len(stack)-3].(*ast.SwitchStmt); ok && s.Tag == nil && block.List != nil {
-			n.addCheck(block, block.List, t, false, list[at], stack)
+			n.addCheck(block, block.List, t, false, stack)
 			return
 		}
 	case *ast.BlockStmt:
@@ -145,7 +208,7 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 			return
 		case *ast.IfStmt:
 			if way := n.failsBy(owner); way != wayUnknown {
-				n.addCheck(owner, []ast.Expr{owner.Cond}, t, way == wayFalse, list[at], stack)
+				n.addCheck(owner, []ast.Expr{owner.Cond}, t, way == wayFalse, stack)
 				return
 			}
 		}
@@ -156,23 +219,74 @@ func (n *neutraliser) findChecks(list []ast.Stmt, stack []ast.Node) {
 // stray notes a failing statement that no condition here decides on.
 func (n *neutraliser) stray(s ast.Stmt, t ast.Expr) { n.strays[n.at(s)] = n.text(t) }
 
-func (n *neutraliser) addCheck(by ast.Node, conds []ast.Expr, t ast.Expr, want bool, failing ast.Stmt, stack []ast.Node) {
+func (n *neutraliser) addCheck(by ast.Node, conds []ast.Expr, t ast.Expr, want bool, stack []ast.Node) {
 	at := n.at(by)
 	if n.checks[at] != nil {
 		return
 	}
 	// What the check fails has to be there already where it is decided.
-	if v := n.root(t); v == nil || v.Pos() > conds[0].Pos() && v.Pos() < by.End() {
-		n.stray(failing, t)
-		return
+	if t != theRunning && !n.visible(t, conds[0].Pos()) {
+		t = theRunning
 	}
 	home := n.home(stack)
 	c := &assertion{id: len(n.checks) + 1, t: n.text(t), want: want}
 	for _, cond := range conds {
+		n.settle(cond, want)
 		c.doubts.add(n.lookedAt(cond, home, cond.Pos())...)
 	}
 	c.doubts.add(n.otherWays(by, home, stack)...)
+	c.doubts.add(n.alike(c.doubts, home, by, stack)...)
+	if slices.ContainsFunc(n.paramsAround(stack), func(p string) bool { return slices.Contains(c.doubts, p) }) {
+		c.id = -c.id
+	}
 	n.checks[at] = c
+}
+
+// settle notes what each side of a check comes to when it holds.
+func (n *neutraliser) settle(e ast.Expr, is bool) {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		n.settle(x.X, is)
+		return
+	case *ast.UnaryExpr:
+		if x.Op == token.NOT {
+			n.settle(x.X, !is)
+			return
+		}
+	case *ast.BinaryExpr:
+		if logical(x.Op) {
+			if (x.Op == token.LAND) == is {
+				n.settle(x.X, is)
+				n.settle(x.Y, is)
+			}
+			return
+		}
+	}
+	key, turned := n.sideKey(e)
+	n.settled[key] = is != turned
+}
+
+// sideKey is alike for a side of a condition and for its opposite, for which it is
+// turned.
+func (n *neutraliser) sideKey(e ast.Expr) (key string, turned bool) {
+	of := func(e ast.Expr) string { return n.text(e) + " " + strings.Join(n.mentioned(e), " ") }
+	x, ok := e.(*ast.BinaryExpr)
+	if !ok || !compares(x.Op) {
+		return of(e), false
+	}
+	a, b, op := of(x.X), of(x.Y), x.Op
+	switch op {
+	case token.NEQ:
+		op, turned = token.EQL, true
+	case token.GEQ:
+		op, turned = token.LSS, true
+	case token.LEQ:
+		op, turned = token.GTR, true
+	}
+	if op == token.GTR || op == token.EQL && b < a {
+		a, b, op = b, a, mirrored(op)
+	}
+	return a + " " + op.String() + " " + b, turned
 }
 
 // otherWays: a check that is one of several ways (`else if`, a case) does not say
@@ -210,12 +324,235 @@ func (n *neutraliser) otherWays(by ast.Node, home *function, stack []ast.Node) k
 	return on
 }
 
+// paramsAround are the keys of what the function around was given.
+func (n *neutraliser) paramsAround(stack []ast.Node) []string {
+	for _, node := range slices.Backward(stack) {
+		switch fn := node.(type) {
+		case *ast.FuncDecl:
+			return n.namesOf(fn.Type.Params)
+		case *ast.FuncLit:
+			return n.namesOf(fn.Type.Params)
+		}
+	}
+	return nil
+}
+
+// writing is a write in a function: what it writes to, what that is made of or
+// hangs on, and the branchings it is in.
+type writing struct {
+	to, from   keys
+	at         token.Pos
+	branchings []ast.Stmt
+	joint      bool // by one function that the statement hands on (`g.Go(func…)`)
+}
+
+// leaving is a condition on which a function is left early, for what comes after.
+type leaving struct {
+	end, until token.Pos
+	from       keys
+}
+
+// alike are the variables that came to what they are as those in doubt did, before
+// the check: made of them, or written or not where they were (`ready = err == nil`,
+// or `if broken { problem = "no" } else { ready = true }`).
+func (n *neutraliser) alike(doubts keys, f *function, by ast.Node, stack []ast.Node) keys {
+	// A literal in the function may be called after all of it, as a deferred one is.
+	before := by.Pos()
+	for _, node := range stack {
+		if isFunction(node) && node != f.node && node.Pos() > f.node.Pos() {
+			before = f.node.End()
+		}
+	}
+	all := slices.Clone(doubts)
+	for grown := 0; grown != len(all); {
+		grown = len(all)
+		for _, w := range n.writings(f) {
+			if w.at >= before {
+				continue
+			}
+			if all.has(w.from) {
+				all.add(w.to...)
+			}
+			if !all.has(w.to) {
+				continue
+			}
+			if w.joint {
+				all.add(w.to...)
+			}
+			for _, b := range w.branchings {
+				leaves := mayLeave(b)
+				for _, other := range n.writings(f) {
+					if other.at < before && (slices.Contains(other.branchings, b) || leaves && other.at > b.End()) {
+						all.add(other.to...)
+					}
+				}
+			}
+		}
+	}
+	return all
+}
+
+// has: one of the others is among the keys.
+func (k keys) has(others keys) bool {
+	return slices.ContainsFunc(others, func(key string) bool { return slices.Contains(k, key) })
+}
+
+func (n *neutraliser) writings(f *function) []writing {
+	if f.writings != nil {
+		return f.writings
+	}
+	f.writings = []writing{}
+	ast.PreorderStack(f.node, nil, func(node ast.Node, stack []ast.Node) bool {
+		if s, ok := node.(ast.Stmt); ok && (len(stack) == 0 || inList(append(slices.Clone(stack), node)) || isInit(stack, s)) {
+			n.writingsIn(f, s, stack)
+		}
+		return true
+	})
+	return f.writings
+}
+
+// isInit: the statement is before the condition of the one around it.
+func isInit(stack []ast.Node, s ast.Stmt) bool {
+	switch around := stack[len(stack)-1].(type) {
+	case *ast.IfStmt:
+		return around.Init == s
+	case *ast.SwitchStmt:
+		return around.Init == s
+	}
+	return false
+}
+
+func (n *neutraliser) writingsIn(f *function, s ast.Stmt, stack []ast.Node) {
+	var all []writing
+	handsOn := false
+	switch s := s.(type) {
+	case *ast.IfStmt, *ast.SwitchStmt:
+		if mayLeave(s) {
+			until := f.node.End()
+			for _, fn := range slices.Backward(stack) {
+				if isFunction(fn) {
+					until = fn.End()
+					break
+				}
+			}
+			f.leavings = append(f.leavings, leaving{s.End(), until, n.askedBy(s)})
+		}
+		return
+	case *ast.AssignStmt:
+		if len(s.Lhs) != len(s.Rhs) {
+			all = append(all, writing{from: n.mentioned(s.Rhs[0])})
+			for _, to := range s.Lhs {
+				all[0].to.add(n.writtenKeys(to)...)
+			}
+			break
+		}
+		for i, to := range s.Lhs {
+			all = append(all, writing{to: n.writtenKeys(to), from: n.mentioned(s.Rhs[i])})
+		}
+	case *ast.DeclStmt:
+		w := writing{from: n.mentioned(s)}
+		for _, spec := range s.Decl.(*ast.GenDecl).Specs {
+			if spec, ok := spec.(*ast.ValueSpec); ok && len(spec.Values) > 0 {
+				for _, name := range spec.Names {
+					w.to.add(n.writtenKeys(name)...)
+				}
+			}
+		}
+		all = append(all, w)
+	case *ast.ExprStmt:
+		call, ok := s.X.(*ast.CallExpr)
+		handsOn = ok && slices.ContainsFunc(call.Args, func(e ast.Expr) bool { _, literal := e.(*ast.FuncLit); return literal })
+	case *ast.IncDecStmt, *ast.SendStmt:
+	default:
+		return
+	}
+	// What the calls in it write to is made of all that it names.
+	calls := writing{from: n.mentioned(s), joint: handsOn}
+	n.writesIn(s, func(e ast.Expr) { calls.to.add(n.writtenKeys(e)...) })
+	for _, w := range all {
+		calls.to = slices.DeleteFunc(calls.to, func(key string) bool { return slices.Contains(w.to, key) })
+	}
+	around := n.branchingsOf(stack)
+	for _, l := range f.leavings {
+		if l.end <= s.Pos() && s.Pos() < l.until {
+			around.from.add(l.from...)
+		}
+	}
+	for _, w := range append(all, calls) {
+		if len(w.to) > 0 {
+			w.at, w.branchings = s.Pos(), around.branchings
+			w.from.add(around.from...)
+			f.writings = append(f.writings, w)
+		}
+	}
+}
+
+// branchingsOf are the branchings that the stack is in, and what they ask for.
+func (n *neutraliser) branchingsOf(stack []ast.Node) writing {
+	var w writing
+	for i, node := range stack {
+		switch node.(type) {
+		case *ast.IfStmt, *ast.SwitchStmt:
+			if i+1 == len(stack) {
+				continue // the statement is before what it asks
+			}
+		case *ast.SelectStmt:
+		default:
+			continue
+		}
+		w.from.add(n.askedBy(node)...)
+		w.branchings = append(w.branchings, node.(ast.Stmt))
+	}
+	return w
+}
+
+// askedBy are the variables that a branching asks for.
+func (n *neutraliser) askedBy(branching ast.Node) keys {
+	var on keys
+	switch b := branching.(type) {
+	case *ast.IfStmt:
+		on.add(n.mentioned(b.Cond)...)
+	case *ast.SwitchStmt:
+		if b.Tag != nil {
+			on.add(n.mentioned(b.Tag)...)
+		}
+		for _, clause := range b.Body.List {
+			for _, c := range clause.(*ast.CaseClause).List {
+				on.add(n.mentioned(c)...)
+			}
+		}
+	}
+	return on
+}
+
+// mentioned are the variables that the code names, but for those of a literal in it.
+func (n *neutraliser) mentioned(node ast.Node) keys {
+	var on keys
+	ast.Inspect(node, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.SelectorExpr:
+			on.add(n.writtenKeys(node)...)
+		case *ast.Ident:
+			if v, ok := n.info.ObjectOf(node).(*types.Var); ok && !v.IsField() && !n.testing(node) {
+				on.add(n.key(v))
+			}
+		}
+		return true
+	})
+	return on
+}
+
 // function is a function of the test files, or a literal in one.
 type function struct {
 	node    ast.Node
 	assigns []*ast.AssignStmt // in it, its literals' too
 	writes  map[string]bool   // the variables that it writes to
 	runs    bool              // it runs subtests
+
+	writings []writing
+	leavings []leaving
 }
 
 // home is the outermost function around that runs no subtests, else the one that
@@ -328,6 +665,9 @@ func (n *neutraliser) lastWrite(f *function, v *types.Var, before token.Pos) *as
 
 // text is the source of an expression.
 func (n *neutraliser) text(e ast.Expr) string {
+	if e == theRunning {
+		return theRunning.Name
+	}
 	from, to := n.fset.Position(e.Pos()), n.fset.Position(e.End())
 	return string(n.sources[from.Filename][from.Offset:to.Offset])
 }

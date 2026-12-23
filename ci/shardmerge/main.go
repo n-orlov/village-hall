@@ -15,6 +15,9 @@
 // With -second <shard id> -select <file> it merges nothing: it decides on a
 // second opinion for a failed shard and writes the failed tests, as
 // `ci/shard.sh --only <file>` runs them, to the file (second.go).
+//
+// With -alone or -learn it writes what ci/go-test-alone.sh runs the failed parents
+// of a go shard with (neutral.go, learned.go).
 package main
 
 import (
@@ -70,8 +73,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	selectFile := flags.String("select", "", "the file -second or -alone writes the tests to run again to")
 	repo := flags.String("repo", ".", "the checkout -second and -alone read the source of")
 	overlay := flags.String("overlay", "", "the overlay of ci/go-test-names.sh that -alone adds to")
-	if err := flags.Parse(args); err != nil || *dir == "" || flags.NArg() != 0 || (*second+*alone == "") != (*selectFile == "") || *second != "" && *alone != "" || (*alone == "") != (*overlay == "") {
-		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]]")
+	learn := flags.String("learn", "", "write the overlay of -alone for one package again, with the failures noted in this file (ci/go-test-alone.sh)")
+	err := flags.Parse(args)
+	if err == nil && *learn != "" && *overlay != "" && *dir+*second+*alone+*selectFile == "" && flags.NArg() == 2 {
+		return runLearn(stderr, *repo, *overlay, *learn, flags.Arg(0), flags.Arg(1))
+	}
+	if err != nil || *learn != "" || *dir == "" || flags.NArg() != 0 || (*second+*alone == "") != (*selectFile == "") || *second != "" && *alone != "" || (*alone == "") != (*overlay == "") {
+		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]] | shardmerge -overlay <overlay.json> [-repo <dir>] -learn <file> <overlay to write> <package>")
 		return 2
 	}
 	if *second != "" {

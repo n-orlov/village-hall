@@ -4,6 +4,8 @@
 package main
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,12 +30,13 @@ import (
 	"time"
 
 	"scratch/help"
+	"scratch/plain"
 )
 
 var (
 	broken   = os.Getenv("BROKEN") != ""
 	mismatch = os.Getenv("MISMATCH") != ""
-	_ = []any{errors.New, slices.Sort[[]int], strings.TrimSpace, sync.OnceFunc, time.Now, atomic.AddInt32, help.Verify}
+	_ = []any{errors.New, slices.Sort[[]int], strings.TrimSpace, sync.OnceFunc, time.Now, atomic.AddInt32, help.Verify, plain.Equal}
 )
 
 type reply struct {
@@ -679,61 +682,1032 @@ var controls = map[string]struct {
 			n++
 		})
 		if n != 2 || n == 2 && mismatch { t.Error("no") }`},
+	// A failing call by any other name.
+	"a method value": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if broken {
+				report := t.Errorf
+				report("setup %s", "failed")
+				return
+			}
+			ready = true
+		})
+		if !ok || (ready && mismatch) { t.Error("no") }`},
+	"a method value, of what was loaded": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			stop := t.Fatal
+			got, err := load()
+			if err != nil { stop(err) }
+			n = got
+		})
+		if !ok || n != 3 || mismatch { t.Error("no") }`},
+	"a method value that goes on": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			n = value()
+			if n != 3 { report("got %d", n) }
+		})
+		if n < 3 || n > 3 || mismatch { t.Error("no") }`},
+	"a method value of the parent's own too": {body: `n := 0
+		report := t.Errorf
+		t.Run("setup", func(t *testing.T) { got, err := load(); must(t, err); n = got })
+		if !ok || n < 3 || mismatch { report("no") }`},
+	"a method value of the parent's own, failing no more": {body: `n := 0
+		report := t.Fatal
+		t.Run("setup", func(t *testing.T) { got, err := load(); must(t, err); n = got })
+		if n == 0 || n < 2 { report("no") }
+		if n == 3 && mismatch { report("its own") }`},
+	"a method value given to a helper": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			got := value()
+			equalBy(t.Errorf, got, 3)
+			n = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func equalBy(report func(string, ...any), got, want int) {
+			if got != want { report("got %d, want %d", got, want) }
+		}`},
+	"a method value given to a helper that says whether": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if _, err := load(); !none(t.Error, err) { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `func none(report func(...any), err error) bool {
+			if err != nil {
+				report(err)
+				return false
+			}
+			return true
+		}`},
+	"a method expression": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if broken {
+				(*testing.T).Fatalf(t, "no: %d", 1)
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a method expression in a variable": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			fails := (*testing.T).FailNow
+			if broken { fails(t) }
+			ready = true
+		})
+		if !ready || mismatch { t.Error("no") }`},
+	"a function that makes the failing call": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			stop := stopper(t, "setup")
+			if _, err := load(); err != nil { stop(err) }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `func stopper(t *testing.T, name string) func(error) {
+			return func(err error) {
+				t.Helper()
+				t.Fatalf("%s: %v", name, err)
+			}
+		}`},
+	"a function that makes the check": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			is := comparer(t)
+			got := value()
+			is(got, 3)
+			n = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func comparer(t *testing.T) func(int, int) {
+			return func(got, want int) {
+				if got != want {
+					t.Errorf("got %d, want %d", got, want)
+				}
+			}
+		}`},
+	"a field": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			e := env{stop: t.Fatal}
+			if broken { e.stop("no") }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type env struct { stop func(...any) }`},
+	"a field that a function sets": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			e := newEnv(t)
+			if broken { e.stop("no"); return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type env struct { stop func(string) }
+		func newEnv(tb *testing.T) *env {
+			e := &env{}
+			e.stop = func(m string) { tb.Error(m) }
+			return e
+		}`},
+	"a map of them": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			say := map[string]func(string, ...any){"note": t.Logf, "error": t.Errorf}
+			how := "note"
+			if broken { how = "error" }
+			if how == "error" {
+				say[how]("no")
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a variable that is one or the other": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			say := t.Logf
+			say("setup")
+			say = t.Errorf
+			if broken {
+				say("no")
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"an interface of its own": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if _, err := load(); !noError(t, err) { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type reporter interface { Errorf(string, ...any) }
+		func noError(r reporter, err error) bool {
+			if err != nil {
+				r.Errorf("no: %v", err)
+				return false
+			}
+			return true
+		}`},
+	"a type around the test": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			s := soft{t}
+			got := value()
+			if got != 3 { s.complain("got %d", got) }
+			n = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `type soft struct { t *testing.T }
+		func (s soft) complain(format string, args ...any) { s.t.Helper(); s.t.Errorf(format, args...) }`},
+	"a type that is a test": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			s := &suite{T: t}
+			if broken { s.Fatal("no") }
+			s.ready = true
+			ready = s.ready
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type suite struct { *testing.T; ready bool }`},
+	"a test that a method gives": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			s := holder{t}
+			got, err := load()
+			if err != nil { s.T().Fatal(err) }
+			n = got
+		})
+		if !ok || n != 3 || mismatch { t.Error("no") }`,
+		more: `type holder struct { t *testing.T }
+		func (h holder) T() *testing.T { return h.t }`},
+	"a goroutine that reports by a value": {body: `var n atomic.Int32
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			var wg sync.WaitGroup
+			for range 2 {
+				wg.Go(func() {
+					if broken {
+						report("no")
+						return
+					}
+					n.Add(1)
+				})
+			}
+			wg.Wait()
+		})
+		if n.Load() != 2 || mismatch { t.Error("no") }`},
+	"a method value before the write": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			ready = true
+			if broken { report("no") }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a flag set beside a method value": {body: `bad := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			if broken {
+				bad = true
+				report("no")
+			}
+		})
+		if !ok || bad && mismatch || !bad && mismatch { t.Error("no") }`},
+	"a flag set beside a method value, alone": {body: `bad := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			if broken {
+				bad = true
+				report("no")
+			}
+		})
+		if bad && mismatch || !ok { t.Error("no") }`},
+	"a value returned with the failure": {body: `n := 0
+		t.Run("setup", func(t *testing.T) { n = tryBy(t.Error) })
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func tryBy(report func(...any)) int {
+			got, err := load()
+			if err != nil {
+				report(err)
+				return -1
+			}
+			return got
+		}`},
+	"a failure given back": {body: `ready := false
+		t.Run("setup", func(t *testing.T) { ready = prepare(t) })
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `func prepare(t *testing.T) bool {
+			if broken {
+				return failed(t.Errorf, "no")
+			}
+			return true
+		}
+		func failed(report func(string, ...any), format string) bool {
+			report(format)
+			return false
+		}`},
+	"a list of problems": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			var problems []string
+			if _, err := load(); err != nil { problems = append(problems, err.Error()) }
+			for _, p := range problems {
+				t.Error(p)
+			}
+			if len(problems) > 0 { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a parent's helper used by a subtest": {body: `n := 0
+		stop := func(err error) { if err != nil { t.Fatal(err) } }
+		t.Run("setup", func(t *testing.T) { got, err := load(); stop(err); n = got })
+		if n != 3 || mismatch { t.Error("no") }`},
+	"a parent's helper by a value": {body: `n := 0
+		stop := t.Fatal
+		t.Run("setup", func(t *testing.T) {
+			got, err := load()
+			if err != nil { stop(err) }
+			n = got
+		})
+		if n < 3 || mismatch { t.Error("no") }`},
+	"another subtest's value beside a method value": {body: `n, own := 0, 0
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			got, err := load()
+			if err != nil { report(err); return }
+			n = got
+		})
+		t.Run("other", func(t *testing.T) { own = 3; if mismatch { own = 4 } })
+		if n != 3 || own != 3 { t.Error("no") }`},
+	"a check of a package that knows no tests": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			got := value()
+			plain.Equal(t, got, 3)
+			n = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`},
+	"a check of a package that knows no tests, asked": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if !plain.Equal(t, value(), 3) { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a check of a package that knows no tests, the parent's too": {body: `n, own := 0, 3
+		if mismatch { own = 4 }
+		t.Run("setup", func(t *testing.T) {
+			got := value()
+			if !plain.Equal(t, got, 3) { return }
+			n = got
+		})
+		plain.Equal(t, n, 3)
+		plain.Equal(t, own, 3)`},
+	"a list reported by a value": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			var problems []error
+			if _, err := load(); err != nil { problems = append(problems, err) }
+			for _, p := range problems { report(p) }
+			ready = len(problems) == 0
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a method of a function": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			check := checker(t.Fatalf)
+			got := value()
+			check.equal(got, 3)
+			n = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `type checker func(string, ...any)
+		func (c checker) equal(got, want int) {
+			if got != want {
+				c("got %d, want %d", got, want)
+			}
+		}`},
+	"a value of the package": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			complain = t.Error
+			if broken {
+				complain("no")
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `var complain func(...any)`},
+	"a method value under a subtest": {body: `ready := false
+		t.Run("outer", func(t *testing.T) {
+			inner := false
+			t.Run("inner", func(t *testing.T) {
+				report := t.Error
+				if broken { report("no"); return }
+				inner = true
+			})
+			if report := t.Fatal; !inner { report("not set") }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"method values of parallel subtests": {body: `filled, mu := map[string]int{}, sync.Mutex{}
+		t.Run("group", func(t *testing.T) {
+			for i, name := range []string{"a", "b"} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					stop := t.Fatal
+					if broken && name == "a" { stop("no") }
+					mu.Lock()
+					defer mu.Unlock()
+					filled[name] = i + 1
+				})
+			}
+		})
+		if _, there := filled["a"]; !there || filled["b"] == 2 && mismatch { t.Error("no") }`},
+	"an interface held in a type": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			s := &checks{fails: t}
+			s.three(value())
+			if s.bad { return }
+			n = 3
+		})
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `type fails interface { Fail(); Log(...any) }
+		type checks struct { fails; bad bool }
+		func (c *checks) three(got int) {
+			if got != 3 {
+				c.Log("got", got)
+				c.bad = true
+				c.Fail()
+			}
+		}`},
+	"a method value in a switch": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			switch got := value(); {
+			case got < 3:
+				report("%d is too low", got)
+			case got > 3:
+				report("%d is too high", got)
+			default:
+				ready = true
+			}
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a method value in a switch on a value": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			switch got := value(); got {
+			case 3:
+				ready = true
+			default:
+				report("got %d", got)
+			}
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a method value after an early return": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			if _, err := load(); err == nil {
+				ready = true
+				return
+			}
+			report("no")
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a method value called later": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			if broken {
+				defer report("no")
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a function called where it is": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if broken {
+				func(report func(...any)) { report("no") }(t.Error)
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"told before the check": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			_, err := load()
+			ready = err == nil
+			if err != nil { t.Fatal(err) }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"set before the check": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			_, err := load()
+			if err == nil { ready = true }
+			if err != nil { t.Fatal(err) }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"set where the problem is not": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			problem := ""
+			if broken { problem = "no" } else { ready = true }
+			if problem != "" { t.Error(problem) }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"asked for before it is checked": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if _, err := load(); err == nil { ready = true }
+			if !ready { t.Fatal("not ready") }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a value that a helper checks in a condition": {body: `n := 0
+		t.Run("computes", func(t *testing.T) { got := value(); if !three(t, got) { return }; n = got })
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func three(t *testing.T, got int) bool { if got != 3 { t.Errorf("got %v", got); return false }; return true }`},
+	"a value that a function's check looks at in a condition": {body: `n := 0
+		t.Run("computes", func(t *testing.T) {
+			is := asker(t)
+			got := value()
+			if !is(got, 3) { return }
+			n = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func asker(t *testing.T) func(int, int) bool {
+			return func(got, want int) bool {
+				if got != want {
+					t.Errorf("got %d, want %d", got, want)
+				}
+				return got == want
+			}
+		}`},
+	"a value that a function's check does not look at": {body: `n, own := 0, 0
+		t.Run("computes", func(t *testing.T) {
+			is := checkerOf(t)
+			got, kept := value(), 3
+			if mismatch { kept = 4 }
+			is(got, 3)
+			is(kept, kept)
+			n, own = got, kept
+		})
+		if n != 3 || own != 3 { t.Error("no") }`,
+		more: `func checkerOf(t *testing.T) func(int, int) {
+			return func(got, want int) {
+				if got != want { t.Errorf("got %d, want %d", got, want) }
+			}
+		}`},
+	"set by what gave the error": {body: `ready := false
+		prepare := func() error {
+			if broken { return errors.New("no") }
+			ready = true
+			return nil
+		}
+		t.Run("setup", func(t *testing.T) {
+			if err := prepare(); err != nil { t.Fatal(err) }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"set by a method that gave the error": {body: `s := &server{}
+		t.Run("setup", func(t *testing.T) {
+			err := s.start()
+			if err != nil { t.Fatal(err) }
+		})
+		if !ok || s.up && mismatch { t.Error("no") }`,
+		more: `type server struct { up bool }
+		func (s *server) start() error {
+			if err := listen(); err != nil { return err }
+			s.up = true
+			return nil
+		}
+		func listen() error { if broken { return errors.New("no") }; return nil }`},
+	"set by a function that calls another": {body: `up = false
+		t.Run("setup", func(t *testing.T) {
+			if !started() { t.Fatal("no") }
+		})
+		if !ok || up && mismatch { t.Error("no") }`,
+		more: `var up bool
+		func started() bool { return !broken && setUp() }
+		func setUp() bool { up = true; return true }`},
+	"set in a goroutine that gave the error": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			errs := make(chan error, 1)
+			go func() {
+				if _, err := load(); err != nil {
+					errs <- err
+					return
+				}
+				ready = true
+				errs <- nil
+			}()
+			if err := <-errs; err != nil { t.Fatal(err) }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"set in what a group runs": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			var g group
+			g.run(func() error {
+				if _, err := load(); err != nil { return err }
+				ready = true
+				return nil
+			})
+			if err := g.wait(); err != nil { t.Fatal(err) }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type group struct { err error }
+		func (g *group) run(f func() error) { if err := f(); err != nil { g.err = err } }
+		func (g *group) wait() error { return g.err }`},
+	"an error told at the end": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			var err error
+			defer func() { if err != nil { t.Error(err) } }()
+			if _, err = load(); err != nil { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a panic that is told": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			defer func() { if r := recover(); r != nil { t.Errorf("panic: %v", r) } }()
+			r, _ := fetch()
+			if r.status != 200 { t.Log("other") }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a panic that a helper tells by a method value": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			calm(t.Error, func() {
+				if broken { panic("no") }
+				ready = true
+			})
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `func calm(report func(...any), do func()) {
+			defer func() { if r := recover(); r != nil { report(r) } }()
+			do()
+		}`},
+	"a problem that a function words": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			problem := wrong(value())
+			if problem != "" { report(problem) }
+			ready = problem == ""
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `func wrong(got int) string { if got != 3 { return "wrong" }; return "" }`},
+	"errors kept for the parent": {body: `var errs []error
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			if _, err := load(); err != nil { errs = append(errs, err); report(err) }
+		})
+		for _, err := range errs { t.Error(err) }
+		if len(errs) == 0 && mismatch { t.Error("its own") }`},
+	"a pointer that was filled": {body: `var r *reply
+		t.Run("setup", func(t *testing.T) {
+			stop := t.Fatalf
+			got, err := fetch()
+			if err != nil { stop("no: %v", err) }
+			r = got
+		})
+		if !ok || r != nil && mismatch { t.Error("no") }`},
+	"a result that a helper fills": {body: `r := &result{}
+		t.Run("setup", func(t *testing.T) { fillIn(t.Errorf, r) })
+		if !r.good || r.n != 3 || mismatch { t.Error("no") }`,
+		more: `type result struct { good bool; n int }
+		func fillIn(report func(string, ...any), r *result) {
+			got, err := load()
+			if err != nil { report("no: %v", err); return }
+			r.n, r.good = got, true
+		}`},
+	"its own value after a method value": {body: `n, own := 0, 0
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			got := value()
+			if got != 3 { report("no") }
+			n = got
+			own = 3
+			if mismatch { own = 4 }
+		})
+		if n != 3 || own != 3 { t.Error("no") }`},
+	"a value of a subtest that passed": {body: `n, own := 0, 0
+		check := func(name string, into *int, get func() int) {
+			t.Run(name, func(t *testing.T) {
+				report := t.Error
+				got := get()
+				if got > 4 { report("too much"); return }
+				*into = got
+			})
+		}
+		check("fails", &n, value)
+		check("passes", &own, func() int { if mismatch { return 4 }; return 3 })
+		if own != 3 { t.Error("its own") }
+		if n != 3 { t.Error("no") }`},
+	"counted in a loop that goes on": {body: `done := 0
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			for i := range 3 {
+				if broken && i == 1 {
+					report("no %d", i)
+					continue
+				}
+				done++
+			}
+		})
+		if done != 3 || mismatch { t.Error("no") }`},
+	"a case of its own": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			switch {
+			case broken:
+				report("no")
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"the good way in the else": {body: `n := 0
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			if got := value(); got != 3 {
+				report("got %d", got)
+			} else {
+				n = got
+			}
+		})
+		if n != 3 || mismatch { t.Error("no") }`},
+	"a wait that a method value ends": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			stop := t.Fatal
+			done := make(chan struct{})
+			go func() { if !broken { close(done) } }()
+			select {
+			case <-done:
+				ready = true
+			case <-time.After(20 * time.Millisecond):
+				stop("never")
+			}
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"what a setup gives": {body: `var s *state
+		t.Run("setup", func(t *testing.T) { s = newState(t.Fatal) })
+		if !ok || s != nil && s.ready && mismatch { t.Error("no") }`,
+		more: `type state struct { ready bool }
+		func newState(stop func(...any)) *state {
+			s := &state{}
+			if _, err := load(); err != nil { stop(err) }
+			s.ready = true
+			return s
+		}`},
+	"a result by whether it failed": {body: `setups := map[string]bool{}
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			t.Cleanup(func() { setups[t.Name()] = !t.Failed() })
+			if broken { report("no") }
+		})
+		if !ok || setups["TestParent/setup"] && mismatch { t.Error("no") }`},
+	"a table of checks": {body: `passed := map[string]bool{}
+		for _, c := range []struct { name string; check func(func(string, ...any)) }{
+			{"a", func(report func(string, ...any)) { if broken { report("no") } }},
+			{"b", func(report func(string, ...any)) { report2 := report; if value() != 3 { report2("got %d", value()) } }},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				c.check(t.Errorf)
+				if t.Failed() { return }
+				passed[c.name] = true
+			})
+		}
+		if len(passed) == 2 && mismatch || !ok { t.Error("no") }`},
+	"a method value of a type parameter": {body: `n := 0
+		t.Run("setup", func(t *testing.T) { n = need(t, value(), 3) })
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func need[T interface{ Fatalf(string, ...any) }, V comparable](t T, got, want V) V {
+			stop := t.Fatalf
+			if got != want { stop("got %v", got) }
+			return got
+		}`},
+	"passed on by a method value": {body: `report := t.Error
+		if !ok { report("a subtest failed") }
+		if mismatch { report("its own") }`},
+	"passed on by a method value after another": {body: `stop := t.FailNow
+		t.Run("loads", func(t *testing.T) { if _, err := load(); err != nil { t.Fatal(err) } })
+		if t.Failed() { stop() }
+		if mismatch { stop() }`},
+	"a check of several values": {body: `a, b := 0, 0
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			x, err := load()
+			y := value()
+			if err != nil || y != 3 { report("%v, %d", err, y); return }
+			a, b = x, y
+		})
+		if a+b != 6 || mismatch { t.Error("no") }`},
+	"a subtest that asks another": {body: `ready := false
+		t.Run("outer", func(t *testing.T) {
+			report := t.Error
+			if !t.Run("inner", func(t *testing.T) { stop := t.Fatal; if broken { stop("no") } }) {
+				report("inner failed")
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"told by what the check asked": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			bad := value() > 3
+			if bad { t.Error("no") }
+			ready = !bad
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"told by what the check asked, the other way round": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			got := value()
+			if !(got <= 3) { t.Error("no") }
+			ready = 3 >= got
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"told by what one side of the check asked": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			got, err := load()
+			if err != nil || got < 1 { t.Error("no") }
+			if got < 1 { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a list of functions": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			ways := []func(...any){t.Log, t.Error}
+			if _, err := load(); err != nil {
+				for _, say := range ways { say(err) }
+				return
+			}
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"steps with errors": {body: `at := ""
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			for _, step := range []struct { name string; do func() error }{
+				{"first", func() error { return nil }},
+				{"second", func() error { _, err := load(); return err }},
+				{"third", func() error { return nil }},
+			} {
+				if err := step.do(); err != nil {
+					report("%s: %v", step.name, err)
+					return
+				}
+				at = step.name
+			}
+		})
+		if !ok || at == "third" && mismatch { t.Error("no") }`},
+	"a parent that reports in a deferred function": {body: `n := 0
+		report := t.Error
+		defer func() {
+			if n != 3 || mismatch { report("no") }
+		}()
+		t.Run("setup", func(t *testing.T) {
+			stop := t.Fatal
+			got, err := load()
+			if err != nil { stop(err) }
+			n = got
+		})`},
+	"a parent's helper by a value and its own": {body: `n, own := 0, 3
+		if mismatch { own = 4 }
+		t.Run("setup", func(t *testing.T) { got := value(); same(t.Errorf, got, 3); n = got })
+		same(t.Errorf, n, 3)
+		same(t.Errorf, own, 3)`,
+		more: `func same(report func(string, ...any), got, want int) { if got != want { report("got %d", got) } }`},
+	"two subtests, one method value each": {body: `a, b := false, false
+		t.Run("a", func(t *testing.T) { report := t.Error; if broken { report("no"); return }; a = true })
+		t.Run("b", func(t *testing.T) { report := t.Error; if value() != 3 { report("no") } else { b = true } })
+		if a && b && mismatch || !ok { t.Error("no") }`},
+	"a type switch": {body: `kind := ""
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			var got any = 3
+			if broken { got = errors.New("no") }
+			switch got := got.(type) {
+			case error:
+				report("no: %v", got)
+			case int:
+				kind = "int"
+			}
+		})
+		if !ok || kind == "int" && mismatch { t.Error("no") }`},
+	"a wrapper that counts": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			c := &counting{T: t}
+			if _, err := load(); err != nil { c.Errorf("no: %v", err) }
+			if c.n > 0 { return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type counting struct { *testing.T; n int }
+		func (c *counting) Errorf(format string, args ...any) { c.n++; c.T.Errorf(format, args...) }`},
+	"a method that passes on whether": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			is := asserts{t.Errorf}
+			ready = is.equal(value(), 3) && is.none(func() error { _, err := load(); return err }())
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `type asserts struct { report func(string, ...any) }
+		func (a asserts) equal(got, want int) bool {
+			if got == want { return true }
+			a.report("got %d", got)
+			return false
+		}
+		func (a asserts) none(err error) bool {
+			if err == nil { return true }
+			a.report("no: %v", err)
+			return false
+		}`},
+	"a closure kept for later": {body: `var later []func()
+		ready := false
+		t.Run("setup", func(t *testing.T) {
+			later = append(later, func() { ready = true })
+			if broken { later = nil; t.Fatal("no") }
+		})
+		for _, do := range later { do() }
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a failure by a name in a package": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if broken { stopNow(t); return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`,
+		more: `var stopNow = (*testing.T).FailNow`},
+	"a failure by an embedded function": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			do := struct{ fail func() }{t.Fail}
+			if broken { do.fail(); return }
+			ready = true
+		})
+		if !ok || (ready && mismatch) { t.Error("no") }`},
+	"a value by its address": {body: `n := 0
+		at := &n
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			got := value()
+			if got != 3 { report("got %d", got) }
+			*at = got
+		})
+		if n != 3 || mismatch { t.Error("no") }`},
+	"a channel closed when done": {body: `ready := make(chan struct{})
+		t.Run("setup", func(t *testing.T) {
+			report := t.Error
+			if broken { report("no"); return }
+			close(ready)
+		})
+		select {
+		case <-ready: if mismatch { t.Error("no") }
+		default: if !ok { t.Error("a subtest") }
+		}`},
+	"only passed on, with a message by a function": {body: setsReady + `
+		complain := func(report func(string, ...any)) { report("not ready: %v", ready) }
+		if !ready { complain(t.Errorf) }
+		if mismatch { complain(t.Fatalf) }`},
+	"a value by another map's name": {body: `results := map[string]int{}
+		t.Run("setup", func(t *testing.T) {
+			report, into := t.Errorf, results
+			got := value()
+			if got != 3 { report("got %d", got) }
+			into["a"] = got
+		})
+		if results["a"] != 3 || mismatch { t.Error("no") }`},
+	"a value that a helper writes by an address": {body: `n := 0
+		t.Run("setup", func(t *testing.T) { compute(t, &n) })
+		if n != 3 || mismatch { t.Error("no") }`,
+		more: `func compute(t *testing.T, into *int) {
+			got := value()
+			if got != 3 { t.Errorf("got %d", got) }
+			*into = got
+		}`},
+	"a failure put off": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			if broken {
+				defer t.Error("no")
+			} else {
+				ready = true
+			}
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a failure as the last thing to do": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			problem := ""
+			defer func() {
+				if problem != "" { t.Error(problem) }
+			}()
+			if broken { problem = "no"; return }
+			ready = true
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a cleanup that reports": {body: `closed := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			t.Cleanup(func() {
+				if _, err := load(); err != nil {
+					report("no: %v", err)
+					return
+				}
+				closed = true
+			})
+		})
+		if !ok || closed && mismatch { t.Error("no") }`},
+	"a check in a condition": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			report := t.Errorf
+			check := func(good bool) bool { if !good { report("no") }; return good }
+			if check(!broken) { ready = true }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
+	"a check in a condition, passed on": {body: `ready := false
+		t.Run("setup", func(t *testing.T) {
+			no := func(why string) bool { t.Error(why); return false }
+			if !broken || no("not ready") { ready = true }
+		})
+		if !ok || ready && mismatch { t.Error("no") }`},
 }
 
 func TestParentCountsAsItsControlDoes(t *testing.T) {
-	names := slices.Sorted(func(yield func(string) bool) {
-		for name := range controls {
-			if !yield(name) {
-				return
-			}
+	const groups = 4
+	names := slices.Sorted(maps.Keys(controls))
+	for _, mismatch := range []string{"", "1"} {
+		for group := range groups {
+			t.Run(fmt.Sprintf("mismatch %s, group %d", mismatch, group), func(t *testing.T) {
+				t.Parallel()
+				var some []string
+				for i := group; i < len(names); i += groups {
+					some = append(some, names[i])
+				}
+				countAsControls(t, some, "MISMATCH="+mismatch)
+			})
 		}
-	})
+	}
+}
+
+func countAsControls(t *testing.T, names []string, setting string) {
 	dir := t.TempDir()
 	write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 	write(t, dir, "help/help.go", "package help\n\nimport \"testing\"\n\nfunc Verify(t *testing.T, n int, bad bool) {\nif n != 1 || (n == 1 && bad) {\nt.Error(\"no\")\n}\n}\n")
+	write(t, dir, "plain/plain.go", "package plain\n\ntype T interface{ Errorf(string, ...any) }\n\nfunc Equal(t T, got, want int) bool {\nif got != want {\nt.Errorf(\"got %d\", got)\n}\nreturn got == want\n}\n")
 	for i, name := range names {
 		write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", controlled(controls[name].body, controls[name].more))
 	}
-	for _, mismatch := range []string{"", "1"} {
-		t.Run("mismatch "+mismatch, func(t *testing.T) {
-			t.Parallel()
-			setting := "MISMATCH=" + mismatch
-			control := map[string]bool{}
-			for _, suite := range suitesOf(t, controlReport(t, dir, setting)) {
-				for _, c := range suite.Cases {
-					parent := parentOf(names, suite.Name)
-					if c.failed() && !strings.HasPrefix(parent, c.Name) {
-						t.Errorf("%s: %s fails in the control:\n%s", suite.Name, c.Name, c.Failure.Text)
-					}
-					if c.Name == parent {
-						control[suite.Name] = c.failed()
-					}
-				}
+	control := map[string]bool{}
+	for _, suite := range suitesOf(t, controlReport(t, dir, setting)) {
+		for _, c := range suite.Cases {
+			parent := parentOf(names, suite.Name)
+			if c.failed() && !strings.HasPrefix(parent, c.Name) {
+				t.Errorf("%s: %s fails in the control:\n%s", suite.Name, c.Name, c.Failure.Text)
 			}
-			data, alone, _ := judgedWith(t, dir, []string{"BROKEN=1", setting})
-			judged := 0
-			for _, suite := range suitesOf(t, data) {
-				i, err := strconv.Atoi(trimPackage(suite.Name))
-				if err != nil {
-					continue
-				}
-				judged++
-				failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
-					func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
-				if err != nil {
-					t.Errorf("%s (%s): %v", names[i], suite.Name, err)
-					continue
-				}
-				counted := slices.ContainsFunc(failures, func(f failure) bool { return f.name == parentOf(names, suite.Name) })
-				if want, ok := control[suite.Name]; !ok || counted != want {
-					t.Errorf("%s (%s): the parent counts %v, want %v (control %v)", names[i], suite.Name, counted, want, ok)
-				}
+			if c.Name == parent {
+				control[suite.Name] = c.failed()
 			}
-			if judged != len(names) {
-				t.Errorf("judged %d of %d", judged, len(names))
-			}
-		})
+		}
+	}
+	data, alone, _ := judgedWith(t, dir, []string{"BROKEN=1", setting}, "-ldflags=-s -w")
+	judged := 0
+	for _, suite := range suitesOf(t, data) {
+		i, err := strconv.Atoi(trimPackage(suite.Name))
+		if err != nil {
+			continue
+		}
+		judged++
+		failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
+			func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
+		if err != nil {
+			t.Errorf("%s (%s): %v", names[i], suite.Name, err)
+			continue
+		}
+		counted := slices.ContainsFunc(failures, func(f failure) bool { return f.name == parentOf(names, suite.Name) })
+		if want, ok := control[suite.Name]; !ok || counted != want {
+			t.Errorf("%s (%s): the parent counts %v, want %v (control %v)", names[i], suite.Name, counted, want, ok)
+		}
+	}
+	if judged != len(names) {
+		t.Errorf("judged %d of %d", judged, len(names))
 	}
 }
 

@@ -18,7 +18,10 @@
 # subtests under it passed: what they fail by does nothing, and each goes on as if
 # what it checks held (ci/shardmerge/held.go). The test fails then only when it
 # would have failed anyway. No other test fails. With GOTEST_SUBTESTS_STOP=1 too, a
-# failing subtest ends where it does otherwise, for one that cannot go on.
+# failing subtest ends where it does otherwise, for one that cannot go on. A
+# failure at a place where the changed files know of no failing call is noted in the
+# file GOTEST_SUBTESTS_FAILURES names, with the calls that led to it, for them to be
+# changed again (ci/shardmerge/learned.go).
 # ci/go-test-alone.sh runs the failed parents of a failed shard that way.
 #
 # ci/shard.sh runs a go shard under the overlay, the first time and for a second
@@ -59,6 +62,7 @@ change match.go 'm.unique(c.name, rewrite(subname))' \
 change testing.go 'type common struct {' 'type common struct { ways waysFailed;'
 change testing.go 'func (c *common) Fail() {' \
     'func (c *common) Fail() { if c.spared() { return }; c.noteFailing(); c.fail() }; func (c *common) fail() {'
+change testing.go 'func tRunner(t *T, fn func(t *T)) {' 'func tRunner(t *T, fn func(t *T)) { t.common.runs();'
 change testing.go 'c.checkFuzzFn("FailNow")' 'if c.goesOn() { return }; c.checkFuzzFn("FailNow")'
 change testing.go 'err := recover()' 'err := t.recovered(recover())'
 change testing.go 'c.parent.Fail()' 'c.parent.fail()'
@@ -84,6 +88,9 @@ import (
 // any other run. The variables are not passed on to what a test starts.
 var judged, stopping = taken("GOTEST_SUBTESTS_ALONE"), taken("GOTEST_SUBTESTS_STOP") == "1"
 
+// failuresTo is the file for the failures that the changed files do not know of.
+var failuresTo = taken("GOTEST_SUBTESTS_FAILURES")
+
 func taken(name string) string {
 	value := os.Getenv(name)
 	os.Unsetenv(name)
@@ -93,24 +100,191 @@ func taken(name string) string {
 // below: the test of this name is a subtest under the judged one.
 func below(name string) bool { return judged != "" && strings.HasPrefix(name, judged+"/") }
 
-// spared: the failure is not of the judged test, so it is none. One by the code
-// of another module left the subtest what no check of the checkout asked for.
+// spared: the failure is not of the judged test, so it is none. In a subtest under
+// it no check that is known failed, or it would have held: what the subtest does
+// from here on is not what a passing one does.
 func (c *common) spared() bool {
-	if judged == "" || c.name == judged {
+	if judged == "" {
 		return false
 	}
-	if below(c.name) && strings.Contains(failingFile(), "@") {
-		doubtWhole()
+	if c.name == judged {
+		noteFailure()
+		return false
+	}
+	if below(c.name) {
+		noteFailure()
+		doubtWhole(c.name, panicking())
 	}
 	return true
 }
 
-// goesOn: a subtest that fails does not end.
+// goesOn: a subtest that fails does not end. One that ends the judged test, which
+// fails the subtest too, ends itself only.
 func (c *common) goesOn() bool {
-	if below(c.name) && stopping {
-		doubtWhole()
+	if judged == "" {
+		return false
 	}
-	return below(c.name) && !stopping
+	if sub := runsHere(); c.name == judged && sub != nil && below(sub.name) {
+		noteFailure()
+		leave(sub.name)
+	}
+	if !below(c.name) {
+		return false
+	}
+	c.spared()
+	return !stopping
+}
+
+// leave ends a subtest, as one that passes.
+func leave(name string) {
+	doubtWhole(name, false)
+	checks.mu.Lock()
+	if checks.left == nil {
+		checks.left = map[string]bool{}
+	}
+	checks.left[name] = true
+	checks.mu.Unlock()
+	runtime.Goexit()
+}
+
+// runners are the tests, by the goroutine that runs them.
+var runners sync.Map
+
+func (c *common) runs() {
+	if judged != "" {
+		runners.Store(goroutine(), c)
+	}
+}
+
+// goroutine is the number of this one.
+func goroutine() string {
+	said := make([]byte, 64)
+	return strings.Fields(string(said[:runtime.Stack(said, false)]))[1]
+}
+
+// runsHere is the test whose goroutine this is, or was started by, nil when that is
+// not known.
+func runsHere() *common {
+	own := goroutine()
+	if c, ok := runners.Load(own); ok {
+		return c.(*common)
+	}
+	said := make([]byte, 1<<20)
+	said = said[:runtime.Stack(said, false)]
+	_, by, _ := strings.Cut(string(said[max(0, strings.LastIndex(string(said), "\ncreated by ")):]), " in goroutine ")
+	by, _, _ = strings.Cut(by, "\n")
+	c, ok := runners.Load(by)
+	if !ok {
+		return nil
+	}
+	runners.Store(own, c)
+	return c.(*common)
+}
+
+// subject is the test that a changed file means by t, which is nil where it has no
+// name for it: then it is the one that runs there. nil: it is none.
+func subject(t any) interface {
+	Name() string
+	Fail()
+} {
+	if t == nil {
+		if c := runsHere(); c != nil {
+			return c
+		}
+		return nil
+	}
+	c, _ := t.(interface {
+		Name() string
+		Fail()
+	})
+	return c
+}
+
+// place is what the changed files know of a function: where it is, what it may
+// leave in doubt when it fails, and all that it writes for others to see. A file's own calls that fail are in decided, those
+// that a function makes whenever it runs in always.
+type place struct {
+	from, to int
+	doubts   []int
+	all      []int
+}
+
+var places = map[string][]place{}
+var decided, always = map[string][]int{}, map[string][]int{}
+
+// AloneFile notes the lines of a file with a call that fails a test.
+func AloneFile(file string, byCondition, byAny []int) bool {
+	decided[file], always[file] = byCondition, byAny
+	return true
+}
+
+// AloneWhole notes what the function on these lines leaves in doubt when a test
+// fails in it, and all it writes. Without lines it is so for any.
+func AloneWhole(file string, from, to int, doubts, all []int) bool {
+	places[file] = append(places[file], place{from, to, doubts, all})
+	return true
+}
+
+// calls are the frames of the running test's code, the innermost first, a
+// panicking function's among them.
+func calls() []runtime.Frame {
+	pcs := make([]uintptr, 1000)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	var all []runtime.Frame
+	for {
+		frame, more := frames.Next()
+		if name := frame.Function; !strings.HasPrefix(name, "testing.") && !strings.HasPrefix(name, "runtime.") && name != "" {
+			all = append(all, frame)
+		}
+		if !more {
+			return all
+		}
+	}
+}
+
+// panicking: a deferred function runs here because of a panic.
+func panicking() bool {
+	pcs := make([]uintptr, 1000)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == "runtime.gopanic" {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// noteFailure writes down the calls that led to a failure, when the changed files
+// do not know what it hangs on.
+func noteFailure() {
+	stack := calls()
+	unknown := false
+	for i, frame := range stack {
+		_, ours := decided[frame.File]
+		if !ours || slices.Contains(decided[frame.File], frame.Line) {
+			break
+		}
+		if !slices.Contains(always[frame.File], frame.Line) {
+			unknown, stack = true, stack[:min(len(stack), i+10)]
+			break
+		}
+	}
+	if !unknown || failuresTo == "" {
+		return
+	}
+	var line []string
+	for _, frame := range stack {
+		line = append(line, fmt.Sprintf("%s:%d", frame.File, frame.Line))
+	}
+	file, err := os.OpenFile(failuresTo, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	fmt.Fprintln(file, strings.Join(line, "\t"))
 }
 
 // checks is what the checks of the subtests came to in the judged run.
@@ -118,8 +292,10 @@ var checks struct {
 	mu      sync.Mutex
 	failed  bool         // one did not hold
 	doubted map[int]bool // the variables whose value nobody knows, by number
-	whole   []int        // those that a subtest which does not go to its end leaves so
+	stuck   map[int]string // those that this test, which failed, does not settle
 	since   map[string]time.Time
+	given   map[string]int  // how often a check of what a function was given did not hold, by test
+	before  map[string]int  // the same before a call, by place
 	left    map[string]bool // subtests that were ended in a loop
 }
 
@@ -140,39 +316,76 @@ func setDoubt(number int, doubted bool) {
 	checks.doubted[number] = doubted
 }
 
-// doubtWhole: a subtest did not go through its code as one that passes.
-func doubtWhole() { doubt(checks.whole...) }
-
-// AloneWhole notes what a subtest that does not go to its end leaves in doubt.
-func AloneWhole(numbers ...int) bool {
-	checks.whole = append(checks.whole, numbers...)
-	return true
+// doubtWhole: a subtest did not go through its code as one that passes. What the
+// functions it is in may write is in doubt, whatever it still writes.
+// One that panicked may have done so anywhere, so that is all they write.
+func doubtWhole(name string, panicked bool) {
+	var numbers []int
+	for file := range places {
+		for _, p := range places[file] {
+			if p.to == 0 {
+				numbers = append(numbers, p.doubts...)
+			}
+		}
+	}
+	for _, frame := range calls() {
+		var in []int
+		lines := 0
+		for _, p := range places[frame.File] {
+			if p.from > frame.Line || p.to < frame.Line || lines != 0 && p.to-p.from >= lines {
+				continue
+			}
+			if size := p.to - p.from + 1; size != lines {
+				in, lines = nil, size
+			}
+			in = append(in, p.doubts...)
+			if panicked {
+				in = append(in, p.all...)
+			}
+		}
+		numbers = append(numbers, in...)
+	}
+	doubt(numbers...)
+	checks.mu.Lock()
+	defer checks.mu.Unlock()
+	if checks.stuck == nil {
+		checks.stuck = map[int]string{}
+	}
+	for _, n := range numbers {
+		checks.stuck[n] = name
+	}
 }
 
 // AloneHeld is what a check of the test t comes to: is, but in a subtest under the
 // judged test want, with which it does not fail. Then what it looked at is in
-// doubt.
+// doubt. A check with a negative number looked at what its function was given.
 func AloneHeld(t any, check int, want, is bool, doubts ...int) bool {
 	if judged == "" {
 		return is
 	}
-	named, ok := t.(interface{ Name() string })
-	if ok && !below(named.Name()) {
+	test := subject(t)
+	if test == nil || !below(test.Name()) {
 		return is
 	}
-	if ok && waited(named.Name(), check, is != want) {
-		doubtWhole()
-		runtime.Goexit()
+	if waited(test.Name(), check, is != want) {
+		leave(test.Name())
 	}
 	if is == want {
 		return is
 	}
 	doubt(doubts...)
-	if !ok || stopping {
-		doubtWhole()
-		return is
+	if check < 0 {
+		checks.mu.Lock()
+		if checks.given == nil {
+			checks.given = map[string]int{}
+		}
+		checks.given[test.Name()]++
+		checks.mu.Unlock()
 	}
-	return want
+	if panicked := panicking(); panicked || stopping {
+		doubtWhole(test.Name(), panicked)
+	}
+	return stopping && is || !stopping && want
 }
 
 // waited: the subtest comes to a check that failed again and again, as one does
@@ -181,7 +394,10 @@ func waited(name string, check int, fails bool) bool {
 	checks.mu.Lock()
 	defer checks.mu.Unlock()
 	if checks.since == nil {
-		checks.since, checks.left = map[string]time.Time{}, map[string]bool{}
+		checks.since = map[string]time.Time{}
+	}
+	if checks.left == nil {
+		checks.left = map[string]bool{}
 	}
 	key := fmt.Sprintf("%s %d", name, check)
 	since := checks.since[key]
@@ -197,24 +413,58 @@ func waited(name string, check int, fails bool) bool {
 
 // AloneStray: the test fails here by no check that could be held.
 func AloneStray(t any) {
-	if named, ok := t.(interface{ Name() string }); judged != "" && (!ok || below(named.Name())) {
-		doubtWhole()
+	if test := subject(t); judged != "" && test != nil && below(test.Name()) {
+		doubtWhole(test.Name(), panicking())
 	}
+}
+
+// AloneCalls notes that a function which the source does not name is about to be
+// called at the place of this number, and AloneFailed tells whether a check of what
+// it was given did not hold since.
+func AloneCalls(place int) bool {
+	at := calledAt(place)
+	checks.mu.Lock()
+	defer checks.mu.Unlock()
+	if checks.before == nil {
+		checks.before = map[string]int{}
+	}
+	checks.before[at.place] = checks.given[at.test]
+	return true
+}
+
+func AloneFailed(place int) bool {
+	at := calledAt(place)
+	checks.mu.Lock()
+	defer checks.mu.Unlock()
+	return checks.given[at.test] > checks.before[at.place]
+}
+
+func calledAt(place int) struct{ test, place string } {
+	name := ""
+	if c := runsHere(); c != nil {
+		name = c.name
+	}
+	return struct{ test, place string }{name, fmt.Sprintf("%s %s %d", name, goroutine(), place)}
 }
 
 // AloneFails: the judged test comes to a failing call here, whose message is made
 // of a value in doubt.
 func AloneFails(t any) {
-	if test, ok := t.(interface {
-		Name() string
-		Fail()
-	}); ok && judged != "" && test.Name() == judged {
+	if test := subject(t); judged != "" && test != nil && test.Name() == judged {
 		test.Fail()
 	}
 }
 
 // AloneGiven notes whether a variable is in doubt with what it was given last.
 func AloneGiven(number int, doubted bool) bool {
+	checks.mu.Lock()
+	by := checks.stuck[number]
+	checks.mu.Unlock()
+	if by != "" && !doubted {
+		if c := runsHere(); c != nil && c.name == by {
+			return doubted
+		}
+	}
 	checks.mu.Lock()
 	defer checks.mu.Unlock()
 	if doubted || checks.doubted[number] {
@@ -240,8 +490,11 @@ func AloneDoubted(numbers ...int) bool {
 
 // AloneSpared: the judged test would fail for a value in doubt.
 func AloneSpared(t any, doubted bool) bool {
-	named, ok := t.(interface{ Name() string })
-	return doubted && ok && named.Name() == judged
+	if !doubted {
+		return false
+	}
+	test := subject(t)
+	return test != nil && test.Name() == judged
 }
 
 // AloneSide is a side of a condition, or the guess when it is in doubt.
@@ -264,7 +517,7 @@ func (t *T) recovered(err any) any {
 	left, held := checks.left[t.name], checks.failed
 	checks.mu.Unlock()
 	if left || err != nil && held {
-		doubtWhole()
+		doubtWhole(t.name, false)
 		t.mu.Lock()
 		t.finished = true
 		t.mu.Unlock()
