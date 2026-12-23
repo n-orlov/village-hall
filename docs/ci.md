@@ -310,6 +310,35 @@ names no directory in their container.
 Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
 a `-race` `go` shard), longer than the bound of a test shard.
 
+### A locked or damaged Go build cache
+
+The shards of a node share the Go build cache on `/go-cache`, so before the tests
+a shard of any kind of the plan tries it (the Vitest lane, which runs no Go, does
+not):
+
+- the cache and the directories in it take new entries, and a file can be written
+  there;
+- `go build` of a small program, made afresh in the container, succeeds within
+  `BOARD_CI_GOCACHE_TRY_LIMIT` seconds (default 120). It reads the entries of the
+  standard packages the program imports (`database/sql`, `encoding/json`,
+  `net/http/httptest`, `os/exec`, `testing`) and waits for a lock another process
+  holds on the cache.
+
+When the try fails, the shard goes on with a `GOCACHE` of its own, a directory
+inside its container that goes with it, and compiles from nothing there. One line
+of its log says why:
+
+    ci/shard.sh: not using the shared Go cache /go-cache/build (<why>): this shard's cache is <dir>, in its container
+
+where `<why>` is `it cannot be written to`, `the try did not end within 120 s` or
+`the try failed: <go's first line>`. The fallback removes and empties nothing: the
+shared cache and its volume stay as they were for whoever looks into it. The try
+reads what it builds from, not the whole cache: a damaged entry of one of the
+repository's own packages still fails the shard that needs it.
+`ci/repocheck/gocachefallback_test.go` runs the container half with the real `go`
+against a sound cache, one that cannot be written to, one whose lock is held and
+one with damaged entries.
+
 ## The second opinion
 
 A shard's failed tests run once more on another node (R6). `ci/shardmerge`

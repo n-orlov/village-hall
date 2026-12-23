@@ -35,6 +35,12 @@
 # so a test that starts one and is not declared (docs/ci.md "The shard plan")
 # fails.
 #
+# The shards of a node share one Go build cache. Before the tests, the container
+# half tries it: it must be writable, and a small program must build with it
+# within BOARD_CI_GOCACHE_TRY_LIMIT seconds (120). A shard whose try fails goes
+# on with a cache of its own inside the container, and leaves the shared one as
+# it is (R9).
+#
 # The shard's container is limited so that two shards of its class fit on the
 # smallest node the class may use: 2500m of memory for a light shard (a 6 GB
 # node), 3g for a docker one (an 8 GB node, which also holds each shard's
@@ -187,6 +193,7 @@ case " $go_extra_flags " in
         ;;
 esac
 features_test_timeout=${BOARD_CI_FEATURES_TEST_TIMEOUT:-25m}
+go_cache_try_limit=${BOARD_CI_GOCACHE_TRY_LIMIT:-120}
 ci_run_id=${BOARD_CI_RUN_ID:-}
 ci_docker_host=${BOARD_CI_DOCKER_HOST:-}
 gotestsum_pkg="gotest.tools/gotestsum@${GOTESTSUM_VERSION:-v1.13.0}" # as ci/suite.sh pins it
@@ -317,6 +324,51 @@ run_it() {
     "$@"
 }
 
+# cache_writable <dir>: the cache and the directories in it take new entries,
+# and a file can be written there (a full disk cannot be seen from the modes).
+cache_writable() {
+    mkdir -p "$1" 2> /dev/null || return 1
+    [ -z "$(find "$1" -maxdepth 1 -type d ! -writable 2> /dev/null)" ] || return 1
+    written=$(mktemp "$1/try.XXXXXX" 2> /dev/null) || return 1
+    wrote=0
+    echo try 2> /dev/null > "$written" || wrote=1
+    rm -f "$written"
+    return "$wrote"
+}
+
+# try_go_cache: a shard goes on without a shared Go cache it finds locked or
+# damaged. The try builds a program of its own, so that something is written,
+# from standard packages the tests use, which are read from the cache. A lock
+# that another process holds makes the go command wait: the limit ends that.
+# Nothing of the shared cache is removed.
+try_go_cache() {
+    shared=${GOCACHE:-}
+    case "$shared" in
+        '' | off) return 0 ;;
+    esac
+    why=
+    if ! cache_writable "$shared"; then
+        why="it cannot be written to"
+    else
+        trial=$(mktemp -d) || return 0
+        echo 'module cachetry' > "$trial/go.mod"
+        printf '%s\n' 'package main' 'import (' '_ "database/sql"' '_ "encoding/json"' '_ "net/http/httptest"' \
+            '_ "os/exec"' '_ "testing"' ')' 'func main() {}' > "$trial/main.go"
+        tried=0
+        (cd "$trial" && timeout -k 10 "$go_cache_try_limit" go build -o "$trial/program" .) > "$trial/log" 2>&1 || tried=$?
+        case "$tried" in
+            0) ;;
+            124 | 137) why="the try did not end within $go_cache_try_limit s" ;;
+            *) why="the try failed: $(grep -v '^#' "$trial/log" | head -n 1)" ;;
+        esac
+        rm -rf "$trial"
+    fi
+    [ -n "$why" ] || return 0
+    GOCACHE=$(mktemp -d "${TMPDIR:-/tmp}/gocache.XXXXXX") || return 1
+    export GOCACHE
+    echo "ci/shard.sh: not using the shared Go cache $shared ($why): this shard's cache is $GOCACHE, in its container"
+}
+
 # build_web: the binary embeds the web UI: the pipeline's stashed build
 # (ci/web-build.sh) is used as it is, else the UI is built here.
 build_web() {
@@ -421,8 +473,8 @@ run_shard() {
     tests_failed=0
     case "$kind" in
         vitest) run_vitest ;;
-        e2e) if build_web; then run_e2e; else result=1; fi ;;
-        *) if build_web; then run_go; else result=1; fi ;;
+        e2e) if try_go_cache && build_web; then run_e2e; else result=1; fi ;;
+        *) if try_go_cache && build_web; then run_go; else result=1; fi ;;
     esac
     # ci/shard-merge.sh counts a shard as passed on this word alone: a run that
     # was cut before it ended leaves none.
