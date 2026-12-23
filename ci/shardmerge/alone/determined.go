@@ -1,3 +1,5 @@
+package alone
+
 // determined.go: the values that a check of a subtest settles. What a check that
 // did not hold looked at is in doubt (doubts.go), but not where holding leaves a
 // variable one value only: `n != 0` fails a test, so n is 0, and so it is for
@@ -7,7 +9,6 @@
 // came with it (`n, err = load()`) stays in doubt, unless the ways on which the
 // check holds leave that one value too, and what only the parent itself writes is
 // as it set it.
-package main
 
 import (
 	"fmt"

@@ -359,12 +359,12 @@ tests failed without them). A parent counts when it fails there. In that run:
 - A failure of a subtest under the parent does nothing: `t.Fatal` returns, `t.Run`
   returns true and the parent is not failed. This is in the overlay of
   `ci/go-test-names.sh`.
-- `ci/shardmerge` changes the test files and test helpers (files that import
-  `testing`) of the packages and of what they are built from, in the overlay: a
-  check of a subtest, that is a condition on which it fails, comes to what it comes
-  to when it holds (`held.go`). `setup` above goes past its `t.Fatal` and sets
-  `ready`; what stands in the branch that fails is not done. The parent's own checks
-  are as they are.
+- `ci/shardmerge` (its package `alone`, with the files named below) changes the
+  test files and test helpers (files that import `testing`) of the packages and of
+  what they are built from, in the overlay: a check of a subtest, that is a
+  condition on which it fails, comes to what it comes to when it holds (`held.go`).
+  `setup` above goes past its `t.Fatal` and sets `ready`; what stands in the branch
+  that fails is not done. The parent's own checks are as they are.
 - The source does not always show that a call fails a test: `report := t.Errorf`, a
   field, a function that was given or made, an interface of its own. The run notes
   each failure at a place where no failing call is known, with the calls that led to

@@ -1,6 +1,7 @@
+package alone
+
 // contents.go: what one variable can hold on a way through a test (walk.go), and
 // what expressions and conditions come to there.
-package main
 
 import (
 	"fmt"

@@ -4,15 +4,13 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
 
 // sub is a test of a scratch package.
@@ -58,56 +56,6 @@ func source(tests []sub, backwards bool) string {
 		b.WriteString(s.after + "\n}\n")
 	}
 	return b.String()
-}
-
-// scratchGo is a go command in the scratch module, with no setting of the run
-// this test is part of.
-func scratchGo(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("go", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	return cmd
-}
-
-// failedRun: the command ran to its end and exited 1, as tests that fail do.
-func failedRun(t *testing.T, cmd *exec.Cmd) []byte {
-	t.Helper()
-	out, err := cmd.Output()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("%q: want failed tests, got %v\n%s", cmd.Args, err, out)
-	}
-	return out
-}
-
-// rerun runs a selection's lines as ci/shard.sh --only does (ci/repocheck
-// TestShardRunOnlyGo), and gives the tests that ran and those that failed.
-func rerun(t *testing.T, dir, overlay string, lines []string) (ran, failed []string) {
-	t.Helper()
-	for _, line := range lines {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("the line %q is not a package, what to run and what to skip", line)
-		}
-		out := failedRun(t, scratchGo(dir, "test", "-json", "-count=1", overlay,
-			"-run", fields[1], "-skip", "^TestFeatures$|"+fields[2], fields[0]))
-		for event := range strings.Lines(string(out)) {
-			var e struct{ Action, Package, Test string }
-			if err := json.Unmarshal([]byte(event), &e); err != nil {
-				t.Fatal(err)
-			}
-			switch {
-			case e.Test == "":
-			case e.Action == "run":
-				ran = append(ran, strings.TrimPrefix(e.Package, "scratch/")+" "+e.Test)
-			case e.Action == "fail":
-				failed = append(failed, strings.TrimPrefix(e.Package, "scratch/")+" "+e.Test)
-			}
-		}
-	}
-	slices.Sort(ran)
-	slices.Sort(failed)
-	return ran, failed
 }
 
 // pairs is n subtests that fail, each beside one that fails and whose name is
@@ -179,7 +127,7 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 		},
 		"10": {
 			packages: map[string][]sub{"a": ten()},
-			failed:   inA(tenFailed), parents: []string{"a TestP", "a TestQ", "a TestQ/m~sn"},
+			failed:   alonetest.InA(tenFailed), parents: []string{"a TestP", "a TestQ", "a TestQ/m~sn"},
 		},
 		"11": {
 			packages: map[string][]sub{"a": ten(fails("z/"))},
@@ -198,7 +146,7 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 		},
 		"10: a parent that failed itself, and nine under it": {
 			packages: map[string][]sub{"a": {fails("TestP", nine()...)}},
-			failed:   inA(append(nineFailed(), "TestP")), parents: []string{"a TestP/m"},
+			failed:   alonetest.InA(append(nineFailed(), "TestP")), parents: []string{"a TestP/m"},
 		},
 		"11: a parent that failed itself before its subtests": {
 			packages: map[string][]sub{"a": {fails("TestP", append(nine(), fails("ten"))...)}},
@@ -214,12 +162,12 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 		},
 		"10: a parent that stops because a subtest failed": {
 			packages: map[string][]sub{"a": {after(`if !t.Run("ten", func(t *testing.T) { t.Error("no") }) { t.FailNow() }`, "TestP", nine()...)}},
-			failed:   inA(append(nineFailed(), "TestP/ten")), parents: []string{"a TestP", "a TestP/m"},
+			failed:   alonetest.InA(append(nineFailed(), "TestP/ten")), parents: []string{"a TestP", "a TestP/m"},
 		},
 		"10: parents at three levels that say a subtest failed": {
 			packages: map[string][]sub{"a": {after(`if t.Failed() { t.Fatal("no") }`, "TestP", append(nine(),
 				after(`if t.Failed() { t.Error("no") }`, "deep/er", after(`if t.Failed() { t.Fail() }`, "on", fails("ten"))))...)}},
-			failed:  inA(append(nineFailed(), "TestP/deep~ser/on/ten")),
+			failed:  alonetest.InA(append(nineFailed(), "TestP/deep~ser/on/ten")),
 			parents: []string{"a TestP", "a TestP/m", "a TestP/deep~ser", "a TestP/deep~ser/on"},
 		},
 		"11: a parent that failed itself and says a subtest failed": {
@@ -281,11 +229,11 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 			t.Run(name+" "+order, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+				alonetest.Write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 				for p, tests := range c.packages {
-					write(t, dir, p+"/a_test.go", source(tests, backwards))
+					alonetest.Write(t, dir, p+"/a_test.go", source(tests, backwards))
 				}
-				data, alone, overlay := judgedReport(t, dir)
+				data, alone, overlay := alonetest.Judged(t, dir)
 				files := map[string]string{"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data)}
 				if alone != nil {
 					files["alone-go-01.xml"] = string(alone)
@@ -300,7 +248,7 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 				if want := fmt.Sprintf(": %d failed test(s)\n", len(c.failed)); !strings.Contains(said, want) {
 					t.Fatalf("want %d failed tests, got %q", len(c.failed), said)
 				}
-				ran, failedAgain := rerun(t, dir, overlay, lines)
+				ran, failedAgain := alonetest.Rerun(t, dir, overlay, lines)
 				want := slices.Sorted(slices.Values(slices.Concat(c.failed, c.parents)))
 				if !slices.Equal(ran, want) {
 					t.Errorf("ran %q, want %q (selection %q)", ran, want, lines)
@@ -312,13 +260,4 @@ func TestGoSecondOpinionFromRealRuns(t *testing.T) {
 			})
 		}
 	}
-}
-
-// inA names tests of the package a.
-func inA(names []string) []string {
-	out := make([]string, len(names))
-	for i, n := range names {
-		out[i] = "a " + n
-	}
-	return out
 }

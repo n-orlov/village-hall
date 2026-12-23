@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
 
 // The commit of the fixtures: two Go packages, a feature file with an outline
@@ -51,18 +53,18 @@ func specSuite(file string, cases ...string) string {
 func fixtureRun(t *testing.T) (dir, plan, inventory string) {
 	t.Helper()
 	dir, config := t.TempDir(), t.TempDir()
-	write(t, config, "shards.json", checkedPlan)
-	write(t, config, "inventory.json", checkedInventory)
+	alonetest.Write(t, config, "shards.json", checkedPlan)
+	alonetest.Write(t, config, "inventory.json", checkedInventory)
 	green(t, dir, "go-01", []string{"a"}, goOne)
 	green(t, dir, "go-02", []string{"b"}, goTwo)
 	godog(t, dir, "features-sqlite-01", "green", "F", rows...)
 	godog(t, dir, "features-postgres-01", "green", "F", postgresRows...)
 	for id, specs := range map[string]string{"e2e-01": specOne, "e2e-02": specTwo} {
-		write(t, dir, "junit-"+id+".xml", junit(specs))
-		write(t, dir, "status-"+id+".txt", "green\n")
+		alonetest.Write(t, dir, "junit-"+id+".xml", junit(specs))
+		alonetest.Write(t, dir, "status-"+id+".txt", "green\n")
 	}
-	write(t, dir, vitestReport, junit(suite("src/v.test.ts", pass("v &gt; adds"))))
-	write(t, dir, "status-vitest.txt", "green\n")
+	alonetest.Write(t, dir, vitestReport, junit(suite("src/v.test.ts", pass("v &gt; adds"))))
+	alonetest.Write(t, dir, "status-vitest.txt", "green\n")
 	return dir, filepath.Join(config, "shards.json"), filepath.Join(config, "inventory.json")
 }
 
@@ -97,11 +99,11 @@ func TestARetriedAndASkippedTestAreNeitherDoubledNorMissing(t *testing.T) {
 
 func TestATestMissingFromTheReportOfPassedShardsIsNamed(t *testing.T) {
 	dir, plan, inventory := fixtureRun(t)
-	write(t, dir, "junit-go-01.xml", junit(suite("m/a", pass("TestA"))))
-	write(t, dir, "junit-features-postgres-01.xml", junit(suite("F", pass("rows #1"))))
-	write(t, dir, "junit-e2e-01.xml", junit())
-	write(t, dir, "junit-e2e-02.xml", junit())
-	write(t, dir, vitestReport, junit())
+	alonetest.Write(t, dir, "junit-go-01.xml", junit(suite("m/a", pass("TestA"))))
+	alonetest.Write(t, dir, "junit-features-postgres-01.xml", junit(suite("F", pass("rows #1"))))
+	alonetest.Write(t, dir, "junit-e2e-01.xml", junit())
+	alonetest.Write(t, dir, "junit-e2e-02.xml", junit())
+	alonetest.Write(t, dir, vitestReport, junit())
 	out, code := checked(t, dir, plan, inventory)
 	wantLines(t, out,
 		"missing: go m/a: TestSkipped: 0 in the report, 1 expected (shard go-01 passed)",
@@ -121,9 +123,9 @@ func TestATestInTwoShardsIsNamedASubtestIncluded(t *testing.T) {
 	dir, plan, inventory := fixtureRun(t)
 	// go-02 ran a test and a subtest of go-01's package too, and the SQLite
 	// shard's scenarios are reported by two shards.
-	write(t, dir, "junit-go-02.xml", junit(goTwo, suite("m/a", pass("TestA"), pass("TestA/sub"))))
-	write(t, dir, "junit-features-sqlite-01-serial.xml", junit(suite("F", rows...)))
-	write(t, dir, "junit-e2e-02.xml", junit(specTwo, specOne))
+	alonetest.Write(t, dir, "junit-go-02.xml", junit(goTwo, suite("m/a", pass("TestA"), pass("TestA/sub"))))
+	alonetest.Write(t, dir, "junit-features-sqlite-01-serial.xml", junit(suite("F", rows...)))
+	alonetest.Write(t, dir, "junit-e2e-02.xml", junit(specTwo, specOne))
 	out, code := checked(t, dir, plan, inventory)
 	wantLines(t, out,
 		"doubled: go m/a: TestA: 2 in the report, 1 expected",
@@ -138,7 +140,7 @@ func TestATestInTwoShardsIsNamedASubtestIncluded(t *testing.T) {
 
 func TestASubtestAloneInTwoShardsIsNamed(t *testing.T) {
 	dir, plan, inventory := fixtureRun(t)
-	write(t, dir, "junit-go-02.xml", junit(goTwo, suite("m/a", pass("TestA/sub"))))
+	alonetest.Write(t, dir, "junit-go-02.xml", junit(goTwo, suite("m/a", pass("TestA/sub"))))
 	out, code := checked(t, dir, plan, inventory)
 	wantLines(t, out,
 		"doubled: go m/a: TestA/sub: 2 in the report, 1 expected",
@@ -150,7 +152,7 @@ func TestASubtestAloneInTwoShardsIsNamed(t *testing.T) {
 
 func TestATestTheCommitHasNotIsNamed(t *testing.T) {
 	dir, plan, inventory := fixtureRun(t)
-	write(t, dir, "junit-go-02.xml", junit(suite("m/b", pass("TestB"), pass("TestNew"))))
+	alonetest.Write(t, dir, "junit-go-02.xml", junit(suite("m/b", pass("TestB"), pass("TestNew"))))
 	out, code := checked(t, dir, plan, inventory)
 	wantLines(t, out,
 		"unexpected: go m/b: TestNew: 1 in the report, 0 expected (shard go-02 passed)",
@@ -164,9 +166,9 @@ func TestWhatAShardThatDidNotPassLacksIsExplainedByIt(t *testing.T) {
 	dir, plan, inventory := fixtureRun(t)
 	// go-01 failed and says TestMain; the Postgres shard left only what `go
 	// test` saw; the cut spec shard left its partial file; Vitest did not end.
-	write(t, dir, "junit-go-01.xml", junit(suite("m/a", fail("TestMain"))))
-	write(t, dir, "status-go-01.txt", "failed\n")
-	write(t, dir, "status-features-postgres-01.txt", "failed\n")
+	alonetest.Write(t, dir, "junit-go-01.xml", junit(suite("m/a", fail("TestMain"))))
+	alonetest.Write(t, dir, "status-go-01.txt", "failed\n")
+	alonetest.Write(t, dir, "status-features-postgres-01.txt", "failed\n")
 	for _, name := range []string{
 		"junit-features-postgres-01.xml", "junit-e2e-01.xml", "status-e2e-01.txt", "status-vitest.txt", vitestReport,
 	} {
@@ -174,7 +176,7 @@ func TestWhatAShardThatDidNotPassLacksIsExplainedByIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(t, dir, "junit-e2e-01-partial.xml", junit(suite(partialSuite, pass("group › one "))))
+	alonetest.Write(t, dir, "junit-e2e-01-partial.xml", junit(suite(partialSuite, pass("group › one "))))
 	out, code := checked(t, dir, plan, inventory)
 	wantLines(t, out,
 		"1 test(s) missing or unexpected in e2e-01, which did not pass",
@@ -187,7 +189,7 @@ func TestWhatAShardThatDidNotPassLacksIsExplainedByIt(t *testing.T) {
 	}
 
 	// A failed shard explains nothing of another's tests.
-	write(t, dir, "junit-go-02.xml", junit())
+	alonetest.Write(t, dir, "junit-go-02.xml", junit())
 	out, code = checked(t, dir, plan, inventory)
 	if code != 1 || !strings.Contains(out, "missing: go m/b: TestB: 0 in the report, 1 expected (shard go-02 passed)") {
 		t.Errorf("exit %d:\n%s", code, out)
@@ -196,11 +198,15 @@ func TestWhatAShardThatDidNotPassLacksIsExplainedByIt(t *testing.T) {
 
 func TestAComparisonThatCannotBeMadeExitsTwo(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, dir, inventory string){
-		"no inventory":      func(t *testing.T, _, inventory string) { write(t, inventory, "../inventory.json", "") },
-		"an unknown field":  func(t *testing.T, _, inventory string) { write(t, inventory, "../inventory.json", `{"other": 1}`) },
-		"a kind without":    func(t *testing.T, _, inventory string) { write(t, inventory, "../inventory.json", `{"module": "m"}`) },
-		"an unread report":  func(t *testing.T, dir, _ string) { write(t, dir, vitestReport, "<testsuites><testsuite") },
-		"a report unopened": func(t *testing.T, dir, _ string) { write(t, dir, vitestReport+"/x", "") },
+		"no inventory": func(t *testing.T, _, inventory string) { alonetest.Write(t, inventory, "../inventory.json", "") },
+		"an unknown field": func(t *testing.T, _, inventory string) {
+			alonetest.Write(t, inventory, "../inventory.json", `{"other": 1}`)
+		},
+		"a kind without": func(t *testing.T, _, inventory string) {
+			alonetest.Write(t, inventory, "../inventory.json", `{"module": "m"}`)
+		},
+		"an unread report":  func(t *testing.T, dir, _ string) { alonetest.Write(t, dir, vitestReport, "<testsuites><testsuite") },
+		"a report unopened": func(t *testing.T, dir, _ string) { alonetest.Write(t, dir, vitestReport+"/x", "") },
 	} {
 		dir, plan, inventory := fixtureRun(t)
 		if name == "a report unopened" {
@@ -226,7 +232,7 @@ func TestTheCheckReadsWhatTheInventoryToolWrites(t *testing.T) {
 		"list.xml":           junit(specSuite("x.spec.ts", pass("two"))),
 		"list.json":          `[{"name": "v > adds", "file": "` + filepath.ToSlash(filepath.Join(repo, "web/src/v.test.ts")) + `"}]`,
 	} {
-		write(t, repo, name, body)
+		alonetest.Write(t, repo, name, body)
 	}
 	inventory := filepath.Join(dir, "inventory.json")
 	cmd := exec.Command("go", "run", "../testinventory", "-repo", repo,
@@ -261,8 +267,8 @@ func TestTheCheckReadsWhatTheInventoryToolWrites(t *testing.T) {
 // test needs no Node packages; the Go tests and scenarios are this repository's.
 func TestShardCheckListsTheCommitAndCompares(t *testing.T) {
 	stubs := t.TempDir()
-	write(t, stubs, "npm", "#!/bin/sh\nexit 0\n")
-	write(t, stubs, "npx", `#!/bin/sh
+	alonetest.Write(t, stubs, "npm", "#!/bin/sh\nexit 0\n")
+	alonetest.Write(t, stubs, "npx", `#!/bin/sh
 case "$1 $2" in
     "playwright test")
         [ "$3 $4" = "--list --reporter=junit" ] || exit 1
@@ -281,7 +287,7 @@ esac
 	}
 	script := func(spec string) (string, int) {
 		dir := t.TempDir()
-		write(t, stubs, "list.xml", junit(specSuite(spec, pass("a test"))))
+		alonetest.Write(t, stubs, "list.xml", junit(specSuite(spec, pass("a test"))))
 		cmd := exec.Command("sh", "../shard-check.sh", dir)
 		cmd.Env = append(os.Environ(), "PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"STUB_PLAYWRIGHT="+filepath.Join(stubs, "list.xml"))

@@ -1,3 +1,5 @@
+package alone
+
 // walk.go: what the variables of the test files can hold at each check. The tests
 // are gone through way by way, as they run when they pass: a way that comes to a
 // failing statement ends there. Along a way a variable holds what it was given
@@ -10,7 +12,6 @@
 // What a function that is not of the test files gives is unknown, and so is what a
 // function changes that may run at any time (a goroutine, a handler): there a
 // variable holds any value that it is given anywhere.
-package main
 
 import (
 	"fmt"

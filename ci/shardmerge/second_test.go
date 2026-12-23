@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
 
 const pkg = "example.com/m/pkg"
@@ -43,12 +45,12 @@ func secondOf(t *testing.T, repo, plan, id string, files map[string]string) (sai
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
-		write(t, dir, name, body)
+		alonetest.Write(t, dir, name, body)
 	}
 	file := filepath.Join(dir, "selected")
 	// Left of an earlier decision.
-	write(t, dir, "selected", "stale\n")
-	write(t, dir, "selected.part.json", "stale")
+	alonetest.Write(t, dir, "selected", "stale\n")
+	alonetest.Write(t, dir, "selected.part.json", "stale")
 	var out, errs bytes.Buffer
 	args := []string{"-repo", repo, "-dir", dir, "-plan", plan, "-second", id, "-select", file}
 	if code := run(args, &out, &errs); code != 0 {
@@ -156,9 +158,9 @@ func scenarioCase(name, status string) string {
 
 func TestSecondOpinionSelectors(t *testing.T) {
 	repo := t.TempDir()
-	write(t, repo, "features/rows.feature", rowsFeature)
+	alonetest.Write(t, repo, "features/rows.feature", rowsFeature)
 	plan := filepath.Join(repo, "shards.json")
-	write(t, repo, "shards.json", `{"shards": [
+	alonetest.Write(t, repo, "shards.json", `{"shards": [
  {"id": "go-01", "kind": "go", "members": ["./pkg"]},
  {"id": "features-sqlite-01", "kind": "features-sqlite", "members": ["features/rows.feature"]},
  {"id": "features-postgres-01", "kind": "features-postgres", "members": ["features/rows.feature"]},
@@ -279,12 +281,12 @@ func TestE2ESelectionRunsOnlyTheFailedTests(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	write(t, dir, "part.json", string(sel.part))
+	alonetest.Write(t, dir, "part.json", string(sel.part))
 	reporter, err := filepath.Abs("../../e2e/part-reporter.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, dir, "run.mjs", `
+	alonetest.Write(t, dir, "run.mjs", `
 import PartReporter from `+strconv.Quote("file://"+reporter)+`;
 const tests = ['a.spec.ts', 'b.spec.ts', 'c.spec.ts'].flatMap((file) =>
   [['list', 'shows'], ['opens'], ['other']].map((titles) => ({ titlePath: () => ['', 'chromium', file, ...titles] })));

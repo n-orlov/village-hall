@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
 )
 
 // The check that a merged report holds the tests of its build's commit, each as
@@ -150,7 +152,7 @@ func reported(dir string) (map[testKey]int, error) {
 		var file struct {
 			Suites []reportedSuite `xml:"testsuite"`
 		}
-		if err := xml.Unmarshal(legal(data), &file); err != nil {
+		if err := xml.Unmarshal(alone.Legal(data), &file); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		for _, suite := range file.Suites {

@@ -1,15 +1,24 @@
-// determined_test.go: what a passing subtest's check leaves one value only is
+package established
+
+// established_test.go: what a passing subtest's check leaves one value only is
 // that value for the parent too, however it gets there. Each shape is held to the
 // control, the same package run with its subtests passing.
-package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
 
 // established is a setup subtest that leaves count 0 when its checks hold. Its
@@ -806,6 +815,8 @@ func TestParent(t *testing.T) {
 `, strings.Join(children, "\n"), mismatch, more)
 }
 
+func TestMain(m *testing.M) { alonetest.Main(m) }
+
 func TestEstablishedSetupCountsAsItsControlDoes(t *testing.T) {
 	names := slices.Sorted(maps.Keys(established))
 	for _, mismatch := range []bool{true, false} {
@@ -813,9 +824,9 @@ func TestEstablishedSetupCountsAsItsControlDoes(t *testing.T) {
 			t.Run(fmt.Sprintf("mismatch %t, %s", mismatch, order), func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+				alonetest.Write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 				for i, name := range names {
-					write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", establishedTest(established[name].setup, established[name].more, mismatch, backwards))
+					alonetest.Write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", establishedTest(established[name].setup, established[name].more, mismatch, backwards))
 				}
 				holdToControl(t, dir, names, mismatch)
 			})
@@ -859,13 +870,13 @@ Again:
 			t.Run(fmt.Sprintf("mismatch %t, %s", mismatch, order), func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+				alonetest.Write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 				for i, name := range names {
 					src, old := establishedTest(established["a jump to the check"].setup, "", mismatch, backwards), fmt.Sprintf(guard, mismatch)
 					if !strings.Contains(src, old) {
 						t.Fatalf("no %s in the test", old)
 					}
-					write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", strings.Replace(src, old, fmt.Sprintf(bodies[name], mismatch), 1))
+					alonetest.Write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", strings.Replace(src, old, fmt.Sprintf(bodies[name], mismatch), 1))
 				}
 				holdToControl(t, dir, names, mismatch)
 			})
@@ -877,10 +888,10 @@ Again:
 // parent when mismatch holds, and has as many failures of each count otherwise.
 func holdToControl(t *testing.T, dir string, names []string, mismatch bool) {
 	t.Helper()
-	for _, suite := range suitesOf(t, controlReport(t, dir, "PASSING_CHILDREN=1")) {
+	for _, suite := range alonetest.SuitesOf(t, alonetest.Control(t, dir, "PASSING_CHILDREN=1")) {
 		for _, c := range suite.Cases {
-			if c.failed() != (mismatch && c.Name == "TestParent") {
-				t.Errorf("%s: %s failed %t in the control", suite.Name, c.Name, c.failed())
+			if c.Failed() != (mismatch && c.Name == "TestParent") {
+				t.Errorf("%s: %s failed %t in the control", suite.Name, c.Name, c.Failed())
 			}
 		}
 	}
@@ -1164,14 +1175,14 @@ func TestWhatElseWritesIsNotTakenForTheLastWrite(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+			alonetest.Write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
 			for i, name := range names {
 				src := establishedTest(elsewhere[name].setup, elsewhere[name].more+"\nvar _, _ = fmt.Sprint, slices.Contains[[]int]", true, backwards)
-				write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", strings.Replace(src, `"os"`, `"os"; "fmt"; "slices"`, 1))
+				alonetest.Write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", strings.Replace(src, `"os"`, `"os"; "fmt"; "slices"`, 1))
 			}
-			for _, suite := range suitesOf(t, controlReport(t, dir, "PASSING_CHILDREN=1")) {
+			for _, suite := range alonetest.SuitesOf(t, alonetest.Control(t, dir, "PASSING_CHILDREN=1")) {
 				for _, c := range suite.Cases {
-					if c.failed() {
+					if c.Failed() {
 						t.Errorf("%s: %s failed in the control", suite.Name, c.Name)
 					}
 				}
@@ -1187,17 +1198,16 @@ func TestWhatElseWritesIsNotTakenForTheLastWrite(t *testing.T) {
 
 // judgedFailures are the failures that count in each of the packages p0, p1 and on,
 // by the name of its shape.
-func judgedFailures(t *testing.T, dir string, names []string) map[string][]failure {
+func judgedFailures(t *testing.T, dir string, names []string) map[string][]alone.Case {
 	t.Helper()
-	data, alone, _ := judgedReport(t, dir)
-	out := map[string][]failure{}
-	for _, suite := range suitesOf(t, data) {
-		i, err := strconv.Atoi(trimPackage(suite.Name))
+	data, again, _ := alonetest.Judged(t, dir)
+	out := map[string][]alone.Case{}
+	for _, suite := range alonetest.SuitesOf(t, data) {
+		i, err := strconv.Atoi(alonetest.TrimPackage(suite.Name))
 		if err != nil {
 			continue
 		}
-		failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
-			func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
+		failures, err := alonetest.Counted(t, suite, again)
 		if err != nil {
 			t.Errorf("%s (%s): %v", names[i], suite.Name, err)
 		}
@@ -1209,13 +1219,39 @@ func judgedFailures(t *testing.T, dir string, names []string) map[string][]failu
 	return out
 }
 
+// decide has ci/shardmerge -second decide on the shard that left these reports, and
+// gives what it said and what it selected.
+func decide(t *testing.T, repo string, data, again []byte) (said string, lines []string) {
+	t.Helper()
+	dir := t.TempDir()
+	alonetest.Write(t, dir, "shards.json", `{"build": "main #1", "shards": [{"id": "go-01", "kind": "go", "members": ["x"]}]}`)
+	alonetest.Write(t, dir, "status-go-01.txt", "failed\n")
+	alonetest.Write(t, dir, "junit-go-01.xml", string(data))
+	alonetest.Write(t, dir, "alone-go-01.xml", string(again))
+	file := filepath.Join(dir, "selected")
+	cmd := exec.Command("go", "run", "../..", "-repo", repo, "-dir", dir, "-plan", filepath.Join(dir, "shards.json"),
+		"-second", "go-01", "-select", file)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%q: %v\n%s", cmd.Args, err, out)
+	}
+	selected, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(selected) > 0 {
+		lines = strings.Split(strings.TrimSuffix(string(selected), "\n"), "\n")
+	}
+	return string(out), lines
+}
+
 // The decision and the second run for some of those shapes, in both orders.
 func TestEstablishedSetupAtTheLimit(t *testing.T) {
 	healthy := []string{"TestParent", "TestParent/a", "TestParent/a~sb", "TestParent/group", "TestParent/setup"}
 	for i := range 7 {
 		healthy = append(healthy, "TestParent/group/child-"+strconv.Itoa(i))
 	}
-	want := inA(healthy)
+	want := alonetest.InA(healthy)
 	slices.Sort(want)
 	for _, name := range []string{"a bound that leaves one of the values given", "a helper of a helper, with got and want", "a copy made before the check",
 		"written again after the check", "returned with the error that is checked", "a jump to the check", "a jump to the failing call"} {
@@ -1224,12 +1260,10 @@ func TestEstablishedSetupAtTheLimit(t *testing.T) {
 				t.Run(fmt.Sprintf("%s, mismatch %t, %s", name, mismatch, order), func(t *testing.T) {
 					t.Parallel()
 					dir := t.TempDir()
-					write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
-					write(t, dir, "a/a_test.go", establishedTest(established[name].setup, established[name].more, mismatch, backwards))
-					data, alone, overlay := judgedReport(t, dir)
-					said, lines, _ := secondOf(t, dir, writePlan(t, "go-01"), "go-01", map[string]string{
-						"status-go-01.txt": "failed\n", "junit-go-01.xml": string(data), "alone-go-01.xml": string(alone),
-					})
+					alonetest.Write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+					alonetest.Write(t, dir, "a/a_test.go", establishedTest(established[name].setup, established[name].more, mismatch, backwards))
+					data, again, overlay := alonetest.Judged(t, dir)
+					said, lines := decide(t, dir, data, again)
 					if mismatch {
 						if lines != nil || !strings.Contains(said, "11 tests failed, more than 10") {
 							t.Fatalf("want red at once for 11 failures, got %q and the selection %q", said, lines)
@@ -1239,7 +1273,7 @@ func TestEstablishedSetupAtTheLimit(t *testing.T) {
 					if len(lines) != 1 || !strings.Contains(said, ": 10 failed test(s)\n") {
 						t.Fatalf("want a second run of 10 failures, got %q and %q", said, lines)
 					}
-					if ran, _ := rerun(t, dir, overlay, lines); !slices.Equal(ran, want) {
+					if ran, _ := alonetest.Rerun(t, dir, overlay, lines); !slices.Equal(ran, want) {
 						t.Errorf("ran %q, want %q", ran, want)
 					}
 				})

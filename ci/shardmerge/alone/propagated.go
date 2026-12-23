@@ -1,6 +1,7 @@
+package alone
+
 // propagated.go: a Go parent that failed by a call of its own as well as through a
 // subtest, and whether it would have failed had its subtests passed.
-package main
 
 import (
 	"slices"
@@ -11,12 +12,12 @@ import (
 // well by itself as through a subtest, or in the run made for it alone
 // (ci/go-test-names.sh).
 const (
-	failedByRace = "failed by a data race of its own"
-	failedByCall = "failed by a call of its own"
+	FailedByRace = "failed by a data race of its own"
+	FailedByCall = "failed by a call of its own"
 )
 
 // ownFailure is that line, "" when there is none.
-func ownFailure(c junitCase) string {
+func ownFailure(c Case) string {
 	if c.Failure == nil {
 		return ""
 	}
@@ -28,7 +29,7 @@ func ownFailure(c junitCase) string {
 		return ""
 	}
 	switch line := strings.TrimSpace(lines[at+1]); line {
-	case failedByRace, failedByCall:
+	case FailedByRace, FailedByCall:
 		return line
 	}
 	return ""
@@ -40,8 +41,8 @@ func ownFailure(c junitCase) string {
 // (`if !t.Run(…) { t.FailNow() }`), and a parent that made none may not have come to
 // its own check (`if ready && got != want`). alone says whether the parent failed
 // when it ran again as if its subtests passed (neutral.go).
-func byItself(c junitCase, alone func() (bool, error)) (bool, error) {
-	if ownFailure(c) == failedByRace {
+func byItself(c Case, alone func() (bool, error)) (bool, error) {
+	if ownFailure(c) == FailedByRace {
 		return true, nil
 	}
 	return alone()

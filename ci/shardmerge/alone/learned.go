@@ -1,10 +1,11 @@
+package alone
+
 // learned.go: the failing calls that the source does not show. A test fails by
 // t.Error and its like, but a call may reach them by any name: a method value, a
 // field, what a function gave back, an interface of its own. The run of the parents
 // alone notes a failure at a place that nothing here knows of, with the calls that
 // led to it (ci/go-test-names.sh), and ci/go-test-alone.sh has the test files
 // changed again with those calls known, and the run made again.
-package main
 
 import (
 	"go/ast"

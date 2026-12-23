@@ -1,7 +1,8 @@
+package alone
+
 // held.go: the checks of the test files, and what decides on them. In the run of
 // the parents alone a subtest's check holds (ci/go-test-names.sh AloneHeld), so
 // that the subtest does what it does when it passes.
-package main
 
 import (
 	"fmt"

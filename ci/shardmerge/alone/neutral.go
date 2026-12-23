@@ -1,3 +1,5 @@
+package alone
+
 // neutral.go: what the run of the parents alone changes in their test files.
 //
 // In that run no subtest fails: a check of one comes to what it comes to when it
@@ -5,7 +7,6 @@
 // subtest leaves behind, but for a value that hangs on a check that did not hold
 // (doubts.go): nobody knows what it would have been. A condition on such a value
 // comes to a guess, made here.
-package main
 
 import (
 	"cmp"
@@ -28,9 +29,9 @@ type overlayFile struct {
 	Replace map[string]string
 }
 
-// writeAloneOverlay writes to out the overlay base with the test files of the
+// writeOverlay writes to out the overlay base with the test files of the
 // packages as the run alone of these parents has them.
-func writeAloneOverlay(repo, base, out string, paths, parents []string, failures [][]string) error {
+func writeOverlay(repo, base, out string, paths, parents []string, failures [][]string) error {
 	data, err := os.ReadFile(base) //nolint:gosec // G304: the overlay named on the command line
 	if err != nil {
 		return err

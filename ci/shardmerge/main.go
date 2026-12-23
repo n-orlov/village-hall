@@ -17,7 +17,7 @@
 // `ci/shard.sh --only <file>` runs them, to the file (second.go).
 //
 // With -alone or -learn it writes what ci/go-test-alone.sh runs the failed parents
-// of a go shard with (neutral.go, learned.go).
+// of a go shard with (the package alone).
 package main
 
 import (
@@ -30,6 +30,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
 )
 
 // The kinds of the plan's shards. A features kind ends in its database leg.
@@ -69,24 +71,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	planFile := flags.String("plan", "ci/shards.json", "the shard plan")
 	inventoryFile := flags.String("inventory", "", "compare the merged files with this inventory (ci/testinventory) instead of merging")
 	second := flags.String("second", "", "decide on a second opinion for this shard instead of merging")
-	alone := flags.String("alone", "", "write the parents of this go shard to judge alone instead of merging (ci/shard.sh)")
+	parents := flags.String("alone", "", "write the parents of this go shard to judge alone instead of merging (ci/shard.sh)")
 	selectFile := flags.String("select", "", "the file -second or -alone writes the tests to run again to")
 	repo := flags.String("repo", ".", "the checkout -second and -alone read the source of")
 	overlay := flags.String("overlay", "", "the overlay of ci/go-test-names.sh that -alone adds to")
 	learn := flags.String("learn", "", "write the overlay of -alone for one package again, with the failures noted in this file (ci/go-test-alone.sh)")
 	err := flags.Parse(args)
-	if err == nil && *learn != "" && *overlay != "" && *dir+*second+*alone+*selectFile == "" && flags.NArg() == 3 {
-		return runLearn(stderr, *repo, *overlay, *learn, flags.Arg(0), flags.Arg(1), flags.Arg(2))
+	if err == nil && *learn != "" && *overlay != "" && *dir+*second+*parents+*selectFile == "" && flags.NArg() == 3 {
+		if err := alone.Learn(*repo, *overlay, *learn, flags.Arg(0), flags.Arg(1), flags.Arg(2)); err != nil {
+			_, _ = fmt.Fprintln(stderr, "shardmerge:", err)
+			return 2
+		}
+		return 0
 	}
-	if err != nil || *learn != "" || *dir == "" || flags.NArg() != 0 || (*second+*alone == "") != (*selectFile == "") || *second != "" && *alone != "" || (*alone == "") != (*overlay == "") {
+	if err != nil || *learn != "" || *dir == "" || flags.NArg() != 0 || (*second+*parents == "") != (*selectFile == "") || *second != "" && *parents != "" || (*parents == "") != (*overlay == "") {
 		_, _ = fmt.Fprintln(stderr, "usage: shardmerge -dir <results dir> [-plan <shards.json>] [-inventory <file> | -second <shard id> -select <file> [-repo <dir>] | -alone <shard id> -select <file> -overlay <overlay.json> [-repo <dir>]] | shardmerge -overlay <overlay.json> [-repo <dir>] -learn <file> <overlay to write> <package> <parent>")
 		return 2
 	}
 	if *second != "" {
 		return runSecond(stdout, stderr, *repo, *dir, *planFile, *second, *selectFile)
 	}
-	if *alone != "" {
-		return runAlone(stderr, *repo, *dir, *alone, *selectFile, *overlay)
+	if *parents != "" {
+		return runAlone(stderr, *repo, *dir, *parents, *selectFile, *overlay)
 	}
 	if *inventoryFile != "" {
 		return runCheck(stdout, stderr, *dir, *planFile, *inventoryFile)

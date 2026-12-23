@@ -1,17 +1,19 @@
+package controls
+
 // control_test.go holds the decision on a parent to a control: the same tests run
 // with every subtest passing. The parent counts beside its failed subtests when it
 // fails there too, and not when it passes there.
-package main
 
 import (
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
+	"github.com/n-orlov/village-hall/ci/shardmerge/alone/alonetest"
 )
 
 // controlled is a package with one TestParent, whose subtests fail when broken is
@@ -1782,6 +1784,8 @@ var controls = map[string]struct {
 		if !ok || ready && mismatch { t.Error("no") }`},
 }
 
+func TestMain(m *testing.M) { alonetest.Main(m) }
+
 func TestParentCountsAsItsControlDoes(t *testing.T) {
 	const groups = 4
 	names := slices.Sorted(maps.Keys(controls))
@@ -1801,39 +1805,38 @@ func TestParentCountsAsItsControlDoes(t *testing.T) {
 
 func countAsControls(t *testing.T, names []string, setting string) {
 	dir := t.TempDir()
-	write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
-	write(t, dir, "help/help.go", "package help\n\nimport \"testing\"\n\nfunc Verify(t *testing.T, n int, bad bool) {\nif n != 1 || (n == 1 && bad) {\nt.Error(\"no\")\n}\n}\n")
-	write(t, dir, "plain/plain.go", "package plain\n\ntype T interface{ Errorf(string, ...any) }\n\nfunc Equal(t T, got, want int) bool {\nif got != want {\nt.Errorf(\"got %d\", got)\n}\nreturn got == want\n}\n")
+	alonetest.Write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+	alonetest.Write(t, dir, "help/help.go", "package help\n\nimport \"testing\"\n\nfunc Verify(t *testing.T, n int, bad bool) {\nif n != 1 || (n == 1 && bad) {\nt.Error(\"no\")\n}\n}\n")
+	alonetest.Write(t, dir, "plain/plain.go", "package plain\n\ntype T interface{ Errorf(string, ...any) }\n\nfunc Equal(t T, got, want int) bool {\nif got != want {\nt.Errorf(\"got %d\", got)\n}\nreturn got == want\n}\n")
 	for i, name := range names {
-		write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", controlled(controls[name].body, controls[name].more))
+		alonetest.Write(t, dir, "p"+strconv.Itoa(i)+"/a_test.go", controlled(controls[name].body, controls[name].more))
 	}
 	control := map[string]bool{}
-	for _, suite := range suitesOf(t, controlReport(t, dir, setting)) {
+	for _, suite := range alonetest.SuitesOf(t, alonetest.Control(t, dir, setting)) {
 		for _, c := range suite.Cases {
 			parent := parentOf(names, suite.Name)
-			if c.failed() && !strings.HasPrefix(parent, c.Name) {
+			if c.Failed() && !strings.HasPrefix(parent, c.Name) {
 				t.Errorf("%s: %s fails in the control:\n%s", suite.Name, c.Name, c.Failure.Text)
 			}
 			if c.Name == parent {
-				control[suite.Name] = c.failed()
+				control[suite.Name] = c.Failed()
 			}
 		}
 	}
-	data, alone, _ := judgedWith(t, dir, []string{"BROKEN=1", setting}, "-ldflags=-s -w")
+	data, again, _ := alonetest.JudgedWith(t, dir, []string{"BROKEN=1", setting}, "-ldflags=-s -w")
 	judged := 0
-	for _, suite := range suitesOf(t, data) {
-		i, err := strconv.Atoi(trimPackage(suite.Name))
+	for _, suite := range alonetest.SuitesOf(t, data) {
+		i, err := strconv.Atoi(alonetest.TrimPackage(suite.Name))
 		if err != nil {
 			continue
 		}
 		judged++
-		failures, err := independent(slices.DeleteFunc(suite.Cases, func(c junitCase) bool { return !c.failed() }),
-			func() ([]junitSuite, error) { return suitesOf(t, alone), nil })
+		failures, err := alonetest.Counted(t, suite, again)
 		if err != nil {
 			t.Errorf("%s (%s): %v", names[i], suite.Name, err)
 			continue
 		}
-		counted := slices.ContainsFunc(failures, func(f failure) bool { return f.name == parentOf(names, suite.Name) })
+		counted := slices.ContainsFunc(failures, func(f alone.Case) bool { return f.Name == parentOf(names, suite.Name) })
 		if want, ok := control[suite.Name]; !ok || counted != want {
 			t.Errorf("%s (%s): the parent counts %v, want %v (control %v)", names[i], suite.Name, counted, want, ok)
 		}
@@ -1844,25 +1847,9 @@ func countAsControls(t *testing.T, names []string, setting string) {
 }
 
 func parentOf(names []string, suite string) string {
-	i, err := strconv.Atoi(trimPackage(suite))
+	i, err := strconv.Atoi(alonetest.TrimPackage(suite))
 	if err != nil || controls[names[i]].parent == "" {
 		return "TestParent"
 	}
 	return controls[names[i]].parent
-}
-
-func trimPackage(name string) string { return strings.TrimPrefix(name, "scratch/p") }
-
-// controlReport is the JUnit file of the tests with every subtest passing.
-func controlReport(t *testing.T, dir string, env ...string) []byte {
-	t.Helper()
-	file := filepath.Join(t.TempDir(), "junit.xml")
-	cmd := scratchGo(dir, "run", "gotest.tools/gotestsum@v1.13.0", "--junitfile", file, "--packages", "./...", "--", "-count=1")
-	cmd.Env = append(cmd.Env, env...)
-	out, err := cmd.CombinedOutput()
-	report, readErr := os.ReadFile(file)
-	if readErr != nil {
-		t.Fatalf("%v, %v\n%s", err, readErr, out)
-	}
-	return report
 }

@@ -1,9 +1,10 @@
+package alone
+
 // doubts.go: in the run of the parents alone the test files keep account of the
 // values that nobody knows, once a check of a subtest did not hold: what the check
 // looked at, what came with that from the same call, and what is made of them.
 // Each variable has a number, and after a statement that writes to it stands
 // whether it is in doubt now (ci/go-test-names.sh AloneGiven).
-package main
 
 import (
 	"fmt"

@@ -16,12 +16,12 @@
 #
 # With GOTEST_SUBTESTS_ALONE=<name of a test> the run is that of the test had the
 # subtests under it passed: what they fail by does nothing, and each goes on as if
-# what it checks held (ci/shardmerge/held.go). The test fails then only when it
+# what it checks held (ci/shardmerge/alone/held.go). The test fails then only when it
 # would have failed anyway. No other test fails. With GOTEST_SUBTESTS_STOP=1 too, a
 # failing subtest ends where it does otherwise, for one that cannot go on. A
 # failure at a place where the changed files know of no failing call is noted in the
 # file GOTEST_SUBTESTS_FAILURES names, with the calls that led to it, for them to be
-# changed again (ci/shardmerge/learned.go).
+# changed again (ci/shardmerge/alone/learned.go).
 # ci/go-test-alone.sh runs the failed parents of a failed shard that way.
 #
 # ci/shard.sh runs a go shard under the overlay, the first time and for a second
@@ -431,7 +431,7 @@ func waited(name string, check int, fails bool) bool {
 }
 
 // AloneSettle has a variable of a subtest given the one value with which its
-// check holds (ci/shardmerge/determined.go), and it is no longer in doubt. What
+// check holds (ci/shardmerge/alone/determined.go), and it is no longer in doubt. What
 // is given to go through is returned as it was.
 func AloneSettle[A any](t any, through A, assign func() bool, numbers ...int) A {
 	if settles(t) {
@@ -675,7 +675,7 @@ func (c *common) noteFailing() {
 	}
 }
 
-// report is the line ci/shardmerge/propagated.go reads, as a format.
+// report is the line ci/shardmerge/alone/propagated.go reads, as a format.
 func (w *waysFailed) report() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
