@@ -208,7 +208,7 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 		"no Allure smoke unit":             replaceOnce(t, jf, "units << [name: 'Allure smoke'", "units << [name: 'Smoke'"),
 		"no Image unit":                    replaceOnce(t, jf, "units << [name: 'Image'", "units << [name: 'Picture'"),
 		"no Web UI unit":                   replaceOnce(t, jf, "def webUI = [name: 'Web UI',", "def webUI = [name: 'UI',"),
-		"Quality beside the map":           replaceOnce(t, jf, "          stage('Quality') {", "          stage('Gates') {"),
+		"Quality beside the map":           replaceOnce(t, jf, "            stage('Quality') {", "            stage('Gates') {"),
 		"Vitest not run":                   replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
 		"Image not checked":                replaceOnce(t, jf, ` && ci/image-check.sh "$BOARD_CI_OUT"`, ""),
 		"smoke not running the fixture":    replaceOnce(t, jf, "TestAllureFormatterWritesResultsForAFixtureRun", "TestNothing"),
@@ -263,7 +263,7 @@ func shapeProblems(jf string) []string {
 		}
 	}
 	for _, want := range []string{
-		"disableConcurrentBuilds(abortPrevious: supersedable())",
+		"lock(resource: \"village-hall-ci/${env.JOB_NAME}\")",
 		"timeout(time: outerMinutes(), unit: 'MINUTES')",
 		"git clean -ffdxq",
 		"booleanParam(name: 'EXTENDED', defaultValue: false",
@@ -314,7 +314,7 @@ func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 	expectProblems(t, jf, shapeProblems, map[string]string{
 		"no library":                   replaceOnce(t, jf, "@Library('homelab') _", ""),
 		"a pipeline-level agent":       replaceOnce(t, jf, "  agent none", "  agent { label 'linux' }"),
-		"concurrent builds":            replaceOnce(t, jf, "    disableConcurrentBuilds(abortPrevious: supersedable())\n", ""),
+		"concurrent builds":            replaceOnce(t, jf, "    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n", ""),
 		"a shorter pipeline timeout":   replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 120, unit: 'MINUTES')"),
 		"the old 8-hour timeout":       replaceOnce(t, jf, "timeout(time: outerMinutes(), unit: 'MINUTES')", "timeout(time: 480, unit: 'MINUTES')"),
 		"no clean workspace":           replaceOnce(t, jf, "sh 'git clean -ffdxq'", "sh 'true'"),
@@ -362,7 +362,7 @@ func nightlyProblems(jf string) []string {
 	if strings.Contains(jf, "/go-cache/trivy") {
 		problems = append(problems, "still removes or reads /go-cache/trivy")
 	}
-	if i, j := strings.Index(jf, "if (env.CI_NIGHTLY == 'true') {\n                           // Nightly only"), strings.Index(jf, "gocache-trim.sh"); i < 0 || j < i || j-i > 600 {
+	if i, j := strings.Index(jf, "if (env.CI_NIGHTLY == 'true') {\n                             // Nightly only"), strings.Index(jf, "gocache-trim.sh"); i < 0 || j < i || j-i > 600 {
 		problems = append(problems, "the trim is not inside the Quality unit's `if (env.CI_NIGHTLY == 'true')` branch")
 	}
 	return problems
@@ -381,7 +381,7 @@ func TestJenkinsfileNightlyLane(t *testing.T) {
 		"a nightly decided by the timer only": replaceOnce(t, jf, "params.EXTENDED || timer", "timer"),
 		"no -race":                            replaceOnce(t, jf, "nightly ? '-race' : ''", "''"),
 		"cached govulncheck data":             replaceOnce(t, jf, "rm -rf /go-cache/xdg-cache/govulncheck && ", ""),
-		"a trim outside the nightly branch":   replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n                           // Nightly only", "if (true) {\n                           // Nightly only"),
+		"a trim outside the nightly branch":   replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n                             // Nightly only", "if (true) {\n                             // Nightly only"),
 		"a second trim":                       replaceOnce(t, jf, "runUnit([name: 'Quality'", "sh 'ci/run.sh sh ci/gocache-trim.sh'\n                runUnit([name: 'Quality'"),
 		"a Trivy removal":                     replaceOnce(t, jf, "rm -rf /go-cache/xdg-cache/govulncheck && ", "rm -rf /go-cache/trivy/db && "),
 	})
@@ -442,7 +442,7 @@ func TestJenkinsfileRunsTheQualityGates(t *testing.T) {
 		"a Quality unit without the results":       replaceOnce(t, jf, "unstash 'res-' + slug(name)\n    }\n  }\n  if (imageTarStashed)", "echo name\n    }\n  }\n  if (imageTarStashed)"),
 		"a missing stash not named":                replaceOnce(t, jf, "echo 'Quality: no results to read from '", "echo 'Quality: '"),
 		"stashes not recorded":                     strings.ReplaceAll(jf, "stashedUnits[u.name] = true", ""),
-		"a red gate that cannot fail the build":    replaceOnce(t, jf, "      catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n              env.QUALITY_RESULT", "      catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n              env.QUALITY_RESULT"),
+		"a red gate that cannot fail the build":    replaceOnce(t, jf, "      catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n                env.QUALITY_RESULT", "      catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n                env.QUALITY_RESULT"),
 		"no quality badge result":                  replaceOnce(t, jf, "env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'", ""),
 	})
 	build := readRepoFile(t, "ci", "image-build.sh")

@@ -800,7 +800,7 @@ The clone is of the committed HEAD, so commit before running it.
 
 `Jenkinsfile` is the multibranch job `village-hall/ci`
 (`https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/`; `@Library('homelab')`,
-`agent none`, `disableConcurrentBuilds(abortPrevious: supersedable())`, an outer
+`agent none`, one build of a branch at a time ("One build of a branch at a time"), an outer
 limit of 3 hours on a push build and 300 minutes on an extended one). The
 header comment of the file is the authoritative description. Every test stage is
 a **unit**: its own parallel branch that checks the build's commit out into its
@@ -1522,34 +1522,44 @@ last, in `post { cleanup }`.
   `lastCompletedBuild/CI_20summary/` (the CI summary report), all under
   `https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/`.
 
-**Superseded builds (R8).** A newer push build of a branch stops the branch's older build, so a
-branch never runs two builds at once: the job option is `disableConcurrentBuilds(abortPrevious:
-supersedable())`, and `supersedable()` is true only while the running build is a push build (its
-causes are a branch push event or branch indexing, it has no timer cause, and `EXTENDED`, `MUTATION`
-and `MUTATION_FULL` are all false). Jenkins reads the option from the build that is running, so a push
-queued behind main's nightly (the timer) or a parameterized build finds it false and waits: neither is
-ever stopped by a push. A manual build (no push cause) is not stopped either. A superseded build ends
-ABORTED, not FAILURE or NOT_BUILT. Jenkins stops it with the result NOT_BUILT and a `CancelledCause`
-("Superseded by #N"); a build still running a few seconds later has its steps terminated, and is then
-killed. The pipeline knows the stop by that cause or by a newer build of the branch existing
-(`isSuperseded`: under `disableConcurrentBuilds` only abortPrevious starts one while a build runs).
-Whichever of the two is seen first is remembered for the rest of the build, so a newer build that can
-no longer be read later changes nothing.
-`classify` lets it propagate (no attempt is retried), an attempt it cut short is neither rerun nor
-judged, no other unit asks for a further node (`stopSuperseded`), and the attempt that sees it, or `post { always }`, sets the result ABORTED (`endSuperseded`;
-ABORTED is the worst result, so nothing that runs after it lowers it, and the build's description says
-"superseded by a newer build of this branch"). Each attempt's `finally` removes its containers by the
-attempt id; the superseded build then skips the report, so it ends at that point instead of being
-killed and frees its executor for the newer build, which reports the branch. A report takes the Allure
-history from the newest completed build that is neither ABORTED nor NOT_BUILT (`historyBuild`), so a
-superseded build does not break it. The pipeline never reads the interruption's result: the script
-sandbox refuses `FlowInterruptedException.getResult`. A queued nightly or parameterized build does stop
-a push build that was running before it. `ci/repocheck/supersede_test.go` pins the option, the three
-exclusions and the ABORTED end against doctored copies.
+**One build of a branch at a time.** Every build takes its branch's turn, the Lockable Resources
+lock `village-hall-ci/<job name>` (the pipeline's `lock` option), and holds it until its report is
+done. A build started while another one of the branch runs, main's nightly (the timer) too, waits for
+that one to end, then runs, and aborts nothing. The wait is not part of the outer limit: the `lock`
+option is listed before the `timeout`, and the limit counts from the turn (`turnTaken`).
+
+**A newer push supersedes the older push build.** The older build ends ABORTED. It is a push build
+(`supersedable()`: a branch push event or branch indexing, no timer cause, and `EXTENDED`, `MUTATION`
+and `MUTATION_FULL` all false) that stops itself: beside its Core phase, the only phase a push build
+runs, it looks every few seconds (at most 15) for a newer push build of its branch
+(`untilSuperseded`, `newerPushBuild`), and the watch's `failFast` interrupts the phase. One that was
+waiting for its turn when the newer push came ends ABORTED as soon as it gets the turn, having run
+nothing. Nothing else stops a running build: a nightly, a parameterized build and a build started by
+hand stop no other build, a push stops neither a nightly nor a parameterized build, and a newer build
+that is not a push build stops nothing. A build past its Core phase, writing its report, finishes it.
+The job does not use `disableConcurrentBuilds`: its `abortPrevious` is set by the running build and
+applies to any newer one, so a nightly aborted the push build it should have waited for. Nor the
+`milestone` step, which also stops older builds that pass no milestone.
+
+A superseded build ends ABORTED, not FAILURE or NOT_BUILT. The pipeline knows the stop by a newer
+push build existing (`isSuperseded`) or by Jenkins' `CancelledCause` ("Superseded by #N", a job that
+still carries the old option). Whichever is seen first is remembered for the rest of the build, so a
+newer build that can no longer be read later changes nothing. `classify` lets it propagate (no
+attempt is retried), an attempt it cut short is neither rerun nor judged, no other unit asks for a
+further node (`stopSuperseded`), and the watch, the attempt that sees it, or `post { always }`, sets
+the result ABORTED (`endSuperseded`; ABORTED is the worst result, so nothing that runs after it lowers
+it, and the build's description says "superseded by a newer build of this branch"). Each attempt's
+`finally` removes its containers by the attempt id; the superseded build then skips the report, so it
+ends at once and gives up its turn and executors to the newer build, which reports the branch. A
+report takes the Allure history from the newest completed build that is neither ABORTED nor NOT_BUILT
+(`historyBuild`), so a superseded build does not break it. The pipeline never reads the
+interruption's result: the script sandbox refuses `FlowInterruptedException.getResult`.
+`ci/repocheck/supersede_test.go` pins the turn and the ABORTED end against doctored copies, and runs
+the Jenkinsfile's own functions under Groovy over who stops whom.
 
 `ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Stability and
 Mutation side by side, then Perf, with the map's lanes and Quality after the map; the Perf unit (30 minutes, after the stability and mutation units, `perf.json` archived); the job shape (`agent none`, the three
-booleanParams, `disableConcurrentBuilds(abortPrevious: supersedable())`, the outer limit, the
+booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: one mutation
 unit over the lines changed since the merge base, `HEAD~1` on `main`; full: five

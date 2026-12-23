@@ -336,7 +336,7 @@ func outerLimitProblems(jf string) []string {
 		"boolean extended = timer || params.EXTENDED == true || params.MUTATION == true || params.MUTATION_FULL == true",
 		"return extended ? 300 : 180")
 	want("outerLimitReached()", functionBody(jf, "boolean outerLimitReached() {"),
-		"return nowMs() - currentBuild.startTimeInMillis >= outerMinutes() * 60000L")
+		"return turnTaken > 0 && nowMs() - turnTaken >= (outerMinutes() - 1) * 60000L")
 	want("stillWaiting()", functionBody(jf, "String stillWaiting(int minutes) {"),
 		"outer limit of ${minutes} minutes reached; still waiting: ",
 		"waiting.keySet().sort().collect { it + ' (for ' + waiting[it] + ')' }.join(', ')")
@@ -353,7 +353,7 @@ func outerLimitProblems(jf string) []string {
 		"        endAborted(a, e)\n        throw e\n")
 	want("unitMarkingStage", functionBody(jf, "def unitMarkingStage(Map u) {"),
 		`waiting[u.name] = "the ${u.waitFor} unit"`, `waiting[u.name] = "the ${u.after} unit"`)
-	want("Core", jf, "waiting['Quality'] = 'the map to end'\n          List mapped = runMap(", "waiting.remove('Quality')\n          stage('Quality') {")
+	want("Core", jf, "waiting['Quality'] = 'the map to end'\n            List mapped = runMap(", "waiting.remove('Quality')\n            stage('Quality') {")
 	post := cutFrom(jf, "  post {")
 	note, report := strings.Index(post, "noteOuterLimit()"), strings.Index(post, "node(amd64Label())")
 	if note < 0 || note > report {
@@ -376,7 +376,7 @@ func TestJenkinsfileNamesTheUnitsStillWaitingAtTheOuterLimit(t *testing.T) {
 		"not named by an aborted try": replaceOnce(t, jf, "  noteOuterLimit()\n  if (supersededBy(e)) {", "  if (supersededBy(e)) {"),
 		"not named in post":           replaceOnce(t, jf, "        noteOuterLimit()\n        // The report", "        // The report"),
 		"a signal wait not recorded":  replaceOnce(t, jf, `        waiting[u.name] = "the ${u.after} unit"`+"\n", ""),
-		"Quality's wait not recorded": replaceOnce(t, jf, "          waiting['Quality'] = 'the map to end'\n", ""),
+		"Quality's wait not recorded": replaceOnce(t, jf, "            waiting['Quality'] = 'the map to end'\n", ""),
 	})
 	for _, script := range []string{"queue-cap.sh", "rerun-decision.sh"} {
 		if _, err := os.Stat(repoScript(t, "ci/"+script)); err == nil {

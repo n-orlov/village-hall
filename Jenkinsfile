@@ -53,34 +53,35 @@
 // ci-summary/attempts.txt, which the build page's "Distributed" line carries.
 // Each try labels its containers with the id ci/attempt-id.sh prints (job,
 // build, unit, attempt) and removes them by it.
-// Superseded builds (R8): a newer push build of a branch stops the branch's
-// older build, so a branch never runs two builds at once. Pushes only queue
-// behind a running build under a plain disableConcurrentBuilds, so the pipeline
-// asks for its abortPrevious option, and only while the build running it is a push build
-// (supersedable(): its causes are a branch push event or branch indexing, no
-// timer, and EXTENDED, MUTATION and MUTATION_FULL are all false). The job
-// property is the one the running build set, so a push queued behind main's
-// nightly (the timer) or a parameterized build finds abortPrevious false and
-// waits: neither is ever stopped by a push. A superseded build ends ABORTED,
-// not FAILURE or NOT_BUILT. Jenkins stops it with NOT_BUILT and a
-// CancelledCause ("Superseded by #N"), terminates the steps of one still
-// running seconds later, then kills it; isSuperseded() knows the stop by a
-// newer build of the branch existing (only abortPrevious starts one while
-// this build runs), supersededBy() by that cause or by that test; whichever
-// is seen first is remembered for the rest of the build. endStatus()
-// lets the stop propagate, so no unit retries it, and no attempt it cut short
-// is rerun or judged. The units run side by side, so one may see the stop while
-// another judges a failed try, reads the online nodes or has not started yet:
-// each looks right before it asks for a node, and again when it gets one
-// (stopSuperseded()). The attempt that sees it, or post { always }, sets
-// ABORTED (endSuperseded(): the worst result, so nothing later lowers it, and
-// the description says superseded). Every attempt's finally removes its
-// containers by the attempt id, and a superseded build skips the report, so it
-// ends at that point instead of being killed, and frees its executor; the next
-// report takes the Allure history from the newest build that is neither
+// Superseded builds (R4, R8): a branch runs one build at a time, and a newer
+// push build of it stops the older push build. Every build takes the branch's
+// turn, a lock named after the job (the pipeline's lock option, listed before
+// the outer limit so the wait is no part of it), and holds it until its report
+// is done. So a build started while another one of the branch runs, the nightly
+// (the timer) too, waits for that one to end and aborts nothing.
+// disableConcurrentBuilds is not used: under its abortPrevious, which only the
+// running build can set, any newer build stops the running one, the nightly as
+// well. Instead a push build (supersedable(): a branch push event or branch
+// indexing, no timer, and EXTENDED, MUTATION and MUTATION_FULL all false)
+// watches for a newer push build of its branch (newerPushBuild()) beside its
+// Core phase, the only phase it runs, and stops itself (untilSuperseded()); one
+// that already has a newer push build when its turn comes does no work. A
+// nightly, a parameterized build and a build started by hand stop nothing, and
+// a push stops neither a nightly nor a parameterized build. A superseded build
+// ends ABORTED, not FAILURE or NOT_BUILT: the watch's failFast interrupts the
+// phase, isSuperseded() knows why and remembers it for the rest of the build.
+// endStatus() lets the stop propagate, so no unit retries it, and no attempt it
+// cut short is rerun or judged. The units run side by side, so one may see the
+// stop while another judges a failed try, reads the online nodes or has not
+// started yet: each looks right before it asks for a node, and again when it
+// gets one (stopSuperseded()). The watch, the attempt that sees the stop, or
+// post { always } sets ABORTED (endSuperseded(): the worst result, so nothing
+// later lowers it, and the description says superseded). Every attempt's
+// finally removes its containers by the attempt id, and a superseded build
+// skips the report, so it ends at once and gives up its turn and executors; the
+// next report takes the Allure history from the newest build that is neither
 // ABORTED nor NOT_BUILT (historyBuild()). Nothing reads the interruption's
-// result, which the script sandbox refuses. (A queued nightly or parameterized
-// build does stop a push build running before it.)
+// result, which the script sandbox refuses.
 // Each try reports node, queue time and run time; the build page gets a
 // per-unit timing table (ci-results/distributed/timing.md).
 //
@@ -246,11 +247,14 @@ import groovy.transform.Field
 @Field String imageVersion = ''
 @Field String mutationBase = ''  // diff mode: the commit the mutation diff starts from
 @Field String mutationPlanText = ''  // incremental mode: ci/mutation-plan.sh's plan file
-// A newer build of this branch stopped this one (R8). Not named superseded:
+// A newer push build of this branch stopped this one (R8). Not named superseded:
 // Groovy would read that field through isSuperseded(), its getter, which
 // reads the field again (a StackOverflowError on a superseded build).
 @Field boolean supersedeSeen = false
 @Field boolean supersedeNoted = false  // endSuperseded() has said so once
+// When the build got its branch's turn: the outer limit counts from here, not
+// from the build's start, which may be long before.
+@Field long turnTaken = 0L
 // The default pool, when the site sets no BOARD_CI_POOL_LABEL (poolLabel()).
 @Field final String POOL_LABEL_DEFAULT = 'village-hall-test && docker'
 // The bound in minutes of a unit of a kind (R5), from the moment its node
@@ -306,21 +310,68 @@ import groovy.transform.Field
 @NonCPS
 long nowMs() { System.currentTimeMillis() }
 
-// Whether a newer build of this branch may stop this one (R8, see the header):
-// only a push build may be stopped, never a timer-triggered (nightly) build
-// or one started with EXTENDED, MUTATION or MUTATION_FULL. Read when the
-// pipeline's options are applied; a failure to tell means not supersedable
-// (the build then only queues the newer one, as a plain disableConcurrentBuilds does).
+// Whether a push started build b: a branch push event or branch indexing, and
+// not the nightly timer.
+boolean startedByPush(def b) {
+  return b.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty() &&
+         (!b.getBuildCauses('jenkins.branch.BranchEventCause').isEmpty() ||
+          !b.getBuildCauses('jenkins.branch.BranchIndexingCause').isEmpty())
+}
+
+// Whether a newer push build of this branch may stop this one (R4, see the
+// header): only a push build may be stopped, never a timer-triggered (nightly)
+// build or one started with EXTENDED, MUTATION or MUTATION_FULL. A failure to
+// tell means not supersedable.
 boolean supersedable() {
   try {
-    boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
-    boolean pushed = !currentBuild.getBuildCauses('jenkins.branch.BranchEventCause').isEmpty() ||
-                     !currentBuild.getBuildCauses('jenkins.branch.BranchIndexingCause').isEmpty()
     boolean parameterized = params.EXTENDED == true || params.MUTATION == true || params.MUTATION_FULL == true
-    return pushed && !timer && !parameterized
+    return startedByPush(currentBuild) && !parameterized
   } catch (Throwable e) {
     return false
   }
+}
+
+// Whether the branch has a push build newer than this one. Every newer build is
+// looked at: a nightly or a build started by hand may sit in between.
+boolean newerPushBuild() {
+  for (def b = currentBuild.nextBuild; b != null; b = b.nextBuild) {
+    if (startedByPush(b)) {
+      return true
+    }
+  }
+  return false
+}
+
+// Runs body, a build's Core phase, and in a push build stops it once a newer
+// push build of the branch exists (R4): a watch beside it, whose failFast
+// interrupts it. A build superseded while it waited for its turn runs nothing.
+def untilSuperseded(Closure body) {
+  if (!supersedable()) {
+    body()
+    return
+  }
+  String stopped = 'a newer push build of this branch superseded this one'
+  if (isSuperseded()) {
+    endSuperseded()
+    error(stopped)
+  }
+  boolean done = false
+  parallel(
+    failFast: true,
+    'Core': {
+      try {
+        body()
+      } finally {
+        done = true
+      }
+    },
+    'Newer push': {
+      waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done || isSuperseded() }
+      if (!done) {
+        endSuperseded()
+        error(stopped)
+      }
+    })
 }
 
 // The causes of an interruption as text, 'unknown' when they cannot be read.
@@ -332,18 +383,14 @@ String interruptionCauses(Throwable e) {
   }
 }
 
-// Whether a newer build of this branch stopped this one (R8). Under
-// disableConcurrentBuilds a newer build of the branch starts while this one
-// runs only when abortPrevious lets it, and then Jenkins interrupts this one
-// with the result NOT_BUILT and DisableConcurrentBuildsJobProperty's
-// CancelledCause ("Superseded by #N"); a build still running seconds later has
-// its steps terminated, then is killed. So a newer build existing is the test.
-// Once seen it holds for the whole build (supersedeSeen): the link to the newer
-// build cannot always be read afterwards.
+// Whether a newer push build of this branch stops this one (R4): this build is
+// supersedable and such a build exists. Once seen it holds for the whole build
+// (supersedeSeen): the link to the newer build cannot always be read
+// afterwards.
 boolean isSuperseded() {
   if (!supersedeSeen) {
     try {
-      supersedeSeen = currentBuild.nextBuild != null
+      supersedeSeen = supersedable() && newerPushBuild()
     } catch (Throwable e) {
       return false
     }
@@ -351,12 +398,12 @@ boolean isSuperseded() {
   return supersedeSeen
 }
 
-// Whether an exception is that stop: an interruption with the CancelledCause,
-// or any interruption (the termination too) once a newer build exists. The
-// CancelledCause is remembered for the whole build, as a sighting of the newer
-// build is: the termination that follows it names no cause and may take its
-// exception's place on the way out of a try, and the newer build cannot always
-// be read.
+// Whether an exception is that stop: any interruption (the watch's failFast, or
+// a forced termination) once a newer push build supersedes this one, or
+// Jenkins' own CancelledCause ("Superseded by #N"). The CancelledCause is
+// remembered for the whole build, as a sighting of the newer build is: a
+// termination that follows it names no cause and may take its exception's place
+// on the way out of a try, and the newer build cannot always be read.
 boolean supersededBy(Throwable e) {
   if (!(e instanceof org.jenkinsci.plugins.workflow.steps.FlowInterruptedException)) {
     return false
@@ -368,9 +415,9 @@ boolean supersededBy(Throwable e) {
   return isSuperseded()
 }
 
-// A superseded build ends ABORTED, not NOT_BUILT (Jenkins' result for it) or
-// FAILURE (R8). ABORTED is the worst result, so it holds whatever a catchError
-// or the interruption itself sets after it. The description says so once.
+// A superseded build ends ABORTED, not NOT_BUILT or FAILURE (R8). ABORTED is
+// the worst result, so it holds whatever a catchError, the watch's error or the
+// interruption itself sets after it. The description says so once.
 def endSuperseded() {
   supersedeSeen = true
   if (!supersedeNoted) {
@@ -497,8 +544,10 @@ int outerMinutes() {
   return extended ? 300 : 180
 }
 
+// Counted from the build's turn (turnTaken), which is read a little after the
+// outer limit's clock started: the last minute of the limit counts as reached.
 boolean outerLimitReached() {
-  return nowMs() - currentBuild.startTimeInMillis >= outerMinutes() * 60000L
+  return turnTaken > 0 && nowMs() - turnTaken >= (outerMinutes() - 1) * 60000L
 }
 
 @NonCPS
@@ -1403,10 +1452,11 @@ pipeline {
     ansiColor('xterm')
     timestamps()
     buildDiscarder(logRotator(numToKeepStr: '30'))
-    // Never two builds of a branch at once: a newer push build stops a running
-    // push build (it ends ABORTED, endSuperseded()), and waits behind a
-    // nightly or parameterized one.
-    disableConcurrentBuilds(abortPrevious: supersedable())
+    // The branch's turn: never two builds of a branch at once, and a newer one,
+    // the nightly too, waits for the running one (see the header: a newer push
+    // build stops a push build itself). Listed before the outer limit, which
+    // therefore does not count the wait.
+    lock(resource: "village-hall-ci/${env.JOB_NAME}")
     // The outer limit (outerMinutes()): every unit has its own bound, and
     // this one ends a build whose units are still waiting for a node, which it
     // then names (noteOuterLimit()).
@@ -1440,6 +1490,7 @@ pipeline {
     stage('Core') {
       steps {
         script {
+          turnTaken = nowMs()
           boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
           boolean nightly = params.EXTENDED || timer
           env.CI_NIGHTLY = nightly ? 'true' : 'false'
@@ -1469,72 +1520,75 @@ pipeline {
           def webUI = [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
                        body: { unitStep('ci/run.sh ci/web-build.sh') },
                        extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
-          def before = publishBranches()
-          before['Web UI'] = unitBranch(webUI)
-          parallel before
-          // The map, and Quality once every unit of it has ended, pass or fail.
-          waiting['Quality'] = 'the map to end'
-          List mapped = runMap(readShardPlan(readTrusted('ci/shards.json')))
-          waiting.remove('Quality')
-          stage('Quality') {
-            catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
-              env.QUALITY_RESULT = 'failing'
-              runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: ['web-dist'], prepare: { unstashResults(mapped) },
-                       body: {
-                         if (env.CI_NIGHTLY == 'true') {
-                           // Nightly only (concurrent builds share the volume): fresh govulncheck
-                           // data, and the Go build cache bounded by BOARD_CI_GOCACHE_MAX_MB.
-                           int trim = unitStep("ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'", 'trim')
-                           if (trim != 0) {
-                             return trim
+          // A push build stops here once a newer push build of the branch exists.
+          untilSuperseded {
+            def before = publishBranches()
+            before['Web UI'] = unitBranch(webUI)
+            parallel before
+            // The map, and Quality once every unit of it has ended, pass or fail.
+            waiting['Quality'] = 'the map to end'
+            List mapped = runMap(readShardPlan(readTrusted('ci/shards.json')))
+            waiting.remove('Quality')
+            stage('Quality') {
+              catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                env.QUALITY_RESULT = 'failing'
+                runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: ['web-dist'], prepare: { unstashResults(mapped) },
+                         body: {
+                           if (env.CI_NIGHTLY == 'true') {
+                             // Nightly only (concurrent builds share the volume): fresh govulncheck
+                             // data, and the Go build cache bounded by BOARD_CI_GOCACHE_MAX_MB.
+                             int trim = unitStep("ci/run.sh sh -c 'rm -rf /go-cache/xdg-cache/govulncheck && ci/gocache-trim.sh'", 'trim')
+                             if (trim != 0) {
+                               return trim
+                             }
                            }
-                         }
-                         // Quality builds no web UI: it unstashes the Web UI unit's dist
-                         // (needs above). It runs `npm ci` only because crap-ts and the
-                         // openapi gates read web/node_modules.
-                         int rc = unitStep("ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'", 'npm')
-                         if (rc != 0) {
-                           return rc
-                         }
-                         // Every shard's results merged, and "N/M shards passed". Status 1
-                         // is a shard that did not pass, whose unit is red by itself, or a
-                         // leg divergence, which the report's ci/flakygate.sh fails: only a
-                         // merge that could not be made (2) stops Quality.
-                         int merged = unitStep('ci/run.sh ci/shard-merge.sh "$BOARD_CI_OUT"', 'merge')
-                         if (merged > 1) {
-                           return merged
-                         }
-                         int gates = unitStep('ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred', 'gates')
-                         // The gates' own status, for ci/cause.sh: a unit failure that
-                         // ci/pkgtime's trusted-load line explains is a timing cause only when
-                         // the gates passed (quality-gates-rc.txt is 0).
-                         writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
-                         // R9 e: the merged Go junit holds each budgeted package
-                         // (ci/pkgtime/budgets.json) to its test time; the gates above and
-                         // this check both run, and either failing fails the unit.
-                         // A -race build (nightly, EXTENDED) is held to ci/pkgtime/budgets-race.json,
-                         // R9 e's 110 s (raised once, by operator ruling,): the race detector's slowdown is not the package's.
-                         // -load names the samples of the shard that ran the budgeted package
-                         // (ci-results/load-samples-suite.txt) and
-                         // makes the plain budget hard under trusted load (no row's load1 over 12): an
-                         // overrun then fails the unit. Under untrusted load (a row over 12) it is an
-                         // "advisory: over budget under load <max load1>" line, and with no samples file
-                         // or no row the load is unknown and the check fails. The -race budget is
-                         // advisory in every case (operator ruling: the detector's slowdown is not the
-                         // package's); -race only names it in the advisory line. A missing testsuite fails.
-                         // ci/goexec.sh (go build, then run) keeps pkgtime's own status, which go run
-                         // would make 1: 3 is a failure on the trusted budget verdict alone, the unit's
-                         // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
-                         String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
-                         String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
-                         int budgets = unitStep("ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}", 'budgets')
-                         // The merged report holds the tests of this commit, none missing and
-                         // none doubled (ci/shard-check.sh). Last: its npm installs are not
-                         // part of what the gates scan.
-                         int same = unitStep('ci/run.sh ci/shard-check.sh "$BOARD_CI_OUT"', 'check')
-                         gates != 0 ? gates : budgets != 0 ? budgets : same
-                       }])
-              env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
+                           // Quality builds no web UI: it unstashes the Web UI unit's dist
+                           // (needs above). It runs `npm ci` only because crap-ts and the
+                           // openapi gates read web/node_modules.
+                           int rc = unitStep("ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'", 'npm')
+                           if (rc != 0) {
+                             return rc
+                           }
+                           // Every shard's results merged, and "N/M shards passed". Status 1
+                           // is a shard that did not pass, whose unit is red by itself, or a
+                           // leg divergence, which the report's ci/flakygate.sh fails: only a
+                           // merge that could not be made (2) stops Quality.
+                           int merged = unitStep('ci/run.sh ci/shard-merge.sh "$BOARD_CI_OUT"', 'merge')
+                           if (merged > 1) {
+                             return merged
+                           }
+                           int gates = unitStep('ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred', 'gates')
+                           // The gates' own status, for ci/cause.sh: a unit failure that
+                           // ci/pkgtime's trusted-load line explains is a timing cause only when
+                           // the gates passed (quality-gates-rc.txt is 0).
+                           writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
+                           // R9 e: the merged Go junit holds each budgeted package
+                           // (ci/pkgtime/budgets.json) to its test time; the gates above and
+                           // this check both run, and either failing fails the unit.
+                           // A -race build (nightly, EXTENDED) is held to ci/pkgtime/budgets-race.json,
+                           // R9 e's 110 s (raised once, by operator ruling,): the race detector's slowdown is not the package's.
+                           // -load names the samples of the shard that ran the budgeted package
+                           // (ci-results/load-samples-suite.txt) and
+                           // makes the plain budget hard under trusted load (no row's load1 over 12): an
+                           // overrun then fails the unit. Under untrusted load (a row over 12) it is an
+                           // "advisory: over budget under load <max load1>" line, and with no samples file
+                           // or no row the load is unknown and the check fails. The -race budget is
+                           // advisory in every case (operator ruling: the detector's slowdown is not the
+                           // package's); -race only names it in the advisory line. A missing testsuite fails.
+                           // ci/goexec.sh (go build, then run) keeps pkgtime's own status, which go run
+                           // would make 1: 3 is a failure on the trusted budget verdict alone, the unit's
+                           // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
+                           String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
+                           String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
+                           int budgets = unitStep("ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}", 'budgets')
+                           // The merged report holds the tests of this commit, none missing and
+                           // none doubled (ci/shard-check.sh). Last: its npm installs are not
+                           // part of what the gates scan.
+                           int same = unitStep('ci/run.sh ci/shard-check.sh "$BOARD_CI_OUT"', 'check')
+                           gates != 0 ? gates : budgets != 0 ? budgets : same
+                         }])
+                env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
+              }
             }
           }
         }
@@ -1704,9 +1758,10 @@ exit $rc
     always {
       script {
         // Superseded (R8), whether or not a unit saw the stop (NOT_BUILT is
-        // the result Jenkins stops it with, and nothing else here sets it):
-        // ABORTED, and no report, so the build ends before Jenkins kills it and
-        // frees its executor for the newer build, which reports this branch.
+        // the result Jenkins' own supersession stops a build with, and nothing
+        // else here sets it): ABORTED, and no report, so the build ends at once
+        // and gives up its turn and executors to the newer build, which reports
+        // this branch.
         if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {
           endSuperseded()
           echo timingReport()

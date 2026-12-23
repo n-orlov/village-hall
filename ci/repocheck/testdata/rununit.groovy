@@ -26,7 +26,7 @@ def buildClass = loader.parseClass('''class Build {
   String description = ''
   String result
   String link
-  long startTimeInMillis = System.currentTimeMillis()
+  List causes = ['jenkins.branch.BranchEventCause']
   Object newer
   boolean seen
   Object getNextBuild() {
@@ -39,7 +39,7 @@ def buildClass = loader.parseClass('''class Build {
     seen = newer != null
     return newer
   }
-  List getBuildCauses(String c) { [] }
+  List getBuildCauses(String c) { causes.findAll { it == c } }
 }''')
 
 // The causes as Jenkins prints them. The forced termination of a build that
@@ -88,10 +88,10 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
       return new IOException('channel closed')
     }
     if (kind == 'supersede' || kind == 'termination' || kind.startsWith('newer')) {
-      build.newer = new Object()
+      build.newer = buildClass.newInstance()
     }
     if (kind == 'outer') {
-      build.startTimeInMillis = 0L
+      script.@turnTaken = 1L
     }
     return interrupted.newInstance([[causes[kind]].flatten()] as Object[])
   }
