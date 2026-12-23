@@ -7,7 +7,7 @@ the toolchain image and how every command runs in it.
 
 ## Toolchain image
 
-`ci/Dockerfile` builds `board-ci:local`:
+`ci/Dockerfile` builds the toolchain image, `board-ci:local` outside Jenkins:
 
 - Go on the 1.26.x line, Node 24, and the Playwright 1.64.1 Chromium
   (only: no firefox, no webkit) under `/ms-playwright`;
@@ -21,10 +21,11 @@ fails on an unpinned one. Build it once by hand:
 
 ### On a Jenkins node: pulled, else built
 
-`ci/jenkins-image.sh` provides `board-ci:local` on the node a unit holds. With no
-registry set it builds it there, as above. With one set it pulls
+`ci/jenkins-image.sh` provides `board-ci:<tag>` on the node a unit holds, and
+`ci/run.sh` runs that name ("Image names on a node"). With no registry set it
+builds it there, as above. With one set it pulls
 `<registry>/board-ci:<tag>` for the node's own architecture, `amd64` or `arm64`,
-and tags it `board-ci:local`.
+and tags it `board-ci:<tag>`.
 `<tag>` is printed by `ci/image-tag.sh`: a hash of `ci/Dockerfile`, the files its
 `COPY` and `ADD` lines take from `ci/`, and `ci/.dockerignore` if there is one.
 Another file under `ci/` does not change it. A `COPY` source the script cannot
@@ -54,6 +55,31 @@ login: one the node holds itself (its docker config, a keychain helper,
 `DOCKER_AUTH_CONFIG`) is never used, for an anonymous pull either.
 A credential ID that names no credential fails the unit. `ci/repocheck/ciimage_test.go`
 runs both scripts, the image one against a stub `docker`.
+
+### Image names on a node
+
+A pool node's Docker daemon is shared by the builds that run on it, so in a
+Jenkins build (`JOB_NAME` and `BUILD_NUMBER` set) no image is named by a tag that
+another build can move. `ci/image-name.sh toolchain|product` prints the names:
+
+| name a node holds | what it is | owned by | removed by |
+|---|---|---|---|
+| `board-ci:<tag>` | the toolchain image, `<tag>` the hash of its inputs | the builds whose checkout has those inputs, which may share it | no build |
+| `<registry>/board-ci:<tag>` | the same image as pulled, when a registry is set | as above | no build |
+| `board:ci-<job>-<8 hex>-<build number>` | the amd64 product image; `<job>` and the hex tell the job's name | that build alone | its Image build and Deployed check lanes, each when it ends |
+
+Outside Jenkins the two names are `board-ci:local` and `board:ci`, and both stay.
+
+- A change of the image's inputs gives a new `<tag>`. The older
+  `board-ci:<tag>` stays on the node, since a build of another branch may run it.
+- A lane removes the product tag of its own build and no other. A node lost in the
+  middle of a lane keeps that tag; no later build uses it.
+- Image build's two tars carry what the build keeps: Deployed check loads the tag
+  from `board-image.tar`, and Release dry run and Quality read the tars without
+  loading them.
+
+`ci/repocheck/imagenames_test.go` runs two builds on one node against a stub
+`docker`.
 
 ### Publishing the image
 
@@ -530,8 +556,8 @@ the image above, on the host docker daemon:
   before the sibling starts. No other variable is forwarded (bar the cache
   locations above, which `ci/run.sh` sets itself, with or without the docker
   socket).
-  `BOARD_CI_IMAGE` and `BOARD_CI_CACHE_VOLUME` override the image and the volume
-  names;
+  `BOARD_CI_IMAGE` and `BOARD_CI_CACHE_VOLUME` override the image (else
+  `ci/image-name.sh toolchain`, "Image names on a node") and the volume names;
 - when the docker socket exists (`/var/run/docker.sock`, or
   `BOARD_CI_DOCKER_SOCK`) it is bind-mounted into the sibling, the sibling joins
   the socket's group so its non-root uid can use it, and `host.docker.internal`
@@ -810,7 +836,7 @@ The clone is of the committed HEAD, so commit before running it.
 limit of 3 hours on a push build and 300 minutes on an extended one). The
 header comment of the file is the authoritative description. Every test stage is
 a **unit**: its own parallel branch that checks the build's commit out into its
-own workspace, provides `board-ci:local` (`ci/jenkins-image.sh`, pulled or
+own workspace, provides the toolchain image (`ci/jenkins-image.sh`, pulled or
 built, see "Toolchain image"; cached by the Docker daemon; the cache volume
 `board-go-cache-jenkins`, chowned to the agent's uid once), runs, and removes the
 sibling and Testcontainers containers its try labelled (`ralphd.run=<attempt
@@ -862,8 +888,8 @@ Once it has read the build's mode, Core runs three steps.
    so they run beside each other; when Image build failed, neither runs and both
    are red. Each may run on another amd64 node than the build did: it unstashes
    the `image` stash, and Deployed check loads the amd64 image from it
-   (`docker load`) before it runs `board:ci`, so it never runs a tag the node
-   happened to hold.
+   (`docker load`) before it runs it, under a tag with the build's id ("Image names
+   on a node"), so it never runs an image the node happened to hold.
 3. **Quality**. Quality and the report start only when every unit of the map
    has ended, passed or failed: the plan's shards, Lint, Vitest, Allure smoke,
    Image build, Deployed check and Release dry run; the Stability units in a
@@ -1521,13 +1547,14 @@ plugin out of a digest-pinned `docker/buildx-bin` image into a throwaway docker
 config, starts a digest-pinned `moby/buildkit` container as a `docker-container`
 builder (removed on exit), builds both platforms into one OCI layout
 (`ci-results/board-image-oci.tar`), builds amd64 again from the builder's cache and
-loads it as `board:ci`, and saves it as `ci-results/board-image.tar`, which the
+loads it under the name `ci/image-name.sh product` prints (`board:ci`, in a Jenkins build a
+tag with the build's id, "Image names on a node"), and saves it as `ci-results/board-image.tar`, which the
 `trivy-image` and `sbom-image` gates scan. `ci/image-check.sh`, in the Deployed
-check lane, then inspects what was built, after loading `board:ci` from that tar: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
+check lane, then inspects what was built, after loading that name from that tar: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
 each platform, a non-root user, `/vh` as the entrypoint, the OCI title `Village Hall`,
 at most 30 MB of compressed layers, and an ELF `/vh` whose machine is that
 platform's (so an arm64 manifest holding the build host's binary fails);
-`docker run board:ci version` runs the loaded image; the `imagedeploy` test in
+`vh version` runs in the loaded image; the `imagedeploy` test in
 `ci/imagecheck` (through `ci/run.sh`, JUnit in `ci-results/junit-image-deployed.xml`)
 starts the image the way the deployment does (`serve`, `BOARD_*` variables only, a
 read-only root, `tmpfs /tmp`, a non-root uid, no capabilities, OIDC on the mock
@@ -2129,14 +2156,14 @@ Scripts, each run through `ci/run.sh` unless noted:
   generated type declarations with no statements.
 - `ci/image-build.sh [tar]`: builds the root `Dockerfile` for linux/amd64 and
   linux/arm64 (cross-compiled, no emulation, nothing pushed), loads amd64 as
-  `board:ci` and writes `ci-results/board-image.tar` and
+  `board:ci` (in a Jenkins build as the build's own tag, removed at the end) and writes `ci-results/board-image.tar` and
   `ci-results/board-image-oci.tar` (the Jenkins Image build lane; on the agent). It passes the
   image's `VERSION` and `REVISION` build args (`BOARD_IMAGE_VERSION`, `BOARD_IMAGE_REVISION`, set by
   the Jenkinsfile to the commit's tag or short sha and the full commit), which the binary reports in
   `vh version` and `GET /api/v1/meta`.
 - `ci/image-check.sh [dir]`: loads `<dir>/board-image.tar`, then runs `ci/imagecheck`
   over the OCI layout, `vh version`, the deployed-configuration test and a `/healthz`
-  probe against `board:ci` (the Jenkins Deployed check lane).
+  probe against that image (the Jenkins Deployed check lane).
 - `ci/release-build.sh <version> <outdir>`: builds the release assets of SPEC 12.5 into
   `<outdir>` (inside the checkout; on the agent, outside `ci/run.sh`) and pushes, uploads and tags
   nothing; see "Release build" below. `ci/release-check.sh [dir]` is its dry run: it reuses the Image
@@ -2149,7 +2176,8 @@ Scripts, each run through `ci/run.sh` unless noted:
 - `ci/stability.sh`: the suite N times, each run labelled by the exit status of
   `go test` itself.
 - On the Jenkins agent, outside `ci/run.sh`: `ci/jenkins-image.sh` (pulls or builds
-  `board-ci:local` and fixes the cache volume's owner; `ci/image-tag.sh` names the tag), `ci/image-publish.sh`
+  the toolchain image and fixes the cache volume's owner; `ci/image-tag.sh` names the tag and
+  `ci/image-name.sh` the images a node holds), `ci/image-publish.sh`
   (publishes that image; `ci/registry-env.sh` is the registry login the two share), `ci/allure-report.sh`
   (pinned, checksum-verified Allure CLI), `ci/allure-smoke.sh`,
   `ci/jenkins-report.sh` and `ci/summary.sh` (the Allure report and CI summary

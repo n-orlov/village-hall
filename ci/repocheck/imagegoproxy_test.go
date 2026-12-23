@@ -38,7 +38,7 @@ func runImageBuildForGoproxy(t *testing.T, env []string) imageGoproxyRun {
 	if err := os.MkdirAll(filepath.Join(repo, "ci"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"image-build.sh", "deps-env.sh"} {
+	for _, f := range []string{"image-build.sh", "deps-env.sh", "image-name.sh"} {
 		if out, err := exec.Command("cp", filepath.Join(root, "ci", f), filepath.Join(repo, "ci")).CombinedOutput(); err != nil {
 			t.Fatalf("copy %s: %v\n%s", f, err, out)
 		}

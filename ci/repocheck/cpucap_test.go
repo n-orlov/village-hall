@@ -128,7 +128,7 @@ func imageBuildLog(t *testing.T, env ...string) []string {
 	if err := os.MkdirAll(filepath.Join(repo, "ci"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("cp", filepath.Join(root, "ci", "image-build.sh"), filepath.Join(root, "ci", "deps-env.sh"), filepath.Join(repo, "ci")).CombinedOutput(); err != nil {
+	if out, err := exec.Command("cp", filepath.Join(root, "ci", "image-build.sh"), filepath.Join(root, "ci", "deps-env.sh"), filepath.Join(root, "ci", "image-name.sh"), filepath.Join(repo, "ci")).CombinedOutput(); err != nil {
 		t.Fatalf("copy image-build.sh: %v\n%s", err, out)
 	}
 	bin := t.TempDir()

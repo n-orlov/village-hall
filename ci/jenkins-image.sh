@@ -1,13 +1,17 @@
 #!/bin/sh
-# jenkins-image.sh: on a Jenkins agent, provide the board-ci:local image that
+# jenkins-image.sh: on a Jenkins agent, provide the toolchain image that
 # ci/run.sh uses and make the Go cache volume ($BOARD_CI_CACHE_VOLUME) usable by
 # the agent's uid.
 #
+# ci/image-name.sh names the image, as it does for ci/run.sh: in a Jenkins build
+# board-ci:<tag>, where <tag> is ci/image-tag.sh's hash of the image's inputs, so
+# a build with other inputs on the same node cannot replace it; else
+# board-ci:local.
+#
 # The image is built here unless the site names a registry in BOARD_CI_REGISTRY
 # (its address, with an optional path). Then <registry>/board-ci:<tag> is pulled for
-# the node's own architecture, amd64 or arm64, and tagged board-ci:local: <tag> is
-# ci/image-tag.sh's hash of the image's inputs, and ci/image-publish.sh puts both
-# architectures under it. With BOARD_CI_REGISTRY_USER and
+# the node's own architecture, amd64 or arm64, and tagged with that name:
+# ci/image-publish.sh puts both architectures under <tag>. With BOARD_CI_REGISTRY_USER and
 # BOARD_CI_REGISTRY_CREDENTIALS_ID both set it logs in first, with the
 # REGISTRY_PASSWORD the Jenkinsfile binds from that credential; the password goes on
 # stdin, never on a command line. Without them the pull is anonymous. Either way it
@@ -24,6 +28,7 @@ set -eu
 . "$(dirname "$0")/registry-env.sh"
 
 : "${BOARD_CI_CACHE_VOLUME:?set BOARD_CI_CACHE_VOLUME}"
+image=$(sh "$(dirname "$0")/image-name.sh" toolchain)
 
 # A subshell: the temporary docker config and its trap stay inside it. A login is
 # cut after 60 s and a pull after 10 minutes, so a registry that stops answering
@@ -39,7 +44,7 @@ pull_image() (
   trap 'exit 1' INT TERM
   registry_login "$config" || exit 1
   DOCKER_CONFIG="$config" timeout 600 docker pull --platform "linux/$arch" "$ref" || exit 1
-  docker tag "$ref" board-ci:local || exit 1
+  docker tag "$ref" "$image" || exit 1
   echo "ci-image: pulled the toolchain image $tag for $arch"
 )
 
@@ -49,7 +54,7 @@ if [ -z "${BOARD_CI_REGISTRY:-}" ] || ! pull_image; then
   # The LAN dependency mirror reaches the build by name: an unset variable adds nothing.
   docker build --build-arg GOPROXY --build-arg npm_config_registry \
     --build-arg npm_config_fetch_timeout --build-arg npm_config_fetch_retries \
-    -t board-ci:local -f ci/Dockerfile ci
+    -t "$image" -f ci/Dockerfile ci
 fi
 # The image owns /go-cache as 1000:1000; the agent runs as its own uid, so the
 # cache volume is chowned to it once.
@@ -58,13 +63,13 @@ fix_volume() { # name, mount point, label
   docker volume inspect "$1" >/dev/null 2>&1 ||
     docker volume create --label "board.cache=$3" "$1" >/dev/null
   owner=$(docker run --rm --user 0 --entrypoint stat \
-    --mount "type=volume,src=$1,dst=$2" board-ci:local -c %u:%g "$2")
+    --mount "type=volume,src=$1,dst=$2" "$image" -c %u:%g "$2")
   if [ "$owner" != "$me" ]; then
     echo "chowning $1 from $owner to $me"
     # An empty volume is populated from the image again at every container
     # start, which resets its owner: the marker file keeps it non-empty.
     docker run --rm --user 0 --entrypoint sh \
-      --mount "type=volume,src=$1,dst=$2" board-ci:local -c 'touch "$1/.board-cache" && chown -R "$2" "$1"' sh "$2" "$me"
+      --mount "type=volume,src=$1,dst=$2" "$image" -c 'touch "$1/.board-cache" && chown -R "$2" "$1"' sh "$2" "$me"
   fi
 }
 fix_volume "$BOARD_CI_CACHE_VOLUME" /go-cache go

@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
 done
 `,
 		"ci/image-check.sh": readRepoFile(t, "ci", "image-check.sh"),
+		"ci/image-name.sh":  readRepoFile(t, "ci", "image-name.sh"),
 		"ci-results/.keep":  "",
 	} {
 		p := filepath.Join(dir, rel)

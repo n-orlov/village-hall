@@ -170,7 +170,11 @@ run_case() {
 	if [ -n "$proxy" ]; then
 		scratch_repo "$out/fail" yes "$name fail"
 		snapshot "$out/fail"
-		if (cd "$out/fail" && BOARD_IMAGE_BUILDER=$builder sh ci/image-build.sh "$out/fail/out/board-image.tar") >"$out/fail.out" 2>&1; then
+		# A tag of this probe's own: ci/image-build.sh would otherwise take the
+		# build's product tag, and remove it from under ci/image-check.sh.
+		tag="board-goproxy-probe:$name-fail-$$"
+		images="$images $tag"
+		if (cd "$out/fail" && BOARD_IMAGE_BUILDER=$builder BOARD_IMAGE_TAG=$tag sh ci/image-build.sh "$out/fail/out/board-image.tar") >"$out/fail.out" 2>&1; then
 			fail "$name: the build of a module no proxy has succeeded"
 		fi
 		record "$out/fail" 1 ""

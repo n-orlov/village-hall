@@ -18,8 +18,9 @@
 # and (with the Web UI unit's stashed build) without a web build.
 #
 # On the Jenkins agent, outside ci/run.sh for the docker parts, in the Release dry
-# run lane, beside the Deployed check lane. The assets are large, so they are removed afterwards
-# (with the dry-run image tag); what stays in <dir> is the JUnit file
+# run lane, beside the Deployed check lane. It loads no image into the node's
+# daemon, so it removes none. The assets are large, so they are removed
+# afterwards; what stays in <dir> is the JUnit file
 # (junit-merged/junit-release-dryrun.xml) and release-dryrun-checksums.txt.
 #
 #   ci/release-check.sh [dir]    # default ci-results
@@ -35,7 +36,6 @@ out="$dir/release-dryrun"
 # shellcheck disable=SC2317 # invoked by the trap below
 cleanup() {
 	rm -rf "$out"
-	docker rmi --force "village-hall:$version" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT INT TERM
 
