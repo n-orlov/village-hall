@@ -117,7 +117,7 @@ func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 		"a dry run that does not unstash the web build": replaceOnce(t, jf,
 			"needs: ['web-dist', 'image'],", "needs: ['image'],"),
 		"a Quality that does not unstash the web build": replaceOnce(t, jf,
-			"needs: ['web-dist'], prepare: { unstashResults(mapped) },", "needs: [], prepare: { unstashResults(mapped) },"),
+			"needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },", "needs: [], prepare: { unstashResults(mapped) },"),
 		"a Stability that does not unstash the web build": replaceOnce(t, jf,
 			"kind: 'stability', label: poolLabel(), needs: ['web-dist'],", "kind: 'stability', label: poolLabel(),"),
 		"a mutation unit that does not unstash the web build": replaceOnce(t, jf,
