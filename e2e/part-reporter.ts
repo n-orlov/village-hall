@@ -4,6 +4,8 @@
 // and it is compared whole. Playwright refuses two tests of a file with one title path, so a test is in exactly one
 // part. Its own --test-list is not used because it matches prefixes: the line of a test `Checkout` also takes every
 // test of a describe `Checkout`.
+// With `byFile` the ids are "<spec file> › <title>": the second opinion (ci/shardmerge -second) runs the failed tests of
+// several files, and two files may each have a test of one title.
 // It is a reporter because only Reporter.preprocess can leave tests out of a run by a rule of our own.
 //
 // It also gives the junit reporter what the next plan needs. That one drops control characters from a test's name, so
@@ -22,6 +24,11 @@ const idProperty = 'shard-plan-title-id';
 // eslint-disable-next-line no-control-regex
 const unsafe = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ufffe\uffff]|\p{Surrogate}|\\(?=u[0-9a-f]{4})/gu;
 
+// What a part's ids are compared with: the title id, with `byFile` under the spec file it is in.
+function partKey(test: TestCase, byFile: boolean | undefined): string {
+  return byFile ? `${test.titlePath()[2]} › ${titleId(test)}` : titleId(test);
+}
+
 // The titles below the file, describes first, joined as the junit reporter names a test (the root, the project and the
 // file come before them), with every unsafe character as \uXXXX.
 function titleId(test: TestCase): string {
@@ -31,6 +38,7 @@ function titleId(test: TestCase): string {
 interface Part {
   tests: string[];
   rest: boolean;
+  byFile?: boolean;
 }
 
 function readPart(file: string): Part {
@@ -38,7 +46,7 @@ function readPart(file: string): Part {
   if (!Array.isArray(part?.tests) || part.tests.length === 0 || typeof part.rest !== 'boolean') {
     throw new Error(`E2E_PART: ${file} is not a part of a spec file: want { "tests": [ids], "rest": bool }`);
   }
-  return { tests: part.tests, rest: part.rest };
+  return { tests: part.tests, rest: part.rest, byFile: part.byFile === true };
 }
 
 export default class PartReporter implements Reporter {
@@ -51,7 +59,7 @@ export default class PartReporter implements Reporter {
     const ids = new Set(part.tests);
     let kept = 0;
     for (const test of suite.allTests()) {
-      if (ids.has(titleId(test)) === part.rest) testRun.exclude(test);
+      if (ids.has(partKey(test, part.byFile)) === part.rest) testRun.exclude(test);
       else kept++;
     }
     if (kept === 0) {

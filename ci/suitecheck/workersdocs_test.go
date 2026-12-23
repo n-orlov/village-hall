@@ -1,74 +1,84 @@
 // workersdocs_test.go pins that the prose describing the Playwright worker
 // count (docs/ci.md, SPEC.md, the Jenkinsfile and ci/suite.sh headers) agrees
-// with E2E_WORKERS, the one place the count is set. A sentence that still says
-// the suite runs on one worker while E2E_WORKERS is 2 is a spec that contradicts
-// the live code (R7).
+// with the plan, the one place the pipeline's count is set (ci/shards.json): 1
+// to a shard, 2 to the shard of worker-isolation.spec.ts. A sentence that still
+// names a count the Jenkinsfile no longer sets is a spec that contradicts the
+// live code (R7, R10).
 package suitecheck
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 )
 
 var (
-	// workersStated matches "E2E_WORKERS ... (N; at most 3" / "(N, at most 3" / "E2E_WORKERS below, N, at most 3".
-	workersStated = regexp.MustCompile(`E2E_WORKERS[^\n]{0,80}?[(,]?\s*(\d+)[;,]\s+at\s+most\s+3`)
-	// workersOneClaim matches a present-tense claim that Playwright runs on one worker.
-	workersOneClaim = regexp.MustCompile(`(?i)\b(?:Playwright\s+changed:\s*|Playwright\s+(?:runs?\s+)?(?:on|with|in)\s+|E2E(?:\s+unit)?\s+(?:runs?\s+)?(?:on|with)\s+)(?:one|a\s+single|1)\s+(?:Playwright\s+)?worker\b`)
+	// workersInJenkinsfile matches a claim that the Jenkinsfile sets the count.
+	workersInJenkinsfile = regexp.MustCompile("(?i)E2E_WORKERS`?\\s+(?:in|below|of)\\s+(?:the\\s+)?`?Jenkinsfile|E2E_WORKERS\\s+below")
+	// workersStated matches the statement of the plan's counts.
+	workersStated = regexp.MustCompile("1,?\\s+but\\s+2\\s+for\\s+(?:the\\s+shard\\s+of\\s+)?`?worker-isolation\\.spec\\.ts")
 )
 
-// workersDocsProblem returns "" when every stated count equals want and no
-// text claims one worker, otherwise what is wrong. texts maps a name to a text.
-func workersDocsProblem(want int, texts map[string]string) string {
+// workersDocsProblem returns "" when no text says the Jenkinsfile sets the
+// Playwright worker count, otherwise which one does. texts maps a name to a
+// text.
+func workersDocsProblem(texts map[string]string) string {
 	for name, text := range texts {
 		flat := strings.Join(strings.Fields(text), " ")
 		flat = strings.ReplaceAll(flat, "// ", "")
 		flat = strings.ReplaceAll(flat, "# ", "")
-		for _, m := range workersStated.FindAllStringSubmatch(flat, -1) {
-			if m[1] != strconv.Itoa(want) {
-				return name + " states " + m[1] + " Playwright workers, E2E_WORKERS is " + strconv.Itoa(want)
-			}
-		}
-		if want != 1 && workersOneClaim.MatchString(flat) {
-			return name + " claims Playwright runs on one worker, E2E_WORKERS is " + strconv.Itoa(want)
+		if m := workersInJenkinsfile.FindString(flat); m != "" {
+			return name + " says the Jenkinsfile sets the Playwright worker count: " + m
 		}
 	}
 	return ""
 }
 
-func TestWorkerCountProseAgreesWithE2EWorkers(t *testing.T) {
+func TestWorkerCountProseAgreesWithThePlan(t *testing.T) {
 	root, err := repositoryRoot()
 	if err != nil {
 		t.Fatalf("repositoryRoot: %v", err)
 	}
 	texts := map[string]string{}
-	for _, rel := range []string{"docs/ci.md", "SPEC.md", "Jenkinsfile", "ci/suite.sh"} {
+	for _, rel := range []string{"docs/ci.md", "SPEC.md", "Jenkinsfile", "ci/suite.sh", "ci/shards.json"} {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		texts[rel] = string(raw)
 	}
-	m := workersField.FindStringSubmatch(texts["Jenkinsfile"])
-	if m == nil {
-		t.Fatal("Jenkinsfile defines no E2E_WORKERS")
+	// The counts the prose states are the plan's.
+	var plan struct {
+		Shards []struct {
+			Members []string `json:"members"`
+			Workers int      `json:"workers"`
+		} `json:"shards"`
 	}
-	n, err := strconv.Atoi(m[1])
-	if err != nil {
-		t.Fatalf("E2E_WORKERS: %v", err)
+	if err := json.Unmarshal([]byte(texts["ci/shards.json"]), &plan); err != nil {
+		t.Fatal(err)
 	}
-	if p := workersDocsProblem(n, texts); p != "" {
+	for _, s := range plan.Shards {
+		want := 1
+		if slices.Contains(s.Members, "e2e/worker-isolation.spec.ts") {
+			want = 2
+		}
+		if s.Workers != 0 && s.Workers != want {
+			t.Errorf("the plan gives %v %d workers, the prose says %d", s.Members, s.Workers, want)
+		}
+	}
+	delete(texts, "ci/shards.json")
+	if p := workersDocsProblem(texts); p != "" {
 		t.Error(p)
 	}
 	// The statements are really found (the check is not vacuous).
-	for _, rel := range []string{"docs/ci.md", "SPEC.md", "Jenkinsfile", "ci/suite.sh"} {
+	for _, rel := range []string{"docs/ci.md", "SPEC.md", "Jenkinsfile"} {
 		flat := strings.Join(strings.Fields(texts[rel]), " ")
-		if !workersStated.MatchString(strings.ReplaceAll(strings.ReplaceAll(flat, "// ", ""), "# ", "")) {
-			t.Errorf("%s states no E2E_WORKERS count the check can read", rel)
+		if !workersStated.MatchString(strings.ReplaceAll(flat, "// ", "")) {
+			t.Errorf("%s does not state the plan's Playwright worker counts", rel)
 		}
 	}
 }
@@ -78,18 +88,15 @@ func TestWorkerCountProseProblemFlagsDoctoredText(t *testing.T) {
 		text string
 		bad  bool
 	}{
-		"the finding's own sentence":   {"Nothing else about Playwright changed: one\n  worker, no `fullyParallel`", true},
-		"a wrong count in parentheses": {"`E2E_WORKERS` in the `Jenkinsfile` (3; at most 3 on int21h-ws)", true},
-		"a wrong count in a comment":   {"// Playwright workers (R6): E2E_WORKERS below, 1, at most 3 (ci/suitecheck", true},
-		"runs on a single worker":      {"The E2E unit runs on a single worker.", true},
-		"Playwright with one worker":   {"It runs Playwright with one worker per project.", true},
-		"the right count":              {"`E2E_WORKERS` in the `Jenkinsfile` (2; at most 3 on int21h-ws)", false},
-		"a store's worker":             {"what one worker's specs seed is never seen by another's", false},
+		"the old single source":        {"The count is set in one place, `E2E_WORKERS` in the `Jenkinsfile` (2; at most 3", true},
+		"the old comment":              {"// Playwright workers (R6): E2E_WORKERS below, 2, at most 3 (ci/suitecheck", true},
+		"the old suite header":         {"# E2E_WORKERS in the Jenkinsfile (2, at most 3 on int21h-ws), which exports it;", true},
+		"the plan's counts":            {"its worker count is the plan's: 1, but 2 for `worker-isolation.spec.ts`", false},
 		"a run with none":              {"a run with none (a local one) uses one worker", false},
-		"history":                      {"at the same one worker, the load", false},
+		"the variable suite.sh passes": {"ci/suite.sh hands it to Playwright as `E2E_WORKERS`", false},
 	}
 	for name, c := range cases {
-		got := workersDocsProblem(2, map[string]string{"doc": c.text})
+		got := workersDocsProblem(map[string]string{"doc": c.text})
 		if c.bad && got == "" {
 			t.Errorf("%s: not flagged", name)
 		}

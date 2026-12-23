@@ -37,44 +37,35 @@
 #   BOARD_CI_PLAYWRIGHT=skip ci/suite.sh         # everything but the Playwright step
 #   BOARD_CI_PLAYWRIGHT=only ci/suite.sh         # only Playwright (and the web build, if none is stashed)
 #
-# The Go package matrix's JUnit (<outdir>/junit-go.xml) is also what ci/pkgtime
-# reads in the Quality unit: a budgeted package (ci/pkgtime/budgets.json, or budgets-race.json under -race) whose
-# <testsuite time> is over its budget fails the build.
+# The Go package matrix's JUnit (<outdir>/junit-go.xml) is what ci/pkgtime
+# reads: a budgeted package (ci/pkgtime/budgets.json, or budgets-race.json under -race) whose
+# <testsuite time> is over its budget fails the check.
 #
 # BOARD_CI_PLAYWRIGHT (operator ruling 001-WAVE, task 035): which parts of the
 # run happen. Unset, or `with`, is the whole run, Playwright included (what a
-# local Sweep runs). The Jenkinsfile runs two units from this
-# one script, in parallel: Suite with `skip` (the web build and Vitest, the Go
-# passes, the merged files; no Playwright, and no junit-playwright.xml)
-# and E2E with `only` (the Playwright step, writing only the Playwright files,
-# on the web build the Web UI unit stashed; no Vitest, no Go pass). Any other
-# value is refused. The step itself is the same in `with` and
-# `only`: every spec, once. The step also leaves <outdir>/junit-playwright-partial.xml
+# local run does). `skip` is the web build, Vitest, the Go passes and the merged
+# files (no Playwright, and no junit-playwright.xml); `only` is the Playwright
+# step alone, writing only the Playwright files (no Vitest, no Go pass). Any
+# other value is refused. The step itself is the same in `with` and `only`:
+# every spec, once. The step also leaves <outdir>/junit-playwright-partial.xml
 # (e2e/partial-junit-reporter.ts, tests finished so far) while it runs and removes it
-# when the complete junit-playwright.xml exists: a run cut by its bound keeps it, and
-# Quality's units section names the failing tests from it (task 006).
+# when the complete junit-playwright.xml exists: a run cut by its bound keeps it.
+# The pipeline does not run this script: it runs the plan's shards (ci/shard.sh).
 #
 # The web UI is built once per CI build (R9 l): the Jenkinsfile's Web UI unit runs
 # ci/web-build.sh (`npm ci`, `npm run build`, then a marker file in
-# internal/webui/dist) and stashes dist; Suite, E2E and Quality unstash it. With
-# that marker and an index.html present, this script runs no `npm run build`
-# (Suite still runs `npm ci` in web/ for Vitest; E2E runs no web npm at all);
-# with no marker (a local run, a dist built another way) it builds as before.
-# ci/suitecheck pins both cases with a stub npm. The Image unit's image embeds the
-# same stashed build (ci/image-build.sh, ci/repocheck webbuildimage_test.go): no
-# unit of a CI build runs a second web build.
+# internal/webui/dist) and stashes dist. With that marker and an index.html
+# present, this script runs no `npm run build` (it still runs `npm ci` in web/
+# for Vitest); with no marker (a local run, a dist built another way) it builds
+# as before. ci/suitecheck pins both cases with a stub npm.
 #
 # BOARD_E2E_WORKERS (task 010, R6): how many Playwright workers the step runs,
-# the one place the count reaches the config from. It is defined once, as
-# E2E_WORKERS in the Jenkinsfile (2, at most 3 on int21h-ws), which exports it;
-# this script refuses anything but a whole number from 1 to 3 (exit 2) and
-# hands it to Playwright as E2E_WORKERS, which e2e/playwright.config.ts reads
-# for `workers` (the config holds no worker number of its own). Unset, nothing
-# is handed over and the config's local default of 1 applies. Why 2: the E2E
-# unit alone on its node at one worker held a load of 1.3 to 2.7 (#291), so
-# about 2 per worker, but its last stretch ran 7 to 11 at one worker (#288,
-# #291), so a third worker would not stay under the load ceiling of 12.
-# ci/suitecheck pins the single source and the limit of 3.
+# the one place the count reaches the config from in this script. It refuses
+# anything but a whole number from 1 to 3 (exit 2) and hands it to Playwright as
+# E2E_WORKERS, which e2e/playwright.config.ts reads for `workers` (the config
+# holds no worker number of its own). Unset, nothing is handed over and the
+# config's local default of 1 applies. The pipeline's counts are the plan's
+# (ci/shards.json, ci/shard.sh). ci/suitecheck pins the limit of 3.
 #
 # Coverage: the unit pass runs with -coverpkg=./... (every package in the
 # module, not just the ones a given test imports), and the per-pass
@@ -166,15 +157,15 @@ echo "ci/suite.sh: writing JUnit/log files to $outdir"
 
 overall_status=0
 # suite-failures.txt (R5): one line for each reason this run fails, written as
-# it happens, so that ci/cause.sh can tell a failure a leg divergence explains
-# from a command error beside it. "divergence" is ci/legcompare's verdict that
-# the database legs disagree; "scenarios <leg>" is a features/ leg that failed
-# on scenarios Godog named (ci/cause.sh still checks each one against the
-# lists); "error: <what>" is every other failure (the Go package matrix, Vitest,
-# Playwright, an install or build, a report converter, a run with no scenario
-# location, missing coverage), which no list explains. A run that passes leaves
-# the file empty. The E2E unit (BOARD_CI_PLAYWRIGHT=only) writes none: its
-# results share the report step's directory with the Suite unit's.
+# it happens, so that a failure a leg divergence explains can be told from a
+# command error beside it. "divergence" is ci/legcompare's verdict that the
+# database legs disagree; "scenarios <leg>" is a features/ leg that failed on
+# scenarios Godog named; "error: <what>" is every other failure (the Go package
+# matrix, Vitest, Playwright, an install or build, a report converter, a run
+# with no scenario location, missing coverage). ci/cause.sh reads it to tell a
+# Go package matrix that failed on dependency fetches alone. A run that passes
+# leaves the file empty. The E2E unit (BOARD_CI_PLAYWRIGHT=only) writes none:
+# its results share the report step's directory with the Suite unit's.
 failures="$outdir/suite-failures.txt"
 if [ "$playwright_mode" != only ]; then
     : > "$failures"

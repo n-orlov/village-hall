@@ -44,7 +44,7 @@ func runTrivyImageGate(o trivyOptions) (ok bool, output string, err error) {
 	}
 	if info, serr := os.Stat(o.Image); serr != nil || info.Size() == 0 {
 		return false, fmt.Sprintf("trivy-image gate: FAILED, input missing or empty: %s\n"+
-			"what to do: ci/image-build.sh builds the root Dockerfile and saves it there; "+
+			"what to do: the Image build lane (ci/image-build.sh) builds the root Dockerfile and saves it there; "+
 			"a gate with nothing to measure fails instead of passing.\n", o.Image), nil
 	}
 	problems, perr := checkTrivyIgnore(o.IgnoreFile, o.Now)

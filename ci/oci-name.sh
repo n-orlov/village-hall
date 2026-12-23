@@ -3,7 +3,7 @@
 # else: only index.json gains the name annotations buildx writes for
 # `--output type=oci,name=<ref>` (io.containerd.image.name and
 # org.opencontainers.image.ref.name); every blob, so every image digest, is
-# untouched. ci/release-build.sh uses it to name the image the Image unit already
+# untouched. ci/release-build.sh uses it to name the image the Image build lane already
 # built village-hall:<version>, so the release dry run builds no image of its own.
 # An image that already carries the name is copied as it is. Runs inside ci/run.sh
 # (tar and sed only).

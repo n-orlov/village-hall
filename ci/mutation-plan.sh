@@ -24,11 +24,10 @@
 #                                   (or the reference's verdict was not passed)
 #   group.<group>=<lane list>       what the group runs: its stale units, each
 #                                   named on its own; empty when nothing (the
-#                                   Jenkinsfile then skips it). When Stryker
-#                                   runs, the group holding lane base runs
-#                                   "base" too, since ci/mutation.sh runs
-#                                   Stryker only for a list holding it (base's
-#                                   two packages take about 2 minutes).
+#                                   Jenkinsfile then skips it). One group has
+#                                   the lane list "stryker" (ci/mutation.sh
+#                                   runs Stryker alone): it is "stryker" when
+#                                   Stryker runs, else empty.
 #
 # <reused outdir> gets the reference's reports of every unit that does not
 # run, and, when Stryker is reused, the reference's Stryker verdict (in
@@ -109,25 +108,24 @@ for g in "$@"; do
     name=${g%%=*}
     lanes=${g#*=}
     selected=""
-    for u in $(gate -list -lane "$lanes"); do
-        # shellcheck disable=SC2086
-        if listed "$u" $stale; then
-            selected="$selected,$u"
-        fi
-    done
-    selected=${selected#,}
-    case ",$lanes," in
-    *,base,*)
+    if [ "$lanes" = stryker ]; then
         stryker_group=$name
-        [ "$stryker" = reuse ] || selected="base${selected:+,$selected}"
-        ;;
-    esac
-    [ -z "$selected" ] || run_units="$run_units $(gate -list -lane "$selected")"
+        [ "$stryker" = reuse ] || selected=stryker
+    else
+        for u in $(gate -list -lane "$lanes"); do
+            # shellcheck disable=SC2086
+            if listed "$u" $stale; then
+                selected="$selected,$u"
+            fi
+        done
+        selected=${selected#,}
+        [ -z "$selected" ] || run_units="$run_units $(gate -list -lane "$selected")"
+    fi
     groups="${groups}group.$name=$selected
 "
 done
 if [ -z "$stryker_group" ]; then
-    echo "ci/mutation-plan.sh: no group holds the lane base, so none runs Stryker" >&2
+    echo "ci/mutation-plan.sh: no group is the lane stryker, so none runs Stryker" >&2
     exit 1
 fi
 

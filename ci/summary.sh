@@ -1,11 +1,22 @@
 #!/bin/sh
-# ci/summary.sh — renders a Markdown CI summary (pass/fail/skip/flaky
-# counts, slowest packages) from one ci/suite.sh output directory; the
-# Jenkins build's "CI summary" page shows it (ci/jenkins-report.sh).
+# ci/summary.sh — renders a build's Markdown CI summary from one results
+# directory (ci-results of a Jenkins build, or a ci/suite.sh output directory);
+# the Jenkins build's "CI summary" page shows it (ci/jenkins-report.sh). Four
+# sections come first, always in this order:
+#
+#   failures        what failed and why, with each thing's cause
+#                   (ci/cause.sh --failures)
+#   passed on a second node or on Playwright's retry
+#   infrastructure retries   (ci/attempts-summary.sh)
+#   timing          shard, node, tries, queue and run minutes, one row a unit
+#
+# The pass/fail/skip/flaky counts, the slowest packages and the coverage follow.
 #
 #   ci/summary.sh <ci/suite.sh output dir> > summary.md
 #
-# Reads exactly the files ci/suite.sh already writes:
+# The first four read distributed/timing.md (the Jenkinsfile's table of tries),
+# second-opinion-<shard>.tsv and the records ci/cause.sh names. The rest reads
+# the files ci/suite.sh and ci/shard-merge.sh write:
 #   junit-merged/junit-go.xml, junit-merged/junit-features.xml (or, in a
 #   results dir written before junit-merged/ existed, the top-level
 #   junit-go.xml, junit-features.xml)
@@ -22,9 +33,14 @@
 #   flaky-go.txt, flaky-features.txt   — one line per test/scenario that
 #                                         failed once then passed on retry;
 #                                         counted, and listed by name.
+#   second-opinion-<shard>.tsv          — the tests a second node ran again;
+#                                         those that passed there are listed by
+#                                         name, the others among the failures.
 #   junit-playwright.xml                — its <flakyFailure>/<flakyError>
 #                                         cases (passed on Playwright's one
-#                                         retry): counted as flaky, listed.
+#                                         retry): counted as flaky, listed (from
+#                                         the shards' junit-e2e-<n>.xml when
+#                                         there is no merged file).
 #   coverage-summary.txt                — ci/suite.sh's own package-by-package
 #                                         table (unit + features/ black-box),
 #                                         reprinted verbatim (R146 criterion 3).
@@ -38,8 +54,8 @@
 #   ci/summary.sh --cause <results dir>
 #
 # prints the cause text a failed build's description gets: ci/cause.sh's one
-# line, whole ("cause: test, flaky": every cause that applies, in the order
-# test, timing, flaky, infra, joined by ", "), or nothing when no record names
+# line, whole ("cause: test, gate": every cause that applies, in the order
+# test, gate, infrastructure, timeout, joined by ", "), or nothing when no record names
 # a cause. The Jenkinsfile's report step appends exactly this text to the build
 # description; it needs only a POSIX shell, grep and awk (ci/cause.sh's own).
 set -eu
@@ -155,8 +171,17 @@ done
 # attempt: counted above as a pass, and here as flaky and listed by name
 # (classname :: name, entities decoded). Nothing writes these to a flaky-*.txt
 # list, so ci/flakygate.sh does not fail the build on them.
+playwright_files="$outdir/junit-playwright.xml"
+if [ ! -f "$playwright_files" ]; then
+    playwright_files=""
+    for f in "$outdir"/junit-e2e-*.xml; do
+        case "$f" in *-partial.xml) continue ;; esac
+        [ -f "$f" ] && playwright_files="$playwright_files $f"
+    done
+fi
 playwright_flaky=""
-if [ -f "$outdir/junit-playwright.xml" ]; then
+if [ -n "$playwright_files" ]; then
+    # shellcheck disable=SC2086 # the list holds paths without spaces
     playwright_flaky=$(awk 'BEGIN { RS = "<"; key = "" }
     function attr(rec, name,   re) {
         re = "[ \t\n]" name "=\"[^\"]*\""
@@ -165,7 +190,7 @@ if [ -f "$outdir/junit-playwright.xml" ]; then
     }
     /^testcase[ \t\n\/>]/ { key = attr($0, "classname") " :: " attr($0, "name"); listed = 0; next }
     /^\/testcase>/ { key = ""; next }
-    key != "" && !listed && /^flaky(Failure|Error)[ \t\n\/>]/ { print key; listed = 1 }' "$outdir/junit-playwright.xml" |
+    key != "" && !listed && /^flaky(Failure|Error)[ \t\n\/>]/ { print key; listed = 1 }' $playwright_files |
         sed -e 's/&#39;/'"'"'/g; s/&apos;/'"'"'/g; s/&quot;/"/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')
 fi
 if [ -n "$playwright_flaky" ]; then
@@ -173,12 +198,101 @@ if [ -n "$playwright_flaky" ]; then
     flaky_count=$((flaky_count + n))
 fi
 
+here=$(dirname "$0")
 echo "### CI suite summary"
 echo
 if [ -n "$report_link" ]; then
     echo "Allure report: $report_link"
     echo
 fi
+timing="$outdir/distributed/timing.md"
+
+echo "#### failures"
+echo
+failures=$(sh "$here/cause.sh" --failures "$outdir")
+if [ -n "$failures" ]; then
+    printf '%s\n' "$failures"
+elif [ -f "$timing" ]; then
+    echo "none"
+else
+    echo "none recorded (no timing table of the units' tries)"
+fi
+echo
+
+echo "#### passed on a second node or on Playwright's retry"
+echo
+retried=0
+# The tests a second opinion ran again on another node (R6), from each shard's
+# second-opinion-<shard>.tsv (ci/shardmerge -verdict): test, file, first node,
+# second node, outcome, both runs' seconds, the first failure's message.
+second=$(for table in "$outdir"/second-opinion-*.tsv; do
+    [ -f "$table" ] || continue
+    awk -F'\t' 'FNR > 1 && $5 == "passed" { printf "- %s (%s, then %s): %s\n", $1, $3, $4, $8 }' "$table"
+done)
+if [ -n "$second" ]; then
+    printf 'On a second node:\n\n%s\n\n' "$second"
+    retried=1
+fi
+if [ -n "$playwright_flaky" ]; then
+    printf 'On Playwright'"'"'s retry:\n\n'
+    printf '%s\n' "$playwright_flaky" | sed 's/^/- /'
+    echo
+    retried=1
+fi
+listed=$(for flaky in "$outdir/flaky-go.txt" "$outdir/flaky-features.txt" "$outdir/flaky-vitest.txt" "$outdir/flaky-playwright.txt" $leg_flakies; do
+    [ -f "$flaky" ] || continue
+    grep . "$flaky" | sed 's/^/- /' || true
+done)
+if [ -n "$listed" ]; then
+    printf 'In a flaky list:\n\n%s\n\n' "$listed"
+    retried=1
+fi
+if [ "$retried" -eq 0 ]; then
+    printf 'none\n\n'
+fi
+
+echo "#### infrastructure retries"
+echo
+if [ -f "$timing" ]; then
+    sh "$here/attempts-summary.sh" "$timing"
+else
+    echo "(no timing table of the units' tries)"
+fi
+echo
+
+echo "#### timing"
+echo
+if [ -f "$timing" ]; then
+    echo "| shard | node | tries | queue (min) | run (min) |"
+    echo "| --- | --- | --- | --- | --- |"
+    awk -F'|' '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^\|/ && NF >= 9 {
+        unit = trim($2)
+        if (unit == "unit" || unit ~ /^-*$/) next
+        if (!(unit in tries)) order[++n] = unit
+        tries[unit]++
+        node = trim($5)
+        if (node != "-" && !((unit, node) in seen)) {
+            seen[unit, node] = 1
+            nodes[unit] = nodes[unit] (nodes[unit] == "" ? "" : ", ") node
+        }
+        queue[unit] += $6
+        if (trim($7) != "-") run[unit] += $7
+    }
+    END {
+        for (i = 1; i <= n; i++) {
+            u = order[i]
+            printf "| %s | %s | %d | %.1f | %.1f |\n", u, nodes[u] == "" ? "-" : nodes[u], tries[u], queue[u], run[u]
+        }
+    }' "$timing"
+else
+    echo "(no timing table of the units' tries)"
+fi
+echo
+
+echo "#### counts"
+echo
 echo "| metric | count |"
 echo "| --- | --- |"
 echo "| pass | $total_pass |"
@@ -186,19 +300,7 @@ echo "| fail | $total_failures |"
 echo "| skip | $total_skipped |"
 echo "| flaky | $flaky_count |"
 echo
-if [ "$flaky_count" -gt 0 ]; then
-    echo "#### flaky (failed, then passed on retry)"
-    echo
-    # shellcheck disable=SC2086
-for flaky in "$outdir/flaky-go.txt" "$outdir/flaky-features.txt" "$outdir/flaky-vitest.txt" "$outdir/flaky-playwright.txt" $leg_flakies; do
-        [ -f "$flaky" ] || continue
-        grep . "$flaky" | sed 's/^/- /' || true
-    done
-    if [ -n "$playwright_flaky" ]; then
-        printf '%s\n' "$playwright_flaky" | sed 's/^/- /'
-    fi
-    echo
-fi
+
 echo "#### slowest packages / feature files"
 echo
 
@@ -213,8 +315,12 @@ for junit in "$junit_dir/junit-go.xml" "$junit_dir/junit-features.xml" "$outdir/
         # summary carries the name as text and its HTML render escapes once.
         name=$(printf '%s' "$line" | grep -oE 'name="[^"]*"' | head -1 | sed -E 's/^name="//; s/"$//' |
             sed -e 's/&#39;/'"'"'/g; s/&apos;/'"'"'/g; s/&quot;/"/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')
-        tm=$(printf '%s' "$line" | grep -oE 'time="[0-9.]+"' | head -1 | grep -oE '[0-9.]+')
-        [ -n "$name" ] && [ -n "$tm" ] && printf '%s %s\n' "$tm" "$name"
+        # A suite need not carry a time: the partial JUnit of a cut Playwright
+        # run (e2e/partial-junit-reporter.ts) has none, and is left out here.
+        tm=$(printf '%s' "$line" | sed -n -E 's/.*[[:space:]]time="([0-9.]+)".*/\1/p')
+        if [ -n "$name" ] && [ -n "$tm" ]; then
+            printf '%s %s\n' "$tm" "$name"
+        fi
     done
 done >> "$times"
 

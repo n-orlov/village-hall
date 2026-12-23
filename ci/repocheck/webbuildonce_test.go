@@ -5,7 +5,7 @@ package repocheck
 // and Quality unstash it, and nothing else in the Jenkinsfile builds web/. These
 // tests pin the Jenkinsfile's wiring (a doctored Jenkinsfile in which Suite, E2E or
 // Quality lacks the stash dependency is caught) and run the real ci/web-build.sh
-// against a stub npm. The Image unit's image embeds the same build rather than
+// against a stub npm. The Image build lane's image embeds the same build rather than
 // building the UI in the Dockerfile: webbuildimage_test.go pins that path, and
 // TestWebUIIsBuiltOnceAndStashedForSuiteE2EAndQuality below runs it too.
 
@@ -19,8 +19,8 @@ import (
 )
 
 // webBuildOnceProblems: one Web UI unit that runs ci/web-build.sh and stashes
-// web-dist, Suite and E2E that wait for it and unstash it, Quality that unstashes
-// it, and no npm build anywhere else in the Jenkinsfile's code.
+// web-dist, shards and an Image build lane that wait for it and unstash it, a
+// Release dry run lane that unstashes it, Quality that unstashes it, and no npm build anywhere else in the Jenkinsfile's code.
 func webBuildOnceProblems(jf string) []string {
 	var problems []string
 	core, _ := jenkinsStage(jf, "Core")
@@ -33,7 +33,7 @@ func webBuildOnceProblems(jf string) []string {
 			problems = append(problems, "the Jenkinsfile builds the web UI itself ("+build+") instead of through the Web UI unit")
 		}
 	}
-	web, ok := coreUnitDecl(core, "Web UI")
+	web, ok := webUnitDecl(jf)
 	switch {
 	case !ok:
 		problems = append(problems, "Core has no Web UI unit")
@@ -48,12 +48,16 @@ func webBuildOnceProblems(jf string) []string {
 			problems = append(problems, "the Web UI unit raises no signal for the units that wait for it")
 		}
 	}
-	for _, name := range []string{"Suite", "E2E", "Image"} {
-		decl, ok := coreUnitDecl(core, name)
-		if !ok {
-			problems = append(problems, "Core has no "+name+" unit")
-			continue
-		}
+	image, _ := coreUnitDecl(lanesBody(jf), "Image build")
+	// The dry run waits for Image build (imagelanes_test.go), which waited for
+	// the web build, so the stash is there when it unstashes it.
+	if dry, _ := coreUnitDecl(lanesBody(jf), "Release dry run"); !strings.Contains(dry, "needs: ['web-dist', 'image']") {
+		problems = append(problems, "Release dry run does not unstash web-dist")
+	}
+	for name, decl := range map[string]string{
+		"a shard":     functionBody(jf, "Map shardUnit(Map shard, List pinned) {"),
+		"Image build": image,
+	} {
 		if !strings.Contains(decl, "after: 'Web UI'") {
 			problems = append(problems, name+" does not wait for the Web UI unit")
 		}
@@ -61,28 +65,24 @@ func webBuildOnceProblems(jf string) []string {
 			problems = append(problems, name+" does not unstash web-dist")
 		}
 	}
+	if !strings.Contains(functionBody(jf, "Map secondUnit(Map u, String node) {"), "needs: ['web-dist', 'select-' + id]") {
+		problems = append(problems, "a second opinion does not unstash web-dist")
+	}
 	quality := functionBodyFrom(core, "runUnit([name: 'Quality'")
 	if !strings.Contains(quality, "'web-dist'") {
 		problems = append(problems, "Quality does not unstash web-dist")
 	}
 	// internal/server's UI tests fail without the real build, so the extended
-	// lane's units (Stability's three clones, every Mutation unit) get it too.
-	stability, _ := jenkinsStage(jf, "Stability")
-	if !strings.Contains(stability, "def u = [name: 'Stability runs', minutes: 40, signal: 'Stability',\n                       needs: ['web-dist'],") {
-		problems = append(problems, "Stability runs does not unstash web-dist")
+	// lane's units (the three Stability runs, every Mutation unit) get it too.
+	if !strings.Contains(functionBody(jf, "Map stabilityUnit(int i, String settings) {"), "kind: 'stability', label: poolLabel(), needs: ['web-dist'],") {
+		problems = append(problems, "the Stability units do not unstash web-dist")
 	}
-	if !strings.Contains(stability, `cp -a internal/webui/dist/. "stability-$i/internal/webui/dist/"`) {
-		problems = append(problems, "Stability's clones do not each get the web build")
-	}
-	mutation, _ := jenkinsStage(jf, "Mutation")
-	if !strings.Contains(functionBody(jf, "def runFullMutation(Map plan) {"), "maxAttempts: 1, waitFor: m.waitFor,\n             needs: ['web-dist'],") {
-		problems = append(problems, "the full mutation units do not unstash web-dist")
-	}
-	if !strings.Contains(mutation, "name: 'Mutation diff', minutes: 45,\n                         needs: ['web-dist'],") {
-		problems = append(problems, "Mutation diff does not unstash web-dist")
+	if !strings.Contains(functionBody(jf, "Map mutationUnit(Map m, String lanes, String share, boolean diff) {"), "kind: 'mutation', label: stryker ? amd64Label() : poolLabel(),\n          needs: ['web-dist'],") {
+		problems = append(problems, "the mutation units do not unstash web-dist")
 	}
 	branch := functionBody(jf, "def unitMarkingStage(Map u) {")
-	if !strings.Contains(branch, "waitUntil(initialRecurrencePeriod: 5000) { signals[u.after] == true }") ||
+	if !strings.Contains(branch, "waitForSignal(u.after)\n") ||
+		!strings.Contains(functionBody(jf, "def waitForSignal(String unit) {"), "waitUntil(initialRecurrencePeriod: 5000) { signals[unit] == true }") ||
 		!strings.Contains(branch, "if (results[u.after] != 'pass') {") {
 		problems = append(problems, "unitBranch does not hold a unit back until the unit it runs after passed")
 	}
@@ -99,43 +99,39 @@ func functionBodyFrom(text, sig string) string {
 	return line
 }
 
-func TestWebUIIsBuiltOnceAndStashedForSuiteE2EAndQuality(t *testing.T) {
+func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
-	// The image path: with the Web UI unit's output present the Image unit's
+	// The image path: with the Web UI unit's output present the Image build lane's
 	// ci/image-build.sh gives both builds the output, and neither runs a UI build.
 	for _, p := range imageWebBuildProblems(t, readRepoFile(t, "Dockerfile"), readRepoFile(t, "ci", "image-build.sh")) {
 		t.Error(p)
 	}
 	expectProblems(t, jf, webBuildOnceProblems, map[string]string{
-		"a Suite that does not unstash the web build": replaceOnce(t, jf,
-			"signal: 'Suite', after: 'Web UI', needs: ['web-dist'],", "signal: 'Suite', after: 'Web UI',"),
-		"a Suite that does not wait for the web build": replaceOnce(t, jf,
-			"signal: 'Suite', after: 'Web UI', needs: ['web-dist'],", "signal: 'Suite', needs: ['web-dist'],"),
-		"an E2E that does not unstash the web build": replaceOnce(t, jf,
-			"sample: true, after: 'Web UI', needs: ['web-dist'],", "sample: true, after: 'Web UI',"),
-		"an E2E that does not wait for the web build": replaceOnce(t, jf,
-			"sample: true, after: 'Web UI', needs: ['web-dist'],", "sample: true, needs: ['web-dist'],"),
-		"an Image unit that does not unstash the web build": replaceOnce(t, jf,
-			"signal: 'Image', after: 'Web UI', needs: ['web-dist'],", "signal: 'Image', after: 'Web UI',"),
-		"an Image unit that does not wait for the web build": replaceOnce(t, jf,
-			"signal: 'Image', after: 'Web UI', needs: ['web-dist'],", "signal: 'Image', needs: ['web-dist'],"),
+		"a shard that does not unstash the web build": replaceOnce(t, jf,
+			"Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],", "Map u = [name: id, kind: 'shard', label: label, after: 'Web UI',"),
+		"a shard that does not wait for the web build": replaceOnce(t, jf,
+			"Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],", "Map u = [name: id, kind: 'shard', label: label, needs: ['web-dist'],"),
+		"an Image build that does not unstash the web build": replaceOnce(t, jf,
+			"name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],", "name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI',"),
+		"an Image build that does not wait for the web build": replaceOnce(t, jf,
+			"name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],", "name: 'Image build', minutes: 30, cpus: 1, needs: ['web-dist'],"),
+		"a dry run that does not unstash the web build": replaceOnce(t, jf,
+			"needs: ['web-dist', 'image'],", "needs: ['image'],"),
 		"a Quality that does not unstash the web build": replaceOnce(t, jf,
-			"'res-image', 'image', 'web-dist'],", "'res-image', 'image'],"),
+			"needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },", "needs: [], prepare: { unstashResults(mapped) },"),
 		"a Stability that does not unstash the web build": replaceOnce(t, jf,
-			"minutes: 40, signal: 'Stability',\n                       needs: ['web-dist'],", "minutes: 40, signal: 'Stability',"),
-		"a Stability clone without the web build": replaceOnce(t, jf,
-			`cp -a internal/webui/dist/. "stability-$i/internal/webui/dist/"`, "true"),
-		"a full mutation unit that does not unstash the web build": replaceOnce(t, jf,
-			"maxAttempts: 1, waitFor: m.waitFor,\n             needs: ['web-dist'],", "maxAttempts: 1, waitFor: m.waitFor,"),
-		"a Mutation diff that does not unstash the web build": replaceOnce(t, jf,
-			"minutes: 45,\n                         needs: ['web-dist'],", "minutes: 45,"),
+			"kind: 'stability', label: poolLabel(), needs: ['web-dist'],", "kind: 'stability', label: poolLabel(),"),
+		"a mutation unit that does not unstash the web build": replaceOnce(t, jf,
+			"needs: ['web-dist'],\n          body: { unitSh(script: (diff", "body: { unitSh(script: (diff"),
 		"a Web UI unit that stashes nothing": replaceOnce(t, jf,
 			"stash name: 'web-dist', includes: 'internal/webui/dist/**'", "stash name: 'web-dist', includes: 'nothing/**'"),
-		"a second build in Suite": replaceOnce(t, jf,
-			"body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }",
-			"body: { unitSh(script: 'cd web && npm run build && BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }"),
-		"a second ci/web-build.sh in E2E": replaceOnce(t, jf,
-			"BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh", "ci/web-build.sh && BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh"),
+		"a second build in a shard": replaceOnce(t, jf,
+			"unitSh(script: 'ci/shard.sh ' + u.name)",
+			"unitSh(script: 'cd web && npm run build && ci/shard.sh ' + u.name)"),
+		"a second opinion that does not unstash the web build": replaceOnce(t, jf,
+			"needs: ['web-dist', 'select-' + id]", "needs: ['select-' + id]"),
+		"a second ci/web-build.sh in Vitest": replaceOnce(t, jf,
+			"'ci/shard.sh vitest'", "'ci/web-build.sh && ci/shard.sh vitest'"),
 	})
 }
 
@@ -215,7 +211,7 @@ func TestWebBuildScriptLeavesNoMarkerOnAFailedBuild(t *testing.T) {
 	}
 }
 
-// The release dry run runs in the Image unit, which unstashes the web build: with
+// The Release dry run lane unstashes the web build: with
 // the build's marker beside it ci/release-build.sh runs no npm build, and a real
 // release (no marker) builds the UI once.
 func TestReleaseBuildRunsNoWebBuildWhenTheStashedBuildIsPresent(t *testing.T) {
@@ -246,53 +242,5 @@ func TestReleaseBuildRunsNoWebBuildWhenTheStashedBuildIsPresent(t *testing.T) {
 	always := replaceOnce(t, build, "if [ -f internal/webui/dist/.ci-stashed-build ]", "if false")
 	if r := runImageOnceWeb(t, true, always, check, true, "release-check.sh", "ci-results"); builds(r) == 0 {
 		t.Error("a release-build.sh that always builds the UI was not caught")
-	}
-}
-
-// A Stability clone already holds internal/webui/dist (the tracked .gitkeep), so the
-// copy must put the stashed build's files directly in it: `cp -a dist dist` into an
-// existing directory nests them as dist/dist, and internal/server's UI tests then
-// find no index.html. Runs the Jenkinsfile's own copy lines against such a clone.
-func TestStabilityCloneGetsTheWebBuildDirectlyInDist(t *testing.T) {
-	stability, ok := jenkinsStage(readRepoFile(t, "Jenkinsfile"), "Stability")
-	if !ok {
-		t.Fatal("the Jenkinsfile has no Stability stage")
-	}
-	var script []string
-	for _, line := range strings.Split(stability, "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.Contains(trim, `"stability-$i/internal/webui`) && (strings.HasPrefix(trim, "mkdir ") || strings.HasPrefix(trim, "cp ")) {
-			script = append(script, trim)
-		}
-	}
-	if len(script) == 0 {
-		t.Fatal("the Stability stage copies no web build into its clones")
-	}
-	root := t.TempDir()
-	write := func(rel, text string) {
-		path := filepath.Join(root, rel)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("internal/webui/dist/index.html", "<html>")
-	write("internal/webui/dist/assets/app.js", "js")
-	write("internal/webui/dist/.ci-stashed-build", "")
-	write("stability-1/internal/webui/dist/.gitkeep", "")
-	cmd := exec.Command("sh", "-ec", "i=1\n"+strings.Join(script, "\n"))
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the copy lines failed: %v\n%s", err, out)
-	}
-	for _, rel := range []string{"index.html", "assets/app.js", ".ci-stashed-build"} {
-		if _, err := os.Stat(filepath.Join(root, "stability-1/internal/webui/dist", rel)); err != nil {
-			t.Errorf("the clone's dist lacks %s: %v", rel, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(root, "stability-1/internal/webui/dist/dist")); err == nil {
-		t.Error("the web build was nested as dist/dist in the clone")
 	}
 }

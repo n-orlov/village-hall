@@ -28,7 +28,7 @@ func causeProblems(jf string) []string {
 	}
 	// The report node runs the script from the build's own checkout: a report
 	// workspace no unit used has no ci/summary.sh.
-	node := strings.Index(tail, "node(AMD) {")
+	node := strings.Index(tail, "node(amd64Label()) {")
 	checkout := strings.Index(tail, "checkout scm")
 	if node < 0 || checkout < node || checkout > call || strings.Contains(tail[node:checkout], "}") {
 		problems = append(problems, "the report node does not check out the source before it runs ci/summary.sh --cause")
@@ -120,11 +120,11 @@ func TestTheDescriptionStepCallsTheCauseTool(t *testing.T) {
 	expectProblems(t, jf, causeProblems, map[string]string{
 		"no tool":     replaceOnce(t, jf, `ci/summary.sh --cause "$BOARD_CI_OUT"`, "true"),
 		"other dir":   replaceOnce(t, jf, `ci/summary.sh --cause "$BOARD_CI_OUT"`, `ci/summary.sh --cause /tmp`),
-		"any build":   replaceOnce(t, jf, "if (currentBuild.currentResult == 'FAILURE') {\n                  try {", "if (true) {\n                  try {"),
+		"any build":   replaceOnce(t, jf, "if (currentBuild.currentResult == 'FAILURE') {\n                    try {", "if (true) {\n                  try {"),
 		"not written": replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + cause", "echo cause"),
 		"no perf rc":  replaceOnce(t, jf, "perf-harness-rc.txt", "perf-harness.txt"),
 		"no gates rc": replaceOnce(t, jf, "quality-gates-rc.txt\", text:", "quality-gates.txt\", text:"),
-		"no checkout": replaceOnce(t, jf, "                // unit used may hold another build's.\n                checkout scm\n", "                // unit used may hold another build's.\n"),
+		"no checkout": replaceOnce(t, jf, "                  // unit used may hold another build's.\n                  checkout scm\n", "                  // unit used may hold another build's.\n"),
 		"via image":   replaceOnce(t, jf, `script: 'ci/summary.sh --cause "$BOARD_CI_OUT"`, `script: 'ci/jenkins-image.sh >/dev/null && ci/run.sh ci/summary.sh --cause "$BOARD_CI_OUT"`),
 		"via docker":  replaceOnce(t, jf, `script: 'ci/summary.sh --cause "$BOARD_CI_OUT"`, `script: 'docker info >/dev/null && ci/summary.sh --cause "$BOARD_CI_OUT"`),
 		// The description's own pipeline in place of the summary's entry point.

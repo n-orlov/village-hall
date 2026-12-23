@@ -1,60 +1,73 @@
-// supersede_test.go pins R8's scheduling rule in the Jenkinsfile: a newer push
-// build of a branch stops the branch's older build (abort-previous, per
-// branch), and main's nightly (timer) and parameterized (EXTENDED, MUTATION,
-// MUTATION_FULL) builds are never stopped by a push. Plain text matching on
-// the Jenkinsfile, like jenkinsfile_test.go: supersedeProblems is a pure
-// function of the file text, fed the committed file and doctored copies.
+// supersede_test.go pins R4's scheduling rule in the Jenkinsfile: a newer push
+// build of a branch ends the older push build ABORTED; every other newer build,
+// the nightly (timer) first, waits for the running one and aborts nothing; and a
+// push stops neither a nightly nor a parameterized (EXTENDED, MUTATION,
+// MUTATION_FULL) build. The lock and the options are checked on the text
+// (supersedeProblems, over the committed file and doctored copies), who stops
+// whom by running the Jenkinsfile's own functions under Groovy.
 package repocheck
 
 import (
+	"bufio"
+	"encoding/json"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 )
 
-// supersedeProblems: the job property is disableConcurrentBuilds with
-// abortPrevious taken from supersedable() (never a constant true, which would
-// let a push stop a nightly, and never the plain form, which never stops
-// anything); supersedable() is true for a push build only (a branch push event
-// or branch indexing), and false for a timer-triggered build and for one with
-// EXTENDED, MUTATION or MUTATION_FULL set; a failure to tell means false; and
-// a superseded build ends ABORTED (supersededEndProblems).
+const turnLock = "\n    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n"
+
+// supersedeProblems: the pipeline's options take the branch's turn (a lock named
+// after the job; the outer limit counts from the turn, and is no option, which
+// could count the wait), and nothing else stops a running build: no
+// disableConcurrentBuilds, whose abortPrevious the running build sets and any
+// newer build, the timer's too, then applies, and no milestone, which stops
+// older builds that pass none, the nightly among them. A push build's Core phase,
+// report and notification run inside untilSuperseded, and a superseded build ends ABORTED
+// (supersededEndProblems).
 func supersedeProblems(jf string) []string {
 	var problems []string
-	if !strings.Contains(jf, "\n    disableConcurrentBuilds(abortPrevious: supersedable())\n") {
-		problems = append(problems, "the options lack disableConcurrentBuilds(abortPrevious: supersedable())")
+	options, _, _ := strings.Cut(cutFrom(jf, "\n  options {\n"), "\n  }\n")
+	if !strings.Contains(options, turnLock) || strings.Contains(options, "timeout(") {
+		problems = append(problems, "the options do not take the branch's turn (a lock per job) before the outer limit starts")
 	}
-	if strings.Contains(jf, "disableConcurrentBuilds()") || strings.Contains(jf, "abortPrevious: true") {
-		problems = append(problems, "disableConcurrentBuilds is plain or aborts unconditionally")
-	}
-	body, ok := groovyFunction(jf, "boolean supersedable()")
-	if !ok {
-		return append(problems, "the Jenkinsfile has no supersedable() function")
-	}
-	for _, want := range []string{
-		"boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()",
-		"getBuildCauses('jenkins.branch.BranchEventCause')",
-		"params.EXTENDED == true",
-		"params.MUTATION == true",
-		"params.MUTATION_FULL == true",
-		"return pushed && !timer && !parameterized",
-		"} catch (Throwable e) {\n    return false\n  }",
-	} {
-		if !strings.Contains(body, want) {
-			problems = append(problems, "supersedable() lacks "+want)
+	for _, l := range jenkinsfileLines(jf) {
+		for _, stops := range []string{"disableConcurrentBuilds", "abortPrevious", "milestone"} {
+			if strings.Contains(l, stops) {
+				problems = append(problems, "line "+l+" lets a newer build of any kind stop a running one")
+			}
 		}
 	}
-	if strings.Count(body, "return ") != 2 {
-		problems = append(problems, "supersedable() has a return other than the verdict and the failure to tell")
+	core, _ := jenkinsStage(jf, "Core")
+	if !strings.Contains(core, "\n          turnTaken = nowMs()\n") {
+		problems = append(problems, "Core does not note when the build got its turn, where the outer limit counts from")
+	}
+	watched := strings.Index(core, "\n          runCore {\n")
+	if !strings.Contains(jf, "\ndef runCore(Closure body) {\n  withinOuterLimit { untilSuperseded(body) }\n}\n") {
+		watched = -1
+	}
+	if watched < 0 || watched > strings.Index(core, "publishBranches()") || !strings.HasSuffix(strings.TrimRight(core, " \n}"), "env.CORE_RESULT = results['Quality'] == 'pass' && mapped.every { results[it] == 'pass' } ? 'passing' : 'failing'") {
+		problems = append(problems, "the Core phase does not run inside untilSuperseded")
+	}
+	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")
+	report := strings.Index(post, "\n        untilSuperseded {\n          try {\n            timeout(time: 30, unit: 'MINUTES') {\n")
+	if report < 0 || report > strings.Index(post, "node(amd64Label())") {
+		problems = append(problems, "the report does not run inside untilSuperseded")
+	}
+	_, cleanup, _ := strings.Cut(post, "\n    cleanup {\n      script {\n")
+	notify := strings.Index(cleanup, "\n        untilSuperseded {\n          // agent none")
+	if notify < 0 || notify > strings.Index(cleanup, "node(amd64Label())") || !strings.HasSuffix(strings.TrimRight(cleanup, "\n"), "\n          }\n        }\n      }\n    }\n  }\n}") {
+		problems = append(problems, "the notification, the build's last work, does not run inside untilSuperseded")
 	}
 	return append(problems, supersededEndProblems(jf)...)
 }
 
-// supersededEndProblems: Jenkins stops a superseded build with the result
-// NOT_BUILT and a CancelledCause ("Superseded by #N"), terminates the steps of
-// one still running seconds later and then kills it, so the Jenkinsfile:
-// recognises the stop by that cause or by a newer build of the branch existing
-// (isSuperseded, supersededBy); lets it propagate from classify with no retry;
+// supersededEndProblems: a superseded build's steps are interrupted (by the
+// watch's failFast; by Jenkins' CancelledCause, "Superseded by #N", on a job
+// that still has the old property), so the Jenkinsfile: recognises the stop by
+// that cause or by a newer push build of a supersedable build existing
+// (isSuperseded, supersededBy), and remembers either sighting; lets it propagate from classify with no retry;
 // ends the build ABORTED (endSuperseded) from the attempt that sees the stop,
 // from the check after every attempt (no rerun, no verdict) and from
 // post { always } before the report, which a superseded build skips so it ends
@@ -66,31 +79,43 @@ func supersedeProblems(jf string) []string {
 func supersededEndProblems(jf string) []string {
 	var problems []string
 	is, ok := groovyFunction(jf, "boolean isSuperseded()")
-	if !ok || !strings.Contains(is, "  try {\n    return currentBuild.nextBuild != null\n  } catch (Throwable e) {\n    return false\n  }") {
-		problems = append(problems, "isSuperseded() does not test for a newer build of the branch")
+	if !ok || !strings.Contains(is, "  if (!supersedeSeen) {\n    try {\n      supersedeSeen = supersedable() && newerPushBuild()\n    } catch (Throwable e) {\n      return false\n    }\n  }\n  return supersedeSeen") {
+		problems = append(problems, "isSuperseded() does not test for a newer push build of a supersedable build")
 	}
 	by, ok := groovyFunction(jf, "boolean supersededBy(Throwable e)")
-	if !ok || !strings.Contains(by, "String causes = interruptionCauses(e)\n  return causes.contains('CancelledCause') || causes.contains('Superseded by') || isSuperseded()") {
+	if !ok || !strings.Contains(by, "String causes = interruptionCauses(e)\n  if (causes.contains('CancelledCause') || causes.contains('Superseded by')) {\n    supersedeSeen = true\n  }\n  return isSuperseded()") {
 		problems = append(problems, "supersededBy() does not recognise abortPrevious's stop")
 	}
-	classify, ok := groovyFunction(jf, "String classify(Throwable e, Map a)")
-	if !ok || !strings.Contains(classify, "if (supersededBy(e)) {\n      return null\n    }") {
-		problems = append(problems, "classify does not let a superseded build's interruption propagate")
+	status, ok := groovyFunction(jf, "String endStatus(Throwable e, Map a)")
+	if !ok || !strings.Contains(status, "if (supersededBy(e) || atOuterLimit(e)) {\n      return null\n    }") {
+		problems = append(problems, "endStatus does not let a superseded build's interruption propagate")
 	}
 	end, ok := groovyFunction(jf, "def endSuperseded()")
 	if !ok || !strings.Contains(end, "  }\n  currentBuild.result = 'ABORTED'") {
 		problems = append(problems, "endSuperseded() does not set the result ABORTED")
 	}
 	run, ok := groovyFunction(jf, "def runUnit(Map u)")
-	if !ok || !strings.Contains(run, "        a.outcome = 'aborted'\n        a.end = nowMs()\n        if (supersededBy(e)) {\n          endSuperseded()\n        }\n        throw e\n") {
+	aborted, found := groovyFunction(jf, "def endAborted(Map a, Throwable e)")
+	if !ok || !found || !strings.Contains(run, "      if (status == null) {\n        endAborted(a, e)\n        throw e\n") ||
+		!strings.Contains(aborted, "  a.outcome = 'aborted'\n") || !strings.Contains(aborted, "  if (supersededBy(e)) {\n    endSuperseded()\n  }") {
 		problems = append(problems, "an attempt stopped by a newer build does not end the build ABORTED")
 	}
-	if !strings.Contains(run, "    if (isSuperseded()) {\n      endSuperseded()\n      results[u.name] = 'fail'\n      error(") {
+	stop, ok := groovyFunction(jf, "def stopSuperseded(Map u, Map a)")
+	if !ok || !strings.Contains(stop, "  if (!isSuperseded()) {\n    return\n  }\n  if (a) {\n    a.outcome = 'aborted'\n  }\n  endSuperseded()\n  results[u.name] = 'fail'\n  error(") ||
+		!strings.Contains(run, "    stopSuperseded(u, a)\n    if (a.node) {\n      failed << a.node\n") {
 		problems = append(problems, "an attempt a newer build cut short can be rerun or judged")
+	}
+	// The other units run beside this one: each node() of the wrapper has the
+	// check right before it.
+	elsewhere, ok := groovyFunction(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed)")
+	if !ok || !strings.Contains(run, "  while (true) {\n    stopAtLimit(u)\n    // Another unit may have seen the stop while this one waited to start, was\n    // judged or read the online nodes (R8).\n    stopSuperseded(u, a)\n    a = [n:") ||
+		!strings.Contains(run, "      judgeElsewhere(u, a, pool, failed)\n      stopSuperseded(u, a)\n") ||
+		!strings.Contains(elsewhere, "      String elsewhere = nextLabel(pool, failed)\n      if (isSuperseded()) {\n        return\n      }\n      waiting[u.name] = 'a node'\n      node(elsewhere) {") {
+		problems = append(problems, "a unit asks for a node after another one saw that the build is superseded")
 	}
 	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")
 	skip := strings.Index(post, "        if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {\n          endSuperseded()\n          echo timingReport()\n          return\n        }\n")
-	if skip < 0 || skip > strings.Index(post, "node(AMD)") {
+	if skip < 0 || skip > strings.Index(post, "node(amd64Label())") {
 		problems = append(problems, "post { always } does not end a superseded build ABORTED before the report")
 	}
 	history, ok := groovyFunction(jf, "String historyBuild()")
@@ -134,29 +159,31 @@ func fieldGetterProblems(jf string) []string {
 	return problems
 }
 
-// TestJenkinsfileSupersedesOlderPushBuilds: abort-previous per branch, its
-// exclusion for nightly and parameterized builds, and the abort being kept out
-// of the unit retries.
+// TestJenkinsfileSupersedesOlderPushBuilds: the branch's turn, the push
+// build's watch, and the stop being kept out of the unit retries.
 func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, supersedeProblems, map[string]string{
-		"plain disableConcurrentBuilds":  replaceOnce(t, jf, "disableConcurrentBuilds(abortPrevious: supersedable())", "disableConcurrentBuilds()"),
-		"abort of every build":           replaceOnce(t, jf, "disableConcurrentBuilds(abortPrevious: supersedable())", "disableConcurrentBuilds(abortPrevious: true)"),
-		"no concurrency control":         replaceOnce(t, jf, "    disableConcurrentBuilds(abortPrevious: supersedable())\n", ""),
-		"a nightly that can be stopped":  replaceOnce(t, jf, "return pushed && !timer && !parameterized", "return pushed && !parameterized"),
-		"the timer not read":             replaceOnce(t, jf, "    boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()\n    boolean pushed", "    boolean timer = false\n    boolean pushed"),
-		"no push requirement":            replaceOnce(t, jf, "return pushed && !timer && !parameterized", "return !timer && !parameterized"),
-		"EXTENDED can be stopped":        replaceOnce(t, jf, "params.EXTENDED == true || ", ""),
-		"MUTATION can be stopped":        replaceOnce(t, jf, "params.MUTATION == true || ", ""),
-		"MUTATION_FULL can be stopped":   replaceOnce(t, jf, " || params.MUTATION_FULL == true", ""),
-		"always supersedable":            replaceOnce(t, jf, "return pushed && !timer && !parameterized", "return true"),
-		"an unknown build is stopped":    replaceOnce(t, jf, "} catch (Throwable e) {\n    return false\n  }", "} catch (Throwable e) {\n    return true\n  }"),
-		"no function":                    replaceOnce(t, jf, "boolean supersedable() {", "boolean supersedableNot() {"),
-		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e)) {\n      return null\n    }\n", ""),
-		"the cause not recognised":       replaceOnce(t, jf, "return causes.contains('CancelledCause') || causes.contains('Superseded by') || isSuperseded()", "return false"),
-		"the newer build not looked for": replaceOnce(t, jf, "return currentBuild.nextBuild != null", "return false"),
-		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "        if (supersededBy(e)) {\n          endSuperseded()\n        }\n", ""),
-		"a cut-short attempt rerun":      replaceOnce(t, jf, "    if (isSuperseded()) {\n      endSuperseded()\n", "    if (false) {\n      endSuperseded()\n"),
+		"no turn":                        replaceOnce(t, jf, turnLock, "\n"),
+		"a turn every branch shares":     replaceOnce(t, jf, turnLock, "\n    lock(resource: \"village-hall-ci\")\n"),
+		"the wait counted in the limit":  replaceOnce(t, jf, turnLock, "\n    timeout(time: outerMinutes(), unit: 'MINUTES')"+turnLock),
+		"a timer that stops a push":      replaceOnce(t, jf, turnLock, turnLock+"    disableConcurrentBuilds(abortPrevious: supersedable())\n"),
+		"a milestone":                    replaceOnce(t, jf, "          turnTaken = nowMs()\n", "          turnTaken = nowMs()\n          milestone(1)\n"),
+		"the turn not noted":             replaceOnce(t, jf, "          turnTaken = nowMs()\n", ""),
+		"the report not watched":         replaceOnce(t, jf, "        untilSuperseded {\n          try {", "        script {\n          try {"),
+		"the notification not watched":   replaceOnce(t, jf, "        untilSuperseded {\n          // agent none", "        script {\n          // agent none"),
+		"Core not watched":               replaceOnce(t, jf, "          runCore {\n", "          withinOuterLimit {\n"),
+		"runCore does not watch":         replaceOnce(t, jf, "withinOuterLimit { untilSuperseded(body) }", "withinOuterLimit(body)"),
+		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || atOuterLimit(e)) {", "    if (atOuterLimit(e)) {"),
+		"the cause not recognised":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "  }\n  return isSuperseded()"),
+		"the cause not remembered":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "    return true\n  }\n  return isSuperseded()"),
+		"the newer build not looked for": replaceOnce(t, jf, "supersedeSeen = supersedable() && newerPushBuild()", "supersedeSeen = false"),
+		"the newer build not remembered": replaceOnce(t, jf, "supersedeSeen = supersedable() && newerPushBuild()", "return supersedable() && newerPushBuild()"),
+		"ends NOT_BUILT from a unit":     replaceOnce(t, jf, "  if (supersededBy(e)) {\n    endSuperseded()\n  }\n", ""),
+		"an aborted attempt not ended":   replaceOnce(t, jf, "      if (status == null) {\n        endAborted(a, e)\n", "      if (status == null) {\n"),
+		"a cut-short attempt rerun":      replaceOnce(t, jf, "    stopSuperseded(u, a)\n    if (a.node) {", "    if (a.node) {"),
+		"a retry of a superseded build":  replaceOnce(t, jf, "    stopSuperseded(u, a)\n    a = [n:", "    a = [n:"),
+		"judged on a further node":       replaceOnce(t, jf, "      if (isSuperseded()) {\n        return\n      }\n      waiting", "      waiting"),
 		"ends NOT_BUILT outside a unit":  replaceOnce(t, jf, "        if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {\n", "        if (false) {\n"),
 		"the report runs, then a kill":   replaceOnce(t, jf, "          echo timingReport()\n          return\n", "          echo timingReport()\n"),
 		"never set ABORTED":              replaceOnce(t, jf, "  currentBuild.result = 'ABORTED'\n", ""),
@@ -165,6 +192,171 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"history from the last build":    replaceOnce(t, jf, "selector: historyFrom ? specific(historyFrom) : lastCompleted(),", "selector: lastCompleted(),"),
 		"a field isSuperseded() reads":   replaceOnce(t, jf, "@Field boolean supersedeSeen = false", "@Field boolean superseded = false"),
 		"nowMs a CPS method":             replaceOnce(t, jf, "@NonCPS\nlong nowMs() {", "long nowMs() {"),
-		"reads the refused result":       replaceOnce(t, jf, "    return 'infra:interrupted'", "    if (e.result?.toString() == 'ABORTED') {\n      return null\n    }\n    return 'infra:interrupted'"),
+		"reads the refused result":       replaceOnce(t, jf, "    return ended\n  }", "    if (e.result?.toString() == 'ABORTED') {\n      return null\n    }\n    return ended\n  }"),
 	})
+}
+
+// supersedeScenario is one build of a branch: how it was started (push,
+// indexing, timer or user), its parameters and how the newer builds of the
+// branch were. Phase: the work the newer builds meet, core or notification (the
+// script of post { cleanup }). When: they are there before that work starts,
+// appear during it, or after it, once its watch stopped waiting. Stops: a push
+// build's newer push build is among them.
+type supersedeScenario struct {
+	Name   string          `json:"name"`
+	Build  string          `json:"build"`
+	Params map[string]bool `json:"params"`
+	Newer  []string        `json:"newer"`
+	Phase  string          `json:"phase"`
+	When   string          `json:"when"`
+	Stops  bool            `json:"stops"`
+}
+
+type supersedeRun struct {
+	Jenkinsfile string  `json:"jenkinsfile"`
+	Name        string  `json:"name"`
+	Ran         bool    `json:"ran"`
+	Cut         bool    `json:"cut"`
+	Error       *string `json:"error"`
+	Result      *string `json:"result"`
+	Superseded  bool    `json:"superseded"`
+}
+
+var supersedeScenarios = []supersedeScenario{
+	{Name: "push, then a push", Build: "push", Newer: []string{"push"}, Stops: true},
+	{Name: "push, then the branch indexed", Build: "push", Newer: []string{"indexing"}, Stops: true},
+	{Name: "indexed, then a push", Build: "indexing", Newer: []string{"push"}, Stops: true},
+	{Name: "a push already there at the turn", Build: "push", Newer: []string{"push"}, When: "before", Stops: true},
+	{Name: "the nightly and then a push", Build: "push", Newer: []string{"timer", "push"}, Stops: true},
+	{Name: "push alone", Build: "push"},
+	{Name: "push, then the nightly", Build: "push", Newer: []string{"timer"}},
+	{Name: "push, the nightly there at the turn", Build: "push", Newer: []string{"timer"}, When: "before"},
+	{Name: "push, then a build by hand", Build: "push", Newer: []string{"user"}},
+	{Name: "nightly, then a push", Build: "timer", Newer: []string{"push"}},
+	{Name: "nightly, a push there at the turn", Build: "timer", Newer: []string{"push"}, When: "before"},
+	{Name: "EXTENDED, then a push", Build: "user", Params: map[string]bool{"EXTENDED": true}, Newer: []string{"push"}},
+	{Name: "MUTATION, then a push", Build: "user", Params: map[string]bool{"MUTATION": true}, Newer: []string{"push"}},
+	{Name: "MUTATION_FULL, then a push", Build: "user", Params: map[string]bool{"MUTATION_FULL": true}, Newer: []string{"push"}},
+	{Name: "parameterized push cause, then a push", Build: "push", Params: map[string]bool{"EXTENDED": true}, Newer: []string{"push"}},
+	{Name: "by hand, then a push", Build: "user", Newer: []string{"push"}},
+	{Name: "a push as Core ends", Build: "push", Newer: []string{"push"}, When: "after", Stops: true},
+	{Name: "the nightly as Core ends", Build: "push", Newer: []string{"timer"}, When: "after"},
+	{Name: "a push during the notification", Phase: "notification", Build: "push", Newer: []string{"push"}, Stops: true},
+	{Name: "a push before the notification", Phase: "notification", Build: "push", Newer: []string{"push"}, When: "before", Stops: true},
+	{Name: "a push as the notification ends", Phase: "notification", Build: "push", Newer: []string{"push"}, When: "after", Stops: true},
+	{Name: "the nightly during the notification", Phase: "notification", Build: "push", Newer: []string{"timer"}},
+	{Name: "a push during the nightly's notification", Phase: "notification", Build: "timer", Newer: []string{"push"}},
+	{Name: "a push during EXTENDED's notification", Phase: "notification", Build: "user", Params: map[string]bool{"EXTENDED": true}, Newer: []string{"push"}},
+	{Name: "the notification alone", Phase: "notification", Build: "push"},
+}
+
+// supersedeRuns runs testdata/supersede.groovy over the given Jenkinsfiles and
+// returns each one's runs by scenario.
+func supersedeRuns(t *testing.T, jenkinsfiles map[string]string) map[string]map[string]supersedeRun {
+	t.Helper()
+	var names []string
+	files := map[string]string{}
+	for name, text := range jenkinsfiles {
+		names = append(names, name)
+		files[name] = text
+	}
+	scenarios := make([]supersedeScenario, len(supersedeScenarios))
+	copy(scenarios, supersedeScenarios)
+	for i := range scenarios {
+		if scenarios[i].Params == nil {
+			scenarios[i].Params = map[string]bool{}
+		}
+		if scenarios[i].Newer == nil {
+			scenarios[i].Newer = []string{}
+		}
+		if scenarios[i].Phase == "" {
+			scenarios[i].Phase = "core"
+		}
+		if scenarios[i].When == "" {
+			scenarios[i].When = "during"
+		}
+	}
+	in, err := json.Marshal(map[string]any{"jenkinsfiles": names, "scenarios": scenarios})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.ReadFile("testdata/supersede.groovy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["supersede.groovy"] = string(probe)
+	files["scenarios.json"] = string(in)
+	out := runGroovy(t, "supersede.groovy", files)
+	runs := map[string]map[string]supersedeRun{}
+	lines := bufio.NewScanner(strings.NewReader(out))
+	for lines.Scan() {
+		_, line, ok := strings.Cut(lines.Text(), "RESULT ")
+		if !ok {
+			continue
+		}
+		var r supersedeRun
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("%v: %s", err, line)
+		}
+		if runs[r.Jenkinsfile] == nil {
+			runs[r.Jenkinsfile] = map[string]supersedeRun{}
+		}
+		runs[r.Jenkinsfile][r.Name] = r
+	}
+	for _, name := range names {
+		if len(runs[name]) != len(scenarios) {
+			t.Fatalf("%s: %d runs of %d scenarios:\n%s", name, len(runs[name]), len(scenarios), out)
+		}
+	}
+	return runs
+}
+
+// supersedeRunProblems: a build that stops is cut short (or starts nothing when
+// the newer push build was there before, or has nothing left to cut when it came
+// after) and ends ABORTED; every other build runs its work to the end, unmarked.
+func supersedeRunProblems(runs map[string]supersedeRun) []string {
+	var problems []string
+	for _, sc := range supersedeScenarios {
+		r := runs[sc.Name]
+		ended := r.Result != nil && *r.Result == "ABORTED" && r.Superseded && r.Error != nil
+		switch {
+		case sc.Stops && sc.When == "before" && (r.Ran || !ended):
+			problems = append(problems, sc.Name+": want no work and ABORTED")
+		case sc.Stops && sc.When == "after" && (!r.Ran || r.Cut || !ended):
+			problems = append(problems, sc.Name+": want the work done and ABORTED")
+		case sc.Stops && sc.When == "" && (!r.Cut || !ended):
+			problems = append(problems, sc.Name+": want the work cut short and ABORTED")
+		case !sc.Stops && (!r.Ran || r.Cut || r.Result != nil || r.Superseded || r.Error != nil):
+			problems = append(problems, sc.Name+": want the build run to its end, unstopped")
+		}
+	}
+	return problems
+}
+
+// TestANewerPushBuildStopsAPushBuildOnly: who stops whom, on the committed
+// Jenkinsfile and on copies where the wrong build stops it.
+func TestANewerPushBuildStopsAPushBuildOnly(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	doctored := map[string]string{
+		"timer-supersedes":        replaceOnce(t, jf, "    if (startedByPush(b)) {", "    if (b != null) {"),
+		"any-build-stopped":       replaceOnce(t, jf, "return startedByPush(currentBuild) && !parameterized", "return true"),
+		"parameterized-stopped":   replaceOnce(t, jf, "return startedByPush(currentBuild) && !parameterized", "return startedByPush(currentBuild)"),
+		"only-the-next-looked-at": replaceOnce(t, jf, "b != null; b = b.nextBuild) {", "b != null; b = null) {"),
+		"notification-unwatched":  replaceOnce(t, jf, "        untilSuperseded {\n          // agent none", "        timeout(time: 10) {\n          // agent none"),
+		"no-last-look":            replaceOnce(t, jf, "done || isSuperseded() }\n      if (isSuperseded()) {", "done || isSuperseded() }\n      if (!done) {"),
+		"never-watched":           replaceOnce(t, jf, "waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done || isSuperseded() }\n      if (isSuperseded()) {", "waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done }\n      if (false) {"),
+	}
+	all := map[string]string{"committed": jf}
+	for name, text := range doctored {
+		all[name] = text
+	}
+	runs := supersedeRuns(t, all)
+	for _, p := range supersedeRunProblems(runs["committed"]) {
+		t.Errorf("the committed Jenkinsfile: %s", p)
+	}
+	for name := range doctored {
+		if len(supersedeRunProblems(runs[name])) == 0 {
+			t.Errorf("%s was not caught", name)
+		}
+	}
 }

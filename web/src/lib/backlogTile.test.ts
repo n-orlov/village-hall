@@ -56,6 +56,41 @@ describe('tileHint', () => {
     expect(tileHint('---\n* * *\n___\nThe real first line')).toBe('The real first line');
   });
 
+  it('keeps a line that only looks like block Markdown', () => {
+    expect(tileHint('~5 minutes left')).toBe('~5 minutes left');
+    expect(tileHint('wrap it in ``` marks')).toBe('wrap it in ``` marks');
+    expect(tileHint('wait ---')).toBe('wait ---');
+    expect(tileHint('---help flag')).toBe('---help flag');
+    expect(tileHint('Press #')).toBe('Press #');
+  });
+
+  it('strips indented, nested and unspaced block markers', () => {
+    expect(tileHint('  ```\nfenced')).toBe('fenced');
+    expect(tileHint('#\nunder a bare heading')).toBe('under a bare heading');
+    expect(tileHint('- plain item')).toBe('plain item');
+    expect(tileHint('-  [x] done thing')).toBe('done thing');
+    expect(tileHint('> - quoted item')).toBe('quoted item');
+    expect(tileHint('>quoted')).toBe('quoted');
+  });
+
+  it('trims one space from each end of a code span only when both ends have one', () => {
+    expect(tileHint('a` b `c')).toBe('abc');
+    expect(tileHint('a`x y `c')).toBe('ax y c');
+    expect(tileHint('a` x y`c')).toBe('a x yc');
+  });
+
+  it('keeps underscores that touch a letter or digit on the outer side', () => {
+    expect(tileHint('the x__y__ flag')).toBe('the x__y__ flag');
+    expect(tileHint('__a__b and __a__1')).toBe('__a__b and __a__1');
+    expect(tileHint('_a_b and _a_1')).toBe('_a_b and _a_1');
+  });
+
+  it('reads an http autolink and more than ten code spans', () => {
+    expect(tileHint('<http://example.com/y>')).toBe('http://example.com/y');
+    const spans = Array.from({ length: 12 }, (_, i) => `\`s${i}\``).join(' ');
+    expect(tileHint(spans)).toBe(Array.from({ length: 12 }, (_, i) => `s${i}`).join(' '));
+  });
+
   it('uses only the first non-empty line of several', () => {
     expect(tileHint('First line\nSecond line\n\nThird')).toBe('First line');
     expect(tileHint('```go\ncode\n```\nafter the fence')).toBe('code');
@@ -69,6 +104,10 @@ describe('tileHint', () => {
     const exact = 'x'.repeat(HINT_MAX);
     expect(tileHint(exact)).toBe(exact);
     expect(tileHint(`${exact}y`)).toBe(`${'x'.repeat(HINT_MAX - 1)}…`);
+  });
+
+  it('drops the space before the ellipsis', () => {
+    expect(tileHint(`${'x'.repeat(HINT_MAX - 2)} yyyy`)).toBe(`${'x'.repeat(HINT_MAX - 2)}…`);
   });
 
   it('counts code points, so a character outside the BMP is never split', () => {

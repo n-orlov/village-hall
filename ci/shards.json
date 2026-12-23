@@ -25,7 +25,7 @@
         "./ci/junitflaky",
         "./ci/lintcheck",
         "./ci/qualitycheck",
-        "./ci/shardplan",
+        "./ci/shardmerge",
         "./internal/asks",
         "./internal/checkin",
         "./internal/oidc"
@@ -35,7 +35,7 @@
       "id": "go-03",
       "kind": "go",
       "class": "light",
-      "seconds": 86.3,
+      "seconds": 206.3,
       "members": [
         "./api",
         "./ci/allureverify",
@@ -50,6 +50,8 @@
         "./ci/perf",
         "./ci/perf/judge",
         "./ci/pkgtime",
+        "./ci/shardplan",
+        "./ci/testinventory",
         "./cmd/fake-oidc",
         "./cmd/vh",
         "./internal/attention",
@@ -1219,5 +1221,11 @@
       ]
     }
   ],
-  "pinned": []
+  "pinned": [
+    {
+      "member": "./internal/server",
+      "limit": "40s",
+      "reason": "ci/pkgtime fails its tests past 40s, a budget set on the amd64 node; a phone takes more than twice as long"
+    }
+  ]
 }

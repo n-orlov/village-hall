@@ -301,35 +301,44 @@ func TestImageCiStepBuildsBothPlatformsAndPushesNothing(t *testing.T) {
 		}
 	}
 	expectProblems(t, jf, imageUnitProblems, map[string]string{
-		"an image checked before it is built": replaceOnce(t, jf, `ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"`, `ci/image-check.sh "$BOARD_CI_OUT" && ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"`),
-		"an image that is never checked":      replaceOnce(t, jf, ` && ci/image-check.sh "$BOARD_CI_OUT"`, ""),
+		"an image checked before it is built": replaceOnce(t, jf, "after: 'Image build', needs: ['image'],", "after: 'Web UI', needs: ['image'],"),
+		"an image that is never checked":      replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"`, "true"),
 		"a pushed image":                      replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"'`, `ci/image-check.sh "$BOARD_CI_OUT" && docker push board:ci'`),
-		"a pushing build":                     replaceOnce(t, jf, `ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" &&`, `ci/image-build.sh --push "$BOARD_CI_OUT/board-image.tar" &&`),
+		"a pushing build":                     replaceOnce(t, jf, `ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"'`, `ci/image-build.sh --push "$BOARD_CI_OUT/board-image.tar"'`),
 		"a tar nobody can scan":               replaceOnce(t, jf, "includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar'", "includes: 'ci-results/none.tar'"),
-		"an image unit with another limit":    replaceOnce(t, jf, "units << [name: 'Image', minutes: 30,", "units << [name: 'Image', minutes: 5,"),
+		"an image build with another limit":   replaceOnce(t, jf, "units << [name: 'Image build', minutes: 30,", "units << [name: 'Image build', minutes: 5,"),
+		"a check with another limit":          replaceOnce(t, jf, "units << [name: 'Deployed check', minutes: 30,", "units << [name: 'Deployed check', minutes: 90,"),
 	})
 }
 
-// imageUnitProblems: the Core phase's Image unit builds the image (both
-// platforms, never pushed), checks it after that and stashes the tar for Quality
-// (Quality's need for that stash is qualityProblems's).
+// imageUnitProblems: the Image build lane builds the image (both platforms,
+// never pushed) and stashes the tars, for Quality (qualityProblems's) and for
+// the Deployed check lane, which checks it after that.
 func imageUnitProblems(jf string) []string {
 	var problems []string
-	core, _ := jenkinsStage(jf, "Core")
-	i := strings.Index(core, "units << [name: 'Image'")
-	if i < 0 {
-		return []string{"Core has no Image unit"}
+	lanes := lanesBody(jf)
+	build, ok := coreUnitDecl(lanes, "Image build")
+	if !ok {
+		return []string{"Core has no Image build lane"}
 	}
-	unit, _, _ := strings.Cut(core[i:], "units << [name: 'Allure smoke'")
-	build, check := strings.Index(unit, "ci/image-build.sh"), strings.Index(unit, "ci/image-check.sh")
-	if build < 0 || check < 0 || build > check {
-		problems = append(problems, "the Image unit does not build the image and then check it")
+	check, ok := coreUnitDecl(lanes, "Deployed check")
+	if !ok {
+		return []string{"Core has no Deployed check lane"}
 	}
-	if !strings.Contains(unit, "minutes: 30,") {
-		problems = append(problems, "the Image unit's limit is not 30 minutes")
+	if !strings.Contains(build, `ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"`) {
+		problems = append(problems, "the Image build lane does not build the image")
 	}
-	if !strings.Contains(unit, "includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar'") {
-		problems = append(problems, "the Image unit does not stash the image tars")
+	if !strings.Contains(check, `ci/image-check.sh "$BOARD_CI_OUT"`) ||
+		!strings.Contains(check, "after: 'Image build', needs: ['image'],") {
+		problems = append(problems, "the Deployed check lane does not check the image after it is built")
+	}
+	for name, decl := range map[string]string{"Image build": build, "Deployed check": check} {
+		if !strings.Contains(decl, "minutes: 30,") {
+			problems = append(problems, "the "+name+" lane's limit is not 30 minutes")
+		}
+	}
+	if !strings.Contains(build, "stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar'") {
+		problems = append(problems, "the Image build lane does not stash the image tars")
 	}
 	for _, l := range jenkinsfileLines(jf) {
 		for _, bad := range []string{"docker push", "--push", "type=registry"} {

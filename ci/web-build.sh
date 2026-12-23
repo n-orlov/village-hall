@@ -4,7 +4,7 @@
 # binary embeds), then a marker file beside the build. The Jenkins "Web UI" unit
 # runs this and stashes dist; Suite, E2E and Quality unstash it, and
 # ci/suite.sh, finding the marker, runs no `npm run build` of its own, and the
-# Image unit's ci/image-build.sh embeds dist in the image as the Dockerfile's named
+# Image build lane's ci/image-build.sh embeds dist in the image as the Dockerfile's named
 # build context `web`, so the image builds none either.
 #
 #   ci/run.sh ci/web-build.sh        # from a sandbox without local Node

@@ -166,10 +166,67 @@ func TestUnitsGateNamesAFailedSuiteUnitFromItsSummary(t *testing.T) {
 	}
 }
 
+// TestUnitsGateNamesAShardByItsID: in the pipeline's results directory each
+// failing test is named under its shard once: the merged files repeat the
+// shards' cases and name no unit of their own.
+func TestUnitsGateNamesAShardByItsID(t *testing.T) {
+	summary := "unit go-02: failed with exit status 1 after 3 min 2 s\nfailing tests: 1\n  junit-go-02.xml: board/internal/store :: TestStoreFails"
+	failing := func(class, name string) string {
+		return `<testsuites><testsuite><testcase name="` + name + `" classname="` + class + `"><failure/></testcase></testsuite></testsuites>`
+	}
+	report, code := runUnits(t, map[string]string{
+		"unit-failure-go-02.txt": summary,
+		"junit-go-02.xml":        failing("board/internal/store", "TestStoreFails"),
+		"junit-e2e-03.xml":       failing("tasks.spec.ts", "closes a task"),
+		"junit-vitest.xml":       failing("a.test.ts", "renders"),
+		"junit-go.xml":           failing("board/internal/store", "TestStoreFails"),
+		"junit-playwright.xml":   failing("tasks.spec.ts", "closes a task"),
+	})
+	if code != 1 || !strings.Contains(report, summary) {
+		t.Fatalf("exit %d, want 1 with the summary in:\n%s", code, report)
+	}
+	for test, want := range map[string]int{"TestStoreFails": 1, "closes a task": 1, "a.test.ts :: renders": 1} {
+		if n := strings.Count(report, test); n != want {
+			t.Errorf("%s named %d times, want %d:\n%s", test, n, want, report)
+		}
+	}
+	for _, want := range []string{"unit e2e-03: no failure summary", "unit Vitest: no failure summary"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+	for _, gone := range []string{"unit Suite", "unit E2E"} {
+		if strings.Contains(report, gone) {
+			t.Errorf("report names %q, which no unit of the map is:\n%s", gone, report)
+		}
+	}
+}
+
+// TestUnitsGatePassesAShardWhoseTestsPassedOnASecondNode: the first run's summary and
+// failing cases stay in the results directory, and a second opinion that passed makes
+// the build green (R6, R7). Another shard's failure beside it is still reported.
+func TestUnitsGatePassesAShardWhoseTestsPassedOnASecondNode(t *testing.T) {
+	files := map[string]string{
+		"passed-again.txt":                       strings.Join([]string{"features-sqlite-04", "go-02", ""}, "\n"),
+		"unit-failure-features-sqlite-04.txt":    "unit features-sqlite-04: failed with exit status 1 after 1 min 53 s",
+		"junit-features-sqlite-04.xml":           `<testsuites><testsuite><testcase name="a scenario" classname="a feature"><failure/></testcase></testsuite></testsuites>`,
+		"junit-features-sqlite-04-gotestsum.xml": `<testsuites><testsuite><testcase name="TestFeatures" classname="features"><failure/></testcase></testsuite></testsuites>`,
+		"junit-go-02.xml":                        `<testsuites><testsuite><testcase name="TestStore" classname="store"><failure/></testcase></testsuite></testsuites>`,
+	}
+	if report, code := runUnits(t, files); code != 0 || strings.Contains(report, "units gate") {
+		t.Errorf("exit %d, report:\n%s\nwant exit 0 and no units gate", code, report)
+	}
+	files["unit-failure-go-03.txt"] = "unit go-03: failed with exit status 1 after 9 min 2 s"
+	report, code := runUnits(t, files)
+	if code != 1 || !strings.Contains(report, "unit go-03: failed") || strings.Contains(report, "features-sqlite-04") || strings.Contains(report, "go-02") {
+		t.Errorf("exit %d, want 1 naming go-03 alone:\n%s", code, report)
+	}
+}
+
 // The units gate's helpers, each by the cases it tells apart.
 
 func TestUnitOfSlugNamesTheUnitsThatWriteJUnitFilesAndNoOther(t *testing.T) {
-	for slug, want := range map[string]string{"e2e": "E2E", "suite": "Suite", "image": "", "": ""} {
+	for slug, want := range map[string]string{"e2e": "E2E", "suite": "Suite", "vitest": "Vitest", "go-01": "go-01", "features-postgres-05": "features-postgres-05", "image": "", "": ""} {
 		if got := unitOfSlug(slug); got != want {
 			t.Errorf("unitOfSlug(%q) = %q, want %q", slug, got, want)
 		}

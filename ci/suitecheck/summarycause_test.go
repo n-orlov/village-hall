@@ -10,8 +10,8 @@ import (
 // The build description's cause line comes from ci/summary.sh --cause, which
 // carries ci/cause.sh's line whole. These tests run ci/summary.sh itself, not the
 // Jenkinsfile's step and not ci/cause.sh alone, over a results directory whose
-// records yield "cause: test, flaky": a listed leg divergence explains the Suite
-// unit's failure, and the Lint unit failed on a command error no list explains.
+// records yield "cause: test, gate": the Suite unit failed and the database legs
+// diverged.
 
 const causeTimingHead = "| unit | result | attempt | node | queue (min) | run (min) | outcome |\n" +
 	"|------|--------|---------|------|-------------|-----------|---------|\n"
@@ -20,17 +20,17 @@ const causeSuiteFailure = "unit Suite: failed with exit status 1 after 20 min 0 
 	"  junit-features-gotestsum.xml: board/features :: TestFeatures\n" +
 	"  junit-features-gotestsum.xml: board/features :: TestFeatures/A_booked_slot_clashes\n"
 
-// causeRecords writes the records of that build into a fresh directory.
-func causeRecords(t *testing.T, flaky bool) string {
+// causeRecords writes the records of that build into a fresh directory, with or
+// without the divergence.
+func causeRecords(t *testing.T, diverged bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
 		"distributed/timing.md": causeTimingHead +
-			"| Suite | fail | 1 | int21h-ws | 0.1 | 20.0 | fail:1 |\n" +
-			"| Lint | fail | 1 | int21h-ws | 0.1 | 1.0 | fail:2 |\n",
+			"| Suite | fail | 1 | int21h-ws | 0.1 | 20.0 | fail:1 |\n",
 		"unit-failure-suite.txt": causeSuiteFailure,
 	}
-	if flaky {
+	if diverged {
 		files["leg-divergence.txt"] = "DIVERGENT board/features TestFeatures/A_booked_slot_clashes: sqlite=green postgres=red\n"
 	}
 	for name, text := range files {
@@ -82,7 +82,7 @@ func causeOf(t *testing.T, script, dir string) string {
 	return string(out)
 }
 
-const wantJoined = "cause: test, flaky\n"
+const wantJoined = "cause: test, gate\n"
 
 func TestSummaryCarriesTheJoinedCauseLineWhole(t *testing.T) {
 	root, err := repositoryRoot()
@@ -93,10 +93,10 @@ func TestSummaryCarriesTheJoinedCauseLineWhole(t *testing.T) {
 	if got := causeOf(t, script, causeRecords(t, true)); got != wantJoined {
 		t.Fatalf("ci/summary.sh --cause printed %q, want %q", got, wantJoined)
 	}
-	// With no list the same records are a single test cause, and with no
+	// With no divergence the same records are a single test cause, and with no
 	// record at all there is nothing for the description.
 	if got, want := causeOf(t, script, causeRecords(t, false)), "cause: test\n"; got != want {
-		t.Fatalf("ci/summary.sh --cause without the list printed %q, want %q", got, want)
+		t.Fatalf("ci/summary.sh --cause without the divergence printed %q, want %q", got, want)
 	}
 	if got := causeOf(t, script, t.TempDir()); got != "" {
 		t.Fatalf("ci/summary.sh --cause over no records printed %q, want nothing", got)

@@ -12,8 +12,8 @@ process.env.E2E_RUN_DIR ??= mkdtempSync(join(tmpdir(), 'board-e2e-run-'));
 // test artifacts live under it.
 const out = process.env.E2E_OUT ?? 'out';
 
-// The worker count is not set here: the Jenkinsfile defines it once (E2E_WORKERS, at most 3), ci/suite.sh passes it as
-// E2E_WORKERS (see its header), and this reads it. A run with none (a local one) uses one worker.
+// The worker count is not set here: ci/shard.sh passes the plan's (ci/shards.json) and ci/suite.sh passes
+// BOARD_E2E_WORKERS (see its header), both as E2E_WORKERS, and this reads it. A run with none uses one worker.
 const requestedWorkers = process.env.E2E_WORKERS || undefined;
 const e2eWorkers = requestedWorkers === undefined ? 1 : Number(requestedWorkers);
 if (!Number.isInteger(e2eWorkers) || e2eWorkers < 1 || e2eWorkers > 3) {

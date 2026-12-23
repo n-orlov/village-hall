@@ -14,7 +14,8 @@ import (
 // that run in each full-mode group, copies the reports of the rest, and says
 // full when the reference is unusable or a shared input changed. These tests
 // run it in a scratch repository with a stub go standing in for
-// ci/mutationgate: units p/a and p/b (lane g1), p/c (g2) and p/d (base).
+// ci/mutationgate: units p/a and p/b (lane g1), p/c (g2) and p/d (base), and Stryker's group
+// (stryker, which ci/mutationgate does not know).
 
 const stubPlanGo = `#!/bin/sh
 # go run ./ci/mutationgate -config <config> -stale <ref> | -list [-lane <list>]
@@ -38,6 +39,7 @@ case "$1" in
         g1) printf '%s\n' p/a p/b ;;
         g2) echo p/c ;;
         base) echo p/d ;;
+        stryker) echo "mutationgate: unknown lane" >&2; exit 1 ;;
         *) echo "$l" ;;
         esac
     done ;;
@@ -160,7 +162,7 @@ func runPlan(t *testing.T, c planCase) (string, []string) {
 	return string(text), names
 }
 
-var planGroups = []string{"one=g1", "two=g2", "base=base"}
+var planGroups = []string{"one=g1", "two=g2", "base=base", "web=stryker"}
 
 const greenVerdict = "mutation-go: passed\nstryker: passed\n"
 
@@ -172,27 +174,27 @@ func TestMutationPlanRunsOnlyTheStaleUnits(t *testing.T) {
 	}{
 		"one stale unit, Stryker reused": {
 			planCase{env: []string{"STUB_STALE=p/b"}, verdict: greenVerdict, commit: "ref", groups: planGroups},
-			"mode=incremental\nref=REF\nrun=1\nreused=3\nstryker=reuse\ngroup.one=p/b\ngroup.two=\ngroup.base=\n",
+			"mode=incremental\nref=REF\nrun=1\nreused=3\nstryker=reuse\ngroup.one=p/b\ngroup.two=\ngroup.base=\ngroup.web=\n",
 			"p-a.json p-c.json p-d.json stryker/mutation.json unit-verdict.txt",
 		},
-		"web changed: Stryker and base run": {
+		"web changed: Stryker runs": {
 			planCase{env: []string{"STUB_STALE=p/b"}, webEdit: true, verdict: greenVerdict, commit: "ref", groups: planGroups},
-			"mode=incremental\nref=REF\nrun=2\nreused=2\nstryker=run\ngroup.one=p/b\ngroup.two=\ngroup.base=base\n",
-			"p-a.json p-c.json",
+			"mode=incremental\nref=REF\nrun=1\nreused=3\nstryker=run\ngroup.one=p/b\ngroup.two=\ngroup.base=\ngroup.web=stryker\n",
+			"p-a.json p-c.json p-d.json",
 		},
 		"the reference's Stryker failed": {
 			planCase{verdict: "mutation-go: passed\nstryker: failed\n", commit: "ref", groups: planGroups},
-			"mode=incremental\nref=REF\nrun=1\nreused=3\nstryker=run\ngroup.one=\ngroup.two=\ngroup.base=base\n",
-			"p-a.json p-b.json p-c.json",
+			"mode=incremental\nref=REF\nrun=0\nreused=4\nstryker=run\ngroup.one=\ngroup.two=\ngroup.base=\ngroup.web=stryker\n",
+			"p-a.json p-b.json p-c.json p-d.json",
 		},
 		"a unit the reference never reported": {
 			planCase{reports: []string{"p-a", "p-b", "p-d"}, verdict: greenVerdict, commit: "ref", groups: planGroups},
-			"mode=incremental\nref=REF\nrun=1\nreused=3\nstryker=reuse\ngroup.one=\ngroup.two=p/c\ngroup.base=\n",
+			"mode=incremental\nref=REF\nrun=1\nreused=3\nstryker=reuse\ngroup.one=\ngroup.two=p/c\ngroup.base=\ngroup.web=\n",
 			"p-a.json p-b.json p-d.json stryker/mutation.json unit-verdict.txt",
 		},
 		"nothing stale": {
 			planCase{verdict: greenVerdict, commit: "ref", groups: planGroups},
-			"mode=incremental\nref=REF\nrun=0\nreused=4\nstryker=reuse\ngroup.one=\ngroup.two=\ngroup.base=\n",
+			"mode=incremental\nref=REF\nrun=0\nreused=4\nstryker=reuse\ngroup.one=\ngroup.two=\ngroup.base=\ngroup.web=\n",
 			"p-a.json p-b.json p-c.json p-d.json stryker/mutation.json unit-verdict.txt",
 		},
 	} {
@@ -237,7 +239,7 @@ func TestMutationPlanSaysFullWhenNothingCanBeReused(t *testing.T) {
 
 func TestMutationPlanFailsWithoutAPlan(t *testing.T) {
 	for name, c := range map[string]planCase{
-		"no group holds base": {verdict: greenVerdict, commit: "ref", groups: []string{"one=g1", "two=g2"}, wantCode: 1},
+		"no group is stryker": {verdict: greenVerdict, commit: "ref", groups: []string{"one=g1", "two=g2", "base=base"}, wantCode: 1},
 		"-stale broke":        {env: []string{"STUB_BROKEN=yes"}, verdict: greenVerdict, commit: "ref", groups: planGroups, wantCode: 1},
 		"no groups":           {verdict: greenVerdict, commit: "ref", wantCode: 2},
 	} {

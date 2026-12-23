@@ -633,6 +633,12 @@ func TestInstallShDefaultsTheDirectoryToLocalBinInHome(t *testing.T) {
 	}
 }
 
+// urlSubtest names the subtest of an override. A "/" is a level to `go test`: with
+// it the case of a URL could not run without that of the same URL cut there.
+func urlSubtest(variable, url string) string {
+	return variable + "=" + strings.ReplaceAll(url, "/", "_")
+}
+
 func TestInstallShRefusesANonLoopbackHTTPOverride(t *testing.T) {
 	srv := newReleaseServer(t, "n-orlov/village-hall", goodRelease("v1.4.0"))
 	for _, variable := range []string{"VH_API_URL", "VH_DOWNLOAD_URL"} {
@@ -654,7 +660,7 @@ func TestInstallShRefusesANonLoopbackHTTPOverride(t *testing.T) {
 			"http://localhost:99999", "http://127.0.0.1:0", "http://[::1]:000", "http://localhost:100000/x",
 			"http://[::1]:0065536", "http://localhost:4294967376", "http://127.0.0.1:18446744073709551697",
 		} {
-			t.Run(variable+"="+url, func(t *testing.T) {
+			t.Run(urlSubtest(variable, url), func(t *testing.T) {
 				run := runInstall(t, installSpec{sysname: "Linux", machine: "x86_64", server: srv, env: []string{variable + "=" + url}})
 				run.refused(t, variable+" '"+url+"' is refused: only https is allowed")
 				run.nothingInstalled(t)
@@ -697,7 +703,7 @@ func TestInstallShAcceptsEveryLoopbackAuthorityForm(t *testing.T) {
 		"https://example.com", "https://127.0.0.1:1", "https://user@example.com",
 	} {
 		for _, variable := range []string{"VH_API_URL", "VH_DOWNLOAD_URL"} {
-			t.Run(variable+"="+url, func(t *testing.T) {
+			t.Run(urlSubtest(variable, url), func(t *testing.T) {
 				// Both bases are set, so the run can only reach the URL under test and a
 				// loopback address nothing listens on (port 1): it fails at the request,
 				// never at the check, and never leaves loopback (the curl stub refuses

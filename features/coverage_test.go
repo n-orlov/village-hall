@@ -112,6 +112,9 @@ func TestStoppedServerFlushesItsCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.stopServer()
+	if err := gatherCoverage(dir); err != nil {
+		t.Fatal(err)
+	}
 	if got := counterFiles(t, dir); len(got) == 0 {
 		t.Fatalf("a stopped vh serve left no counter data in %s", dir)
 	}

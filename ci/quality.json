@@ -72,9 +72,15 @@
                 "internal/store/storetest"
             ],
             "logic": [
+                "internal/checkin",
+                "internal/leases"
+            ],
+            "tasks": [
+                "internal/tasks"
+            ],
+            "logic-rest": [
                 "internal/asks",
                 "internal/attention",
-                "internal/checkin",
                 "internal/cursors",
                 "internal/events",
                 "internal/feed",
@@ -83,8 +89,6 @@
                 "internal/notify",
                 "internal/audit",
                 "internal/initiatives",
-                "internal/tasks",
-                "internal/leases",
                 "internal/roster",
                 "internal/timeline",
                 "internal/version",

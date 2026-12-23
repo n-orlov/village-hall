@@ -58,13 +58,31 @@ type unitRunResult struct {
 	elapsed time.Duration
 }
 
-// runUnitScript runs script as `unitrun.sh <name> <bound> <dir> -- sh -c <stub> sh <dir>`.
-func runUnitScript(t *testing.T, script, name string, bound int, sleep int, stubExit int) unitRunResult {
+// busyboxTimeout stands for busybox's timeout(1), which the pool's phones have:
+// it sends TERM to the command at the bound and exits with the command's own
+// status, 143 for a command the TERM ended, where GNU's exits 124.
+const busyboxTimeout = `#!/bin/sh
+[ "$1" = -k ] && shift 2
+bound=$1
+shift
+"$@" &
+command=$!
+( sleep "$bound" && kill "$command" ) >/dev/null 2>&1 &
+watch=$!
+status=0
+wait "$command" || status=$?
+kill "$watch" 2>/dev/null
+exit "$status"
+`
+
+// runUnitScript runs script as `unitrun.sh <name> <bound> <dir> -- sh -c <stub> sh <dir>`,
+// with the directories of path, if any, ahead of the PATH.
+func runUnitScript(t *testing.T, script, name string, bound int, sleep int, stubExit int, path ...string) unitRunResult {
 	t.Helper()
 	dir := t.TempDir()
 	cmd := exec.Command("sh", script, name, fmt.Sprint(bound), dir, "--", "sh", "-c", stubUnitCommand, "sh", dir)
 	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + strings.Join(append(path, os.Getenv("PATH")), ":"),
 		"HOME=" + t.TempDir(),
 		fmt.Sprintf("STUB_SLEEP=%d", sleep),
 		fmt.Sprintf("STUB_EXIT=%d", stubExit),
@@ -168,6 +186,30 @@ func TestUnitRunKeepsACutUnitsResultsAndNamesItsFailingTests(t *testing.T) {
 	}
 }
 
+// A command cut by its bound is a reached bound on a phone as anywhere, so the
+// unit is retried elsewhere and not failed as a test: busybox's timeout ends it
+// with status 143. The same status before the bound is the command's own.
+func TestUnitRunTakesBusyboxTimeoutsStatusForTheBound(t *testing.T) {
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatalf("repositoryRoot: %v", err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(busyboxTimeout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "ci", "unitrun.sh")
+	// busybox ends the command alone: the stub's sleep outlives it and holds the
+	// output open for its own 8 seconds, as nothing does in a unit, whose output
+	// goes to a log and whose containers the script removes.
+	for _, p := range cutUnitProblems(runUnitScript(t, script, "E2E", 2, 8, 0, bin)) {
+		t.Errorf("ci/unitrun.sh under busybox's timeout: %s", p)
+	}
+	if r := runUnitScript(t, script, "E2E", 60, 0, 143, bin); r.exit != 143 || strings.Contains(r.out, "cut at") {
+		t.Errorf("a command that ended with 143 before the bound: exit %d, want its own 143 and no cut:\n%s", r.exit, r.out)
+	}
+}
+
 func TestUnitRunNamesTheFailingTestsOfACommandThatFailed(t *testing.T) {
 	root, err := repositoryRoot()
 	if err != nil {
@@ -214,28 +256,27 @@ func TestUnitRunLeavesAPassingUnitAlone(t *testing.T) {
 // arrayTakeRE: take(n) straight on split's String[] result.
 var arrayTakeRE = regexp.MustCompile(`\.split\([^)]*\)\.take\(`)
 
-// unitRunWiringProblems: the Suite and E2E units and the three full mutation
-// units run through unitSh, which runs ci/unitrun.sh and prints its summary to
-// the console and the build description; runUnit hands it the bound and reads
-// an exit status of 124 as the unit's own timeout.
+// unitRunWiringProblems: the shards, Vitest and the mutation units run
+// through unitSh, which runs ci/unitrun.sh and prints its summary to the console
+// and the build description; runUnit hands it the bound and reads an exit status
+// of 124 as the unit's own timeout.
 func unitRunWiringProblems(jf string) []string {
 	var problems []string
-	core, _ := jenkinsStage(jf, "Core")
-	for name, want := range map[string]string{
-		"Suite": "body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh') }",
-		"E2E":   "body: { unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh') }",
+	for where, c := range map[string][2]string{
+		"Vitest":           {lanesBody(jf), "body: { unitSh(script: 'ci/shard.sh vitest') }"},
+		"a shard":          {functionBody(jf, "int shardRun(Map u) {"), "int rc = unitSh(script: 'ci/shard.sh ' + u.name)"},
+		"a second opinion": {functionBody(jf, "int secondRun(String id) {"), "rc = unitSh(script: \"ci/shard.sh --only "},
 	} {
-		decl, ok := coreUnitDecl(core, name)
-		if !ok || !strings.Contains(decl, want) {
-			problems = append(problems, name+" does not run through unitSh")
+		if !strings.Contains(c[0], c[1]) {
+			problems = append(problems, where+" does not run through unitSh")
 		}
 	}
-	full := functionBody(jf, "def runFullMutation(Map plan) {")
-	if !strings.Contains(full, "body: { unitSh(script: fullTune + ") {
-		problems = append(problems, "the full mutation units do not run through unitSh")
+	unit := functionBody(jf, "Map mutationUnit(Map m, String lanes, String share, boolean diff) {")
+	if !strings.Contains(unit, "body: { unitSh(script: (diff ? ") {
+		problems = append(problems, "the mutation units do not run through unitSh")
 	}
-	if strings.Contains(full, "body: { sh(returnStatus: true, script: fullTune") {
-		problems = append(problems, "a full mutation unit still runs its command bare")
+	if strings.Contains(unit, "body: { sh(returnStatus: true, script: ") {
+		problems = append(problems, "a mutation unit still runs its command bare")
 	}
 	us := functionBody(jf, "int unitSh(Map m) {")
 	for _, want := range []string{
@@ -256,14 +297,19 @@ func unitRunWiringProblems(jf string) []string {
 	if arrayTakeRE.MatchString(jf) {
 		problems = append(problems, "the Jenkinsfile calls take() on a split array, which the sandbox rejects")
 	}
-	run := functionBody(jf, "def runUnit(Map u) {")
-	for _, want := range []string{"BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_BOUND_SECONDS=", "rc == 124 ? 'fail:timeout'"} {
+	run := functionBody(jf, "def tryUnit(Map u, Map a, int bound) {")
+	for _, want := range []string{"BOARD_UNIT_NAME=${u.name}", "BOARD_UNIT_BOUND_SECONDS="} {
 		if !strings.Contains(run, want) {
-			problems = append(problems, "runUnit lacks "+want)
+			problems = append(problems, "tryUnit lacks "+want)
 		}
 	}
-	// The bound stays inside the attempt's own limit.
-	if !strings.Contains(run, "u.minutes * 60 - ") {
+	// A command cut by its bound (exit 124) is the unit's own timeout.
+	if !strings.Contains(functionBody(jf, "String outcomeOf(Map a) {"), "if (boundReached(a)) {\n    return 'fail:timeout'") ||
+		!strings.Contains(functionBody(jf, "boolean boundReached(Map a) {"), "(a.stage == 'run' && a.status == '124')") {
+		problems = append(problems, "an exit status of 124 is not the unit's own timeout")
+	}
+	// The bound stays inside the try's own limit.
+	if !strings.Contains(run, "bound * 60 - ") {
 		problems = append(problems, "the command's bound is not taken from the unit's limit")
 	}
 	return problems
@@ -272,14 +318,15 @@ func unitRunWiringProblems(jf string) []string {
 func TestJenkinsfileRunsTheHeavyUnitsThroughUnitRun(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, unitRunWiringProblems, map[string]string{
-		"Suite bare":           replaceOnce(t, jf, "unitSh(script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh')", "sh(returnStatus: true, script: 'BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh')"),
-		"E2E bare":             replaceOnce(t, jf, "unitSh(script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh')", "sh(returnStatus: true, script: 'BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh')"),
-		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: fullTune + ", "body: { sh(returnStatus: true, script: fullTune + "),
+		"a shard bare":         replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh ' + u.name)", "sh(returnStatus: true, script: 'ci/shard.sh ' + u.name)"),
+		"a second run bare":    replaceOnce(t, jf, "unitSh(script: \"ci/shard.sh --only ", "sh(returnStatus: true, script: \"ci/shard.sh --only "),
+		"Vitest bare":          replaceOnce(t, jf, "unitSh(script: 'ci/shard.sh vitest')", "sh(returnStatus: true, script: 'ci/shard.sh vitest')"),
+		"mutation bare":        replaceOnce(t, jf, "body: { unitSh(script: (diff ? ", "body: { sh(returnStatus: true, script: (diff ? "),
 		"no console text":      replaceOnce(t, jf, "    echo text\n", ""),
-		"no description":       replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | '", "def ignored = ' | '"),
+		"no description":       replaceOnce(t, jf, "currentBuild.description = (currentBuild.description ?: '') + ' | ' + lines", "def ignored = ' | ' + lines"),
 		"array take":           replaceOnce(t, jf, "' | ' + lines.join('; ')", "' | ' + text.split('\\n').take(5).join('; ')"),
 		"array take elsewhere": replaceOnce(t, jf, "mutationPlanText.split('\\n').each { line ->", "mutationPlanText.split('\\n').take(50).each { line ->"),
-		"no 124 timeout":       replaceOnce(t, jf, "rc == 124 ? 'fail:timeout' : ", ""),
+		"no 124 timeout":       replaceOnce(t, jf, "a.status == '124'", "a.status == '125'"),
 		"no bound":             replaceOnce(t, jf, "BOARD_UNIT_BOUND_SECONDS=${left > 60 ? left : 60}", "BOARD_UNIT_X=1"),
 	})
 }

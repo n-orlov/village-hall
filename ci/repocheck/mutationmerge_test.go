@@ -28,6 +28,12 @@ type mergeUnit struct {
 // runMerge returns the merge's exit status and the unit-verdict.txt it wrote.
 func runMerge(t *testing.T, gate string, units ...mergeUnit) (int, string) {
 	t.Helper()
+	return runMergeDiff(t, gate, "", units...)
+}
+
+// runMergeDiff is runMerge in diff mode when ref is set.
+func runMergeDiff(t *testing.T, gate, ref string, units ...mergeUnit) (int, string) {
+	t.Helper()
 	root, err := repositoryRoot()
 	if err != nil {
 		t.Fatalf("repositoryRoot: %v", err)
@@ -52,7 +58,7 @@ func runMerge(t *testing.T, gate string, units ...mergeUnit) (int, string) {
 			if err := os.WriteFile(filepath.Join(dir, "unit-verdict.txt"), []byte("mutation-go: passed\nstryker: "+u.stryker+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if u.stryker != "not run" {
+			if u.stryker != "not run" && u.stryker != "unchanged" {
 				if err := os.WriteFile(filepath.Join(dir, "stryker", "mutation.json"), []byte("{}"), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -63,7 +69,7 @@ func runMerge(t *testing.T, gate string, units ...mergeUnit) (int, string) {
 	args = append(args, filepath.Join(work, "missing"))
 	cmd := exec.Command("sh", args...)
 	cmd.Dir = root
-	cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "STUB_GATE=" + gate}
+	cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "STUB_GATE=" + gate, "BOARD_MUTATION_DIFF=" + ref}
 	out, err := cmd.CombinedOutput()
 	status := 0
 	var exit *exec.ExitError
@@ -76,8 +82,12 @@ func runMerge(t *testing.T, gate string, units ...mergeUnit) (int, string) {
 	if err != nil {
 		t.Fatalf("no unit-verdict.txt: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "stub gate: run ./ci/mutationgate -config ci/quality.json -dir "+filepath.Join(work, "out")+" -lane all") {
-		t.Errorf("the gate did not run over lane all of the merged outdir:\n%s", out)
+	want := "stub gate: run ./ci/mutationgate -config ci/quality.json -dir " + filepath.Join(work, "out") + " -lane all"
+	if ref != "" {
+		want += " -diff " + ref
+	}
+	if !strings.Contains(string(out), want+"\n") {
+		t.Errorf("the gate did not run as %q over the merged outdir:\n%s", want, out)
 	}
 	return status, string(verdict)
 }
@@ -112,6 +122,32 @@ func TestMutationMergeJudgesTheUnion(t *testing.T) {
 			"mutation-go: failed\nstryker: passed\n"},
 	} {
 		status, verdict := runMerge(t, c.gate, c.units...)
+		if status != c.status || verdict != c.verdict {
+			t.Errorf("%s: status %d, verdict %q; want %d, %q", name, status, verdict, c.status, c.verdict)
+		}
+	}
+}
+
+// Diff mode: the gate judges with -diff, and a Stryker unit that found
+// web/src/lib unchanged passes as "not run". A Stryker unit that left no
+// verdict still fails, and "unchanged" stands for nothing in full mode.
+func TestMutationMergeInDiffMode(t *testing.T) {
+	for name, c := range map[string]struct {
+		ref     string
+		units   []mergeUnit
+		status  int
+		verdict string
+	}{
+		"web unchanged": {"base", []mergeUnit{{[]string{"a"}, "not run"}, {nil, "unchanged"}}, 0,
+			"mutation-go: passed\nstryker: not run\n"},
+		"Stryker ran": {"base", []mergeUnit{{[]string{"a"}, "not run"}, {nil, "passed"}}, 0,
+			"mutation-go: passed\nstryker: passed\n"},
+		"the Stryker unit left nothing": {"base", []mergeUnit{{[]string{"a"}, "not run"}, {nil, ""}}, 1,
+			"mutation-go: passed\nstryker: failed\n"},
+		"unchanged in full mode": {"", []mergeUnit{{[]string{"a"}, "not run"}, {nil, "unchanged"}}, 1,
+			"mutation-go: passed\nstryker: failed\n"},
+	} {
+		status, verdict := runMergeDiff(t, "0", c.ref, c.units...)
 		if status != c.status || verdict != c.verdict {
 			t.Errorf("%s: status %d, verdict %q; want %d, %q", name, status, verdict, c.status, c.verdict)
 		}

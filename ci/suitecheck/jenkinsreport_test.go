@@ -257,3 +257,22 @@ func TestJenkinsReportScriptNeverReadsGateWording(t *testing.T) {
 		t.Error("ci/jenkins-report.sh mentions `what to do` again: it must read only `gate verdict:` lines")
 	}
 }
+
+// One row a stability run, from the logs each Stability unit leaves under
+// stability/run-<i>/.
+func TestSummaryListsEveryStabilityRun(t *testing.T) {
+	html := renderSummary(t, noQualityReport, map[string]string{
+		"stability/run-1/board-stability.a1/summary.log": "=== RUN 1 ===\n=== RUN 1: PASS (exit 0) ===\n1/1 passed\n",
+		"stability/run-2/board-stability.b2/summary.log": "=== RUN 1 ===\n=== RUN 1: FAIL (exit 1) ===\n0/1 passed\n",
+		"stability/run-3/board-stability.c3/summary.log": "=== RUN 1 ===\n",
+	})
+	for _, want := range []string{
+		`<tr><td class="num">1</td><td><span class="badge ok">PASS</span> (exit 0)</td></tr>`,
+		`<tr><td class="num">2</td><td><span class="badge bad">FAIL</span> (exit 1)</td></tr>`,
+		`<tr><td class="num">3</td><td><span class="badge bad">FAIL</span> no verdict: the run did not end</td></tr>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("the page lacks %s:\n%s", want, html)
+		}
+	}
+}

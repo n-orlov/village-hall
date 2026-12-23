@@ -26,8 +26,8 @@ type Report struct {
 	// TimingBreach, also the judge's, is true when the run failed under trusted
 	// load on budget breaches alone: at least one measured latency or throughput
 	// gate over its limit, and no gate that was not measured and no breached idle
-	// RSS. ci/cause.sh reads it, without Go or Docker, to tell a timing cause from
-	// a test cause.
+	// RSS. ci/cause.sh reads it, without Go or Docker, to tell a budget breach
+	// from another failure.
 	TimingBreach bool `json:"timing_breach"`
 	// nullMetrics names the metrics perf.json holds as null (decodeReport): the
 	// judge fails their gates as missing rather than read them as 0.

@@ -17,6 +17,9 @@
 # Incremental mode (ci/mutation-plan.sh) passes one more dir: the reference
 # build's reports of the units that did not run, and its Stryker verdict when
 # Stryker did not run either; the merge treats it as one more unit.
+# Diff mode (BOARD_MUTATION_DIFF=<ref>, as ci/mutation.sh): the two units are
+# the Go lanes and Stryker. The gate judges with -diff, and a Stryker unit that
+# found web/src/lib unchanged ("stryker: unchanged") passes as "not run".
 # Writes <outdir>/mutationgate.txt and <outdir>/unit-verdict.txt, the same
 # files ci/mutation.sh writes. Exit 1 when either gate failed.
 set -eu
@@ -31,12 +34,14 @@ fi
 outdir=$1
 config=$2
 shift 2
+diff_ref=${BOARD_MUTATION_DIFF:-}
 
 rm -rf "$outdir"
 mkdir -p "$outdir"
 status=0
 duplicate=no
 stryker_verdict=""
+stryker_unchanged=no
 for src in "$@"; do
     if [ ! -d "$src" ]; then
         echo "ci/mutation-merge.sh: $src is missing (its unit left no results)"
@@ -53,7 +58,9 @@ for src in "$@"; do
         cp "$report" "$outdir/$name"
     done
     v=$(sed -n 's/^stryker: //p' "$src/unit-verdict.txt" 2>/dev/null || true)
-    if [ -n "$v" ] && [ "$v" != "not run" ]; then
+    if [ "$v" = unchanged ]; then
+        stryker_unchanged=yes
+    elif [ -n "$v" ] && [ "$v" != "not run" ]; then
         if [ -n "$stryker_verdict" ]; then
             echo "ci/mutation-merge.sh: Stryker ran in two units"
             v=failed
@@ -65,14 +72,19 @@ for src in "$@"; do
         fi
     fi
 done
-if [ -z "$stryker_verdict" ]; then
+if [ -z "$stryker_verdict" ] && [ -n "$diff_ref" ] && [ "$stryker_unchanged" = yes ]; then
+    stryker_verdict="not run"
+elif [ -z "$stryker_verdict" ]; then
     echo "ci/mutation-merge.sh: no unit ran Stryker"
     stryker_verdict=failed
 fi
-[ "$stryker_verdict" = passed ] || status=1
+case $stryker_verdict in
+passed | "not run") ;;
+*) status=1 ;;
+esac
 
 go_verdict=passed
-go run ./ci/mutationgate -config "$config" -dir "$outdir" -lane all \
+go run ./ci/mutationgate -config "$config" -dir "$outdir" -lane all ${diff_ref:+-diff "$diff_ref"} \
     > "$outdir/mutationgate.txt" 2>&1 || go_verdict=failed
 cat "$outdir/mutationgate.txt"
 [ "$duplicate" = no ] || go_verdict=failed

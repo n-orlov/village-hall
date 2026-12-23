@@ -403,29 +403,34 @@ func TestJenkinsImageWithoutARegistryBuildsAsBefore(t *testing.T) {
 	}
 }
 
-// ciImageProblems: every unit gets its image through ciImage(), which takes the
-// credential's ID from the site's setting and binds the password around the
-// image script alone.
+// ciImageProblems: every unit gets its image through ciImage(), which runs the
+// image script alone with the registry's password bound;
+// withRegistryPassword() takes the credential's ID from the site's setting.
 func ciImageProblems(jf string) []string {
 	var problems []string
-	body, ok := groovyFunction(jf, "def ciImage()")
-	if !ok {
-		return []string{"there is no def ciImage()"}
+	bodies := map[string][]string{
+		"def ciImage()": {"int rc = 0\n  withRegistryPassword { rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh') }\n  return rc"},
+		"def withRegistryPassword(Closure body)": {
+			`script: 'printf %s "${BOARD_CI_REGISTRY:+${BOARD_CI_REGISTRY_CREDENTIALS_ID:-}}"'`,
+			"withCredentials([string(credentialsId: id, variable: 'REGISTRY_PASSWORD')]) {\n      body()\n    }",
+			"} else {\n    body()",
+		},
 	}
-	for _, want := range []string{
-		`script: 'printf %s "${BOARD_CI_REGISTRY:+${BOARD_CI_REGISTRY_CREDENTIALS_ID:-}}"'`,
-		"withCredentials([string(credentialsId: id, variable: 'REGISTRY_PASSWORD')]) {\n      rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')\n    }",
-		"} else {\n    rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')",
-		"return rc",
-	} {
-		if !strings.Contains(body, want) {
-			problems = append(problems, "ciImage() lacks "+want)
+	for sig, wants := range bodies {
+		body, ok := groovyFunction(jf, sig)
+		if !ok {
+			return []string{"there is no " + sig}
+		}
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				problems = append(problems, sig+" lacks "+want)
+			}
 		}
 	}
-	if !strings.Contains(jf, "if (ciImage() != 0) {") {
+	if !strings.Contains(jf, "rc = ciImage()\n        if (rc != 0) {\n          a.status = \"${rc}\"") {
 		problems = append(problems, "a unit does not get its image from ciImage()")
 	}
-	if strings.Count(jf, "script: 'ci/jenkins-image.sh'") != 2 {
+	if strings.Count(jf, "script: 'ci/jenkins-image.sh'") != 1 {
 		problems = append(problems, "ci/jenkins-image.sh runs outside ciImage()")
 	}
 	return problems
@@ -435,7 +440,7 @@ func TestJenkinsfileTakesTheRegistryFromTheSitesSettings(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, ciImageProblems, map[string]string{
 		"a literal credential":    replaceOnce(t, jf, "credentialsId: id, variable: 'REGISTRY_PASSWORD'", "credentialsId: 'some-credential', variable: 'REGISTRY_PASSWORD'"),
-		"a unit that goes around": replaceOnce(t, jf, "if (ciImage() != 0) {", "if (sh(returnStatus: true, script: 'ci/jenkins-image.sh') != 0) {"),
+		"a unit that goes around": replaceOnce(t, jf, "rc = ciImage()", "rc = sh(returnStatus: true, script: 'ci/jenkins-image.sh')"),
 	})
 	docs := readRepoFile(t, "docs", "ci.md")
 	for _, setting := range []string{"BOARD_CI_REGISTRY", "BOARD_CI_REGISTRY_USER", "BOARD_CI_REGISTRY_CREDENTIALS_ID"} {

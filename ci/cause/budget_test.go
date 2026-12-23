@@ -20,7 +20,8 @@ import (
 // records the tool left. A trusted budget record explains the unit only when
 // the tool's own status says the budget verdict is why it failed (3); a tool
 // that failed on anything else (a write error, a missing testsuite, an unknown
-// load) exits 1, and the unit is a test cause whatever its record says.
+// load) exits 1, and the unit is not reported as over its budget whatever its
+// record says. The cause is gate either way.
 
 // goexec runs ci/goexec.sh <pkg> args and returns its exit status and stdout.
 func goexec(t *testing.T, pkg string, args ...string) (int, string) {
@@ -104,22 +105,27 @@ func harnessPerf(t *testing.T, dir string, overrides map[string]float64) {
 }
 
 // perfUnit records a Perf unit that ended on the judge's status rc with the
-// harness at 0, as the Jenkinsfile's body and runUnit do, and returns the cause.
+// harness at 0, as the Jenkinsfile's body and runUnit do, and returns its
+// verdict (verdictOf).
 func perfUnit(t *testing.T, dir string, rc int) string {
 	t.Helper()
 	write(t, dir, "perf-harness-rc.txt", "0\n")
 	write(t, dir, "distributed/timing.md", timingHead+row("Perf", "fail", 1, "fail:"+strconv.Itoa(rc)))
-	return causeOf(t, dir)
+	return verdictOf(t, dir)
 }
 
-// causeOf runs ci/cause.sh over dir and returns the cause it printed.
-func causeOf(t *testing.T, dir string) string {
+// verdictOf is what ci/cause.sh says of the failed gate unit in dir: "budget"
+// when it reports it over its budget, else "failed". Its cause is gate.
+func verdictOf(t *testing.T, dir string) string {
 	t.Helper()
 	rc, out, errb := runScript(t, dir)
-	if rc != 0 || errb != "" {
-		t.Fatalf("ci/cause.sh: exit %d, stderr %q", rc, errb)
+	if rc != 0 || errb != "" || out != "cause: gate\n" {
+		t.Fatalf("ci/cause.sh: exit %d, stdout %q, stderr %q; want cause: gate", rc, out, errb)
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(out, "cause: "), "\n")
+	if overBudget(t, dir) {
+		return "budget"
+	}
+	return "failed"
 }
 
 func readFile(t *testing.T, p string) string {
@@ -131,11 +137,11 @@ func readFile(t *testing.T, p string) string {
 	return string(b)
 }
 
-// TestPerfJudgeStatusDecidesTheTimingCause: a trusted latency breach the judge
+// TestPerfJudgeStatusDecidesTheBudgetVerdict: a trusted latency breach the judge
 // recorded in perf.json is a timing cause on the judge's status 3, and a judge
 // that then fails to write perf.json back exits 1, leaving the same valid
 // "timing_breach": true record behind: a test cause.
-func TestPerfJudgeStatusDecidesTheTimingCause(t *testing.T) {
+func TestPerfJudgeStatusDecidesTheBudgetVerdict(t *testing.T) {
 	dir := t.TempDir()
 	harnessPerf(t, dir, map[string]float64{perf.MetricNowP99Millis: 25})
 	samples := trustedSamples(t, dir, "load-samples-perf.txt")
@@ -143,8 +149,8 @@ func TestPerfJudgeStatusDecidesTheTimingCause(t *testing.T) {
 	if rc != 3 {
 		t.Fatalf("judge on a trusted latency breach: exit %d, want 3 (the budget verdict alone):\n%s", rc, out)
 	}
-	if got := perfUnit(t, dir, rc); got != "timing" {
-		t.Fatalf("judge exit 3 with the breach recorded: cause %q, want timing", got)
+	if got := perfUnit(t, dir, rc); got != "budget" {
+		t.Fatalf("judge exit 3 with the breach recorded: verdict %q, want budget", got)
 	}
 
 	// The same report, judged again with perf.json read-only: the judge reads it,
@@ -162,15 +168,15 @@ func TestPerfJudgeStatusDecidesTheTimingCause(t *testing.T) {
 	if after := readFile(t, path); after != before || !strings.Contains(after, `"timing_breach": true`) {
 		t.Fatalf("perf.json changed or lost its record:\n%s", after)
 	}
-	if got := perfUnit(t, dir, rc); got != "test" {
-		t.Fatalf("judge write error (exit 1) beside a timing_breach record: cause %q, want test", got)
+	if got := perfUnit(t, dir, rc); got != "failed" {
+		t.Fatalf("judge write error (exit 1) beside a timing_breach record: verdict %q, want failed", got)
 	}
 }
 
-// TestPerfJudgeTruncatedWriteIsATestCause: the judge's write cut short by a file
+// TestPerfJudgeTruncatedWriteIsNoBudgetVerdict: the judge's write cut short by a file
 // size limit (the verifier's prlimit probe, here ulimit -f in 512-byte blocks,
 // one block short of the report) is its write-error path: exit 1, a test cause.
-func TestPerfJudgeTruncatedWriteIsATestCause(t *testing.T) {
+func TestPerfJudgeTruncatedWriteIsNoBudgetVerdict(t *testing.T) {
 	full := t.TempDir()
 	harnessPerf(t, full, map[string]float64{perf.MetricLoadErrors: 4})
 	rc, out := runTool(t, full, judge(t), "-dir", full, "-load", trustedSamples(t, full, "load-samples-perf.txt"))
@@ -194,8 +200,8 @@ func TestPerfJudgeTruncatedWriteIsATestCause(t *testing.T) {
 	if got := len(readFile(t, filepath.Join(dir, "perf.json"))); got >= size {
 		t.Fatalf("perf.json is %d bytes, want it cut short of %d", got, size)
 	}
-	if got := perfUnit(t, dir, rc); got != "test" {
-		t.Fatalf("truncated judge write (exit 1): cause %q, want test", got)
+	if got := perfUnit(t, dir, rc); got != "failed" {
+		t.Fatalf("truncated judge write (exit 1): verdict %q, want failed", got)
 	}
 }
 
@@ -219,14 +225,14 @@ func qualityUnit(t *testing.T, dir string, rc int) string {
 	t.Helper()
 	write(t, dir, "quality-gates-rc.txt", "0\n")
 	write(t, dir, "distributed/timing.md", timingHead+row("Quality", "fail", 1, "fail:"+strconv.Itoa(rc)))
-	return causeOf(t, dir)
+	return verdictOf(t, dir)
 }
 
-// TestPkgtimeStatusDecidesTheTimingCause: pkgtime exits 3 for a trusted overrun
+// TestPkgtimeStatusDecidesTheBudgetVerdict: pkgtime exits 3 for a trusted overrun
 // alone, a timing cause. Beside a missing testsuite it exits 1: a test cause,
 // and still one when pkgtime.txt kept only the trusted FAIL line (a record cut
 // before the missing testsuite's line). Beside an unknown load it exits 1 too.
-func TestPkgtimeStatusDecidesTheTimingCause(t *testing.T) {
+func TestPkgtimeStatusDecidesTheBudgetVerdict(t *testing.T) {
 	t.Run("a trusted overrun alone", func(t *testing.T) {
 		dir := t.TempDir()
 		junit, budgets := qualityRecords(t, dir, false)
@@ -234,8 +240,8 @@ func TestPkgtimeStatusDecidesTheTimingCause(t *testing.T) {
 		if rc != 3 {
 			t.Fatalf("pkgtime: exit %d, want 3:\n%s", rc, out)
 		}
-		if got := qualityUnit(t, dir, rc); got != "timing" {
-			t.Fatalf("cause %q, want timing", got)
+		if got := qualityUnit(t, dir, rc); got != "budget" {
+			t.Fatalf("verdict %q, want budget", got)
 		}
 	})
 	t.Run("a trusted overrun beside a missing testsuite, the record cut short", func(t *testing.T) {
@@ -245,8 +251,8 @@ func TestPkgtimeStatusDecidesTheTimingCause(t *testing.T) {
 		if rc != 1 || !strings.Contains(out, "under trusted load") || !strings.Contains(out, "FAIL internal/store: no testsuite") {
 			t.Fatalf("pkgtime: exit %d, want 1 with both FAIL lines:\n%s", rc, out)
 		}
-		if got := qualityUnit(t, dir, rc); got != "test" {
-			t.Fatalf("whole record: cause %q, want test", got)
+		if got := qualityUnit(t, dir, rc); got != "failed" {
+			t.Fatalf("whole record: verdict %q, want failed", got)
 		}
 		// Keep the record only up to its trusted FAIL line, as a write cut short
 		// before the missing testsuite's line would.
@@ -261,8 +267,8 @@ func TestPkgtimeStatusDecidesTheTimingCause(t *testing.T) {
 		if strings.Contains(cut, "no testsuite") || !strings.Contains(cut, "under trusted load") {
 			t.Fatalf("cut record %q", cut)
 		}
-		if got := qualityUnit(t, dir, rc); got != "test" {
-			t.Fatalf("record holding only the trusted FAIL line, pkgtime exit 1: cause %q, want test", got)
+		if got := qualityUnit(t, dir, rc); got != "failed" {
+			t.Fatalf("record holding only the trusted FAIL line, pkgtime exit 1: verdict %q, want failed", got)
 		}
 	})
 	t.Run("an overrun with no samples file", func(t *testing.T) {
@@ -272,8 +278,8 @@ func TestPkgtimeStatusDecidesTheTimingCause(t *testing.T) {
 		if rc != 1 {
 			t.Fatalf("pkgtime: exit %d, want 1:\n%s", rc, out)
 		}
-		if got := qualityUnit(t, dir, rc); got != "test" {
-			t.Fatalf("cause %q, want test", got)
+		if got := qualityUnit(t, dir, rc); got != "failed" {
+			t.Fatalf("verdict %q, want failed", got)
 		}
 	})
 }
@@ -297,11 +303,11 @@ func TestGoexecKeepsTheProgramsStatus(t *testing.T) {
 	}
 }
 
-// TestAUsageOrInputErrorBesideABudgetRecordIsATestCause: each tool exits 2 for a
+// TestAUsageOrInputErrorBesideABudgetRecordIsNoBudgetVerdict: each tool exits 2 for a
 // usage or input error, before it judges anything, and leaves the trusted budget
 // record of an earlier verdict in place. Status 2 is no budget verdict: the unit
 // is a test cause whatever the record beside it says.
-func TestAUsageOrInputErrorBesideABudgetRecordIsATestCause(t *testing.T) {
+func TestAUsageOrInputErrorBesideABudgetRecordIsNoBudgetVerdict(t *testing.T) {
 	// trustedOverrun runs pkgtime on a trusted overrun (exit 3), so dir holds the
 	// trusted FAIL record, and returns the paths and that record.
 	trustedOverrun := func(t *testing.T, dir string) (junit, budgets, samples, rec string) {
@@ -328,8 +334,8 @@ func TestAUsageOrInputErrorBesideABudgetRecordIsATestCause(t *testing.T) {
 		if got := readFile(t, filepath.Join(dir, "pkgtime.txt")); got != rec {
 			t.Fatalf("pkgtime.txt changed to %q, want the trusted record kept", got)
 		}
-		if got := qualityUnit(t, dir, rc); got != "test" {
-			t.Fatalf("pkgtime exit 2 beside a trusted FAIL record: cause %q, want test", got)
+		if got := qualityUnit(t, dir, rc); got != "failed" {
+			t.Fatalf("pkgtime exit 2 beside a trusted FAIL record: verdict %q, want failed", got)
 		}
 	})
 	t.Run("pkgtime given a budgets file that is gone", func(t *testing.T) {
@@ -339,8 +345,8 @@ func TestAUsageOrInputErrorBesideABudgetRecordIsATestCause(t *testing.T) {
 		if rc != 2 {
 			t.Fatalf("pkgtime with no budgets file: exit %d, want 2:\n%s", rc, out)
 		}
-		if got := qualityUnit(t, dir, rc); got != "test" {
-			t.Fatalf("pkgtime exit 2 beside a trusted FAIL record: cause %q, want test", got)
+		if got := qualityUnit(t, dir, rc); got != "failed" {
+			t.Fatalf("pkgtime exit 2 beside a trusted FAIL record: verdict %q, want failed", got)
 		}
 	})
 	t.Run("the judge given a flag it does not know", func(t *testing.T) {
@@ -359,8 +365,8 @@ func TestAUsageOrInputErrorBesideABudgetRecordIsATestCause(t *testing.T) {
 		if after := readFile(t, path); after != before || !strings.Contains(after, `"timing_breach": true`) {
 			t.Fatalf("perf.json changed or lost its record:\n%s", after)
 		}
-		if got := perfUnit(t, dir, rc); got != "test" {
-			t.Fatalf("judge exit 2 beside a timing_breach record: cause %q, want test", got)
+		if got := perfUnit(t, dir, rc); got != "failed" {
+			t.Fatalf("judge exit 2 beside a timing_breach record: verdict %q, want failed", got)
 		}
 	})
 }

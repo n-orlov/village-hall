@@ -6,6 +6,17 @@
 #   ci/shard.sh vitest            # run the Vitest lane, which is not in the plan
 #   ci/shard.sh --dry-run <id>    # print the commands a run makes, run nothing
 #   ci/shard.sh --results <id>    # print the names the run may write in the outdir
+#   ci/shard.sh --only <file> <id>  # run only the shard's tests the file selects,
+#                                 # the failed ones of a second opinion (R6)
+#
+# The file of --only is what `ci/shardmerge -second <id> -select <file>` wrote,
+# by a path relative to the checkout: a line to each Go package (import path,
+# tab, -run pattern), to each scenario (feature file:line) or to each spec file,
+# whose tests are in <file>.part.json. It combines with --dry-run. Give the run
+# a BOARD_CI_OUT of its own, so that the first run's results stay.
+#
+# A failure that is no test's is written to gate-<id>.txt: such a shard gets no
+# second opinion.
 #
 # This runs every kind of the plan: go, features-sqlite, features-postgres and
 # e2e. An e2e shard runs its spec files, or its part of one, without the
@@ -29,13 +40,13 @@
 # node), 3g for a docker one (an 8 GB node, which also holds each shard's
 # Postgres container, outside this limit), and half the node's CPUs, at most 4.
 #
-# `ci/shard.sh --inside <id>` is the half that runs in the container; only this
+# `ci/shard.sh --inside [--only <file>] <id>` is the half that runs in the container; only this
 # script calls it.
 set -eu
 set -f # no word here is ever a file pattern
 
 usage() {
-    echo "usage: ci/shard.sh [--dry-run|--results] <shard id>" >&2
+    echo "usage: ci/shard.sh [--dry-run|--results] [--only <selection file>] <shard id>" >&2
     exit 2
 }
 
@@ -45,6 +56,15 @@ case "${1:-}" in
     --results) mode=results; shift ;;
     --inside) mode=inside; shift ;;
 esac
+only=
+if [ "${1:-}" = --only ]; then
+    [ $# -ge 2 ] || usage
+    only=$2
+    shift 2
+    case "$only" in
+        '' | -* | /* | *[!A-Za-z0-9_./-]*) usage ;;
+    esac
+fi
 [ $# -eq 1 ] || usage
 id=$1
 case "$id" in
@@ -96,13 +116,14 @@ esac
 # all shards can be put in one directory.
 result_names() {
     case "$kind" in
-        go) echo "junit-$id.xml covdata-$id allure-results-$id" ;;
-        features-*) echo "junit-$id.xml junit-$id-serial.xml junit-$id-gotestsum.xml covdata-$id allure-results-$id" ;;
-        e2e) echo "junit-$id.xml junit-$id-partial.xml covdata-$id allure-results-$id playwright-$id e2e-install-$id.log" ;;
+        go) echo "junit-$id.xml covdata-$id allure-results-$id gate-$id.txt" ;;
+        features-*) echo "junit-$id.xml junit-$id-serial.xml junit-$id-gotestsum.xml covdata-$id allure-results-$id gate-$id.txt" ;;
+        e2e) echo "junit-$id.xml junit-$id-partial.xml covdata-$id allure-results-$id playwright-$id e2e-install-$id.log gate-$id.txt" ;;
         vitest) echo "junit-vitest.xml web-coverage" ;;
     esac
     [ "$kind" = vitest ] || echo "web-build-$id.log"
     echo "$id.log"
+    echo "status-$id.txt"
 }
 if [ "$mode" = results ]; then
     for name in $(result_names); do
@@ -130,6 +151,18 @@ esac
 if [ -z "$members" ]; then
     echo "ci/shard.sh: shard $id of $plan lists no member" >&2
     exit 2
+fi
+# A selection stands in for the members, or for a part of a split spec.
+if [ -n "$only" ] && [ "$mode" != results ]; then
+    if [ "$kind" = vitest ] || [ ! -s "$only" ] || { [ "$kind" = e2e ] && [ ! -s "$only.part.json" ]; }; then
+        echo "ci/shard.sh: $only selects no tests of shard $id" >&2
+        exit 2
+    fi
+    if [ "$kind" != go ]; then
+        members=$(tr '\n' ' ' < "$only")
+        members=${members% }
+    fi
+    [ "$kind" != e2e ] || part=yes
 fi
 
 case "$class" in
@@ -171,6 +204,15 @@ part_command() {
     "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.json"
 }
 
+# The `go test` runs of a Go selection, one to a package, as gotestsum's raw
+# command: $1 is the selection, $2 the coverage directory, the rest the flags.
+# shellcheck disable=SC2016 # expanded by the shell it is handed to
+go_selected='file=$1; covdir=$2; shift 2; tab=$(printf "\t"); result=0
+while IFS="$tab" read -r pkg pattern; do
+    go test -json "$@" -run "$pattern" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
+done < "$file"
+exit "$result"'
+
 # test_command <function>: hands the shard's test command, under $outdir, to it.
 test_command() {
     action=$1
@@ -179,9 +221,16 @@ test_command() {
             # Every test of the packages but TestFeatures, whose scenarios are the
             # features shards'. shellcheck: the flags are a space-separated list.
             # shellcheck disable=SC2086
-            set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --packages "$members" \
-                -- -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
-                $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
+            if [ -n "$only" ]; then
+                set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --raw-command \
+                    -- sh -c "$go_selected" go-selected "$only" "$outdir/covdata-$id" \
+                    -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
+                    $go_extra_flags
+            else
+                set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --packages "$members" \
+                    -- -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
+                    $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
+            fi
             ;;
         features-*)
             # shellcheck disable=SC2086
@@ -195,6 +244,8 @@ test_command() {
         e2e)
             # Run from e2e/: a relative outdir (the dry run) is one level up.
             from_sub
+            list=$sub_outdir/playwright-$id/part.json
+            [ -z "$only" ] || list=../$only.part.json
             set --
             for member in $members; do
                 # Playwright takes a file argument as a regular expression on the
@@ -206,7 +257,7 @@ test_command() {
             # e2e/part-reporter.ts keeps the tests of the part E2E_PART holds.
             set -- env -C e2e "E2E_WORKERS=$workers" "E2E_OUT=$sub_outdir/playwright-$id" \
                 "E2E_PARTIAL_JUNIT=$sub_outdir/junit-$id-partial.xml" "GOCOVERDIR=$sub_outdir/covdata-$id" \
-                "E2E_COVERMODE=$covermode" ${part:+"E2E_PART=$sub_outdir/playwright-$id/part.json"} npx playwright test --no-deps "$@"
+                "E2E_COVERMODE=$covermode" ${part:+"E2E_PART=$list"} npx playwright test --no-deps "$@"
             ;;
         vitest)
             from_sub
@@ -234,14 +285,14 @@ if [ "$mode" != inside ]; then
     [ "$cpus" -le 4 ] || cpus=4
     [ "$cpus" -ge 1 ] || cpus=1
     if [ "$mode" = dry ]; then
-        echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside $id"
+        echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside ${only:+--only $only }$id"
         outdir=$out
-        [ -z "$part" ] || part_command show
+        [ -z "$part" ] || [ -n "$only" ] || part_command show
         test_command show
         exit 0
     fi
     export BOARD_CI_CPUS="$cpus" BOARD_CI_MEMORY="$memory"
-    exec ci/run.sh ci/shard.sh --inside "$id"
+    exec ci/run.sh ci/shard.sh --inside ${only:+--only "$only"} "$id"
 fi
 
 # --- in the container ---
@@ -277,6 +328,14 @@ build_web() {
     fi
 }
 
+# gate <what>: a failure that is no test's. The shard fails and gets no second
+# opinion (ci/shardmerge -second).
+gate() {
+    echo "ci/shard.sh: $1"
+    echo "$1" >> "$outdir/gate-$id.txt"
+    result=1
+}
+
 # need_junit <file>: a run that wrote no JUnit file is not green.
 need_junit() {
     if [ ! -s "$1" ]; then
@@ -285,22 +344,27 @@ need_junit() {
     fi
 }
 
-# need_covdata: nor is a run that left no coverage counters.
+# need_covdata: nor is a run that left no coverage counters. A test binary whose
+# tests failed writes none, so it is a failure of its own only when they passed.
 need_covdata() {
     if [ -z "$(find "$outdir/covdata-$id" -type f -name 'covcounters.*' -size +0c)" ]; then
-        echo "ci/shard.sh: the run wrote no coverage data"
-        result=1
+        if [ "$tests_failed" -eq 0 ]; then
+            gate "the run wrote no coverage data"
+        else
+            echo "ci/shard.sh: the run wrote no coverage data"
+        fi
     fi
 }
 
 # run_go: the go and features kinds.
 run_go() {
     mkdir -p "$outdir/covdata-$id" "$outdir/allure-results-$id"
-    test_command run_it || result=1
+    test_command run_it || tests_failed=1
+    [ "$tests_failed" -eq 0 ] || result=1
     if [ "$kind" = go ]; then
         junit=$outdir/junit-$id.xml
         if [ -s "$junit" ]; then
-            go run ./ci/junit2allure -group unit -o "$outdir/allure-results-$id" "$junit" || result=1
+            go run ./ci/junit2allure -group unit -o "$outdir/allure-results-$id" "$junit" || gate "the Allure results could not be written"
         fi
     else
         junit=$outdir/junit-$id-gotestsum.xml
@@ -316,14 +380,15 @@ run_e2e() {
         return
     fi
     mkdir -p "$outdir/playwright-$id" "$outdir/covdata-$id"
-    if [ -n "$part" ]; then
+    if [ -n "$part" ] && [ -z "$only" ]; then
         if ! part_command run_it || [ ! -s "$outdir/playwright-$id/part.json" ]; then
             echo "ci/shard.sh: ci/shardplan wrote no titles for the part $id"
             result=1
             return
         fi
     fi
-    test_command run_it || result=1
+    test_command run_it || tests_failed=1
+    [ "$tests_failed" -eq 0 ] || result=1
     if [ -f "$outdir/playwright-$id/junit.xml" ]; then
         cp "$outdir/playwright-$id/junit.xml" "$outdir/junit-$id.xml"
         # The run ended, so the complete file stands in for the partial one.
@@ -353,14 +418,19 @@ run_vitest() {
 run_shard() {
     echo "ci/shard.sh: shard $id ($kind, $class): $members"
     result=0
+    tests_failed=0
     case "$kind" in
         vitest) run_vitest ;;
         e2e) if build_web; then run_e2e; else result=1; fi ;;
         *) if build_web; then run_go; else result=1; fi ;;
     esac
+    # ci/shard-merge.sh counts a shard as passed on this word alone: a run that
+    # was cut before it ended leaves none.
     if [ "$result" -eq 0 ]; then
+        echo green > "$outdir/status-$id.txt"
         echo "ci/shard.sh: shard $id is green"
     else
+        echo failed > "$outdir/status-$id.txt"
         echo "ci/shard.sh: shard $id failed"
     fi
     return "$result"

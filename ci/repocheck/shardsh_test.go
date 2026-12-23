@@ -298,9 +298,11 @@ func TestShardRunWritesItsOwnNamesAndItsStatus(t *testing.T) {
 				t.Errorf("%s wrote no %s: %v", id, want, written)
 			}
 		}
+		shardVerdict(t, out, id, "green")
 		if _, status := runShard(t, dir, stubs, []string{"STUB_STATUS=1"}, "--inside", id); status != 1 {
 			t.Errorf("%s: exit %d when the tests fail, want 1", id, status)
 		}
+		shardVerdict(t, out, id, "failed")
 		if _, status := runShard(t, dir, stubs, []string{"STUB_NO_COVER=1"}, "--inside", id); status != 1 {
 			t.Errorf("%s: exit %d when the run wrote no coverage data, want 1", id, status)
 		}
@@ -409,9 +411,11 @@ func TestShardRunE2EAndVitest(t *testing.T) {
 				t.Errorf("%s wrote no %s: %v", id, name, written)
 			}
 		}
+		shardVerdict(t, out, id, "green")
 		if _, status := runShard(t, dir, stubs, []string{"STUB_STATUS=1"}, "--inside", id); status != 1 {
 			t.Errorf("%s: exit %d when the tests fail, want 1", id, status)
 		}
+		shardVerdict(t, out, id, "failed")
 		if id == "vitest" {
 			if _, status := runShard(t, dir, stubs, []string{"STUB_NO_COVER=1"}, "--inside", id); status != 1 {
 				t.Errorf("vitest: exit %d when the run wrote no coverage, want 1", status)
@@ -440,6 +444,15 @@ func TestShardRunE2EAndVitest(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(out, "junit-"+id+".xml")); err == nil {
 			t.Errorf("%s: a cut run kept an earlier run's JUnit file", id)
 		}
+	}
+}
+
+// shardVerdict checks the word ci/shard-merge.sh counts a shard by.
+func shardVerdict(t *testing.T, out, id, want string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(out, "status-"+id+".txt"))
+	if err != nil || string(got) != want+"\n" {
+		t.Errorf("%s: status file %q (%v), want %s", id, got, err, want)
 	}
 }
 

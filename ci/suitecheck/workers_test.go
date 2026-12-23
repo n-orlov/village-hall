@@ -1,11 +1,13 @@
-// workers_test.go pins where the Playwright worker count lives (task 010, R6):
-// defined once, as E2E_WORKERS in the Jenkinsfile, at most 3; exported as
-// BOARD_E2E_WORKERS, documented in and checked by ci/suite.sh, which hands it
-// to Playwright as E2E_WORKERS; and read, never spelled out, by
-// e2e/playwright.config.ts.
+// workers_test.go pins where the Playwright worker count lives (task 010, R6;
+// R3 and R4): in the pipeline each e2e shard's count is the plan's
+// (ci/shards.json, written by ci/shardplan), at most 3, and the Jenkinsfile
+// sets none of its own; a local run of ci/suite.sh takes BOARD_E2E_WORKERS and
+// hands it to Playwright as E2E_WORKERS; e2e/playwright.config.ts reads it and
+// never spells out a number.
 package suitecheck
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -18,41 +20,56 @@ import (
 
 const maxE2EWorkers = 3
 
-var (
-	workersField   = regexp.MustCompile(`(?m)^@Field\s+(?:final\s+)?(?:int|Integer)\s+E2E_WORKERS\s*=\s*(\S+?)\s*$`)
-	workersExport  = regexp.MustCompile(`(?m)^\s*env\.BOARD_E2E_WORKERS\s*=\s*(.*)$`)
-	workersSetting = regexp.MustCompile(`(?m)^\s*workers\s*:\s*([^,\n]*)`)
-)
+var workersSetting = regexp.MustCompile(`(?m)^\s*workers\s*:\s*([^,\n]*)`)
 
-// e2eWorkersProblem returns "" when the worker count is defined once, within
-// the limit, and only read elsewhere, otherwise what is wrong. jenkinsfile,
-// suite and config are the texts of the Jenkinsfile, ci/suite.sh and
-// e2e/playwright.config.ts.
-func e2eWorkersProblem(jenkinsfile, suite, config string) string {
-	fields := workersField.FindAllStringSubmatch(jenkinsfile, -1)
-	if len(fields) != 1 {
-		return "the Jenkinsfile must define E2E_WORKERS exactly once, as an int @Field (found " + strconv.Itoa(len(fields)) + ")"
+// planWorkersProblem returns "" when every e2e shard of the plan has a worker
+// count from 1 to the limit and no other shard has one.
+func planWorkersProblem(plan string) string {
+	var p struct {
+		Shards []struct {
+			ID      string `json:"id"`
+			Kind    string `json:"kind"`
+			Workers int    `json:"workers"`
+		} `json:"shards"`
 	}
-	n, err := strconv.Atoi(fields[0][1])
-	if err != nil {
-		return "E2E_WORKERS is '" + fields[0][1] + "', not a number literal"
+	if err := json.Unmarshal([]byte(plan), &p); err != nil {
+		return "ci/shards.json does not read: " + err.Error()
 	}
-	if n < 1 || n > maxE2EWorkers {
-		return "E2E_WORKERS is " + strconv.Itoa(n) + ": the Playwright worker count is 1 to " + strconv.Itoa(maxE2EWorkers) + " on int21h-ws"
+	specs := 0
+	for _, s := range p.Shards {
+		if s.Kind != "e2e" {
+			if s.Workers != 0 {
+				return "shard " + s.ID + " runs no Playwright and names a worker count"
+			}
+			continue
+		}
+		specs++
+		if s.Workers < 1 || s.Workers > maxE2EWorkers {
+			return "shard " + s.ID + " has " + strconv.Itoa(s.Workers) + " Playwright workers: the count is 1 to " + strconv.Itoa(maxE2EWorkers)
+		}
 	}
-	exports := workersExport.FindAllStringSubmatch(jenkinsfile, -1)
-	if len(exports) != 1 || !strings.Contains(exports[0][1], "E2E_WORKERS") {
-		return "the Jenkinsfile must export BOARD_E2E_WORKERS once, from E2E_WORKERS"
+	if specs == 0 {
+		return "ci/shards.json has no e2e shard"
 	}
+	return ""
+}
+
+// e2eWorkersProblem returns "" when the worker count comes from the plan in the
+// pipeline, from BOARD_E2E_WORKERS in ci/suite.sh and is only read elsewhere,
+// otherwise what is wrong. The texts are those of the Jenkinsfile, ci/suite.sh,
+// e2e/playwright.config.ts and ci/shards.json.
+func e2eWorkersProblem(jenkinsfile, suite, config, plan string) string {
 	var jfCode []string
 	for _, l := range strings.Split(jenkinsfile, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(l), "//") {
 			jfCode = append(jfCode, l)
 		}
 	}
-	code := strings.Join(jfCode, "\n")
-	if strings.Count(code, "BOARD_E2E_WORKERS") != strings.Count(code, "env.BOARD_E2E_WORKERS") {
-		return "the Jenkinsfile sets BOARD_E2E_WORKERS somewhere other than its one export"
+	if strings.Contains(strings.Join(jfCode, "\n"), "E2E_WORKERS") {
+		return "the Jenkinsfile sets a Playwright worker count of its own beside the plan's"
+	}
+	if problem := planWorkersProblem(plan); problem != "" {
+		return problem
 	}
 	var header []string
 	for _, l := range strings.Split(suite, "\n") {
@@ -87,7 +104,7 @@ func e2eWorkersProblem(jenkinsfile, suite, config string) string {
 	return ""
 }
 
-func readWorkersInputs(t *testing.T) (jenkinsfile, suite, config string) {
+func readWorkersInputs(t *testing.T) (jenkinsfile, suite, config, plan string) {
 	t.Helper()
 	root, err := repositoryRoot()
 	if err != nil {
@@ -100,13 +117,13 @@ func readWorkersInputs(t *testing.T) (jenkinsfile, suite, config string) {
 		}
 		return string(raw)
 	}
-	return read("Jenkinsfile"), read("ci/suite.sh"), read("e2e/playwright.config.ts")
+	return read("Jenkinsfile"), read("ci/suite.sh"), read("e2e/playwright.config.ts"), read("ci/shards.json")
 }
 
 // TestE2EWorkerCountHasOneSourceAndAtMostThree pins the real files.
 func TestE2EWorkerCountHasOneSourceAndAtMostThree(t *testing.T) {
-	jf, suite, cfg := readWorkersInputs(t)
-	if problem := e2eWorkersProblem(jf, suite, cfg); problem != "" {
+	jf, suite, cfg, plan := readWorkersInputs(t)
+	if problem := e2eWorkersProblem(jf, suite, cfg, plan); problem != "" {
 		t.Error(problem)
 	}
 }
@@ -114,34 +131,27 @@ func TestE2EWorkerCountHasOneSourceAndAtMostThree(t *testing.T) {
 // TestE2EWorkerCountProblemFlagsDoctoredFiles shows the pin fails on a count of
 // 4 and on a config that spells out its own number.
 func TestE2EWorkerCountProblemFlagsDoctoredFiles(t *testing.T) {
-	jf, suite, cfg := readWorkersInputs(t)
-	field := workersField.FindString(jf)
-	if field == "" {
-		t.Fatal("no E2E_WORKERS field in the Jenkinsfile to doctor")
-	}
+	jf, suite, cfg, plan := readWorkersInputs(t)
 	swap := func(text, old, repl string) string {
 		if !strings.Contains(text, old) {
 			t.Fatalf("doctoring needs %q in the text", old)
 		}
 		return strings.Replace(text, old, repl, 1)
 	}
-	field4 := regexp.MustCompile(`=\s*\S+\s*$`).ReplaceAllString(field, "= 4")
-	cases := map[string]struct{ jf, suite, cfg string }{
-		"a count of 4":                  {swap(jf, field, field4), suite, cfg},
-		"a count of 0":                  {swap(jf, field, regexp.MustCompile(`=\s*\S+\s*$`).ReplaceAllString(field, "= 0")), suite, cfg},
-		"a second definition":           {jf + "\n" + field + "\n", suite, cfg},
-		"no export":                     {swap(jf, "env.BOARD_E2E_WORKERS", "env.BOARD_OTHER"), suite, cfg},
-		"a literal export":              {swap(jf, `env.BOARD_E2E_WORKERS = "${E2E_WORKERS}"`, `env.BOARD_E2E_WORKERS = '2'`), suite, cfg},
-		"an undocumented header":        {jf, strings.ReplaceAll(suite, "# BOARD_E2E_WORKERS (task 010", "# E2E workers (task 010"), cfg},
-		"a --workers flag":              {jf, swap(suite, "npx playwright test)", "npx playwright test --workers=2)"), cfg},
-		"a hard-coded config of 2":      {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: 2,")},
-		"a hard-coded config of 4":      {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: 4,")},
-		"a conditional config":          {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: process.env.CI ? 3 : e2eWorkers,")},
-		"a second workers":              {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: e2eWorkers,\n  workers: 1,")},
-		"a config that ignores the env": {jf, suite, strings.ReplaceAll(cfg, "process.env.E2E_WORKERS", "process.env.OTHER")},
+	cases := map[string]struct{ jf, suite, cfg, plan string }{
+		"a shard of 4 workers":          {jf, suite, cfg, swap(plan, `"workers": 1`, `"workers": 4`)},
+		"a shard of no count":           {jf, suite, cfg, swap(plan, `"workers": 1`, `"workers": 0`)},
+		"a count in the Jenkinsfile":    {jf + "\nenv.BOARD_E2E_WORKERS = '2'\n", suite, cfg, plan},
+		"an undocumented header":        {jf, strings.ReplaceAll(suite, "# BOARD_E2E_WORKERS (task 010", "# E2E workers (task 010"), cfg, plan},
+		"a --workers flag":              {jf, swap(suite, "npx playwright test)", "npx playwright test --workers=2)"), cfg, plan},
+		"a hard-coded config of 2":      {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: 2,"), plan},
+		"a hard-coded config of 4":      {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: 4,"), plan},
+		"a conditional config":          {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: process.env.CI ? 3 : e2eWorkers,"), plan},
+		"a second workers":              {jf, suite, swap(cfg, "workers: e2eWorkers,", "workers: e2eWorkers,\n  workers: 1,"), plan},
+		"a config that ignores the env": {jf, suite, strings.ReplaceAll(cfg, "process.env.E2E_WORKERS", "process.env.OTHER"), plan},
 	}
 	for name, c := range cases {
-		if problem := e2eWorkersProblem(c.jf, c.suite, c.cfg); problem == "" {
+		if problem := e2eWorkersProblem(c.jf, c.suite, c.cfg, c.plan); problem == "" {
 			t.Errorf("%s: the pin accepts it", name)
 		}
 	}

@@ -57,20 +57,23 @@ func goFetch(lines ...string) string {
 const okLines = "ok  \tgithub.com/n-orlov/village-hall/ci/cause\t12.301s\n" +
 	"?   \tgithub.com/n-orlov/village-hall/cmd/board\t[no test files]\n"
 
-// stability is the records of the Stability runs unit, its row fail:1, with one
-// run directory per log as ci/stability.sh leaves it under
+// stability is the records of the units Stability 1 to <n>, one a log, each with
+// the run directory ci/stability.sh leaves it under
 // ci-results/stability/run-<i>/ (TMPDIR there): run-1.log, go test's output,
 // and summary.log with the verdict and the tally. An empty log is a run that
-// passed.
+// passed, its unit's row too.
 func stability(logs ...string) map[string]string {
 	files := map[string]string{
-		"distributed/timing.md": timingHead + row("Suite", "pass", 1, "pass") + row("Stability runs", "fail", 1, "fail:1"),
+		"distributed/timing.md": timingHead + row("Suite", "pass", 1, "pass"),
 	}
 	for i, log := range logs {
 		d := "stability/run-" + strconv.Itoa(i+1) + "/board-stability.Ab3xQ" + strconv.Itoa(i) + "/"
 		verdict, tally := "PASS (exit 0)", "1/1 passed"
 		if log != "" {
 			verdict, tally = "FAIL (exit 1)", "0/1 passed"
+			files["distributed/timing.md"] += row("Stability "+strconv.Itoa(i+1), "fail", 1, "fail:1")
+		} else {
+			files["distributed/timing.md"] += row("Stability "+strconv.Itoa(i+1), "pass", 1, "pass")
 		}
 		run := okLines + log
 		files[d+"run-1.log"] = run
@@ -81,7 +84,7 @@ func stability(logs ...string) map[string]string {
 }
 
 // TestCauseFetchFailureInAStabilityRun: a stability run whose only failing test
-// failed on a dependency fetch the network broke is infra; a failure of
+// failed on a dependency fetch the network broke is infrastructure; a failure of
 // another kind keeps test beside it.
 func TestCauseFetchFailureInAStabilityRun(t *testing.T) {
 	cases := map[string]struct {
@@ -89,63 +92,71 @@ func TestCauseFetchFailureInAStabilityRun(t *testing.T) {
 		want  string
 	}{
 		// village-hall #53: all three runs failed on the npm reset alone.
-		"#53, npm ECONNRESET in every run":               {stability(npmReset, npmReset, npmReset), "infra"},
-		"npm ECONNRESET in one run, the others pass":     {stability("", npmReset, ""), "infra"},
-		"npm ECONNRESET beside another test's assertion": {stability(strings.Replace(npmReset, "FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t293.719s\n", "", 1)+assertion, npmReset, npmReset), "test, infra"},
-		"npm ECONNRESET, another run's assertion":        {stability(npmReset, assertion, npmReset), "test, infra"},
+		"#53, npm ECONNRESET in every run":               {stability(npmReset, npmReset, npmReset), "infrastructure"},
+		"npm ECONNRESET in one run, the others pass":     {stability("", npmReset, ""), "infrastructure"},
+		"npm ECONNRESET beside another test's assertion": {stability(strings.Replace(npmReset, "FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t293.719s\n", "", 1)+assertion, npmReset, npmReset), "test, infrastructure"},
+		"npm ECONNRESET, another run's assertion":        {stability(npmReset, assertion, npmReset), "test, infrastructure"},
 		"a genuine failure that says network in prose":   {stability(prose, prose, prose), "test"},
 		"a genuine assertion":                            {stability(assertion, "", ""), "test"},
-		"npm ETIMEDOUT":                                  {stability(strings.Replace(npmReset, "code ECONNRESET", "code ETIMEDOUT", 1)), "infra"},
-		"npm EAI_AGAIN, older npm":                       {stability(strings.ReplaceAll(strings.Replace(npmReset, "code ECONNRESET", "code EAI_AGAIN", 1), "npm error", "npm ERR!")), "infra"},
+		"npm ETIMEDOUT":                                  {stability(strings.Replace(npmReset, "code ECONNRESET", "code ETIMEDOUT", 1)), "infrastructure"},
+		"npm EAI_AGAIN, older npm":                       {stability(strings.ReplaceAll(strings.Replace(npmReset, "code ECONNRESET", "code EAI_AGAIN", 1), "npm error", "npm ERR!")), "infrastructure"},
 		"npm registry E503": {stability("--- FAIL: TestPrettier (40.00s)\n    fixtures_test.go:133: npm ci in web/: exit 1\n" +
 			"        npm error code E503\n        npm error 503 Service Unavailable - GET http://npm-cache.lan:4873/eslint\n" +
-			"FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t41.000s\n"), "infra"},
+			"FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t41.000s\n"), "infrastructure"},
 		"npm E404 is a test": {stability("--- FAIL: TestPrettier (40.00s)\n    fixtures_test.go:133: npm ci in web/: exit 1\n" +
 			"        npm error code E404\n        npm error 404 Not Found - GET http://npm-cache.lan:4873/eslintt\n" +
 			"FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t41.000s\n"), "test"},
 		// The Go module proxy and checksum database.
 		"go proxy 502": {stability(goFetch(
-			"go: golang.org/x/mod@v0.21.0: reading http://goproxy.lan:3000/golang.org/x/mod/@v/v0.21.0.zip: 502 Bad Gateway")), "infra"},
+			"go: golang.org/x/mod@v0.21.0: reading http://goproxy.lan:3000/golang.org/x/mod/@v/v0.21.0.zip: 502 Bad Gateway")), "infrastructure"},
 		"go proxy dial i/o timeout": {stability(goFetch(
-			`go: golang.org/x/mod@v0.21.0: Get "https://proxy.golang.org/golang.org/x/mod/@v/v0.21.0.mod": dial tcp 142.250.180.17:443: i/o timeout`)), "infra"},
+			`go: golang.org/x/mod@v0.21.0: Get "https://proxy.golang.org/golang.org/x/mod/@v/v0.21.0.mod": dial tcp 142.250.180.17:443: i/o timeout`)), "infrastructure"},
 		"go proxy connection reset": {stability(goFetch(
-			`go: golang.org/x/mod@v0.21.0: Get "http://goproxy.lan:3000/golang.org/x/mod/@v/v0.21.0.zip": read tcp 10.0.0.2:51234->10.0.0.3:3000: read: connection reset by peer`)), "infra"},
+			`go: golang.org/x/mod@v0.21.0: Get "http://goproxy.lan:3000/golang.org/x/mod/@v/v0.21.0.zip": read tcp 10.0.0.2:51234->10.0.0.3:3000: read: connection reset by peer`)), "infrastructure"},
 		"go checksum database TLS handshake timeout": {stability(goFetch(
-			`verifying golang.org/x/mod@v0.21.0: golang.org/x/mod@v0.21.0: Get "https://sum.golang.org/lookup/golang.org/x/mod@v0.21.0": net/http: TLS handshake timeout`)), "infra"},
+			`verifying golang.org/x/mod@v0.21.0: golang.org/x/mod@v0.21.0: Get "https://sum.golang.org/lookup/golang.org/x/mod@v0.21.0": net/http: TLS handshake timeout`)), "infrastructure"},
 		"go checksum database 504": {stability(goFetch(
-			"verifying golang.org/x/mod@v0.21.0/go.mod: golang.org/x/mod@v0.21.0/go.mod: reading https://sum.golang.org/lookup/golang.org/x/mod@v0.21.0: 504 Gateway Timeout")), "infra"},
+			"verifying golang.org/x/mod@v0.21.0/go.mod: golang.org/x/mod@v0.21.0/go.mod: reading https://sum.golang.org/lookup/golang.org/x/mod@v0.21.0: 504 Gateway Timeout")), "infrastructure"},
 		"go proxy 404 is a test": {stability(goFetch(
 			"go: golang.org/x/mod@v9.9.9: reading http://goproxy.lan:3000/golang.org/x/mod/@v/v9.9.9.info: 404 Not Found")), "test"},
 		"go proxy fetch beside a build error": {stability(goFetch(
 			`go: golang.org/x/mod@v0.21.0: Get "https://proxy.golang.org/golang.org/x/mod/@v/v0.21.0.mod": dial tcp 142.250.180.17:443: i/o timeout`) +
 			"# github.com/n-orlov/village-hall/internal/store\ninternal/store/store.go:12:2: undefined: x\n" +
-			"FAIL\tgithub.com/n-orlov/village-hall/internal/store [build failed]\n"), "test, infra"},
+			"FAIL\tgithub.com/n-orlov/village-hall/internal/store [build failed]\n"), "test, infrastructure"},
 		// A parent test with no output of its own fails because its subtest did.
 		"npm reset in a subtest": {stability("--- FAIL: TestFixtures (60.00s)\n    --- FAIL: TestFixtures/eslint (60.00s)\n" +
 			"        fixtures_test.go:133: npm ci in web/: exit 1\n            npm error code ECONNREFUSED\n" +
-			"FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t61.000s\n"), "infra"},
-		"npm reset, then a panic": {stability(strings.Replace(npmReset, "FAIL\nFAIL", "panic: test timed out after 25m0s\nFAIL", 1)), "test, infra"},
+			"FAIL\nFAIL\tgithub.com/n-orlov/village-hall/ci/lintcheck\t61.000s\n"), "infrastructure"},
+		"npm reset, then a panic": {stability(strings.Replace(npmReset, "FAIL\nFAIL", "panic: test timed out after 25m0s\nFAIL", 1)), "test, infrastructure"},
 		"a package that failed with no failing test": {stability(npmReset +
-			"FAIL\tgithub.com/n-orlov/village-hall/internal/store\t0.020s\n"), "test, infra"},
+			"FAIL\tgithub.com/n-orlov/village-hall/internal/store\t0.020s\n"), "test, infrastructure"},
 		"a failed run with no test named": {stability("ci/run.sh: docker: Cannot connect to the Docker daemon\n"), "test"},
 		"a run directory with no summary": {func() map[string]string {
 			f := stability(npmReset)
 			f["stability/run-2/.keep"] = ""
+			f["distributed/timing.md"] += row("Stability 2", "fail", 1, "fail:1")
 			return f
-		}(), "test, infra"},
+		}(), "test, infrastructure"},
 		"a summary with no tally": {func() map[string]string {
 			f := stability(npmReset)
 			f["stability/run-2/board-stability.cut/summary.log"] = "=== RUN 1 ===\n"
+			f["distributed/timing.md"] += row("Stability 2", "fail", 1, "fail:1")
 			return f
-		}(), "test, infra"},
+		}(), "test, infrastructure"},
 		"no stability records": {map[string]string{
-			"distributed/timing.md": timingHead + row("Stability runs", "fail", 1, "fail:1"),
+			"distributed/timing.md": timingHead + row("Stability 1", "fail", 1, "fail:1"),
 		}, "test"},
-		"a fetch failure beside a flaky list": {func() map[string]string {
+		// Each unit is explained by its own run's records alone.
+		"another run's records explain nothing": {func() map[string]string {
+			f := stability(npmReset)
+			f["distributed/timing.md"] += row("Stability 2", "fail", 1, "fail:1")
+			return f
+		}(), "test, infrastructure"},
+		"a fetch failure beside a flaky list, which is no cause": {func() map[string]string {
 			f := stability(npmReset)
 			f["flaky-go.txt"] = "TestSomething\n"
 			return f
-		}(), "flaky, infra"},
+		}(), "infrastructure"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -200,22 +211,61 @@ func TestCauseFetchFailureInTheSuite(t *testing.T) {
 		want  string
 	}{
 		"npm reset alone": {suite("fail:1", "error: Go package matrix\n",
-			goJUnit(t, [2]string{lint, npm}, [2]string{srv, ""})), "infra"},
+			goJUnit(t, [2]string{lint, npm}, [2]string{srv, ""})), "infrastructure"},
 		"go proxy dial timeout alone": {suite("fail:1", "error: Go package matrix\n",
-			goJUnit(t, [2]string{"github.com/n-orlov/village-hall/ci/goexec :: TestBuildsTheFixture", goNet})), "infra"},
+			goJUnit(t, [2]string{"github.com/n-orlov/village-hall/ci/goexec :: TestBuildsTheFixture", goNet})), "infrastructure"},
 		"npm reset beside an assertion": {suite("fail:1", "error: Go package matrix\n",
-			goJUnit(t, [2]string{lint, npm}, [2]string{srv, assertion})), "test, infra"},
+			goJUnit(t, [2]string{lint, npm}, [2]string{srv, assertion})), "test, infrastructure"},
 		"a genuine failure that says network in prose": {suite("fail:1", "error: Go package matrix\n",
 			goJUnit(t, [2]string{srv, prose})), "test"},
 		"npm reset beside a Vitest failure": {suite("fail:1", "error: Vitest\nerror: Go package matrix\n",
-			goJUnit(t, [2]string{lint, npm})), "test, infra"},
+			goJUnit(t, [2]string{lint, npm})), "test, infrastructure"},
 		"npm reset, the Suite cut by its bound": {suite("fail:timeout", "error: Go package matrix\n",
-			goJUnit(t, [2]string{lint, npm})), "test"},
+			goJUnit(t, [2]string{lint, npm})), "timeout"},
 		"npm reset, no suite-failures record": {func() map[string]string {
 			f := suite("fail:1", "", goJUnit(t, [2]string{lint, npm}))
 			delete(f, "suite-failures.txt")
 			return f
-		}(), "test, infra"},
+		}(), "test, infrastructure"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := derive(t, c.files); got != c.want {
+				t.Fatalf("derived cause %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestCauseFetchFailureInAGoShard: a go shard of the pipeline is its packages'
+// Go tests, so a failing test of its junit that failed on a dependency fetch is
+// infrastructure, and anything else beside it keeps test.
+func TestCauseFetchFailureInAGoShard(t *testing.T) {
+	const lint = "github.com/n-orlov/village-hall/ci/lintcheck :: TestESLintFailsOnAPlantedViolation"
+	const srv = "github.com/n-orlov/village-hall/internal/server :: TestCreateTask"
+	npm := "=== RUN   TestESLintFailsOnAPlantedViolation\n" + strings.Split(npmReset, "FAIL\n")[0]
+	shard := func(outcome, junit, gate string) map[string]string {
+		files := map[string]string{
+			"distributed/timing.md": timingHead + row("go-02", "fail", 1, outcome) + row("go-01", "pass", 1, "pass"),
+			"junit-go-02.xml":       junit,
+			// The merged report holds every shard's failures: a shard reads its own.
+			"junit-go.xml": goJUnit(t, [2]string{srv, assertion}),
+		}
+		if gate != "" {
+			files["gate-go-02.txt"] = gate
+		}
+		return files
+	}
+	cases := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"npm reset alone":               {shard("fail:1", goJUnit(t, [2]string{lint, npm}, [2]string{srv, ""}), ""), "infrastructure"},
+		"npm reset beside an assertion": {shard("fail:1", goJUnit(t, [2]string{lint, npm}, [2]string{srv, assertion}), ""), "test, infrastructure"},
+		"npm reset beside a gate":       {shard("fail:1", goJUnit(t, [2]string{lint, npm}), "the run wrote no coverage data\n"), "gate, infrastructure"},
+		"an assertion":                  {shard("fail:1", goJUnit(t, [2]string{srv, assertion}), ""), "test"},
+		"no JUnit file":                 {shard("fail:1", "", ""), "test"},
+		"cut by its bound":              {shard("fail:timeout", goJUnit(t, [2]string{lint, npm}), ""), "timeout"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

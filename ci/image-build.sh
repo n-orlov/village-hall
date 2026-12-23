@@ -14,8 +14,8 @@
 # The Jenkins agent's docker has no buildx and no multi-platform builder, so
 # this fetches the buildx plugin from a digest-pinned image and runs a
 # digest-pinned BuildKit container for the duration of the build. On the
-# Jenkins agent, outside ci/run.sh (it needs the docker CLI), in the Quality
-# stage.
+# Jenkins agent, outside ci/run.sh (it needs the docker CLI), in the Image build
+# lane.
 #
 # The web UI is built once per CI build (ci/web-build.sh, the Jenkins Web UI unit).
 # When internal/webui/dist holds that build (the marker ci/web-build.sh leaves
@@ -24,7 +24,7 @@
 # embeds the stashed UI and no web build runs. Without the marker (a standalone
 # run) the Dockerfile builds the UI itself, so a stale dist is never embedded.
 #
-# BOARD_CI_CPUS=<n> (the Jenkinsfile sets it on the Image unit, as it does for
+# BOARD_CI_CPUS=<n> (the Jenkinsfile sets it on the Image build lane, as it does for
 # ci/run.sh) caps the BuildKit container at n CPUs (cpu-quota over a 100 ms
 # period), so the two cross-compiles of the Dockerfile cannot run the agent's
 # load past 12 (R6); unset or empty: no cap. It is also passed to the Dockerfile

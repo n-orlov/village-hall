@@ -95,16 +95,16 @@ func TestMutationScriptWithoutAnAttemptLabelPassesNoOtherBoardVariable(t *testin
 func TestJenkinsfileMutationUnitRunsUnderTheAttemptRunID(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	for _, want := range []string{
-		`withEnv(["RALPHD_RUN_ID=${runId}"`,
-		"docker ps -aq --filter label=ralphd.run=${runId}",
+		`withEnv(["RALPHD_RUN_ID=${a.runId}"`,
+		"docker ps -aq --filter label=ralphd.run=${a.runId}",
 		"docker rm -f \\$ids",
 	} {
 		if !strings.Contains(jf, want) {
 			t.Errorf("Jenkinsfile lacks %s", want)
 		}
 	}
-	if !strings.Contains(jf, " ci/run.sh ci/mutation.sh ci-results/mutation ci/quality.json all") {
-		t.Error("the Mutation unit no longer runs ci/mutation.sh through ci/run.sh")
+	if !strings.Contains(jf, " ci/run.sh ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'") {
+		t.Error("the mutation units no longer run ci/mutation.sh through ci/run.sh")
 	}
 }
 

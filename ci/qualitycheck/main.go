@@ -206,12 +206,16 @@ func enabledGates(cfg config, configPath, profilePath string) []gateRunner {
 	var gates []gateRunner
 	if cfg.Crap.Enabled {
 		gates = append(gates, gateRunner{name: "crap", run: func() (bool, string, error) {
-			return runCrapGate(profilePath, cfg.Crap.Ceiling)
+			return profileGate("crap", profilePath, func() (bool, string, error) {
+				return runCrapGate(profilePath, cfg.Crap.Ceiling)
+			})
 		}})
 	}
 	if cfg.Coverage.Enabled {
 		gates = append(gates, gateRunner{name: "coverage", run: func() (bool, string, error) {
-			return runCoverageGate(configPath, profilePath)
+			return profileGate("coverage", profilePath, func() (bool, string, error) {
+				return runCoverageGate(configPath, profilePath)
+			})
 		}})
 	}
 	if cfg.Trivy.Enabled {
@@ -376,6 +380,38 @@ func goRunTool(pkg string, args ...string) (text string, exitCode int, err error
 		text = exitStatusLineRe.ReplaceAllString(text, "")
 	}
 	return text, exitCode, nil
+}
+
+// coverageLost is the file ci/shardmerge leaves beside the merged profile,
+// naming the shards whose coverage the profile lacks.
+const coverageLost = "coverage-missing.txt"
+
+// profileGate runs a gate over the merged coverage profile, which the go and
+// features shards of ci/shards.json make. A gate whose input a failed shard
+// left missing fails naming the shard: with no profile at all it has nothing to
+// run over, and with a part of one its own output follows. Either way it is the
+// gate that fails, never the run: the other gates still report.
+func profileGate(name, profilePath string, gate func() (bool, string, error)) (bool, string, error) {
+	if profilePath == "" {
+		return gate()
+	}
+	lost := strings.Join(strings.Fields(readTrimmed(filepath.Join(filepath.Dir(profilePath), coverageLost))), ", ")
+	producer := "the go and features shards of ci/shards.json (merged by ci/shard-merge.sh)"
+	if lost != "" {
+		producer = "the lane of shard " + lost + ", which failed or was cut off,"
+	}
+	if _, err := os.Stat(profilePath); errors.Is(err, os.ErrNotExist) {
+		return inputMissing(name, producer, []string{profilePath})
+	}
+	ok, out, err := gate()
+	if lost == "" {
+		return ok, out, err
+	}
+	if err != nil {
+		out += err.Error() + "\n"
+	}
+	return false, fmt.Sprintf("%s gate: FAILED, input missing: the coverage of shard %s\n"+
+		"what to do: fix that lane (it failed or was cut off); what the gate says of the part there is follows.\n%s", name, lost, out), nil
 }
 
 // runCoverageGate shells out to ci/covgate, which reads the thresholds from

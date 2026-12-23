@@ -80,13 +80,14 @@ pulls, serves both.
 - `docker manifest` reaches the registry from the docker CLI, over HTTPS with a
   certificate the node trusts, whatever the daemon's insecure registries are.
 
-The pipeline does not run this step yet. `ci/repocheck/imagepublish_test.go` runs
-the script against a stub `docker`.
+The pipeline runs it before the map, on one node of each architecture ("The map"),
+with the registry's password bound as for a pull; a failed publish costs no build.
+`ci/repocheck/imagepublish_test.go` runs the script against a stub `docker`.
 
 ## The shard plan
 
 `ci/shards.json` lists the shards the test suite is cut into; `ci/shard.sh` runs
-one (below). Nothing in the pipeline runs them yet. Each shard has:
+one (below). The pipeline starts one unit to each ("The map"). Each shard has:
 
 - `id`: its kind and a number, such as `go-01`;
 - `kind`: `go`, `features-sqlite`, `features-postgres` or `e2e`;
@@ -103,8 +104,12 @@ one (below). Nothing in the pipeline runs them yet. Each shard has:
 The plan also has a list, `pinned`, of the members that run on amd64 only,
 because their subject is a real-time limit that a phone cannot keep steady.
 Each entry names a `member`, its `limit` as a duration (`40s`, `115ms`) and a
-`reason` that quotes that limit. The list holds at most 10 entries. The pipeline
-runs no shard yet, so nothing reads it to place work.
+`reason` that quotes that limit. The list holds at most 10 entries. The pipeline's
+map places a shard with a pinned member on an amd64 node of its class; only its
+second opinion may run elsewhere ("The second opinion").
+`internal/server` is pinned: its test time budget (`ci/pkgtime`, "Quality gates") was set on the amd64 node, and a
+phone takes more than twice as long (`ci/repocheck`
+`TestBudgetedPackagesArePinnedToAMD64` holds every budgeted package to that).
 
 `ci/repocheck` fails when the plan and the checkout differ: when a package of
 `go list ./...` or an `e2e/*.spec.ts` is in no shard of its kind or in two, when
@@ -213,11 +218,12 @@ runs them with Playwright.
     ci/shard.sh vitest            # the Vitest lane
     ci/shard.sh --dry-run <id>    # print the commands a run makes, run nothing
     ci/shard.sh --results <id>    # print the names the run may write
+    ci/shard.sh --only <file> <id>  # run only the tests the file selects
 
 One command runs one shard of the plan under `ci/run.sh`, on an amd64 or arm64
 node and on a workstation alike (which needs `board-ci:local`, built with
 `docker build -t board-ci:local -f ci/Dockerfile ci`). It runs every kind of the
-plan; nothing in the pipeline calls it yet. A `go` shard runs every test of its
+plan; the pipeline runs every shard and the Vitest lane with it. A `go` shard runs every test of its
 packages but `TestFeatures`; a features shard runs `TestFeatures` over its files
 on its leg. An `e2e` shard runs `npm ci` in `e2e/` and then Playwright over its
 spec files, or its part of one, with `--no-deps`, so the `worker-isolation`
@@ -246,15 +252,23 @@ all shards can be put in one directory:
   under `-race` and `set` mode otherwise. An `e2e` shard's are those of the
   board binary its specs ran against: `e2e/serve.sh` builds it with `-cover`
   when `GOCOVERDIR` is set, and on stopping waits for the server to exit, which
-  is when the counters are written;
+  is when the counters are written. A features shard gives every process of the
+  board binary a directory of its own in it while it runs and gathers the files
+  at its end: two processes that write to one directory within one clock tick
+  fail each other's coverage files;
 - `allure-results-<id>/`: Allure results (a `go` shard's are converted from its
   JUnit file);
 - `playwright-<id>/`: an `e2e` shard's traces, screenshots and part titles (`part.json`);
   `e2e-install-<id>.log`: its `npm ci`;
 - `<id>.log`: what the console showed;
+- `status-<id>.txt`: `green` or `failed`, written when the run ends;
+- `gate-<id>.txt`: written for a failure that is no test's (the Allure results
+  could not be written, or tests that passed left no coverage data); such a
+  shard gets no second opinion;
 - `web-build-<id>.log`: the web build, when the shard ran it.
 
-The Vitest lane writes `junit-vitest.xml`, `web-coverage/` and `vitest.log`.
+The Vitest lane writes `junit-vitest.xml`, `web-coverage/`, `vitest.log` and
+`status-vitest.txt`.
 
 The container is limited so that two shards of its class fit on the smallest
 node the class may use:
@@ -269,6 +283,226 @@ names no directory in their container.
 
 Its CPUs are half the node's, at most 4. `go test`'s alarm is 25 minutes (40 for
 a `-race` `go` shard), longer than the bound of a test shard.
+
+## The second opinion
+
+A shard's failed tests run once more on another node (R6). `ci/shardmerge`
+decides it, names the tests, judges the second run and merges both.
+
+For a `go` shard the unit is the top-level test function: when a test or any of
+its subtests fails, that whole top-level test runs again, its passed subtests
+included. No judgement is made about why a parent failed: its own assertions run
+again with its subtests. Features shards run the failed scenarios and `e2e`
+shards the failed spec tests.
+
+    ci/run.sh go run ./ci/shardmerge -dir <results dir> -second <id> -select <file> [-node <name>]
+    BOARD_CI_OUT=<another dir> ci/shard.sh --only <file> <id>
+
+The first command reads the shard's results. It writes `<file>`, beside it
+`<file>.first.json` (each failed test with its file, seconds, first failure
+message and the node), and names the tests when the shard gets a second opinion,
+writes no file and says why when the shard is red at once, and exits 2 when it
+cannot tell. It is red at once when:
+
+- the shard is green, or did not end;
+- it has a `gate-<id>.txt`, or left no JUnit report;
+- no failed test is named, or more than 10 failed. For a `go` shard the count is
+  read from the JUnit names alone and is approximate by design: a failed case
+  whose name is a prefix, up to a `/`, of another failed case of its package is
+  not counted, so a parent does not count beside its failed subtests;
+- a Go package did not build or failed outside its tests, or a test ended its
+  test binary (a panic, an exit, the alarm), so that later tests did not run;
+- a features shard's `go test` view shows a failure that Godog's report does not
+  name (a data race, a crash, a timeout).
+
+`--only` takes the file by a path relative to the checkout. What it holds, by
+kind:
+
+| kind | a line of the file | what runs |
+|---|---|---|
+| `go` | import path, a tab, `-run` pattern | one `go test` to a package, of each top-level test named, whole |
+| `features-*` | `features/x.feature:<line>` | the scenario, or the one example row of an outline, at that line |
+| `e2e` | a spec file | the files with `E2E_PART=<file>.part.json`, which names each failed test under its file |
+
+Godog picks a scenario by its line but an outline only whole, so for a row's
+line `TestFeatures` hands it the outline with the other rows blanked
+(`features/godog_rows_test.go`). Such a second report numbers the rows that are
+left, so its names need not be the first run's.
+
+A spec test that waits for another test of its file fails when it runs alone:
+the two of `worker-isolation.spec.ts` pass a second opinion only when both
+failed.
+
+### In the pipeline
+
+When a shard's command fails, its unit runs the first command above on the same
+node, with the file `ci-results/second/<id>/selected`, and stashes what it wrote
+as `select-<id>`. A shard that then ends red on a failed test (not on its bound,
+an infrastructure failure or an abort) and has a selection gets a unit of its
+own, `<id> second opinion`, run through `runUnit` inside the shard's branch of
+the map: the 20-minute bound, infrastructure and timeout retries of its own, and
+no further second opinion. It never runs on the node the tests failed on: its
+label is the shard's with `&& !"<that node>"`, on every try. When no other node
+of the label is online the unit waits in the queue for one, which uses no try
+and none of its bound; the build's outer limit ends the wait and names the unit
+in the description. A shard pinned to amd64 uses another amd64 node, or when none
+is online any other node of its class, since the pool may have one amd64 node
+alone. It runs `ci/shard.sh --only` with `BOARD_CI_OUT=ci-results/second/<id>`
+and then, unless the bound cut the run,
+
+    ci/run.sh go run ./ci/shardmerge -dir ci-results -verdict <id> [-node <name>]
+
+which writes `ci-results/second-opinion-<id>.tsv`, archived by the unit at once,
+so that a red or aborted build keeps it. It has a header line and a line to each
+test: the test, its file, the first node, the second node, the outcome (`passed`
+or `failed again`), the seconds on both and the first failure's message. It lists
+each test as `passed on a second node` or `failed again`, and exits 1 unless
+every one passed: a selected test the second run skipped or did not run did not
+pass. A second run that did not end, or left no report, gives no table.
+
+The shard is green when the second run is green and every test passed, else red,
+with the first failures in its own results and the second ones under
+`second/<id>/`. Quality starts only when the second unit has ended. The build's
+summary lists a test that passed there apart from one that failed again, which is
+among the failures (`ci/summary.sh`, "The colour, the summary and the cause line").
+
+## Merging the shards' results: `ci/shard-merge.sh`
+
+    ci/run.sh ci/shard-merge.sh <results dir> [<plan>]
+
+With every shard's results in one directory, this writes there the files the
+gates and the build report read, under the names `ci/suite.sh` gives them, and
+prints `N/M shards passed`, over the shards of the plan. The Quality unit calls
+it once the map has ended.
+
+A shard passed when its `status-<id>.txt` says `green`, its JUnit file is there
+and reads as JUnit and, for a `go` or features shard, it left coverage counters.
+One that failed passed all the same when its second run is green and every
+failed test passed in it.
+
+A test that passed on a second node is one test case of the merged files, the
+first run's, without its failure; the second run's cases are not added, so no
+test is counted twice. That holds for each such test, also in a shard that stays
+red. The `go test` view of a features shard is cleared only when all passed. The
+coverage counters and Allure results of a second run are merged with the first
+run's.
+Any other shard is named on a line of its own with the reason: `no results`, a
+run that did not end, a failed one, or a green one that lacks a file. The Vitest
+lane is not a shard of the plan: it is named when it left no results, and it is
+not counted.
+
+- `junit-go.xml`, `junit-merged/junit-go.xml`: the `go` shards' test suites.
+- `junit-merged/junit-features.xml` (SQLite), `junit-merged/junit-features-postgres.xml`:
+  each leg's scenarios as Godog wrote them, one to a test case, with the feature
+  as its `classname`. A shard Godog wrote nothing for gives its `go test` view.
+- `junit-features-gotestsum.xml`, `junit-features-postgres-gotestsum.xml`: each
+  leg as `go test` saw it, which `ci/shard-plan.sh` takes times from.
+- `junit-playwright.xml`: the `e2e` shards', the partial file of a cut run among
+  them.
+- `passed-again.txt`: the shards that failed and then passed on a second node,
+  one to a line; no file when there are none. The gates' units section leaves
+  them out.
+- `coverage-missing.txt`: the `go` and features shards that left no counters or
+  never ended, one to a line; no file when there are none. The crap and coverage
+  gates fail naming them.
+- `coverage-merged.out`, `coverage-unit.out`, `coverage-features.out`,
+  `coverage-summary.txt`: from the counters of the `go` and features shards.
+  The `e2e` shards' counters are left out, as the gates' profile never held
+  them; the thresholds of `ci/quality.json` apply as before.
+- `allure-results/`: the results of every shard but the Postgres leg's, whose
+  scenarios Allure would take for retries of the SQLite leg's. Those of a spec
+  shard that was cut are still in its `playwright-<id>/allure-results`, and are
+  taken from there.
+- `leg-divergence.txt`: `ci/legcompare` over the two legs' merged files, so a
+  scenario green on one and red on the other is named whichever shards ran it.
+  `ci/flakygate.sh` fails on it.
+
+Test suites are copied as they were written and never folded by name. A file
+that no shard gave anything to is not written, so its reader reports the input
+as missing. What an earlier merge of the directory wrote is removed first. It
+exits 0 when every shard passed and the legs agree, 1 when not, and 2 when the
+results could not be merged or compared.
+
+## The same tests as the commit: `ci/shard-check.sh`
+
+    ci/run.sh ci/shard-check.sh <results dir> [<plan>]
+
+A merged report can be green and still have lost a test, or ran one twice. This
+command lists the tests of the checkout it lies in, writes the list to
+`<results dir>/test-inventory.json` and compares the merged files of
+`ci/shard-merge.sh` with it. Run it on the build's own commit, after the merge.
+The reference is never the report of another commit. The Quality unit calls it
+last.
+
+`ci/test-inventory.sh [-C <checkout>] <out file>` writes the list without running
+a test and without reading the shard plan, as names with their counts:
+
+- the top-level Go tests of each package (`Test` and `Fuzz` functions and the
+  examples that state their output, in the files `go list` picks for Linux, with
+  `-race` when `BOARD_CI_GO_EXTRA_FLAGS` has it), but not `TestFeatures`;
+- each database leg's scenarios by feature file, every outline row counted, the
+  `@postgres` ones on the Postgres leg alone;
+- the Playwright tests of each project, as `playwright test --list` names them;
+- the Vitest tests, as `vitest list` collects them.
+
+It runs `npm ci` in `e2e/` and `web/`. The tests of the image lanes (the build
+tags `imagedeploy` and `releasebuild`) and of Perf (`perf`) are no shard's and
+are not listed.
+
+A test is **missing** when the report has fewer of its name than the commit,
+**doubled** when it has more, a Go subtest included (the list holds no subtests,
+so one is doubled when two test cases name it), and **unexpected** when the
+commit has no such test. A test Playwright retried and a skipped test are one
+test case each. A test missing from, or unexpected in, a shard that did not pass
+is counted against that shard and not named, since the shard already fails the
+build; the plan is read only to tell which shard that is, of a split spec the
+part that runs the test. A doubled test is never explained so. Every other
+mismatch is named on a line of its own, and the last line counts them:
+
+    the same tests as the commit: 0 missing, 0 doubled, 0 unexpected
+
+When shards that did not pass lack tests, that line says how many, so it never
+reads as a whole report: `the same tests as the commit but for 556 in shards that
+did not pass: 0 missing, 0 doubled, 0 unexpected`.
+
+It exits 0 when no mismatch is left, 1 when one is, and 2 when the comparison
+could not be made (the tests could not be listed, a kind of test has none, or a
+merged file cannot be read).
+
+## Retrying a unit elsewhere: `ci/attempt-class.sh` and `ci/node-label.sh`
+
+Two scripts hold the retry rules of the distributed pipeline: what ended a try of
+a unit that did not pass, and which nodes its next try may use. `runUnit`, the
+`Jenkinsfile`'s node wrapper (below), runs both.
+
+`ci/attempt-class.sh <try> <stage> <status> [<log file>...]` prints
+`retry: <cause>` or `stop: <cause>`. `<stage>` is `docker`, `checkout`, `image`,
+`unstash` or `run`. `<status>` is the step's exit status, or `lost`, `silent`,
+`bound` or `abort`. The first rule that fits names the cause:
+
+| What ended the try | Cause | Another try |
+| --- | --- | --- |
+| `abort` | `abort` | no |
+| `lost` | `agent lost` | yes |
+| `silent`, or status `-1` or `-2` (Jenkins lost the command, or never started it) | `agent silent` | yes |
+| `bound`, or status `124` of a `run` | `shard bound reached` | yes |
+| a log says the disk is full (`no space left on device`, `ENOSPC`, `disk quota exceeded`) | `disk full` | yes |
+| stage `docker`, a log line the Docker client starts with "cannot connect to the daemon", or status `125` of a `run` | `Docker unavailable` | yes |
+| stage `checkout` | `checkout failed` | yes |
+| stage `image` | `image pull failed` | yes |
+| stage `unstash` | `unstash failed` | yes |
+| any other `run` | `test failure` | no |
+
+A unit has 3 tries in all. After the third, the cause reads `timed out on 3 nodes`
+for the bound and `infrastructure: <cause> on 3 nodes` for the others.
+
+`ci/node-label.sh <pool label> <online nodes> [<failed node>...]` prints the label
+expression of the next try: `(<pool label>) && !"<failed node>" && ...`.
+`<online nodes>` are the pool's online node names, one per line. When none of them
+is a node the unit has not failed on, it prints the pool label alone, so the unit
+may run on the same node again.
+
+`ci/repocheck/attemptclass_test.go` covers both.
 
 ## Running a command: `ci/run.sh`
 
@@ -338,7 +572,7 @@ case (healthy, 503, a server that never answers, a refused connection, no health
 a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what reaches
 the sibling, and pins that all three scripts source it before they forward anything.
 
-The Image unit calls `ci/image-build.sh` directly, so that script probes the cache itself
+The Image build lane calls `ci/image-build.sh` directly, so that script probes the cache itself
 and hands `GOPROXY` to both of its `docker buildx build` calls, the two-platform OCI build
 and the amd64 load, as the BuildKit secret `goproxy` (`--secret id=goproxy,env=GOPROXY`:
 buildx reads the value from the environment, so no address is on a command line; with
@@ -360,7 +594,7 @@ also pins the Dockerfile (the secret mount on the download, no `ARG GOPROXY`, no
 in the final stage).
 
 What a real build keeps is shown by `ci/image-goproxy-check.sh`, which `ci/image-check.sh`
-runs in the Image unit (it needs the docker CLI). A throwaway
+runs in the Deployed check lane (it needs the docker CLI). A throwaway
 container of the Dockerfile's Go image serves a fake proxy on two ports of its bridge
 address, 8080 for the cache (it also answers `/healthy` 200 and `/unhealthy` 503 for
 `DEPS_HEALTH_URL`) and 8081 for upstream, each answering every module 404 and logging the
@@ -515,7 +749,7 @@ the host daemon, not a child of it:
   (its own temporary directory, free port, server and database) and runs the
   default Godog suite `godogConcurrency` (2) scenarios at a time, the number set
   once in `features/godog_test.go` (more took the agent past the load ceiling
-  of 12 beside E2E, because the Postgres container is outside the unit's CPU cap). The scenarios tagged `@dedicated-database`
+  of 12 beside the Playwright run, because the Postgres container is outside the unit's CPU cap). The scenarios tagged `@dedicated-database`
   and `@serve-upgrade` (every scenario of `serve_upgrade.feature`) are left out
   of that suite and run after it in a second suite of one scenario at a time.
   Godog's JUnit formatter writes one file per suite, so the second suite's
@@ -572,18 +806,196 @@ The clone is of the committed HEAD, so commit before running it.
 
 `Jenkinsfile` is the multibranch job `village-hall/ci`
 (`https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/`; `@Library('homelab')`,
-`agent none`, `disableConcurrentBuilds(abortPrevious: supersedable())`, a 300-minute pipeline timeout as a backstop). The
+`agent none`, one build of a branch at a time ("One build of a branch at a time"), an outer
+limit of 3 hours on a push build and 300 minutes on an extended one). The
 header comment of the file is the authoritative description. Every test stage is
-a **unit**: its own parallel branch, with its own retry policy, that checks the
-build's commit out into its own workspace on the one agent every unit uses
-(`int21h-ws`, reached through the single label constant `AMD`, `board-test &&
-amd64 && docker`, with 4 executors; no unit asks for an arm64 or any other
-label), provides `board-ci:local` (`ci/jenkins-image.sh`, pulled or built, see
-"Toolchain image"; cached by the Docker daemon; the cache volume `board-go-cache-jenkins`,
-chowned to the agent's uid once), runs, and removes the sibling and
-Testcontainers containers its attempt labelled (`ralphd.run=<attempt id>`, by
-exact ID; the id comes from `ci/attempt-id.sh` (job, build number, unit and attempt, tested by `ci/repocheck/attemptid_test.go`), so a build of another branch with the same number never matches). The Mutation units are no exception (each parallel unit has its own attempt id, so none reaps another's containers): `ci/mutation.sh` scrubs every `BOARD_*`
-variable but hands two on to gremlins: `BOARD_CI_RUN_ID` (the attempt id `ci/run.sh`
+a **unit**: its own parallel branch that checks the build's commit out into its
+own workspace, provides `board-ci:local` (`ci/jenkins-image.sh`, pulled or
+built, see "Toolchain image"; cached by the Docker daemon; the cache volume
+`board-go-cache-jenkins`, chowned to the agent's uid once), runs, and removes the
+sibling and Testcontainers containers its try labelled (`ralphd.run=<attempt
+id>`, by exact ID; the id comes from `ci/attempt-id.sh` (job, build number, unit
+and attempt, tested by `ci/repocheck/attemptid_test.go`), so a build of another
+branch with the same number never matches).
+
+### The map
+
+Once it has read the build's mode, Core runs three steps.
+
+1. **Before the map**, beside one another: one **toolchain publish** unit to an
+   architecture (`Toolchain amd64`, `Toolchain arm64`: `ci/image-publish.sh`, "Toolchain
+   image"), and **Web UI**. A publish unit takes no image of its own first, so where
+   the registry holds the tag, or the site has no registry, it builds nothing. Its
+   failure marks its stage and leaves the build's result alone, and an architecture
+   with no node online is left out, so a build never waits for one to publish.
+2. **The map** (`runMap`): one `parallel` of every lane and every shard of
+   `ci/shards.json`, read from the build's commit (`readShardPlan` over
+   `readTrusted`). No unit of it waits for another but on an input it reads: the
+   web build, and for the two image checks the tars of Image build. An extended,
+   nightly or mutation build starts the Stability units and mutation in the same
+   `parallel` (`extendedBranches`), beside the lanes and shards.
+
+   | unit | node | runs |
+   |---|---|---|
+   | each `light` shard | any pool node | `ci/shard.sh <id>` |
+   | each `docker` shard | a pool node of 8 GB or more | `ci/shard.sh <id>` |
+   | a shard with a pinned member | an amd64 node of its class: of 8 GB or more for a `docker` shard | `ci/shard.sh <id>` |
+   | Lint | any pool node | `ci/run.sh ci/lint.sh` |
+   | Vitest | any pool node | `ci/shard.sh vitest` |
+   | Image build | amd64 | `ci/image-build.sh`; stashes the two image tars as `image` |
+   | Deployed check | amd64, after Image build | `ci/image-check.sh` over those tars ("The image") |
+   | Release dry run | amd64, after Image build | `ci/release-check.sh` over those tars ("Release build") |
+   | Allure smoke | amd64 | the Godog formatter fixture, then `ci/allure-smoke.sh` |
+
+   A shard is a unit of kind `shard` named by its id, bound at 20 minutes, with the
+   retries of "The node wrapper". The Jenkins queue hands the next one to whichever
+   node frees up: the pipeline counts and reserves no node.
+
+   The image is three lanes of their own, each bound at 30 minutes under 1 CPU.
+   Deployed check and Release dry run wait for Image build and for nothing else,
+   so they run beside each other; when Image build failed, neither runs and both
+   are red. Each may run on another amd64 node than the build did: it unstashes
+   the `image` stash, and Deployed check loads the amd64 image from it
+   (`docker load`) before it runs `board:ci`, so it never runs a tag the node
+   happened to hold.
+3. **Quality**. Quality and the report start only when every unit of the map
+   has ended, passed or failed: the plan's shards, Lint, Vitest, Allure smoke,
+   Image build, Deployed check, Release dry run and, in a build that runs them,
+   the Stability units, the Go mutation units, Stryker and the Mutation gate.
+   The report is the pipeline's `post { always }`, after every stage. Quality
+   unstashes what each lane and shard left (a unit that left nothing is named), runs
+   `ci/shard-merge.sh ci-results` (`N/M shards passed`), the gates
+   (`ci/quality.sh ci-results ci/quality.json --mutation-deferred`) and
+   `ci/pkgtime` over the merged files, and last `ci/shard-check.sh ci-results`
+   ("The same tests as the commit"). A shard that did not pass is red by its own
+   unit and a leg divergence by the report's `ci/flakygate.sh`, so the merge's
+   status 1 is not Quality's failure; a merge that cannot be made is.
+
+A gate whose input a failed or cut lane left missing fails naming the lane, and
+the other gates still report their verdicts:
+
+| input | left by | gates that name it |
+|---|---|---|
+| `coverage-merged.out` (`coverage-missing.txt` lists the shards it lacks) | the `go` and features shards | crap, coverage |
+| `junit-go.xml`, the budgeted package's testsuite | the shard that runs it | `ci/pkgtime` |
+| `web-coverage/` | Vitest | crap-ts, frontend-coverage |
+| `board-image.tar` | Image build | trivy-image, sbom-image |
+
+Quality is not retried for it: its command failed, which `ci/attempt-class.sh`
+ends as `test failure`. It unstashes the web build only when the Web UI unit left
+one (no gate reads it), so a lost Web UI unit does not stop the gates.
+
+`ci/repocheck` `waits_test.go` runs the whole pipeline block under Groovy and
+holds that Quality and the report start after the end of every unit of the map,
+in a push, an extended, a nightly and a diff-mutation build, with and without
+failed units; copies that drop a lane, the Stability or the mutation units from
+the wait, or wait only when the lanes passed, fail.
+
+A shard with failed tests may run a second unit ("The second opinion"), inside
+its own branch of the map.
+
+`ci/repocheck` `shardmap_test.go` runs `runMap` and `publishBranches` under Groovy:
+every shard id of the plan is started once through `runUnit`, beside the lanes, in
+one `parallel`, on the node of its class, and doctored copies that drop, double or
+misplace a shard fail. It also holds the order of the three steps and that each
+shard's recorded time, slowed as on a phone, is at most 70 % of the shard bound.
+
+### The node wrapper: `runUnit`
+
+Every unit takes its node through `runUnit`; `ci/repocheck`
+(`wrapper_test.go`) fails on a unit that calls `node()` itself and on a `node()`
+that holds a literal label. The labels are settings of the site, environment
+variables with defaults:
+
+| setting | default | what it names |
+| --- | --- | --- |
+| `BOARD_CI_POOL_LABEL` | `village-hall-test && docker` | the pool |
+| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the extended lane's units and Perf), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
+| `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish |
+| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class: the pool's nodes of 8 GB or more |
+
+**Bounds.** A unit's bound starts when its node starts it. Time queued for a node
+is not part of it, is not a failure and uses no try; there is no queue cap. By
+kind (`BOUND_MINUTES`): a test shard 20 minutes, a Stability run 60, a Go
+mutation unit 120. Every other lane keeps the minutes its entry declares. A build
+that reaches its outer limit (3 hours for a push build, 300 minutes for the
+nightly timer, `EXTENDED`, `MUTATION` or `MUTATION_FULL`) ends `FAILURE`, with
+`cause: timeout`, and its description names what was still waiting: `outer limit
+of 180 minutes reached; still waiting: go-07 (for a node), ...`. The limit holds
+Core and Perf (`withinOuterLimit`); the report and the notification of such a
+build run after it, under bounds of their own (30 and 10 minutes). It is no
+`timeout` option of the pipeline: Jenkins ends such a build `ABORTED`, and stops
+its report with it. Go's test alarm in a shard (25 minutes,
+40 with `-race`; "Running one shard") is longer than the shard bound, so a slow
+node ends as a timed-out shard, which moves, and not as a failed test.
+
+**Retries.** A try that did not pass is judged by `ci/attempt-class.sh` and the
+next try's label is `ci/node-label.sh`'s ("Retrying a unit elsewhere"): the agent
+lost or silent, Docker unavailable, a full disk, a failed checkout, image or
+unstash, and a reached bound get another try on a node the unit has not failed
+on, three tries in all; a failed command and an abort by a person or a newer
+build get none. The pool's online nodes come from the `homelab` library's
+`labelNodes`. The scripts are read from the build's commit (`readTrusted`) and
+run on the try's own node, or on another node of the pool when that node was
+lost. The verdict comes before the label and needs no list of online nodes. When
+no node can run the scripts, the `Jenkinsfile` applies their rules itself:
+`unjudgedVerdict` names the cause from the stage and the status, with the same
+words and the same three tries, and `nextLabel` excludes the failed nodes. When
+the pool's online nodes cannot be read either, the failed nodes stay excluded.
+One cause is the pipeline's own: a command failed and its node could not run the
+classifier afterwards, so nothing can tell a failed test from a full disk. No
+other node has that log, so the try is not judged elsewhere; it is retried as
+`log not read`. A command that failed keeps its status when a later step of the
+try (the stash) fails too.
+
+**Aborts in a try's cleanup.** After a try its containers are removed and, when
+it was cut off before its stash, its partial results are kept. An abort by a
+person or a newer build (or the build's outer limit) that lands in one of those
+steps ends the unit like one that lands in its command, whether the try had
+passed, failed or was about to be retried: the rest of the cleanup runs, no
+further node is asked for, and a superseded build is ABORTED. A cleanup step's
+own 3-minute timeout, a lost agent or any other error of it is logged and passed
+over, and the try keeps its own outcome and retry. An interruption counts as an
+abort unless every cause it names is a timeout or a lost agent
+(`interruptionStatus`). So a cause the pipeline does not know is an abort, and so
+is an interruption that names none: Jenkins terminates the steps of a build that
+still runs seconds after its abort that way ("Forcibly terminating running
+steps"), and that termination often lands in the cleanup. It may land there after
+the abort itself and take its place, so a newer build's stop is remembered from
+its first sighting, an interruption that names it (`supersededBy`) or the newer
+build itself (`isSuperseded`), in the command, the judging or the cleanup. The
+build then ends ABORTED whatever is thrown last, even when the newer build can
+no longer be read. The units run side by side, so one may see that stop while
+another is judged, reads the pool's online nodes or has not started. Each
+therefore looks right before it asks for a node, for a try or to have one judged,
+and stops instead (`stopSuperseded`); a unit that gets a node it was queued for
+runs nothing on it.
+`ci/repocheck` (`rununit_test.go`) runs `runUnit` itself over these cases, under
+Groovy in a container.
+
+Each command of a unit runs under `ci/unit-step.sh <log> <command file>`, which
+shows its output, keeps it for the classifier and ends with its status. A unit
+ends red with the cause: `test failure`, `timed out on 3 nodes` or
+`infrastructure: <cause> on 3 nodes`. In the timing table a try's outcome is
+`pass`, `fail:<status>`, `fail:timeout` (the bound), `infra:<cause>` or
+`aborted`.
+
+A leg-divergence list (`ci-results/leg-divergence.txt`) with a line in it fails
+the build: the report runs `ci/flakygate.sh ci-results` over every unit's
+unstashed results and sets the build to FAILURE (no list, or only an empty one,
+passes; the lines of a flaky list are printed and fail nothing). The published
+summaries name each infrastructure try: `ci/attempts-summary.sh <timing.md>`
+(plain sh and awk, tested by `ci/suitecheck`) reads the timing table, `ci/summary.sh`
+puts its lines under "infrastructure retries" (unit, attempt, node, queue
+minutes, outcome, reason), and `ci/jenkins-report.sh` writes its count line
+(`--line`: "3 infrastructure attempts", or "no infrastructure attempt") to
+`ci-summary/attempts.txt`, which the build page's "Distributed" line carries. The
+build page carries a per-unit timing table (`ci-results/distributed/timing.md`).
+
+The Mutation units are no exception to the container cleanup (each parallel unit
+has its own attempt id, so none reaps another's containers): `ci/mutation.sh`
+scrubs every `BOARD_*` variable but hands two on to gremlins: `BOARD_CI_RUN_ID`
+(the attempt id `ci/run.sh`
 forwards from `RALPHD_RUN_ID`, so any container a mutant's test run labels is
 reaped by the cleanup) and `BOARD_DB_LEG=sqlite`. Mutation runs the SQLite leg
 only: gremlins' covered run and every mutant's test run for `internal/server`,
@@ -592,78 +1004,45 @@ was a large share of a mutant's time): a test of those packages that exists only
 for Postgres (two servers or two feeds on one Postgres database) runs as a
 `postgres` subtest only when `BOARD_DB_LEG` is unset or `postgres`, and their
 Postgres helpers fail a test that asks for a container on `BOARD_DB_LEG=sqlite`. The Postgres leg of those packages, and
-both legs of `features/TestFeatures`, run in the Suite unit (`ci/suite.sh`),
-where the Go matrix still runs both legs. An infrastructure failure (agent lost, Docker unavailable, a wait
-past the 30-minute queue cap) gets another attempt, up to three. A failing command is not
-rerun and nothing marks the build UNSTABLE for a flake (an attempt outcome
-`fail:<exit status>` fails the unit at once): `runUnit` asks
-`ci/rerun-decision.sh <outcome>`, which answers rerun only for `infra:*`
-(`fail:1` and `fail:timeout` no rerun, `infra:no-node` and `infra:agent-lost`
-rerun; an outcome classified off a node, where nothing can run the script, is
-rerun only when it starts with `infra`). A flaky list (`ci-results/flaky-*.txt`)
-or a leg-divergence list (`ci-results/leg-divergence.txt`) with a line in it
-fails the build: the report runs `ci/flakygate.sh ci-results` over every unit's
-unstashed results and sets the build to FAILURE (no list, or only empty ones,
-passes). A unit that runs on a
-node and hits its own time bound (`timeout(time: u.minutes)`) is a failure, not
-an infrastructure failure, and is not retried: the attempt's outcome is
-`fail:timeout` and the unit fails at once (three 45-minute attempts of a Suite
-that cannot fit used to cost a push build over two hours). Only a queue wait keeps
-its retries: a unit's wait for a node is capped at 30 minutes (`QUEUE_CAP_MINUTES`
-in the `Jenkinsfile`, the 30-minute queue cap; it replaced a timeout of the unit's
-bound plus 45 minutes, so a Suite could wait 90 minutes). `runUnit` runs each
-attempt's node block under `queueCapped`, a watcher that cancels a node request
-still queued at the cap, and asks `ci/queue-cap.sh <seconds waited> <cap minutes>`
-once the node is taken (exit 1 past the cap, `queue-wait` on stdout, exit 0 and
-`within-cap` otherwise; plain sh, tested by `ci/repocheck`). Either way the
-attempt's outcome is `infra:queue-wait`, and the attempt keeps its infrastructure
-retries (up to three). The published summaries name it: `ci/attempts-summary.sh
-<timing.md>` (plain sh and awk, tested by `ci/suitecheck`) reads the timing table, and
-`ci/jenkins-report.sh` ends the CI summary page (`ci-summary/summary.md` and
-`index.html`) with its "Unit attempts" section, a table of every infrastructure
-attempt (unit, attempt, node, queue minutes, outcome) whose reason reads "queue wait
-over 30 min" for a queue wait, and writes its count line (`--line`: "3 infrastructure
-attempts (2 queue waits over 30 min)", or "no infrastructure attempt") to
-`ci-summary/attempts.txt`, which the build page's "Distributed" line carries. The cap
-covers the wait only: the unit's own bound starts with its node. The build page carries a per-unit timing table
-(`ci-results/distributed/timing.md`).
+both legs of `features/TestFeatures`, run in the plan's shards, where a `go` shard
+still runs both legs.
 
 ### Stage results of a failing unit
 
 A unit that fails the build also draws the stage it runs in red (FAILURE) in the
 stage view: `catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')` marks the
-nearest enclosing stage. Lint, Web UI, Suite, E2E, Image, Allure smoke and the three
-full Mutation units run in a stage of their own that `unitBranch` opens around
+nearest enclosing stage. The toolchain publish units, Web UI, every lane and shard of
+the map, the three Stability runs and the mutation units run in a stage of their own that `unitBranch` opens around
 `unitMarkingStage`, which holds that `catchError`; Quality and the report's
 `ci/flakygate.sh` step have their own `catchError`. A unit run straight in a
-declarative stage (Stability runs in Stability, Mutation diff and Mutation gate in
-Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
+declarative stage (Mutation gate in Mutation, Perf in Perf) calls `unitMarkingStage` (or the same `catchError`) and opens
 no stage of its own: a stage nested in the declarative one took the mark and left the
 declarative stage green, so Perf's failure in build 463 drew every stage green.
 `ci/repocheck` `TestFailingUnitsMarkTheirStage` names each of these units and fails when
 the marking is gone from any one of them. It walks the `Jenkinsfile`'s block structure
 (strings and comments skipped) and follows the code that runs: every `catchError` marks
 its stage FAILURE, every `runUnit` call sits directly inside such a `catchError`, the
-branch maps `parallel` runs are written only through `unitBranch` (and Core's Quality
-branch), and the direct units call `unitMarkingStage` with no stage or block of their
+branch maps `parallel` runs are written only through `unitBranch`, and the direct units call `unitMarkingStage` with no stage or block of their
 own inside the declarative stage. A single unit routed past the mark (its branch
 replaced after the registration, or picked out by name in `unitBranch` or the helper)
 fails it by that unit's name.
 
 ### Unit runs: `ci/unitrun.sh`
 
-The Suite and E2E units and the three full mutation units run their command
+The shards, the Vitest lane and the mutation units run their command
 through `unitSh` in the `Jenkinsfile`, which calls `ci/unitrun.sh <unit name>
 <bound seconds> <results dir> -- <command>`. The script runs the command under
-`timeout(1)` with a bound a little inside the attempt's own limit (`runUnit`
-passes the limit less the time checkout and the image build used, less 2
-minutes; the bound is only ever lower than the unit's limit). A command that
+`timeout(1)` with a bound a little inside the try's own (`tryUnit`
+passes the unit's bound less the time checkout and the image build used, less 2
+minutes; the command's bound is only ever lower than the unit's). A command that
 outlives it is killed with its process group (TERM, then KILL 15 s later), the
 sibling containers of the attempt are removed by exact ID (label
 `ralphd.run=<attempt id>` and `ralphd.role=sibling`, never the job's own
-container), and the script exits 124, which `runUnit` takes as the unit's own
-timeout: `fail:timeout`, a failure that is not retried. Any other exit status
-passes through.
+container), and the script exits 124, which counts as the unit's bound reached:
+`fail:timeout`, retried on another node. That holds for busybox's `timeout`, on
+the pool's phones, too: it ends the command alone and exits with its status 143
+where GNU's exits 124, so a 143 at or past the bound is a cut. Any other exit
+status passes through.
 
 Nothing is deleted: every `junit-*.xml`, log, `flaky-*.txt` and finished
 mutation report the command wrote before it failed or was cut stays in
@@ -683,39 +1062,31 @@ bound, and fails for a plain pass-through.
 
 ### Load samples: `ci/loadsample.sh`
 
-R6 chooses the Playwright worker count from, and judges its load ceiling (the
-1-minute load average at most 12 on every sample) on, load measured during a
-push build. The Suite and E2E units (`sample: true` in the `Jenkinsfile`) run their
-commands under `ci/loadsample.sh ci-results/<file> -- ci/unitrun.sh ...`, on
-int21h-ws itself, outside the CI container. The Perf unit's body calls `sh`
-directly (not `unitSh`), so it wraps its command itself:
+`ci/pkgtime` judges `internal/server`'s test time by the load it ran under, so the
+shard that runs that package (`sample: true` in the `Jenkinsfile`'s `shardUnit`) runs
+its command under `ci/loadsample.sh ci-results/load-samples-suite.txt --
+ci/unitrun.sh ...`, on the node itself, outside the CI container. The Perf unit's body
+calls `sh` directly (not `unitSh`), so it wraps its command itself:
 `ci/loadsample.sh ci-results/load-samples-perf.txt -- ci/run.sh ci/perf.sh ...`.
-Each unit has a samples file of its own (its `samples:` key for Suite and E2E):
-`ci-results/load-samples-suite.txt` for Suite, `ci-results/load-samples.txt` for
-E2E and `ci-results/load-samples-perf.txt` for Perf, because the report and Quality
-unstash `res-suite`, `res-e2e` and the report also `res-perf` into one
-`ci-results/` and two units writing one name would overwrite each other. The script appends one row per
+Each has a samples file of its own, because the report unstashes every unit's
+results into one `ci-results/`. The script appends one row per
 interval (60 s by default, `-i`) to the file: a UTC timestamp, `load1=` (the
 first field of `/proc/loadavg`), `busy=` and `iowait=` (percent of all CPU time
 between two reads of the `cpu` line of `/proc/stat`). The first row is written 1 s
 (`-w`) after the start and the command starts once it is on disk; a final row is
 written when the command ends, and the script exits with the command's exit
 status. Without a command it samples until TERM or INT, writes its last row and
-exits 0. The report archives the three files, `ci-results/load-samples-suite.txt`,
-`ci-results/load-samples.txt` and `ci-results/load-samples-perf.txt`
-(`ci-results/**/*.txt`), with the build's other artifacts. Each file covers its
-unit's command; Suite and E2E run side by side with Image and Allure smoke, so
-together they are the load of the whole Core phase, and Perf (nightly and EXTENDED
-builds only) runs alone after Stability and Mutation, so its file is the load of
-the harness run.
+exits 0. The report archives both files (`ci-results/**/*.txt`) with the build's other
+artifacts. Each covers its unit's command; other units may share the node, and Perf
+(nightly and EXTENDED builds only) runs after Core, so after every other unit.
 
 The load average says how much, not whose. After each row the script also takes
 `-n` snapshots (5 by default when the interval is a whole number of at least 10
 seconds, none otherwise), one second apart, of every thread that is runnable or in
 uninterruptible sleep (the states the load average counts, from
 `/proc/<pid>/task/<tid>/stat`), and appends one line to
-`ci-results/<file without .txt>-procs.txt` (`load-samples-procs.txt`,
-`load-samples-suite-procs.txt`, `load-samples-perf-procs.txt`): the time, `runnable=` (the mean per snapshot),
+`ci-results/<file without .txt>-procs.txt`
+(`load-samples-suite-procs.txt`, `load-samples-perf-procs.txt`): the time, `runnable=` (the mean per snapshot),
 the ten largest process names (`comm`, a node process as `node:<script>`) and the five
 largest cgroups (`cgroup`: a CI container, the agent's service, anything else on the
 host), each as `<name>=<mean threads>`. The wait after a row is shortened by the
@@ -723,143 +1094,132 @@ snapshot time, so rows stay one interval apart. It is the evidence for which pha
 and which process push the load past 12 (task 020).
 `ci/repocheck/loadsample_test.go` runs the script against a fake proc directory
 at a short interval (rows, fields, the exact percentages, a clean stop on TERM,
-the command's exit status) and checks the Jenkinsfile runs the E2E unit under it and the Suite unit under it into
-a distinct file the report archives (`TestSuiteUnitSamplesLoad`), and the Perf unit's
-command under it into a third distinct file, also archived (`TestPerfUnitSamplesLoad`).
+the command's exit status) and checks that the budgeted package's shard samples into
+a file of its own which the report archives (`TestBudgetedShardSamplesLoad`) and
+that the Perf unit's command runs under it into another (`TestPerfUnitSamplesLoad`).
 
 ### CPU caps on Core units (R6, task 020)
 
 int21h-ws has 12 hardware threads, so a load above 12 is an oversubscribed
-agent. Main #304's samples (`load-samples-procs.txt`, by process and cgroup)
-named the owners: the Image unit's two cross-compiles of the Dockerfile
-(`compile=34` threads, load 22.5) and Suite's `internal/server` test binary
-(10 runnable threads, load 12.4); earlier push builds ran 25-30 in their first
-minutes, every Core unit compiling a cold Go cache at the same time. Every Core
-unit therefore runs under a CPU cap, the `cpus:` field of its entry in the
-`Jenkinsfile` (Lint 2, Web UI 2, Suite 4, E2E 3, Image 1, Allure smoke 1, Quality
-4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
+agent, and an uncapped Go build of a cold cache runs 25-30 threads (measured on
+main #304). The lanes and Quality therefore run under a CPU cap, the `cpus:`
+field of their entry in the `Jenkinsfile` (Lint 2, Web UI 2, each of the three image
+lanes 1, Allure smoke 1, Quality 4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
 `docker run --cpus` (the kernel throttles the container's threads at that many
 CPUs, and a throttled thread is not runnable, so it adds nothing to the load
 average), and `ci/image-build.sh` gives its BuildKit container the same quota
 (`--driver-opt cpu-quota`, over a 100 ms period) and passes it to both `docker buildx
 build` calls as the Dockerfile's `GOMAXPROCS` build arg, because a BuildKit step
 cgroup hides the quota from Go and the two cross-compiles otherwise ran 28 runnable
-compile threads in #310's first minutes (load 22; the Godog phase stayed at 8-10).
-The four largest caps sum to 11,
-the agent's four executors' worst case. Image holds 1 CPU, not 2: at 2 its two
-cross-compiles still ran about 8 compile threads in the build's third minute, beside
-Suite's and E2E's first compiles, and one load row crossed 12; at 1 each compile has
-one thread (`GOMAXPROCS=1`) and the Image unit, off the critical path, takes a few
-minutes longer. Postgres testcontainers start outside the
+compile threads in #310's first minutes. Image build holds 1 CPU, not 2: at 2 its two
+cross-compiles still ran about 8 compile threads and one load row crossed 12. A shard
+and the Vitest lane take their limits from `ci/shard.sh` instead: half the node's
+CPUs, at most 4 ("Running one shard"). Postgres testcontainers start outside the
 cap. Empty or unset means no cap (a local run, the mutation and stability units).
-`ci/repocheck/cpucap_test.go` pins the caps, their sum, the export, `ci/run.sh`'s
-`--cpus` and the BuildKit quota. A cap lengthens the unit it holds: the units'
-minutes in `timing.md` are judged against their bounds as before.
+`ci/repocheck/cpucap_test.go` pins the lanes' caps, their sum, the export,
+`ci/run.sh`'s `--cpus` and the BuildKit quota.
 
 ### Playwright worker count
 
-The count is set in one place, `E2E_WORKERS` in the `Jenkinsfile` (2; at most 3
-on int21h-ws, R6). The `Jenkinsfile` exports it as `BOARD_E2E_WORKERS`,
-`ci/suite.sh` (header) refuses anything but a whole number from 1 to 3 and hands
-it to Playwright as `E2E_WORKERS`, and `e2e/playwright.config.ts` reads it for
-`workers`: the config has no number of its own and a run with none (a local one)
-uses one worker. No shard, no `--workers` flag. `ci/suitecheck`
+In the pipeline each `e2e` shard's Playwright worker count is the plan's
+(`ci/shards.json`, written by `ci/shardplan`): 1, but 2 for
+`worker-isolation.spec.ts`, whose two tests meet in one run. `ci/shard.sh` refuses
+anything but 1 to 3 and passes it as `E2E_WORKERS`. A local run of `ci/suite.sh`
+takes `BOARD_E2E_WORKERS` (a whole number from 1 to 3) and hands it on the same way.
+`e2e/playwright.config.ts` reads `E2E_WORKERS` for `workers`: the config has no
+number of its own and a run with none uses one worker. The `Jenkinsfile` sets no
+count and passes Playwright no flag. `ci/suitecheck`
 (`TestE2EWorkerCountHasOneSourceAndAtMostThree`,
 `TestE2EWorkerCountProblemFlagsDoctoredFiles` and
-`TestSuiteHandsTheWorkerCountToPlaywrightAndRefusesMoreThanThree`) pins the
-single source and the limit, and fails on a count of 4 and on a config that
-hard-codes a number.
+`TestSuiteHandsTheWorkerCountToPlaywrightAndRefusesMoreThanThree`) pins the source
+and the limit, and `ci/repocheck` (`TestJenkinsfilePassesPlaywrightNoFlag`) the
+absence of a flag.
 
-Why 2, from the load samples of two earlier one-worker push builds of `main`
-(#288 and #291, the files `ci/loadsample.sh` archived, above): while Suite had
-ended and the E2E unit ran alone (#291, 15:42 to 16:01 UTC) the 1-minute load was
-1.3 to 2.7 and CPU busy 8 to 24 % of 28 threads, so a worker costs about 2, and a
-second one fits. Over the unit's last stretch, at the same one worker, the load
-ran 7 to 11 and busy about 70 % (#288 12:30 to 12:47, #291 16:03 to 16:11), so
-that stretch has about 1 to spare under the ceiling of 12 and a third worker would
-not keep to it. The first minutes, when Suite, Image and E2E all start, peaked at
-17.2 (#288) and 23.5 (#291) at one worker: that start-up burst does not depend on
-the count and is judged by the load check (task 020) and the sweep, which can
-bring the count back to 1 if two cross 12.
+### The colour, the summary and the cause line
 
-### The cause line on a failed build
+**Colour.** A build is `SUCCESS` when every lane and shard ended green, whatever
+was retried: an infrastructure retry, a second opinion and Playwright's one retry
+all leave it green. It is `FAILURE` otherwise, also when it was stopped at its
+outer limit (`ci/repocheck/outerlimit_test.go`). It is never `UNSTABLE`: a
+superseded or aborted build ends `ABORTED`, a flaky list fails nothing, a report
+that cannot be made is logged and changes no colour, and the `junit` step is told
+not to mark the build (`ci/repocheck/buildcolour_test.go`). A leg divergence
+(SQLite and Postgres gave different final answers, a fault of the product) fails
+the build through `ci/flakygate.sh`.
 
-The report step checks out the build's revision on its node (`checkout scm`:
-it runs the build's own `ci/flakygate.sh`, `ci/cause.sh` and
+**Summary.** The CI summary page (`ci/summary.sh`, through
+`ci/jenkins-report.sh`) begins with four sections, always in this order, written
+with or without merged results:
+
+1. `failures`: what failed and why, one line a thing with its cause
+   (`ci/cause.sh --failures`): a test that failed again on a second node with
+   both nodes and the first failure's message; any other failed unit with its
+   status, node, the tests its `unit-failure-<unit>.txt` names, the failed
+   quality gates or budget, or `timed out on 3 nodes` /
+   `infrastructure: <why> on 3 nodes`; and each leg divergence. A build stopped
+   at its outer limit begins the list, with what was still waiting.
+2. `passed on a second node or on Playwright's retry`: the tests of each
+   `second-opinion-<shard>.tsv` that passed there, with both nodes and the first
+   failure's message, and the tests Playwright passed on its retry.
+3. `infrastructure retries`: every infrastructure try, and every timed-out try
+   that was run again (`ci/attempts-summary.sh`).
+4. `timing`: one row a unit: shard, node (each it ran on), tries, queue and run
+   minutes (summed over its tries).
+
+The pass/fail/skip/flaky counts, the slowest packages, the coverage, the
+stability runs and the quality gates follow.
+
+**Cause line.** The report step checks out the build's revision on its node
+(`checkout scm`: it runs the build's own `ci/flakygate.sh`, `ci/cause.sh` and
 `ci/jenkins-report.sh`, and a report workspace no unit used has no checkout),
 and runs `ci/summary.sh --cause ci-results` on the agent itself once
 `ci-results/distributed/timing.md` is written, for a FAILURE build only. It
 appends `| ` and what that prints to the build description.
 `ci/summary.sh --cause <results dir>` prints the line `ci/cause.sh` derives,
 whole, so the description's cause comes from `ci/summary.sh` and the Jenkinsfile
-runs no `ci/cause.sh` pipeline of its own. `ci/cause.sh` needs only a
-POSIX shell, `grep` and `awk`, never `ci/run.sh`, the CI image, Go or Docker,
-so a build that failed on infrastructure gets its cause while Docker is
-down. The line is `cause: ` followed by every cause that applies, in the fixed
-order `test`, `timing`, `flaky`, `infra`, joined by `, ` (for example
-`cause: test, flaky`); one cause prints as that single word (`cause: test`).
-The four are derived from records the units already write:
+runs no `ci/cause.sh` pipeline of its own. `ci/cause.sh` needs only a POSIX
+shell, `grep` and `awk`, never `ci/run.sh`, the CI image, Go or Docker, so a
+build that failed on infrastructure gets its cause while Docker is down. The line
+is `cause: ` followed by every cause of the `failures` list, in the fixed order
+`test`, `gate`, `infrastructure`, `timeout`, joined by `, ` (for example
+`cause: test, gate`); one cause prints as that single word. A unit is judged by
+its last try; a unit whose row ended `pass` is no failure.
 
 | cause | the record |
 | --- | --- |
-| `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and neither the timing records, the flaky lists nor a dependency fetch that failed on the network (`infra`, below) explain it |
-| `timing` | a pkgtime or perf budget gate failed under trusted load and that verdict explains the unit's recorded failure: the Quality unit's last attempt is `fail:3` (pkgtime's own status for trusted overruns alone; a missing testsuite or an unknown load is `1`, and a usage or input error, a JUnit or budgets file it cannot read or parse among them, is `2`), `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line and no other `FAIL` line (a package with no testsuite and an unknown load are not budget verdicts); or the Perf unit's last attempt is `fail:3` (the judge's status for the trusted budget verdict alone, returned after it wrote `perf.json` back; any other judge failure, a `perf.json` it cannot read or write back among them, is `1`, and a usage error is `2`), `ci-results/perf-harness-rc.txt` is `0` (the harness finished) and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check). Both tools run through `ci/goexec.sh`, which builds the package and exits with the program's own status (`go run` would make `3` a `1`). A budget record beside an attempt timeout (`fail:timeout`), another exit status (the tool's own `1` or `2` among them) or a failing harness or gate is not that verdict: the unit stays a `test` cause |
-| `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. A Suite or E2E unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too), its outcome is `fail:<status>`, and, for the Suite, every reason in `suite-failures.txt` is `divergence` or `scenarios <leg>`. `ci/suite.sh` writes that file on every run but the E2E unit's, one line per reason it fails: `divergence` (`ci/legcompare` found the legs disagree), `scenarios <leg>` (a `features/` leg failed on scenarios Godog named) or `error: <what>` (the Go package matrix, Vitest, Playwright, an install or web build, a `ci/junit2allure` conversion, `ci/legcompare` unable to compare, a leg with no scenario location, missing coverage). An `error:` line is a command error no list explains, so a converter that failed beside a leg divergence in the one Suite unit is `test, flaky`; results with no such file are read as before. A list names a test only by its exact name, compared byte for byte (never folded: `a-b`, `a b`, `a.b` and `A b` are four scenarios), never by a title that contains or is contained in it, with the records read as plain text (a literal backslash in a title stays a backslash), and under the same classname when both carry one, with each JUnit name's XML references decoded exactly once, by `ci/legcompare` and `ci/unitrun.sh`, and never again by `ci/cause.sh` (gotestsum's `&#39;` is the apostrophe in both records, and a title that spells out `&#39;` is another scenario); the aggregate `TestFeatures` is named by a divergence of its own package. A failing scenario in Godog's own JUnit (`junit-features.xml`, `junit-features-<suite>.xml`: written on the SQLite leg, the title with no classname, ` #k` after it when its feature repeats the title) is listed when it pairs with its own divergent `TestFeatures/<name>` subtest red on the SQLite leg, one Go could have named it: the title (or the title before its ` #k`) rewritten exactly as Go 1.26's `testing/match.go` `rewrite` does: each rune its `isSpace` holds (a tab among them) an underscore, each rune `strconv.IsPrint` rejects its `strconv.QuoteRune` escape without the quotes (`\u200b`, `\u00ad`, `\x01`, `\U000e0001`), every other rune itself, alone or followed by the `#01`, `#02`, ... Go appends to a name already taken anywhere in `TestFeatures`, in the order scenarios start (`review allocation` after `review_allocation` is `review_allocation#01`; the row Godog calls `publish draft #2` after a `publish_draft` is `publish_draft#02`). gotestsum's record of the same run names each subtest exactly. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
-| `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for the Stability runs unit from each run `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), and for the Suite unit from the `<failure>` text of `junit-go.xml`'s testcases. A unit (`fail:<status>`) whose every failure is such a fetch is `infra`, not `test` (village-hall #53: three stability runs failed on `npm ci` ending `npm error code ECONNRESET`, `cause: infra`); any other failure beside it (another test's assertion, a panic, a package that did not build, a stability run with no summary or tally, a Suite `suite-failures.txt` reason other than `error: Go package matrix`) keeps `test`, with `infra` added (`cause: test, infra`); `fail:timeout` stays `test` |
+| `test` | the command of a test unit failed (`fail:<status>`): a shard, Vitest, a Stability run, or a shard's second opinion |
+| `gate` | the command of any other unit failed (Lint, Quality, the image lanes, Web UI, mutation, Perf), a test unit failed on something that is no test (`gate-<id>.txt`), or `leg-divergence.txt` has a line |
+| `infrastructure` | the unit's last try ended `infra:<why>`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for a `Stability <i>` unit from each run of `run-<i>` `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), for a `go` shard from the `<failure>` text of its `junit-<id>.xml`, and for a `ci/suite.sh` record from `junit-go.xml`'s. A unit whose every failure is such a fetch is `infrastructure`, not `test`; any other failure beside it keeps `test` (`cause: test, infrastructure`) |
+| `timeout` | the unit's last try ran out its bound (`fail:timeout`), or the build reached its outer limit (`outer-limit.txt`, which the report writes) |
 
-An overrun under untrusted or unknown load, a failure of the gates
-themselves, a perf gate with no measurement (`measured` false) or a breached
-idle RSS is a `test` cause. When no record names a cause nothing is
-appended. `flaky` and `test` apply together when a listed flaky or leg
-divergence explains some failures and a unit also failed on a command error no
-list explains (`cause: test, flaky`). `ci/cause/cause_test.go` runs the script
-with a `PATH` of only `sh`, `awk`, `grep` and `tr` and an unreachable
-`DOCKER_HOST`; it has the four fixture cases `test`, `timing`, `flaky` and
-`infra` (the `timing` one fails without the timing branch), one fixture per
-pair that can occur asserting its exact line (`test, flaky`, `timing, flaky`,
-`test, infra`, and a divergence beside a converter error in the Suite's own
-`suite-failures.txt`, `test, flaky`) and boundary cases (the perf ones included,
-and each kind of `suite-failures.txt` line in
-`TestCauseReadsTheSuiteFailureRecord`). `ci/suitecheck/suitecause_test.go` runs
-the real `ci/suite.sh` through `ci/unitrun.sh` on the database-leg fixture with
-a scenario red on the Postgres leg alone and a `ci/junit2allure` that exits 42:
-`ci/summary.sh --cause` prints `cause: test, flaky` (the divergence alone
-`cause: flaky`, the converter error alone `cause: test`).
-`ci/suitecheck/legcompareerror_test.go` runs it with a scenario red on the
-SQLite leg alone and a flaky list naming that failure: a `ci/legcompare` that
-exits 2 records `error: ci/legcompare exit 2`, one that does not build records
-`error: ci/legcompare build`, and both make `ci/summary.sh --cause` print
-`cause: test, flaky`; the real tool records `divergence` and the line is
-`cause: flaky`.
-`ci/suitecheck/summarycause_test.go` runs `ci/summary.sh --cause` over records
-that yield `cause: test, flaky` and asserts the line arrives whole; it fails for
-a copy of the script that drops the line or cuts it at the `, `.
-`ci/cause/budget_test.go` runs the real judge and pkgtime through `ci/goexec.sh`
-and feeds their status and records to the script: a judge that cannot write
-`perf.json` back (read-only, or its size cut short by `ulimit -f`) exits 1 beside
-a `"timing_breach": true` record and is a `test` cause, and a usage or input error
-(pkgtime given a malformed JUnit or no budgets file, the judge given a flag it does
-not know) exits 2 beside the trusted record an earlier verdict left and is a `test`
-cause too. It also checks that this page and SPEC §15.4 state the status pkgtime
-exits with for its trusted overrun and unknown-load lines.
-`ci/cause/fetchnet_test.go` feeds stability run records and a gotestsum-style
-`junit-go.xml` to the script: #53's npm `ECONNRESET` output, the other npm codes,
-a registry `E503`, the Go proxy's 502, dial timeout and connection reset and the
-checksum database's TLS handshake timeout and 504 are `infra`; the same beside
-another test's assertion, a panic, a package that did not build or a run with no
-summary or tally is `test, infra`; a genuine failure that says network,
-`ECONNRESET` or `dial tcp` in prose, an `E404` or a Go proxy 404 is `test`.
-`ci/perf/judge_test.go` covers `timing_breach`; `ci/repocheck/cause_test.go`
-pins that the report node checks out the source before it calls
-`ci/summary.sh --cause`, that the description's cause comes from that call
-alone, through no CI image or Docker, for a failed build, after the timing
-table.
+The toolchain publish units and Mutation plan fail no build, and an aborted try
+is nobody's fault: they are listed with no cause. A Quality unit that ended
+`fail:3` (pkgtime's own status for trusted overruns alone; a missing testsuite or
+an unknown load is `1`, a usage or input error `2`) with
+`ci-results/quality-gates-rc.txt` `0` and only `FAIL ... under trusted load`
+lines in `ci-results/pkgtime.txt` is listed as over its test time budget, and a
+Perf unit that ended `fail:3` (the judge's status for the trusted budget verdict
+alone, returned after it wrote `perf.json` back; any other judge failure is `1`,
+a usage error `2`) with `ci-results/perf-harness-rc.txt` `0` and `perf.json`
+holding `"timing_breach": true` as over a timing budget. Both tools run through
+`ci/goexec.sh`, which builds the package and exits with the program's own status
+(`go run` would make `3` a `1`).
+
+`ci/cause/summary_test.go` runs `ci/summary.sh` over six builds (nothing failed,
+one second opinion, one infrastructure retry, a test red on two nodes, timed out
+on 3 nodes, a leg divergence) and holds each section and the cause line;
+`ci/cause/cause_test.go` runs the script with a `PATH` of only `sh`, `awk`,
+`grep` and `tr` and an unreachable `DOCKER_HOST`; `ci/cause/budget_test.go` runs
+the real judge and pkgtime through `ci/goexec.sh` and checks that this page and
+SPEC §15.4 state the status pkgtime exits with; `ci/cause/fetchnet_test.go`
+covers the fetch failures; `ci/repocheck/cause_test.go` pins how the report step
+calls the cause line.
 
 ### What Quality and the report read from a failed or cut unit
 
-Quality runs once Suite, E2E and Image have ended, whatever their outcome, and
-reads the units' stashes together. A unit that failed or was cut by its bound
-has a stash (`unitSh` and `runUnit` stash `ci-results` after the command,
+Quality runs once every unit of the map has ended, whatever its outcome, and
+reads their stashes together. A unit that failed or was cut by its bound
+has a stash (`tryUnit` stashes `ci-results` after the command,
 failed or not). An attempt that hit the Jenkins limit or lost its agent before
 its stash also keeps its results: it writes `ci-results/unit-cut-<unit>.txt`,
 stashes `ci-results` and archives the logs and JUnit files. Only a unit that
@@ -870,34 +1230,39 @@ attempts instead of failing on a missing stash.
 `-unit-results`, which adds a **units** section, first in the report, whenever
 a unit left a failure to report, and the section fails Quality (the other gates
 then judge results that are not a whole run). It prints each
-`unit-failure-<unit>.txt` as the unit wrote it (`unit E2E: cut at N min ...`
+`unit-failure-<unit>.txt` as the unit wrote it (`unit e2e-03: cut at N min ...`
 and the failing tests), and for a unit with no summary (a `unit-cut-<unit>.txt`
 note, or a failing case in its JUnit files) it names the unit and reads the
-failing cases from `junit-playwright*.xml` (E2E) or `junit-vitest*.xml`,
-`junit-go*.xml` and `junit-features*.xml` (Suite). A JUnit file cut off
-mid-write yields the cases before the cut. The CI summary page shows the section
-like any gate.
+failing cases from its JUnit files: a shard's by its id (`junit-<id>*.xml`), the
+Vitest lane's from `junit-vitest.xml`; the merged files repeat the shards' cases
+and are not read. In a `ci/suite.sh` directory, which has no shard's file, the
+units are E2E (`junit-playwright*.xml`) and Suite (the others). A JUnit file cut off
+mid-write yields the cases before the cut. A shard whose failed tests passed on
+a second node (`passed-again.txt`, from the merge) is no failure and is left
+out. The CI summary page shows the section like any gate.
 
-Playwright writes its own JUnit file only when its run ends, so a cut E2E would
-leave none. `e2e/partial-junit-reporter.ts` rewrites
-`ci-results/junit-playwright-partial.xml` after every failed test and at most
-every 20 s otherwise (through a rename), and `ci/suite.sh` removes it once the
-complete `junit-playwright.xml` exists. `ci/qualitycheck/units_test.go` cuts a
-stub E2E unit with `ci/unitrun.sh`, runs `ci/quality.sh` over what it left and
-asserts the unit, the cut and the failing test are named.
+Playwright writes its own JUnit file only when its run ends, so a cut spec shard
+would leave none. `e2e/partial-junit-reporter.ts` rewrites
+`junit-<id>-partial.xml` (in a `ci/suite.sh` run,
+`junit-playwright-partial.xml`) after every failed test and at most
+every 20 s otherwise (through a rename), and the run removes it once the
+complete file exists; the merge takes the partial one in its place.
+`ci/qualitycheck/units_test.go` cuts a stub unit with `ci/unitrun.sh`, runs
+`ci/quality.sh` over what it left and asserts the unit, the cut and the failing
+test are named.
 
-The pipeline runs Core, then Stability and Mutation side by side, then Perf; the
-units of a phase run in parallel, and a phase runs only if every earlier one
-passed (UNSTABLE counts as passed; Perf needs only the Stability unit to pass).
-A nightly build takes about an hour with incremental mutation and about 130
-minutes with full mutation, Core about 33 of them:
+The pipeline runs Core, whose map holds the Stability units and mutation too,
+then Perf, which needs every lane, shard and gate of Core and the three Stability
+units to have passed (a red mutation gate does not stop it). Neither Stability
+nor Mutation waits for the other, or for a lane or shard.
+How long a build takes depends on how many of the pool's executors are free:
 
 | phase | units | runs |
 |---|---|---|
-| Core | Lint (`ci/run.sh ci/lint.sh`), Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), Suite (`BOARD_CI_PLAYWRIGHT=skip ci/run.sh ci/suite.sh`: everything but Playwright), E2E (`BOARD_CI_PLAYWRIGHT=only ci/run.sh ci/suite.sh`: Playwright alone), Image (`ci/image-build.sh` then `ci/image-check.sh`, then the release dry run `ci/release-check.sh`), Allure smoke (the Godog formatter fixture, then `ci/allure-smoke.sh`), and Quality (`ci/run.sh ci/quality.sh ci-results ci/quality.json --mutation-deferred`, then `ci/run.sh ci/goexec.sh ./ci/pkgtime`), which waits for Suite (its coverage), E2E (Playwright's results) and Image (the tar) without holding an executor; Suite, E2E and Image wait for Web UI the same way, and Suite, E2E, Image and Quality unstash `web-dist` | every build |
-| Stability | one unit (one executor) running `ci/stability.sh 1` three times side by side, each run in its own clone of the checkout and its own stage (`Stability 1` to `3`), beside Mutation | `EXTENDED=true` or the nightly timer |
-| Mutation | one unit (diff), four units and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
-| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), alone, when the Stability unit passed | `EXTENDED=true` or the nightly timer |
+| Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
+| Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, in the map | `EXTENDED=true` or the nightly timer |
+| Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), in the map beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
+| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when Core's lanes, shards and gates and all three Stability units passed | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
@@ -906,9 +1271,9 @@ Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 nightly's mutation, and so does `EXTENDED=true` on `main`.
 
 - **Core** runs on every build, a push build of `main` included. `EXTENDED=true`
-  and the nightly timer also add `-race` (the Suite's limit goes from 45 to 120
-  minutes, and the unit pass's per-package `go test` alarm from 15 to 40) to Core,
-  and the Quality unit removes govulncheck's cached data and runs
+  and the nightly timer also add `-race` to the Go and feature shards (a `go`
+  shard's `go test` alarm goes from 25 to 40 minutes; its bound stays 20), and the
+  Quality unit removes govulncheck's cached data and runs
   `ci/gocache-trim.sh` first (below).
 - The one Now-read test of a 33000-task board (`//go:build !race`) is left out of
   `-race` runs, where the instrumented SQLite driver takes minutes over it, and runs in
@@ -924,21 +1289,20 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   `dist`; the server answers a gzip client with them as they are (SPEC §12.3), so no step
   of CI compresses at request time. A tree built without that step still serves, as
   identity.
-  Suite, E2E, Image and Quality unstash it (`needs: ['web-dist']`); Suite, E2E and Image also
-  wait for the unit's signal without holding an executor, and do not run when it
-  did not pass (Quality then reports their missing results). The extended lane's units
-  (Stability runs, which copies its contents into the `dist/` each of its three clones already holds, Mutation diff and every full
+  The shards, Image build, Release dry run and Quality unstash it (`needs:
+  ['web-dist']`); the shards and the image lanes do not run when it did not pass (Quality then names their missing results). The extended lane's units
+  (the three Stability runs and every
   mutation unit) unstash it too, because `internal/server`'s UI tests fail without the real
-  build; they run after Core, so no signal is needed. With the marker and
-  an `index.html` present, `ci/suite.sh` and the release dry run in the Image unit
-  (`ci/release-build.sh`, whose release binaries embed the unstashed build) run no `npm run build`: Suite still
-  runs `npm ci` in `web/` because Vitest needs `web/node_modules`, E2E runs no
+  build; they start in the map, after the Web UI unit, so no signal is needed. With the marker and
+  an `index.html` present, `ci/shard.sh`, `ci/suite.sh` and the Release dry run lane
+  (`ci/release-build.sh`, whose release binaries embed the unstashed build) run no `npm run build`: the
+  Vitest lane runs `npm ci` in `web/` because Vitest needs `web/node_modules`, a spec shard runs no
   web npm command at all (the specs import only dependency-free files of
   `web/src/lib`), and Quality runs `npm ci` only because the crap-ts and OpenAPI
   gates read `web/node_modules` (a comment in the `Jenkinsfile` says so). With no
   marker (a local run, a dist built another way) the script builds as before, so
   a stale local dist is never taken for the stashed one, and a real release
-  builds the UI once. The Image unit's image embeds the same build on both architectures:
+  builds the UI once. The Image build lane's image embeds the same build on both architectures:
   with the marker and an `index.html` in `internal/webui/dist`, `ci/image-build.sh` passes
   that directory to both of its `docker buildx build` calls as the named build context
   `web` (`--build-context web=<checkout>/internal/webui/dist`), which BuildKit uses in place of the
@@ -950,48 +1314,27 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   `Dockerfile`'s stages to assert that neither build runs the UI build, and catches a doctored
   `Dockerfile` or script that would. `ci/repocheck`
   `webbuildonce_test.go` pins the single build and the stash dependencies of
-  Suite, E2E, Image and Quality against doctored Jenkinsfiles and runs `ci/web-build.sh`
+  the shards, Image build, Release dry run and Quality against doctored Jenkinsfiles and runs `ci/web-build.sh`
   against a stub `npm`; `ci/suitecheck` `webstash_test.go` runs `ci/suite.sh` with
   a stub `npm` and asserts no build with the stash present and one without it.
-- **E2E** is the Playwright suite in a unit of its own, in parallel with Suite,
-  Lint, Image and Allure smoke on `int21h-ws` (operator ruling 001-WAVE): the
-  Suite unit asks `ci/suite.sh` to skip the step (`BOARD_CI_PLAYWRIGHT=skip`) and
-  E2E asks it for only that step (`BOARD_CI_PLAYWRIGHT=only`: Playwright once on
-  the web build the Web UI unit stashed, with no repeat of a failed run; no
-  Vitest, no Go pass). E2E's bound is 60 minutes on push and `EXTENDED` builds alike; Suite's
-  stays 45 minutes (120 `EXTENDED`). The bound keeps E2E's slowest recorded run
-  at most 70 % of it (board-64): main #57 (`EXTENDED`) and #58 (nightly), both at
-  f88f11c, were cut at the old 40 minutes with 3 and 17 of 1993 tests unrun,
-  while full runs took 32.7 to 38.2 minutes (`ci/repocheck/testdata/e2e_unit_minutes.json`,
-  the unit's run minutes from each build's `timing.md`, a cut run counted at the
-  bound that cut it). At 55 a cut run's 40 would be 73 %, so 60. `TestE2EUnitKeepsHeadroomUnderItsBound`
-  reads the bound from the `Jenkinsfile` and fails when a recorded run is over
-  70 % of it, or when the bound is larger than the smallest multiple of 5 minutes
-  that keeps them all inside it (no padding: a slower suite is re-measured and
-  recorded, not hidden under a bigger bound). Record a new slowest run there. Nothing else about Playwright changed: `E2E_WORKERS`
-  workers (2, at most 3; see Playwright worker count above), no `fullyParallel`, no shards, no retry beyond the config's one, no raised per-test
-  timeout, no raised thread budget, and every test runs on every push build.
-  E2E stashes `res-e2e` (`junit-playwright.xml`, the `playwright/` output,
-  `playwright.log`), which Quality unstashes beside
-  `res-suite` and the report reads with the others. A unit that left no stash (it
-  timed out, or never got a node) is named by Quality, with its result and
-  attempts, instead of Quality failing on `No such saved stash`.
 - **Stability** is the extended lane: `EXTENDED=true` or the nightly timer.
-  Its one unit holds a single executor and runs the three `ci/stability.sh 1`
-  runs side by side (about 11 minutes), each in a local clone of the checkout
-  (`stability-<i>`, at the build's commit, with the checkout's `origin` URL and
-  refs) with its own `TMPDIR` and log (`ci-results/stability/run-<i>/`); their
-  Postgres testcontainers publish random host ports, so the runs share
-  nothing but the Go build cache on `/go-cache`: each run's `ci/run.sh` starts
-  its own sibling, whose Go module cache and npm cache (`/tmp/gomod`,
-  `/tmp/npm-cache`) are its own and go with it. The third runs at `go test -parallel 1`
+  Each of the three runs is a unit of its own (`runStability`), so it has its
+  own node, checkout and stage (`Stability 1` to `3`): any node of the pool,
+  `ci/stability.sh 1` under the 60-minute bound of a Stability run, retried on
+  another node like any unit ("The node wrapper"). A run takes 21 to 22 minutes
+  on a phone and 17 on `int21h-ws`. Its log and summary are under
+  `ci-results/stability/run-<i>/` (the script's `TMPDIR`), and two runs on one
+  node share nothing but the Go build cache on `/go-cache`: each run's
+  `ci/run.sh` starts its own sibling, whose Go module cache and npm cache
+  (`/tmp/gomod`, `/tmp/npm-cache`) are its own and go with it, and Postgres
+  testcontainers publish random host ports. The third runs at `go test -parallel 1`
   (`BOARD_STABILITY_PARALLEL=1`): there a `t.Parallel` subtest waits behind
   every other parallel test of its package, so a test that takes a wall-clock
   instant before it queues sees it pass (the race in `askwait_test.go` that
   failed #240's `streams+cli` mutation unit, which runs at `-parallel 2` under
-  load, and failed every `-parallel 1` run of `internal/server`). Any run failing fails the unit, which is
-  not rerun. Until #238 each run was a unit of its own, and the
-  three executors they held kept the mutation units waiting.
+  load, and failed every `-parallel 1` run of `internal/server`). A failed run
+  fails its unit, which is not rerun; the other two run to their end. No Go
+  mutation unit waits for a Stability run, nor a Stability run for one.
   - The **Perf** unit runs the SPEC 14 harness (`ci/perf.sh`, build tag `perf`) after
     the stability and mutation units, alone on the agent so their load is not part of what it
     measures, under a 30-minute bound (about 4 minutes on `int21h-ws`). It seeds 1 M
@@ -1026,97 +1369,68 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     numbers, never loosened.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
-  - *diff* (`MUTATION=true`): only the lines changed since a base, in one
-    45-minute unit (`BOARD_MUTATION_DIFF=<base>`). The base is the merge base
+  - *diff* (`MUTATION=true`): only the lines changed since a base
+    (`BOARD_MUTATION_DIFF=<base>`), in two units side by side, each bound at 120
+    minutes: `Mutation diff`, every Go lane (`ci/mutation.sh`'s lane `go`) on any
+    pool node, and `Mutation diff Stryker` (lane `stryker`) on amd64; then the
+    Mutation gate unit, `ci/mutation-merge.sh`, judges both with
+    `ci/mutationgate -diff`. The base is the merge base
     with `origin/<CHANGE_TARGET, or main>` (fetched into the workspace first,
     because the multibranch checkout fetches only the built branch), and `HEAD~1`
     on `main` itself, where the merge base would be `HEAD`. A package with no
     mutant passes; one with mutants keeps the 80 efficacy floor; Stryker runs
-    only if `web/src/lib` changed.
+    only if `web/src/lib` changed (its unit otherwise says `stryker: unchanged`,
+    which the gate reports as `not run`; a Stryker unit that left no verdict fails).
   - *full* (`MUTATION_FULL=true`, `MUTATION_MODE=full`, Sunday's nightly, or a
-    nightly that cannot be incremental): every package
-    plus Stryker in four units (`FULL_MUTATION` in the Jenkinsfile), each
-    `ci/run.sh ci/mutation.sh ci-results/mutation-units/<dir> ci/quality.json
-    <lane>,<lane>` over its own lanes of `mutation_go.lanes` (every lane in exactly
-    one unit, Stryker with lane `base`), then the Mutation gate unit,
-    `ci/mutation-merge.sh`, which merges their reports into `ci-results/mutation`
-    and judges every package once. Three units start together beside the
-    Stability unit (1 + 3 of the 4 executors). The fourth (`base`, with
-    Stryker) has `waitFor: 'Stability'`: it waits for the Stability unit's
-    signal without holding an executor, then takes the one Stability freed, so
-    no build asks for a fifth executor (the 30-minute queue cap would end it);
-    a build without Stability (`CI_NIGHTLY` not set) does not wait. The split is
-    `logic`, `server-ops,cli`, `server-core,server-streams,cli-core` and `base`
-    (with Stryker), predicted at about 96, 92, 98 and 63 minutes, each at most
-    70 % of the 145-minute bound (101.5 minutes); no unit holds all three
-    `internal/server` parts. History: #325's three units (65.8, 74.8 and 59.4 minutes) were
-    balanced from a per-lane table; #638 (EXTENDED, the first full run of the
-    Backlog phase) took 108 (cut at the bound, `internal/server#ops`
-    unfinished, six small packages never run, so the gate failed on seven
-    missing reports), 95 and 106 minutes, because the work had grown to about
-    320 unit-minutes (`internal/tasks` 27, Stryker 59), more than three units
-    of 110. #55 (EXTENDED, 7ed6f22, the node shared with other builds) cut
-    `server-core,server-streams,cli-core` at its 110-minute bound 46 minutes
-    into `internal/cli#core` (its report missing, so the gate failed with no
-    failing test), with `logic` at 108 and `server-ops,cli` at 102 minutes;
-    #53, the same sha, had run the units at 81 to 88 % of 110. The work is
-    about 335 unit-minutes, which fits no four units at 70 % of 110, and no
-    other split has a smaller largest unit (`logic` alone is 95.5 minutes;
-    `server-streams` in the `base` unit, which starts after Stability, would
-    only end that unit about 20 minutes later), so board-61 kept the split
-    and raised the bound to 145. The prediction is the committed table of
-    minutes per package (or part) measured in #53, in
-    `ci/repocheck/testdata/mutation_lane_minutes.json`: a row is
-    `ci/mutation.sh`'s covered run plus gremlins' `elapsed_time` in the
-    package's archived report, a lane the sum of its packages'
-    rows, Stryker its own run, and every unit is charged 3.2 minutes of
-    overhead (the largest of #53's units, logic's). Its per-lane minutes:
-    logic 92.3, server-ops 43.3, cli 45.0, server-core 35.5, server-streams
-    18.8, cli-core 40.4, base 17.0, Stryker 43.2.
-    `TestFullMutationUnitsAreBalancedFromTheLaneTable` sums the table over
-    `FULL_MUTATION`, and fails on a unit predicted over 70 % of the bound
-    read from `runFullMutation`, a lane in no unit or two, a package in two
-    lanes or with no row, a row no lane holds, other than four units, or all
-    three parts of `internal/server` in one unit;
-    `TestFullMutationUnitsKeepHeadroomUnderTheirBound` fails on the old
-    110-minute bound, on `internal/cli#core` moved into any other unit, and
-    on `internal/cli#core` and `#streams` 1.3 times slower. An EXTENDED build
-    re-measures it. Each runs `nproc / 4` gremlins
-    workers at GOMAXPROCS 2 per worker (`BOARD_MUTATION_WORKERS`,
-    `BOARD_MUTATION_TEST_CPU`; `nproc / 3` with three units, `nproc / 2` when
-    at most two run), `nproc` workers in all on `int21h-ws`, at `nice 10`,
-    under a 145-minute limit and a single attempt; Stryker, at the end of the
-    unit with lane `base`, runs `nproc / 2` test processes at `nice 10`
+    nightly that cannot be incremental): one unit for each lane of
+    `mutation_go.lanes` and one for Stryker (`FULL_MUTATION` in the
+    Jenkinsfile), each `ci/run.sh ci/mutation.sh
+    ci-results/mutation-units/<lane> ci/quality.json <lane>` into its own outdir;
+    then the Mutation gate unit, `ci/mutation-merge.sh`, which merges their
+    reports into `ci-results/mutation` and judges every package once. The nine Go
+    units run on any pool node, the Stryker unit on amd64 (Stryker was not
+    measured on a phone). No unit is over **45 recorded minutes**, because a
+    phone takes about 1.8 times as long as `int21h-ws`, where the minutes were
+    measured: `base` 17.0, `logic` (`checkin`, `leases`) 20.2, `tasks` 33.4,
+    `logic-rest` 38.7, `server-ops` 43.3, `server-streams` 19.8, `server-core`
+    35.5, `cli` 45.0, `cli-core` 40.4 and Stryker 43.2. A lane over it is cut by
+    package (`tasks` was cut out of `logic`). The minutes are the committed table
+    `ci/repocheck/testdata/mutation_lane_minutes.json`, measured in #53: a row
+    is `ci/mutation.sh`'s covered run plus gremlins' `elapsed_time` in the
+    package's archived report, a lane the sum of its packages' rows, Stryker its
+    own run; `internal/server#streams` is charged a covered run too, since it is
+    a unit of its own. `TestFullMutationUnitsAreBalancedFromTheLaneTable` sums
+    the table over `FULL_MUTATION` and fails on a unit over 45 minutes, on a
+    package of `mutation_go.packages` (or a part of one) in no unit or in two,
+    on a lane in no unit or two, and on a package with no row;
+    `TestFullMutationUnitsKeepHeadroomUnderTheirBound` also holds each unit, with
+    3.2 minutes of overhead, to 70 % of the 120-minute bound. An EXTENDED build
+    re-measures the table.
+    Each Go unit runs `nproc / 4` gremlins workers at GOMAXPROCS 2 per worker
+    (`BOARD_MUTATION_WORKERS`, `BOARD_MUTATION_TEST_CPU`), so a phone's two
+    executors, and the four of `int21h-ws`, run about `nproc` threads in all,
+    at `nice 10`; diff mode's one Go unit runs `nproc / 2`. Stryker runs
+    `nproc / 2` test processes at `nice 10`
     (`BOARD_MUTATION_STRYKER_CONCURRENCY`, read by `web/stryker.config.mjs` as
     `STRYKER_CONCURRENCY`; Stryker's own default is one per CPU less one).
     Stryker's Vitest config (`web/vitest.mutation.config.ts`) leaves out
     `src/bundle.test.ts`: that test runs a production build, which in a Stryker sandbox
     holds the instrumented `src/lib` and is over the entry-chunk cap by construction.
     The Web UI unit still runs it, and the mutated scope is unchanged.
-    A worker is busy only about half the time (compiling its mutant, waiting
-    for its Postgres testcontainers), so 12 workers keep about `nproc` threads
-    busy: #242 ran the CPU 81 to 99 % busy (load 20 to 30, peak 44.6) and its
-    units took 72 to 85 minutes. #244 tried `nproc / (2 × units)`, 2 workers
-    per unit: the CPU fell to 30 to 45 % busy (load 5 to 8), each package of
-    the streams+cli unit took about 1.4 times as long, and that unit hit its
-    110-minute limit, so the split went back to `nproc / 3` (and, with four units, `nproc / 4`: the host's total stays `nproc`).
-    Every mutation unit (diff mode's too) runs under a hard memory cap of 12 GB
-    (`MUTATION_MEMORY` in the Jenkinsfile: `ci/run.sh`'s `BOARD_CI_MEMORY`,
-    `docker run --memory=12g --memory-swap=12g`). A mutant that allocates
-    without bound is then OOM-killed inside its unit's cgroup, alone: `go test`
-    reports `signal: killed` and exits 1, which gremlins counts as KILLED, as
-    it would any failing test. Without the cap a mutated `cli.test` of #242
-    grew to 54 GB and set off the host's global OOM killer, about 20 times
-    since 10 Nov 2026, which may kill anything on `int21h-ws` (a ralphd run,
-    the Jenkins agent). A normal unit stays far below it: a probe of `internal/cli` with 2 workers
-    peaked near 5.5 GB, nearly all of it page cache of gremlins' work copies
-    (anonymous memory under 0.5 GB), and its runaway mutant hit the cap within
-    15 s and was killed alone (`CONSTRAINT_MEMCG`) while gremlins went on; in
-    #244 a runaway `cli.test` (12.3 GB anonymous) was killed the same way, with
-    no global OOM on the host. The
-    Postgres testcontainers a unit starts through the docker socket are
-    outside its cgroup. `GOMEMLIMIT` is not set: it is a soft limit that makes
-    a runaway collect harder rather than stop.
+    Every mutation unit runs under a hard memory cap
+    (`ci/run.sh`'s `BOARD_CI_MEMORY`, `docker run --memory --memory-swap`):
+    5 GB for a Go unit (`MUTATION_MEMORY` in the Jenkinsfile), which fits an 8 GB
+    node, and 12 GB for Stryker's (`STRYKER_MEMORY`), on amd64. A mutant that
+    allocates without bound is then OOM-killed inside its unit's cgroup, alone:
+    `go test` reports `signal: killed` and exits 1, which gremlins counts as
+    KILLED, as it would any failing test. Without the cap a mutated `cli.test` of
+    #242 grew to 54 GB and set off the host's global OOM killer, about 20 times
+    since 10 Nov 2026. A normal unit stays far below the cap: a probe of
+    `internal/cli` with 2 workers peaked near 5.5 GB, nearly all of it page cache
+    of gremlins' work copies, which the cgroup reclaims before it kills
+    (anonymous memory under 0.5 GB). The Postgres testcontainers a unit starts
+    through the docker socket are outside its cgroup. `GOMEMLIMIT` is not set: it
+    is a soft limit that makes a runaway collect harder rather than stop.
     `ci/mutation.sh` caps one mutant at about 5 minutes (its header): #233's
     single full unit spent two of its four hours on seven hanging
     `internal/server` mutants. #235 (four units, three of them waiting for the
@@ -1141,7 +1455,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     `mutation(incremental: N run, M reused from #K)`, or `mutation(full)
     [<reason>]` when it fell back.
 
-A red Lint, Web UI, Suite, E2E, Image, Allure smoke, Quality, Stability, Perf or Mutation unit
+A red Web UI, lane, shard, Quality, Stability, Perf or Mutation unit
 fails the build. Within a phase the other units still finish, and a later phase
 does not start after a failure.
 
@@ -1154,9 +1468,9 @@ set, then `ci/allure-smoke.sh` runs the pinned Allure CLI over the results and
 fails unless the report carries the fixture's steps and its `@gh-61` link.
 
 **Quality and Mutation.** `ci/mutation.sh` writes the reports that `mutation-go`
-and `stryker` read, in the Mutation phase, which comes after Core (Quality
-included) and runs only when `MUTATION`, `MUTATION_FULL` or the nightly asks
-for it. So the Quality unit passes `--mutation-deferred` as `ci/quality.sh`'s third
+and `stryker` read, in the mutation units of the map, which run only when
+`MUTATION`, `MUTATION_FULL` or the nightly asks for them; the Mutation gate unit
+judges them. So the Quality unit passes `--mutation-deferred` as `ci/quality.sh`'s third
 argument: those two rows print "deferred to the Mutation unit" instead of
 reading reports that cannot exist yet. The Mutation unit's `ci/mutation.sh`
 judges the same reports against the same `ci/quality.json` thresholds (efficacy,
@@ -1193,14 +1507,14 @@ builder stages are `FROM --platform=$BUILDPLATFORM` and the Go build takes
 `GOOS=$TARGETOS GOARCH=$TARGETARCH`, so linux/amd64 and linux/arm64 are built by
 cross-compiling on the agent, without emulation: the final stage only `COPY`s.
 `ci/image-build.sh` (on the agent, outside `ci/run.sh`: it needs the docker CLI)
-does the build. The agent's docker has no buildx, so the script copies the buildx
+does the build, in the Image build lane. The agent's docker has no buildx, so the script copies the buildx
 plugin out of a digest-pinned `docker/buildx-bin` image into a throwaway docker
 config, starts a digest-pinned `moby/buildkit` container as a `docker-container`
 builder (removed on exit), builds both platforms into one OCI layout
 (`ci-results/board-image-oci.tar`), builds amd64 again from the builder's cache and
 loads it as `board:ci`, and saves it as `ci-results/board-image.tar`, which the
-`trivy-image` and `sbom-image` gates scan. `ci/image-check.sh` then inspects what
-was built: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
+`trivy-image` and `sbom-image` gates scan. `ci/image-check.sh`, in the Deployed
+check lane, then inspects what was built, after loading `board:ci` from that tar: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
 each platform, a non-root user, `/vh` as the entrypoint, the OCI title `Village Hall`,
 at most 30 MB of compressed layers, and an ELF `/vh` whose machine is that
 platform's (so an arm64 manifest holding the build host's binary fails);
@@ -1210,14 +1524,15 @@ starts the image the way the deployment does (`serve`, `BOARD_*` variables only,
 read-only root, `tmpfs /tmp`, a non-root uid, no capabilities, OIDC on the mock
 provider, `/data` holding a SQLite file at the 0315466 schema) and checks `/healthz`,
 the existing `brd_` key, the existing `board_session` cookie and the rows; a container
-of it must answer `GET /healthz` with 200. Both run in the Image unit of the Core
-phase, whose tar the Quality unit then scans with `ci/quality.sh`.
+of it must answer `GET /healthz` with 200. The Image build lane's tar is what the
+Quality unit scans with `ci/quality.sh`.
 
-The Image unit then runs the release dry run, `ci/release-check.sh` (below, "Release build"): it
+The Release dry run lane runs `ci/release-check.sh` (below, "Release build"), beside
+Deployed check: it
 builds every release asset at the commit being built and asserts them, and publishes nothing. It builds
-no image of its own: the root `Dockerfile` is built once per architecture in the unit, by its one
-`ci/image-build.sh`, and the dry run reuses that build's tars, so the image the release check
-inspects is the image `ci/image-check.sh` just checked.
+no image of its own: the root `Dockerfile` is built once per architecture in the build, by the one
+`ci/image-build.sh` of the Image build lane, and the dry run reuses that build's tars, so the image the
+release check inspects is the image Deployed check runs.
 `ci/repocheck` fails when the final stage is not scratch or
 distroless static, has a `RUN`, runs as root or sets no user, lacks the CA
 certificates or tzdata, when a builder `FROM` lacks `--platform=$BUILDPLATFORM`, or
@@ -1228,8 +1543,8 @@ belongs to the release job ("Release", below).
 declares the README badges, adds the build page summary line, and archives
 `ci-results/` (the gremlins reports in `ci-results/mutation/` and the CycloneDX
 SBOMs `ci-results/*.cdx.json` included). A fully green `main` build (checked in `post { always }`: `SUCCESS`, so an
-UNSTABLE or failed build never qualifies) archives `ci-results/release-candidate.json`. `notifyTelegram` runs
-last, in `post { cleanup }`.
+failed or aborted build never qualifies) archives `ci-results/release-candidate.json`. `notifyTelegram` runs
+last, in `post { cleanup }`; a superseded build sends no notification.
 
 - **Build page summary line** (badge plugin `addSummary`): pass/fail/skip/flaky
   counts and unit coverage, with links to the Allure and CI summary reports.
@@ -1242,45 +1557,67 @@ last, in `post { cleanup }`.
   `lastCompletedBuild/CI_20summary/` (the CI summary report), all under
   `https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/`.
 
-**Superseded builds (R8).** A newer push build of a branch stops the branch's older build, so a
-branch never runs two builds at once: the job option is `disableConcurrentBuilds(abortPrevious:
-supersedable())`, and `supersedable()` is true only while the running build is a push build (its
-causes are a branch push event or branch indexing, it has no timer cause, and `EXTENDED`, `MUTATION`
-and `MUTATION_FULL` are all false). Jenkins reads the option from the build that is running, so a push
-queued behind main's nightly (the timer) or a parameterized build finds it false and waits: neither is
-ever stopped by a push. A manual build (no push cause) is not stopped either. A superseded build ends
-ABORTED, not FAILURE or NOT_BUILT. Jenkins stops it with the result NOT_BUILT and a `CancelledCause`
-("Superseded by #N"); a build still running a few seconds later has its steps terminated, and is then
-killed. The pipeline knows the stop by that cause or by a newer build of the branch existing
-(`isSuperseded`: under `disableConcurrentBuilds` only abortPrevious starts one while a build runs).
-`classify` lets it propagate (no attempt is retried), an attempt it cut short is neither rerun nor
-judged, and the attempt that sees it, or `post { always }`, sets the result ABORTED (`endSuperseded`;
-ABORTED is the worst result, so nothing that runs after it lowers it, and the build's description says
-"superseded by a newer build of this branch"). Each attempt's `finally` removes its containers by the
-attempt id; the superseded build then skips the report, so it ends at that point instead of being
-killed and frees its executor for the newer build, which reports the branch. A report takes the Allure
-history from the newest completed build that is neither ABORTED nor NOT_BUILT (`historyBuild`), so a
-superseded build does not break it. The pipeline never reads the interruption's result: the script
-sandbox refuses `FlowInterruptedException.getResult`. A queued nightly or parameterized build does stop
-a push build that was running before it. `ci/repocheck/supersede_test.go` pins the option, the three
-exclusions and the ABORTED end against doctored copies.
+**One build of a branch at a time.** Every build takes its branch's turn, the Lockable Resources
+lock `village-hall-ci/<job name>` (the pipeline's `lock` option), and holds it until it ends, its
+notification sent. A build started while another one of the branch runs, main's nightly (the timer) too, waits for
+that one to end, then runs, and aborts nothing. The wait is not part of the outer limit,
+which counts from the turn (`turnTaken`).
 
-`ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Stability and
-Mutation side by side, then Perf, with the Core units and Quality's wait for
-Suite, E2E and Image (E2E: Playwright alone, 60 minutes; Suite: 45, 120 `EXTENDED`; a unit's own timeout is a failure, not retried, a wait with no node stays infra); the Perf unit (30 minutes, after the stability and mutation units, `perf.json` archived); the job shape (the one `AMD` label for every `node()`, the three
-booleanParams, `disableConcurrentBuilds(abortPrevious: supersedable())`, the 300-minute timeout, the
+**A newer push supersedes the older push build.** The older build ends ABORTED. It is a push build
+(`supersedable()`: a branch push event or branch indexing, no timer cause, and `EXTENDED`, `MUTATION`
+and `MUTATION_FULL` all false) that stops itself: beside each thing it does, its Core phase (the only
+phase a push build runs), its report and its notification, it looks every few seconds (at most 15) for
+a newer push build of its branch (`untilSuperseded`, `newerPushBuild`), and the watch's `failFast`
+interrupts it. Each watch looks once more when the work beside it is done, so the last look is the
+build's last step, and a push at any point of the build ends it ABORTED, also after its tests and its
+report passed. One that was
+waiting for its turn when the newer push came ends ABORTED as soon as it gets the turn, having run
+nothing. Nothing else stops a running build: a nightly, a parameterized build and a build started by
+hand stop no other build, a push stops neither a nightly nor a parameterized build, and a newer build
+that is not a push build stops nothing.
+The job does not use `disableConcurrentBuilds`: its `abortPrevious` is set by the running build and
+applies to any newer one, so a nightly aborted the push build it should have waited for. Nor the
+`milestone` step, which also stops older builds that pass no milestone.
+
+A superseded build ends ABORTED, not FAILURE or NOT_BUILT. The pipeline knows the stop by a newer
+push build existing (`isSuperseded`) or by Jenkins' `CancelledCause` ("Superseded by #N", a job that
+still carries the old option). Whichever is seen first is remembered for the rest of the build, so a
+newer build that can no longer be read later changes nothing. `classify` lets it propagate (no
+attempt is retried), an attempt it cut short is neither rerun nor judged, no other unit asks for a
+further node (`stopSuperseded`), and the watch, the attempt that sees it, or `post { always }`, sets
+the result ABORTED (`endSuperseded`; ABORTED is the worst result, so nothing that runs after it lowers
+it, and the build's description says "superseded by a newer build of this branch"). Each attempt's
+`finally` removes its containers by the attempt id; the superseded build then skips the report and the
+notification, so it ends at once and gives up its turn and executors to the newer build, which reports
+the branch and notifies. A report takes the Allure history from the newest completed build that is neither ABORTED nor NOT_BUILT
+(`historyBuild`), so a superseded build does not break it. The pipeline never reads the
+interruption's result: the script sandbox refuses `FlowInterruptedException.getResult`.
+`ci/repocheck/supersede_test.go` pins the turn and the ABORTED end against doctored copies, and runs
+the Jenkinsfile's own functions and its `cleanup` block under Groovy over who stops whom, and when.
+
+`ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Perf, with the
+map's lanes, the Stability and Mutation branches of the map and Quality after it; the Perf unit (30 minutes, after the map, only when its lanes, shards, gates and all three Stability runs passed, `perf.json` archived); the job shape (`agent none`, the three
+booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
-on `main` only); the Quality unit; the three Mutation modes (diff: one 45-minute
-unit over the lines changed since the merge base, `HEAD~1` on `main`; full: four
-145-minute single-attempt units whose lanes cover every lane exactly once, Stryker
-included, and the gate over all of them; incremental: the reference search, the
+on `main` only); the Quality unit; the three Mutation modes (diff: a Go unit and
+a Stryker unit over the lines changed since the merge base, `HEAD~1` on `main`,
+and the gate over both; full: a mutation unit for each lane of
+`mutation_go.lanes` and one for Stryker, and the gate over all of them; incremental: the reference search, the
 plan, the selected units and the gate over them and the reused reports) and that
 Mutation runs only for `MUTATION`, `MUTATION_FULL` or the nightly of `main`; that the job
 never releases; the reports, the badges and `notifyTelegram`. Each property has
 a case that feeds the check a copy of the Jenkinsfile with it removed or
 altered, so a test fails if it is lost. `ci/repocheck/lintgate_test.go` pins that
-Lint is the first Core unit and runs `ci/lint.sh`, and that a red unit fails the
+Lint is the first lane of the map and runs `ci/lint.sh`, and that a red unit fails the
 build.
+
+`ci/repocheck/extendedlane_test.go` runs the `Jenkinsfile`'s own `runStability`
+and `runFullMutation`: the three Stability runs are units of their own on the
+pool under the 60-minute bound, the third at `-parallel 1`, and neither they nor
+the mutation units wait for another. It runs `runDiffMutation` too: the Go
+mutation units take any pool node under a cap that fits an 8 GB node, Stryker's is
+a unit of its own on amd64; it also runs each unit's command line
+against a stub `ci/stability.sh`.
 
 ## Release
 
@@ -1316,10 +1653,10 @@ step pushes. When `BOARD_RELEASE_IMAGE_DIR` names a directory holding the `board
 builds no image: `ci/oci-name.sh` copies that OCI layout adding only the `village-hall:<version>` name to
 its `index.json` (every blob and digest stays as built) and the image SBOM scans that `board-image.tar`.
 
-`ci/release-check.sh [dir]` is the dry run, in the Image unit after `ci/image-check.sh`: it needs the
-two image tars the unit's `ci/image-build.sh` left in `<dir>` (and stops, naming that command, when they
+`ci/release-check.sh [dir]` is the dry run, in the Release dry run lane: it needs the
+two image tars that `ci/image-build.sh` left in `<dir>` (the lane unstashes them) (and stops, naming that command, when they
 are missing) and builds `v0.0.0-dryrun` into `<dir>/release-dryrun` from them, with no second image build
-(the image carries the unit's version, not `v0.0.0-dryrun`; the `vh` tarballs carry the dry-run version), runs `ci/repocheck`'s `TestReleaseBuild*` tests (build
+(the image carries the build's version, not `v0.0.0-dryrun`; the `vh` tarballs carry the dry-run version), runs `ci/repocheck`'s `TestReleaseBuild*` tests (build
 tag `releasebuild`; they assert the four tarballs, that `checksums.txt` verifies and covers every
 asset, that the linux/amd64 `vh version` prints the version, that every SBOM parses and that the OCI
 index lists both platforms) through `ci/run.sh`, writes their JUnit to `<dir>/junit-merged/junit-release-dryrun.xml`,
@@ -1368,15 +1705,15 @@ under trusted load alone, 1 when a package has no testsuite or the load is unkno
 an overrun or not), and 2 for a usage or input error (a flag it does not know, a JUnit or
 budgets file it cannot read or parse); `ci/goexec.sh` keeps that status, which `go run`
 would make 1. `ci/pkgtime` measures each package in `ci/pkgtime/budgets.json` against the test
-time (`<testsuite time>`) the Suite unit's Go junit records for it: `internal/server`
+time (`<testsuite time>`) the merged Go junit records for it: `internal/server`
 at 40 s (raised once, by operator ruling, because the CI node is shared and its load adds about 30%). A package missing from the
 junit fails the unit. A `-race` build (nightly, EXTENDED) is held to
 `ci/pkgtime/budgets-race.json` instead (`internal/server` at 110 s, R9 e, raised once, by operator
 ruling, because the CI node is shared), since the race detector's slowdown is not
 the package's.
 
-Whether an overrun fails is judged by the load the Suite unit ran under, from
-`-load`, the Suite unit's `ci/loadsample.sh` rows (`load-samples-suite.txt`). `ci/pkgtime`
+Whether an overrun fails is judged by the load the package ran under, from
+`-load`, the `ci/loadsample.sh` rows of its shard (`load-samples-suite.txt`). `ci/pkgtime`
 prints one `load:` line naming the case and the maximum load1 of the rows, against the
 ceiling of 12, and the case is one of three:
 
@@ -1397,7 +1734,7 @@ and never fails; a missing testsuite and an unknown load still fail. No budget i
 the ceiling stays 12. Every other budget is only ever lowered. `ci/pkgtime/main_test.go` drives the six
 cases with fixture junit and samples files, asserting in each the one `load:` line naming the
 case and the maximum load1, and `ci/repocheck/pkgtime_test.go` pins that the
-Quality call passes `-load` with the Suite samples file.
+Quality call passes `-load` with that shard's samples file.
 To stay inside it, `internal/server`'s ask-wait tests run with sub-second windows
 (`WithAskWaitUnit`, the test hook that shortens a second of `?wait=` in a test rig)
 and its answer-cannot-be-stored cases run as parallel subtests. Those windows hold a
@@ -1477,13 +1814,14 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   every file outside the part excluded, with its own report
   (`internal-server-ops.json`) and its own judgement against the same floor.
   `mutation_go.lanes` partitions the packages' units into lanes (a unit in no
-  lane, or two, fails `ci/mutationgate`). Jenkins' full mode runs four units,
-  each over a comma-separated list of lanes; a list may also name single units
+  lane, or two, fails `ci/mutationgate`). Jenkins' full mode runs one unit per
+  lane and one for Stryker; a list may also name single units
   (`internal/server#core`), which is how incremental mode runs only the stale
   ones (`ci/mutationgate -stale <ref>` lists them, exit 3 when every unit must
   run). A lane is also the way to run part of it by hand:
-  `ci/mutation.sh [outdir [config [lane]]]` runs one lane (default `all`; Stryker
-  also runs in `base`) and `ci/mutationgate -lane` judges only that lane's
+  `ci/mutation.sh [outdir [config [lane]]]` runs one lane or a comma-separated list
+  of them (default `all`, every package and Stryker; `go` is every package
+  without Stryker and `stryker` is Stryker alone) and `ci/mutationgate -lane` judges only that lane's
   reports; every lane writes into `ci-results/mutation/`, where `ci/quality.sh`
   judges them all. gremlins takes a
   package's per-mutant bound from the time of its covered `go test` run, which
@@ -1491,7 +1829,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   `GOFLAGS=-count=1`: the covered run is a real run, and `--timeout-coefficient
   60` multiplies the suite's real duration (without it every `internal/server`
   and `internal/cli` mutant timed out unjudged). The efficacy floor, `--timeout-coefficient 60` and the worker count
-  (`nproc / 3` workers at GOMAXPROCS 2 per full-mode unit and `nproc / 2` in diff mode in Jenkins) apply to every package alike; nothing is raised for the
+  (`nproc / 4` workers at GOMAXPROCS 2 per full-mode unit and `nproc / 2` in diff mode's Go unit in Jenkins) apply to every package alike; nothing is raised for the
   scoped ones. `ci/qualitycheck` reports a scope narrowed against the base as a
   loosening, like a dropped package.
   Counts come from the per-mutation statuses, since gremlins' summary fields
@@ -1530,7 +1868,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 - `ci/legcompare`: compares per-leg JUnit and lists the scenarios that are
   green on one database leg and red on another (exit 1).
 - `ci/pkgtime`: judges a package whose test time in `ci-results/junit-go.xml` is over
-  its budget in `ci/pkgtime/budgets.json` by the Suite unit's load (`-load
+  its budget in `ci/pkgtime/budgets.json` by the load of the shard that ran it (`-load
   ci-results/load-samples-suite.txt`): it fails under trusted load (no row's load1 over 12),
   reports an advisory line under untrusted load, and fails when the load is unknown (no samples
   file or no rows). The `-race` budget is advisory in every case. It also fails when the
@@ -1548,24 +1886,26 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 - `ci/goexec.sh <package> [args]`: `go run` that keeps the program's exit status (it builds
   the package into a temporary directory and runs it); the Jenkinsfile runs `ci/pkgtime` and
   `ci/perf/judge` through it, so their status 3 reaches the unit's outcome.
-- `ci/cause.sh`: derives the causes (`test`, `timing`, `flaky`, `infra`, in that order, joined by `, `) for a failed build
-  from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf-harness-rc.txt`, `perf.json`
-  (its `timing_breach`) and the flaky lists, with a POSIX shell, `grep` and `awk` alone; the
-  report step runs it through `ci/summary.sh --cause` on the agent, without Docker, and appends the line to the build description.
+- `ci/cause.sh`: derives the causes (`test`, `gate`, `infrastructure`, `timeout`, in that order, joined by `, `) for a failed
+  build from `ci-results/distributed/timing.md`, the units' records and `leg-divergence.txt`, and with `--failures` lists what
+  failed and why, with a POSIX shell, `grep` and `awk` alone; the report step runs it through `ci/summary.sh --cause` on the
+  agent, without Docker, and appends the line to the build description.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the
   merge-base copy of the file. A table-driven test (`completeness_test.go`)
   holds the real file to SPEC section 15.4 and proves that removing,
   disabling or loosening any gate is noticed.
-- `ci/rerun-decision.sh`, `ci/flakygate.sh` (tested by `ci/repocheck/rerun_test.go`):
-  the infrastructure-only rerun decision and the build failure on a non-empty
-  flaky or leg-divergence list.
+- `ci/flakygate.sh` (tested by `ci/repocheck/flakygate_test.go`): the build
+  failure on a leg divergence; a flaky list fails nothing.
+- `ci/attempt-class.sh`, `ci/node-label.sh` (tested by
+  `ci/repocheck/attemptclass_test.go`) and `ci/unit-step.sh` (tested by
+  `ci/repocheck/wrapper_test.go`): what the node wrapper asks about a try.
 - `ci/attempt-id.sh` (tested by `ci/repocheck/attemptid_test.go`): the cleanup id
   of a unit attempt, unique per job, build, unit and attempt.
 - `ci/loadsample.sh` (tested by `ci/repocheck/loadsample_test.go`): the per-minute
-  load average, CPU busy and iowait samples of the Suite, E2E and Perf units' runs
-  (`load-samples-suite.txt`, `load-samples.txt`, `load-samples-perf.txt`), and the runnable threads by
+  load average, CPU busy and iowait samples of the budgeted package's shard and of Perf
+  (`load-samples-suite.txt`, `load-samples-perf.txt`), and the runnable threads by
   process name and cgroup beside them (`*-procs.txt`).
 - `ci/junit2allure`, `ci/junitflaky`, `ci/allureverify`: JUnit to Allure
   conversion, the flaky-test list, and the check that the Allure report keeps
@@ -1590,8 +1930,8 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 Scripts, each run through `ci/run.sh` unless noted:
 
 - `ci/suite.sh`: `BOARD_CI_PLAYWRIGHT` selects the parts that run (`with`, the
-  default: everything; `skip`: all but Playwright, the Jenkins Suite unit; `only`:
-  the web build and Playwright, the Jenkins E2E unit; anything else is refused);
+  default: everything; `skip`: all but Playwright; `only`:
+  the web build and Playwright; anything else is refused; the pipeline runs shards, not this script);
   `ci/suitecheck/playwrightmode_test.go` runs the real script in each mode.
   `go test -count=1 ./...` through gotestsum in two passes
   (every package but `features/TestFeatures`, then `TestFeatures`). The first pass
@@ -1644,10 +1984,7 @@ Scripts, each run through `ci/run.sh` unless noted:
   the Go passes and the Godog passes, which share nothing with it (each Playwright worker has a free
   port and a SQLite store of its own); the script waits for it before it merges the
   JUnit files, replays its messages to stderr and fails the suite on its failure. On
-  Jenkins that is not how it runs: the Suite unit sets `BOARD_CI_PLAYWRIGHT=skip` and
-  the E2E unit `BOARD_CI_PLAYWRIGHT=only` (the step in the foreground, on the stashed web
-  build, and nothing else), so the two run in parallel. Nothing is shortened: the same
-  specs run with the same bounds. The config retries a failed test once
+  Jenkins that is not how it runs: the spec files are the plan's `e2e` shards (`ci/shard.sh`). The config retries a failed test once
   (`retries: 1`, operator ruling of 7 Dec 2026, after nightly builds #7, #10 and #11 each
   failed on a different test that timed out on a loaded node): a test that passes on its
   retry passes the run and is reported flaky (the junit reporter's `includeRetries` keeps
@@ -1784,16 +2121,17 @@ Scripts, each run through `ci/run.sh` unless noted:
 - `ci/image-build.sh [tar]`: builds the root `Dockerfile` for linux/amd64 and
   linux/arm64 (cross-compiled, no emulation, nothing pushed), loads amd64 as
   `board:ci` and writes `ci-results/board-image.tar` and
-  `ci-results/board-image-oci.tar` (the Jenkins Image unit; on the agent). It passes the
+  `ci-results/board-image-oci.tar` (the Jenkins Image build lane; on the agent). It passes the
   image's `VERSION` and `REVISION` build args (`BOARD_IMAGE_VERSION`, `BOARD_IMAGE_REVISION`, set by
   the Jenkinsfile to the commit's tag or short sha and the full commit), which the binary reports in
   `vh version` and `GET /api/v1/meta`.
-- `ci/image-check.sh [dir]`: runs `ci/imagecheck` over the OCI layout, `vh version`,
-  the deployed-configuration test and a `/healthz` probe against `board:ci`.
+- `ci/image-check.sh [dir]`: loads `<dir>/board-image.tar`, then runs `ci/imagecheck`
+  over the OCI layout, `vh version`, the deployed-configuration test and a `/healthz`
+  probe against `board:ci` (the Jenkins Deployed check lane).
 - `ci/release-build.sh <version> <outdir>`: builds the release assets of SPEC 12.5 into
   `<outdir>` (inside the checkout; on the agent, outside `ci/run.sh`) and pushes, uploads and tags
   nothing; see "Release build" below. `ci/release-check.sh [dir]` is its dry run: it reuses the Image
-  unit's image tars (`BOARD_RELEASE_IMAGE_DIR`, `ci/oci-name.sh`) and builds no image. `ci/imagebuildonce_test.go`
+  build lane's image tars (`BOARD_RELEASE_IMAGE_DIR`, `ci/oci-name.sh`) and builds no image. `ci/imagebuildonce_test.go`
   (`ci/repocheck`) runs the scripts against stub `docker`, `go`, `trivy` and `ci/run.sh` and counts the
   `ci/image-build.sh` calls: none in the dry run, one in a release.
 - `ci/imagecheck`: the Go tool that reads the OCI layout (both manifests, user,
@@ -1825,7 +2163,7 @@ ceiling 8 instead of 10, the zero-statement list naming `features/`), except:
   they were: `ci/repocheck/install_test.go` runs `sh install.sh` against an httptest
   release server with a fake `uname`, covers SPEC §8.5's immutability check (not
   deck's checksum-only one) and fails any `curl` call without `--proto =https`.
-  They run in the Suite's Go pass of the Core phase, like every `ci/repocheck` test.
+  They run in a `go` shard of the Core phase, like every `ci/repocheck` test.
   `vh update` is tested the same way: `internal/update` and `features/cli_update.feature` point
   `VH_API_URL` and `VH_DOWNLOAD_URL` at a loopback stub release server. The installer and the
   updater download anonymously over HTTPS (the repository is public); no test and no CI step calls
