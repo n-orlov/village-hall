@@ -878,7 +878,8 @@ the other gates still report their verdicts:
 | `board-image.tar` | Image build | trivy-image, sbom-image |
 
 Quality is not retried for it: its command failed, which `ci/attempt-class.sh`
-ends as `test failure`.
+ends as `test failure`. It unstashes the web build only when the Web UI unit left
+one (no gate reads it), so a lost Web UI unit does not stop the gates.
 
 `ci/repocheck` `waits_test.go` runs the whole pipeline block under Groovy and
 holds that Quality and the report start after the end of every unit of the map,

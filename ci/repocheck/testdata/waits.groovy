@@ -25,6 +25,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   def done = new LinkedHashSet()
   def ran = []
   def at = [:]
+  def needs = [:]
   def build = [description: '', currentResult: 'SUCCESS', previousSuccessfulBuild: null,
                getBuildCauses: { String c -> sc.timer ? ['timer'] : [] }]
   boolean skipped = false
@@ -82,6 +83,9 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.metaClass.runUnit = { Map u ->
     String name = u.name.toString()
     mark(name)
+    needs[name] = (u.needs ?: []).collect { it.toString() }
+    // A unit that never got a node, or lost its agent, stashed nothing.
+    script.stashedUnits[u.name] = !(name in (sc.lost ?: []))
     boolean failed = name in (sc.failed ?: [])
     script.results[u.name] = failed ? 'fail' : 'pass'
     script.attemptLog[u.name] = [[n: 1, node: 'node-a', queued: 1L, start: 1L, end: 1L, outcome: failed ? 'fail:1' : 'pass']]
@@ -92,5 +96,5 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     }
   }
   script.run()
-  println 'RESULT ' + JsonOutput.toJson([name: sc.name, ran: ran, at: at])
+  println 'RESULT ' + JsonOutput.toJson([name: sc.name, ran: ran, at: at, needs: needs])
 }

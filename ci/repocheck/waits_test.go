@@ -20,12 +20,16 @@ type waitScenario struct {
 	Timer  bool              `json:"timer"`
 	// Failed names units that end in failure; every other one passes.
 	Failed []string `json:"failed"`
+	// Lost names units that left no stash.
+	Lost []string `json:"lost"`
 }
 
 type waitRun struct {
 	Name string              `json:"name"`
 	Ran  []string            `json:"ran"`
 	At   map[string][]string `json:"at"`
+	// Needs are the stashes each unit that ran unstashes first.
+	Needs map[string][]string `json:"needs"`
 }
 
 func runWaits(t *testing.T, jenkinsfile string, scenarios []waitScenario) map[string]waitRun {
@@ -173,5 +177,20 @@ func TestQualityAndTheReportStartAfterTheWholeMapHasEnded(t *testing.T) {
 		if len(waitProblems(runWaits(t, doctored, waitScenarios()), shards)) == 0 {
 			t.Errorf("%s was not caught", name)
 		}
+	}
+}
+
+// A Web UI unit that left nothing does not keep Quality's gates from their
+// verdicts: Quality does not ask for the stash that is not there.
+func TestQualityRunsWithoutTheWebBuildALostUnitDidNotLeave(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	scenarios := []waitScenario{{Name: "built"}, {Name: "lost", Failed: []string{"Web UI"}, Lost: []string{"Web UI"}}}
+	runs := runWaits(t, jf, scenarios)
+	if got := runs["built"].Needs["Quality"]; !slices.Equal(got, []string{"web-dist"}) {
+		t.Errorf("Quality unstashes %v, want web-dist", got)
+	}
+	lost := runs["lost"]
+	if _, started := lost.At["Quality"]; !started || len(lost.Needs["Quality"]) != 0 {
+		t.Errorf("with no web build, Quality started: %t, and unstashes %v, want nothing", started, lost.Needs["Quality"])
 	}
 }

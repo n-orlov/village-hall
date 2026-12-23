@@ -1755,7 +1755,7 @@ pipeline {
             stage('Quality') {
               catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                 env.QUALITY_RESULT = 'failing'
-                runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: ['web-dist'], prepare: { unstashResults(mapped) },
+                runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },
                          body: {
                            if (env.CI_NIGHTLY == 'true') {
                              // Nightly only (concurrent builds share the volume): fresh govulncheck
@@ -1766,7 +1766,8 @@ pipeline {
                              }
                            }
                            // Quality builds no web UI: it unstashes the Web UI unit's dist
-                           // (needs above). It runs `npm ci` only because crap-ts and the
+                           // (needs above), when that unit left one: no gate reads it, so a
+                           // lost Web UI unit does not keep the gates from their verdicts. It runs `npm ci` only because crap-ts and the
                            // openapi gates read web/node_modules.
                            int rc = unitStep("ci/run.sh sh -c '[ -d web/node_modules ] || (cd web && npm ci --no-audit --no-fund)'", 'npm')
                            if (rc != 0) {

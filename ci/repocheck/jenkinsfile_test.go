@@ -384,7 +384,7 @@ func qualityProblems(jf string) []string {
 	quality := core[i:]
 	for _, want := range []string{
 		`ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred`,
-		"needs: ['web-dist'], prepare: { unstashResults(mapped) },",
+		"needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },",
 		"catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')",
 		"env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'",
 	} {
