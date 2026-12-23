@@ -34,6 +34,21 @@ func (n *neutraliser) learn(failures [][]string, loaded []*packages.Package, eac
 	if len(failures) == 0 {
 		return
 	}
+	calls := n.madeCalls(loaded, each)
+	named := map[string]bool{}
+	each(func(node ast.Node, _ []ast.Node) {
+		if call, ok := node.(*ast.CallExpr); ok {
+			named[n.lineOf(call)] = true
+		}
+	})
+	for _, lines := range failures {
+		n.noteNear(lines, named)
+		n.learnFailure(lines, named, calls, settle)
+	}
+}
+
+// madeCalls are the statements that are calls, by the line of the call.
+func (n *neutraliser) madeCalls(loaded []*packages.Package, each func(func(ast.Node, []ast.Node))) map[string][]madeCall {
 	calls := map[string][]madeCall{}
 	each(func(node ast.Node, stack []ast.Node) {
 		if stmt, ok := node.(ast.Stmt); ok && callOf(stmt) != nil {
@@ -42,28 +57,29 @@ func (n *neutraliser) learn(failures [][]string, loaded []*packages.Package, eac
 			calls[line] = append(calls[line], madeCall{stmt, callOf(stmt), stack, in})
 		}
 	})
-	named := map[string]bool{}
-	each(func(node ast.Node, _ []ast.Node) {
-		if call, ok := node.(*ast.CallExpr); ok {
-			named[n.lineOf(call)] = true
+	return calls
+}
+
+// noteNear keeps the lines of a failure, and those of them that name no call.
+func (n *neutraliser) noteNear(lines []string, named map[string]bool) {
+	for _, line := range lines {
+		n.near[line] = true
+		if file, number, _ := strings.Cut(line, ":"); !named[line] {
+			at, _ := strconv.Atoi(number)
+			n.blind = append(n.blind, token.Position{Filename: file, Line: at})
 		}
-	})
-	for _, lines := range failures {
-		for _, line := range lines {
-			n.near[line] = true
-			if file, number, _ := strings.Cut(line, ":"); !named[line] {
-				at, _ := strconv.Atoi(number)
-				n.blind = append(n.blind, token.Position{Filename: file, Line: at})
-			}
+	}
+}
+
+// learnFailure learns the calls of one failure, the innermost first.
+func (n *neutraliser) learnFailure(lines []string, named map[string]bool, calls map[string][]madeCall, settle func()) {
+	var inner ast.Node // the function that the call is of, nil for package testing's
+	for _, line := range lines {
+		if inner == nil && !named[line] {
+			continue // the compiler's own function, for a method value
 		}
-		var inner ast.Node // the function that the call is of, nil for package testing's
-		for _, line := range lines {
-			if inner == nil && !named[line] {
-				continue // the compiler's own function, for a method value
-			}
-			if inner = n.learnCall(calls[line], inner, settle); inner == nil {
-				break
-			}
+		if inner = n.learnCall(calls[line], inner, settle); inner == nil {
+			return
 		}
 	}
 }
@@ -81,17 +97,21 @@ func (n *neutraliser) learnCall(calls []madeCall, inner ast.Node, settle func())
 			settle()
 			n.in(c.in)
 		}
-		for _, fn := range slices.Backward(c.stack) {
-			if !isFunction(fn) {
-				continue
-			}
-			if n.fails(bodyOf(fn).List) != nil {
-				around = fn
-			}
-			break
+		if fn := innermostFunction(c.stack); fn != nil && n.fails(bodyOf(fn).List) != nil {
+			around = fn
 		}
 	}
 	return around
+}
+
+// innermostFunction is the last function of the nodes, nil when there is none.
+func innermostFunction(stack []ast.Node) ast.Node {
+	for _, node := range slices.Backward(stack) {
+		if isFunction(node) {
+			return node
+		}
+	}
+	return nil
 }
 
 func bodyOf(fn ast.Node) *ast.BlockStmt {
@@ -111,21 +131,30 @@ func (n *neutraliser) mayBeOf(call *ast.CallExpr, inner ast.Node) bool {
 	if inner != nil && name != "" && n.names[n.at(inner)] == name {
 		return true
 	}
+	id := calleeName(call)
+	if id == nil {
+		return true // a value: an element, what another call gave
+	}
+	f, declared := n.info.ObjectOf(id).(*types.Func)
+	if !declared {
+		return inner != nil || n.params[name] == nil || n.several[name]
+	}
+	return inner == nil && failMethod(f.Name()) || n.mayBeMethod(call, f, inner)
+}
+
+// calleeName is the name that a call calls, without what it is selected from.
+func calleeName(call *ast.CallExpr) *ast.Ident {
 	callee := call.Fun
 	if sel, ok := callee.(*ast.SelectorExpr); ok {
 		callee = sel.Sel
 	}
-	id, ok := callee.(*ast.Ident)
-	if !ok {
-		return true // a value: an element, what another call gave
-	}
-	f, declared := n.info.ObjectOf(id).(*types.Func)
-	switch {
-	case !declared:
-		return inner != nil || n.params[name] == nil || n.several[name]
-	case inner == nil && failMethod(f.Name()):
-		return true
-	}
+	id, _ := callee.(*ast.Ident)
+	return id
+}
+
+// mayBeMethod: the call is of the method f of an interface that is not of package
+// testing, and inner is a method of that name.
+func (n *neutraliser) mayBeMethod(call *ast.CallExpr, f *types.Func, inner ast.Node) bool {
 	recv := f.Signature().Recv()
 	if recv == nil || !types.IsInterface(recv.Type()) || n.testing(call.Fun.(*ast.SelectorExpr).X) {
 		return false

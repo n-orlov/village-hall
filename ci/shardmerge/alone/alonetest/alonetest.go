@@ -8,6 +8,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,27 +21,97 @@ import (
 	"github.com/n-orlov/village-hall/ci/shardmerge/alone"
 )
 
-// AsShardmerge has a test binary be `shardmerge -learn`, which
-// ci/go-test-alone.sh calls.
-const AsShardmerge = "TEST_AS_SHARDMERGE"
+// asLearn has a test binary be `shardmerge -learn`, which ci/go-test-alone.sh
+// calls: it hands its arguments to the test over the socket that this names, so
+// that the test's own process does the work and has the coverage of it.
+const asLearn = "TEST_AS_SHARDMERGE_LEARN"
 
-// Main is the TestMain of a package that calls JudgedWith and is not the command
-// itself.
-func Main(m *testing.M) {
-	if os.Getenv(AsShardmerge) == "" {
-		os.Exit(m.Run())
+// Main is the TestMain of a package that calls JudgedWith; after is called when
+// its tests are through.
+func Main(m *testing.M, after ...func()) {
+	if socket := os.Getenv(asLearn); socket != "" {
+		os.Exit(askToLearn(socket, os.Args[1:]))
+	}
+	code := m.Run()
+	for _, f := range after {
+		f()
+	}
+	os.Exit(code)
+}
+
+// askToLearn gives the exit code of the command.
+func askToLearn(socket string, args []string) int {
+	conn, err := net.Dial("unix", socket)
+	if err == nil {
+		defer func() { _ = conn.Close() }()
+		err = json.NewEncoder(conn).Encode(args)
+	}
+	var said string
+	if err == nil {
+		err = json.NewDecoder(conn).Decode(&said)
+	}
+	if err != nil {
+		said = err.Error()
+	}
+	if said != "" {
+		fmt.Fprintln(os.Stderr, "shardmerge -learn:", said)
+		return 2
+	}
+	return 0
+}
+
+// serveLearn does what askToLearn asks for until the test ends, for the scratch
+// module in dir, and gives the command that asks.
+func serveLearn(t *testing.T, dir, base string) string {
+	t.Helper()
+	// Not under t.TempDir: a socket's path may have some 100 characters only.
+	at, err := os.MkdirTemp("", "learn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(at, "s")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = json.NewEncoder(conn).Encode(learn(conn, dir))
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-served
+		_ = os.RemoveAll(at)
+	})
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("env %s='%s' '%s' -overlay '%s' -learn", asLearn, socket, self, base)
+}
+
+// learn does it once, and says why it could not.
+func learn(asked io.Reader, dir string) string {
+	var args []string
+	if err := json.NewDecoder(asked).Decode(&args); err != nil {
+		return err.Error()
 	}
 	// -overlay <base> -learn <file> <overlay to write> <package> <parent>
-	args := os.Args[1:]
 	if len(args) != 7 || args[0] != "-overlay" || args[2] != "-learn" {
-		fmt.Fprintf(os.Stderr, "not the arguments of shardmerge -learn: %q\n", args)
-		os.Exit(2)
+		return fmt.Sprintf("not its arguments: %q", args)
 	}
-	if err := alone.Learn(".", args[1], args[3], args[4], args[5], args[6]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+	if err := alone.Learn(dir, args[1], args[3], args[4], args[5], args[6]); err != nil {
+		return err.Error()
 	}
-	os.Exit(0)
+	return ""
 }
 
 // Write writes a file of a scratch directory.
@@ -144,14 +216,10 @@ func JudgedWith(t *testing.T, dir string, env []string, flags ...string) (junit,
 	if err := alone.Write(dir, parents, selected, base); err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	file := filepath.Join(out, "alone.xml")
 	cmd := ScratchGo(dir, append([]string{"run", "gotest.tools/gotestsum@v1.13.0", "--junitfile", file,
 		"--raw-command", "--", script(t, "go-test-alone.sh"), selected,
-		fmt.Sprintf("env %s=1 '%s' -overlay '%s' -learn", AsShardmerge, self, base), "-count=1", "-vet=off",
+		serveLearn(t, dir, base), "-count=1", "-vet=off",
 		"-overlay=" + selected + ".overlay.json"}, flags...)...)
 	cmd.Env = append(cmd.Env, env...)
 	if out, err := cmd.CombinedOutput(); err != nil {

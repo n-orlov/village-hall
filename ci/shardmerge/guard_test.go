@@ -4,7 +4,12 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -292,6 +297,51 @@ func TestGuardsOfManyShapes(t *testing.T) {
 				t.Errorf("not judged: %v", packages)
 			}
 		})
+	}
+}
+
+// What ci/shard.sh and ci/go-test-alone.sh call: -alone writes the parents of a
+// failed shard and the overlay that changes their files, -learn that of one parent
+// again.
+func TestAloneAndLearnWriteTheOverlays(t *testing.T) {
+	repo, dir := t.TempDir(), t.TempDir()
+	alonetest.Write(t, repo, "go.mod", "module scratch\n\ngo 1.25\n")
+	alonetest.Write(t, repo, "a/a_test.go", "package a\n\nimport \"testing\"\n\nfunc TestP(t *testing.T) {\nt.Run(\"x\", func(t *testing.T) {\nif len(t.Name()) > 0 {\nt.Error(\"no\")\n}\n})\n}\n")
+	base := filepath.Join(dir, "base.json")
+	alonetest.Write(t, dir, "base.json", `{"Replace": {}}`)
+	alonetest.Write(t, dir, "junit-go-01.xml", junit(suite("scratch/a", goFail("scratch/a", "TestP"), goFail("scratch/a", "TestP/x"))))
+	alonetest.Write(t, dir, "junit-go-02.xml", junit(suite("scratch/a", goFail("scratch/a", "TestP"))))
+	alonetest.Write(t, dir, "noted", filepath.Join(repo, "a/a_test.go")+":8\n")
+	selected, learned := filepath.Join(dir, "selected"), filepath.Join(dir, "learned.json")
+	of := func(args ...string) int {
+		var out, errs bytes.Buffer
+		return run(append([]string{"-repo", repo, "-overlay", base}, args...), &out, &errs)
+	}
+	for _, c := range []struct {
+		args  []string
+		code  int
+		wrote string // the overlay
+	}{
+		{[]string{"-dir", dir, "-alone", "go-01", "-select", selected}, 0, selected + ".overlay.json"},
+		{[]string{"-dir", dir, "-alone", "go-02", "-select", selected}, 0, ""}, // no parent failed
+		{[]string{"-dir", dir, "-alone", "go-01", "-select", filepath.Join(dir, "none", "selected")}, 2, ""},
+		{[]string{"-learn", filepath.Join(dir, "noted"), learned, "scratch/a", "TestP"}, 0, learned},
+		{[]string{"-learn", filepath.Join(dir, "none"), learned, "scratch/a", "TestP"}, 2, ""},
+		{[]string{"-learn", filepath.Join(dir, "noted"), learned, "scratch/a"}, 2, ""},
+	} {
+		if code := of(c.args...); code != c.code {
+			t.Errorf("%q: exit %d, want %d", c.args, code, c.code)
+		}
+		if c.wrote == "" {
+			continue
+		}
+		data, err := os.ReadFile(c.wrote)
+		if err != nil || !strings.Contains(string(data), "a_test.go") {
+			t.Errorf("%q: the overlay is %s (%v)", c.args, data, err)
+		}
+	}
+	if _, err := os.Stat(selected); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a selection is left when there is no parent to run (%v)", err)
 	}
 }
 

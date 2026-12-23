@@ -51,16 +51,8 @@ type e2ePart struct {
 	ByFile bool     `json:"byFile"`
 }
 
-// runSecond decides on a second opinion for the shard id, and when it gets one
-// writes what to run to selectFile (docs/ci.md "The second opinion").
-func runSecond(stdout, stderr io.Writer, repo, dir, planFile, id, selectFile string) int {
-	if err := second(stdout, repo, dir, planFile, id, selectFile); err != nil {
-		_, _ = fmt.Fprintln(stderr, "shardmerge:", err)
-		return 2
-	}
-	return 0
-}
-
+// second decides on a second opinion for the shard id, and when it gets one writes
+// what to run to selectFile (docs/ci.md "The second opinion").
 func second(stdout io.Writer, repo, dir, planFile, id, selectFile string) error {
 	if err := removeSelection(selectFile); err != nil {
 		return err
@@ -213,23 +205,18 @@ func aloneSelection(dir, id string) (selection, error) {
 	return selection{lines: alone.Parents(failed)}, err
 }
 
-// runAlone writes to selectFile the parents of the shard id to run as if their
+// writeParents writes to selectFile the parents of the shard id to run as if their
 // subtests passed (ci/go-test-alone.sh), and beside it the overlay to run them
-// under (neutral.go), made of the overlay base. It writes no file when there is nothing to run.
-func runAlone(stderr io.Writer, repo, dir, id, selectFile, base string) int {
-	err := removeSelection(selectFile)
-	var s selection
-	if err == nil {
-		s, err = aloneSelection(dir, id)
+// under, made of the overlay base. It writes no file when there is nothing to run.
+func writeParents(repo, dir, id, selectFile, base string) error {
+	if err := removeSelection(selectFile); err != nil {
+		return err
 	}
-	if err == nil && len(s.lines) > 0 {
-		err = alone.Write(repo, s.lines, selectFile, base)
+	s, err := aloneSelection(dir, id)
+	if err != nil || len(s.lines) == 0 {
+		return err
 	}
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "shardmerge:", err)
-		return 2
-	}
-	return 0
+	return alone.Write(repo, s.lines, selectFile, base)
 }
 
 // goSelection is a line to each package: its import path, the -run pattern of

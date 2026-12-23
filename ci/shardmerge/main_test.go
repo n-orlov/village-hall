@@ -64,14 +64,11 @@ var coverProgram struct {
 }
 
 func TestMain(m *testing.M) {
-	if os.Getenv(alonetest.AsShardmerge) != "" {
-		main()
-	}
-	code := m.Run()
-	if coverProgram.dir != "" {
-		_ = os.RemoveAll(coverProgram.dir)
-	}
-	os.Exit(code)
+	alonetest.Main(m, func() {
+		if coverProgram.dir != "" {
+			_ = os.RemoveAll(coverProgram.dir)
+		}
+	})
 }
 
 func buildCoverProgram() (dir, bin string, err error) {

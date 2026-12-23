@@ -349,11 +349,10 @@ func check(dir, planFile, inventoryFile string) (comparison, error) {
 
 // runCheck is shardmerge -inventory: 0 when the report holds the commit's tests
 // but for what failed shards lack, 1 when not, 2 when it cannot be compared.
-func runCheck(stdout, stderr io.Writer, dir, planFile, inventoryFile string) int {
+func runCheck(stdout io.Writer, dir, planFile, inventoryFile string) (int, error) {
 	c, err := check(dir, planFile, inventoryFile)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "shardmerge:", err)
-		return 2
+		return 2, err
 	}
 	for _, line := range c.lines {
 		_, _ = fmt.Fprintln(stdout, line)
@@ -369,7 +368,7 @@ func runCheck(stdout, stderr io.Writer, dir, planFile, inventoryFile string) int
 	}
 	_, _ = fmt.Fprintf(stdout, "the same tests as the commit%s: %d missing, %d doubled, %d unexpected\n", scope, c.missing, c.doubled, c.unexpected)
 	if len(c.lines) > 0 {
-		return 1
+		return 1, nil
 	}
-	return 0
+	return 0, nil
 }
