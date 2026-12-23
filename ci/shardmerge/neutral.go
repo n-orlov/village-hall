@@ -86,8 +86,8 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 	return root.WriteFile(filepath.Base(out), data, 0o600)
 }
 
-// neutraliser finds the variables of a package that function literals write, and
-// what is set from them.
+// neutraliser finds the variables of a package that a function literal or a
+// subtest writes, and what is set from them.
 type neutraliser struct {
 	fset    *token.FileSet
 	info    *types.Info
@@ -147,17 +147,37 @@ func (n *neutraliser) mentions(e ast.Expr) bool {
 // follows them through assignments and into the parameters of functions.
 func (n *neutraliser) find(files []*ast.File) {
 	params := map[types.Object][]*types.Var{}
+	declared := map[types.Object]*ast.FuncDecl{}
+	var subtests []ast.Expr
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.FuncLit:
 				n.captured(node)
+			case *ast.CallExpr:
+				if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && len(node.Args) == 2 {
+					subtests = append(subtests, node.Args[1])
+				}
 			case *ast.FuncDecl:
+				declared[n.info.ObjectOf(node.Name)] = node
 				if f, ok := n.info.ObjectOf(node.Name).(*types.Func); ok {
 					for i := range f.Signature().Params().Len() {
 						params[f] = append(params[f], f.Signature().Params().At(i))
 					}
 				}
+			}
+			return true
+		})
+	}
+	// A declared function run as a subtest, and what a subtest's maker is given
+	// the address of.
+	for _, sub := range subtests {
+		if id, ok := sub.(*ast.Ident); ok && declared[n.info.ObjectOf(id)] != nil {
+			n.captured(declared[n.info.ObjectOf(id)])
+		}
+		ast.Inspect(sub, func(node ast.Node) bool {
+			if address, ok := node.(*ast.UnaryExpr); ok && address.Op == token.AND {
+				n.note(n.object(address.X))
 			}
 			return true
 		})
@@ -173,7 +193,8 @@ func (n *neutraliser) find(files []*ast.File) {
 	}
 }
 
-func (n *neutraliser) captured(lit *ast.FuncLit) {
+// captured notes what the function writes of the variables from outside it.
+func (n *neutraliser) captured(lit ast.Node) {
 	outside := func(e ast.Expr) {
 		if v := n.object(e); v != nil && (v.Pos() < lit.Pos() || v.Pos() > lit.End()) {
 			n.note(v)
@@ -192,13 +213,33 @@ func (n *neutraliser) captured(lit *ast.FuncLit) {
 				outside(node.X)
 			}
 		case *ast.CallExpr:
-			// A method with a pointer receiver writes to what it is called on.
+			// A method with a pointer receiver writes to what it is called on, and
+			// any function may to a map, a slice or a pointer it is given.
 			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && n.byPointer(sel) {
 				outside(sel.X)
+			}
+			for _, arg := range node.Args {
+				if n.refers(arg) {
+					outside(arg)
+				}
 			}
 		}
 		return true
 	})
+}
+
+// refers: the value shares what it holds with who it is given to. A *testing.T
+// is no check's variable.
+func (n *neutraliser) refers(e ast.Expr) bool {
+	t := n.info.TypeOf(e)
+	if t == nil || strings.HasPrefix(t.String(), "*testing.") {
+		return false
+	}
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice:
+		return true
+	}
+	return false
 }
 
 func (n *neutraliser) byPointer(sel *ast.SelectorExpr) bool {

@@ -172,6 +172,22 @@ func TestGuardsOfManyShapes(t *testing.T) {
 		"left undone or a condition, in a helper": {own: true, check: undone + `
 			verifyCount(t, n, got, want)`,
 			more: "func verifyCount(t *testing.T, n int, got, want string) {\nif n != 1 || got != want {\nt.Error(\"no\")\n}\n}\n"},
+		"left undone by a declared subtest": {own: true, check: `t.Run("declared", setCount)
+			if count != 1 || got != want {
+				t.Error("no")
+			}`,
+			more: "var count int\nfunc setCount(t *testing.T) {\nif os.Getenv(\"GUARD_GOT\") != \"\" {\nt.Fatal(\"no\")\n}\ncount = 1\n}\n"},
+		"left unfilled by a helper or a condition": {own: true, check: `filled := map[string]bool{}
+			t.Run("fills", func(t *testing.T) {
+				if got != "" {
+					t.FailNow()
+				}
+				fill(filled)
+			})
+			if !filled["yes"] || got != want {
+				t.Error("no")
+			}`,
+			more: "func fill(m map[string]bool) { m[\"yes\"] = true }\n"},
 		"left undone or a condition, returning when well": {own: true, check: undone + `
 			if n == 1 && got == want {
 				return
