@@ -216,11 +216,11 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 	if strings.Contains(script, "NPM_VOLUME") || strings.Contains(script, "/npm-cache") {
 		t.Error("ci/jenkins-image.sh still handles an npm cache volume: the npm cache is in the sibling (SPEC 15.3)")
 	}
-	if !strings.Contains(script, "-t board-ci:local -f ci/Dockerfile ci") {
-		t.Error("ci/jenkins-image.sh does not build board-ci:local from ci/Dockerfile")
+	if !strings.Contains(script, `image-name.sh" toolchain)`) || !strings.Contains(script, `-t "$image" -f ci/Dockerfile ci`) {
+		t.Error("ci/jenkins-image.sh does not build the image ci/image-name.sh names from ci/Dockerfile")
 	}
 	if !strings.Contains(jf, "ci/jenkins-image.sh") {
-		t.Error("the Jenkinsfile does not build board-ci:local before a unit runs")
+		t.Error("the Jenkinsfile does not build the toolchain image before a unit runs")
 	}
 }
 

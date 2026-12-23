@@ -10,7 +10,8 @@ package main
 //
 //	ci/run.sh go test -tags imagedeploy -count=1 -run TestDeployedConfiguration ./ci/imagecheck/
 //
-// BOARD_IMAGE_REF names another image to run.
+// BOARD_IMAGE_REF names another image to run: ci/image-check.sh sets it to the
+// tag it loaded, which in a Jenkins build carries the build's id.
 
 import (
 	"context"

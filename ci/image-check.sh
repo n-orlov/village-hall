@@ -6,7 +6,8 @@
 #      non-root user from /vh, is titled "Village Hall", is 30 MB or less, and
 #      each /vh is an ELF binary for that platform (ci/imagecheck, run through
 #      ci/run.sh);
-#   2. the amd64 image (board:ci), loaded from <dir>/board-image.tar, answers
+#   2. the amd64 image (ci/image-name.sh: board:ci, in a Jenkins build a tag
+#      with the build's id), loaded from <dir>/board-image.tar, answers
 #      `vh version`;
 #   3. the deployed configuration (command [serve], BOARD_* variables only, a
 #      read-only root, tmpfs /tmp, a non-root uid, every capability dropped,
@@ -23,6 +24,9 @@
 # docker CLI), in the Deployed check lane, which has <dir>'s two tars from the
 # Image build lane's ci/image-build.sh, perhaps built on another node.
 #
+# In a Jenkins build the tag it loads is this build's own, and it is removed
+# when the script ends; no other tag is touched.
+#
 #   ci/image-check.sh [dir]    # default ci-results
 set -eu
 
@@ -30,13 +34,23 @@ repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
 dir=${1:-ci-results}
-tag=board:ci
+tag=$(sh ci/image-name.sh product)
 name="board-image-check-$$"
 probe_seconds=${BOARD_IMAGE_PROBE_SECONDS:-30}
 
+# The container of the health probe goes first: it holds the image.
+started=""
+# shellcheck disable=SC2317 # invoked by the trap below
+cleanup() {
+	[ -z "$started" ] || docker rm --force "$name" >/dev/null 2>&1 || true
+	[ "$tag" = board:ci ] || docker rmi --force "$tag" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
 ci/run.sh go run ./ci/imagecheck "$dir/board-image-oci.tar"
 
-# The daemon's board:ci becomes this build's image: the node may not have built
+# The daemon's $tag becomes this build's image: the node may not have built
 # it, or may hold the tag of another build.
 docker load --input "$dir/board-image.tar"
 
@@ -48,15 +62,12 @@ ci/image-goproxy-check.sh
 
 echo "ci/image-check.sh: the deployed configuration on a database written at 0315466"
 rm -f "$dir/junit-image-deployed.xml"
-ci/run.sh gotestsum --junitfile "$dir/junit-image-deployed.xml" --format testname -- \
+BOARD_IMAGE_REF=$tag ci/run.sh gotestsum --junitfile "$dir/junit-image-deployed.xml" --format testname -- \
 	-tags imagedeploy -count=1 -run '^TestDeployedConfiguration' ./ci/imagecheck/
 [ -s "$dir/junit-image-deployed.xml" ] || { echo "ci/image-check.sh: the deployed-configuration test wrote no JUnit file" >&2; exit 1; }
 
-# shellcheck disable=SC2317 # invoked by the trap below
-cleanup() { docker rm --force "$name" >/dev/null 2>&1 || true; }
-trap cleanup EXIT INT TERM
-
 # BOARD_LISTEN is the image's :8080; publish it on a free loopback port.
+started=yes
 docker run --detach --name "$name" --publish 127.0.0.1::8080 "$tag" >/dev/null
 port=$(docker port "$name" 8080/tcp | sed -n 's/.*://p' | head -n 1)
 [ -n "$port" ] || { echo "ci/image-check.sh: no published port for $name" >&2; exit 1; }

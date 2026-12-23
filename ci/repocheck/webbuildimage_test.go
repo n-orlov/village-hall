@@ -120,9 +120,12 @@ func runImageBuildWithDist(t *testing.T, script string, files map[string]string)
 	if err := os.WriteFile(filepath.Join(repo, "ci", "image-build.sh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// image-build.sh sources its sibling ci/deps-env.sh (nothing is probed here: no health URL).
-	if err := os.WriteFile(filepath.Join(repo, "ci", "deps-env.sh"), []byte(readRepoFile(t, "ci", "deps-env.sh")), 0o644); err != nil {
-		t.Fatal(err)
+	// image-build.sh sources its sibling ci/deps-env.sh (nothing is probed here: no health URL)
+	// and takes the image's name from ci/image-name.sh.
+	for _, sibling := range []string{"deps-env.sh", "image-name.sh"} {
+		if err := os.WriteFile(filepath.Join(repo, "ci", sibling), []byte(readRepoFile(t, "ci", sibling)), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	bin := t.TempDir()
 	log := filepath.Join(bin, "docker.log")

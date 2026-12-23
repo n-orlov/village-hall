@@ -8,6 +8,11 @@
 #                              ci/quality.sh's trivy-image and sbom-image gates scan
 #   board:ci                   the amd64 image, loaded into the docker daemon
 #
+# A pool node's daemon is shared by the builds that run on it, so in a Jenkins
+# build the loaded image is named by ci/image-name.sh instead, with the build's
+# id in the tag, and that tag is removed when this script ends: the two tars are
+# what the build keeps.
+#
 # Both platforms are built on the agent's own platform, without emulation: the
 # Dockerfile's builder stages are pinned to --platform=$BUILDPLATFORM and
 # cross-compile, and its final stage only COPYs (ci/repocheck enforces both).
@@ -69,19 +74,28 @@ revision=${BOARD_IMAGE_REVISION:-$(git rev-parse HEAD 2>/dev/null || true)}
 
 tar_path=${1:-ci-results/board-image.tar}
 oci_path="$(dirname "$tar_path")/board-image-oci.tar"
-# BOARD_IMAGE_TAG renames the amd64 image loaded into the daemon, and
-# BOARD_IMAGE_NAME names the image in the OCI layout (its ref.name annotation);
-# ci/release-build.sh sets both so the release image is village-hall:<version>
-# and never replaces board:ci.
-tag=${BOARD_IMAGE_TAG:-board:ci}
+# BOARD_IMAGE_TAG renames the amd64 image loaded into the daemon (whoever sets it
+# removes it), and BOARD_IMAGE_NAME names the image in the OCI layout (its
+# ref.name annotation); ci/release-build.sh sets both so the release image is
+# village-hall:<version> and never replaces board:ci.
+own_tag=""
+if [ -n "${BOARD_IMAGE_TAG:-}" ]; then
+	tag=$BOARD_IMAGE_TAG
+else
+	tag=$(sh "$repo_root/ci/image-name.sh" product)
+	# board:ci outside a Jenkins build is what the caller asked to have loaded.
+	[ "$tag" = board:ci ] || own_tag=$tag
+fi
 oci_name=${BOARD_IMAGE_NAME:-}
 builder="board-image-$$"
 work=$(mktemp -d)
 cleanup() {
 	[ -n "${BOARD_IMAGE_BUILDER:-}" ] || docker buildx rm --force "$builder" >/dev/null 2>&1 || true
+	[ -z "$own_tag" ] || docker rmi --force "$own_tag" >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 if [ -n "${BOARD_IMAGE_BUILDER:-}" ]; then
 	builder=$BOARD_IMAGE_BUILDER

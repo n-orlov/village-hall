@@ -111,13 +111,19 @@
 // Each try reports node, queue time and run time; the build page gets a
 // per-unit timing table (ci-results/distributed/timing.md).
 //
-// Each unit checks out the build's commit in its own workspace, provides
-// board-ci:local (ci/jenkins-image.sh: pulled from the site's registry by the hash
-// of its inputs when BOARD_CI_REGISTRY is set, else built, or on a failed pull
-// built; cached by the Docker daemon), runs,
+// Each unit checks out the build's commit in its own workspace, provides the
+// toolchain image as board-ci:<hash of its inputs> (ci/jenkins-image.sh: pulled
+// from the site's registry when BOARD_CI_REGISTRY is set, else built, or on a
+// failed pull built; cached by the Docker daemon), runs,
 // removes the sibling containers it labelled (ralphd.run=<attempt id>, by
 // exact ID; the id names the job, so another branch's build with the same
 // number never matches) and stashes its ci-results.
+//
+// Image names (R9, ci/image-name.sh): a node's Docker daemon is shared by the
+// builds that run on it. The toolchain image's tag is the hash of its inputs, so
+// a build with other inputs cannot replace it; the product image of the image
+// lanes is board:ci-<job>-<hash>-<build number>, and Image build and Deployed
+// check remove that tag, and no other, when they end.
 //
 // The web UI is built once per build (R9 l): the Web UI unit runs
 // ci/web-build.sh (`npm ci`, `npm run build` into internal/webui/dist, a marker
@@ -761,7 +767,8 @@ int unitSh(Map m) {
   return rc
 }
 
-// board-ci:local on the node the caller holds (ci/jenkins-image.sh): pulled from
+// The toolchain image, board-ci:<hash of its inputs>, on the node the caller
+// holds (ci/jenkins-image.sh): pulled from
 // the site's registry when one is set, else built. The registry is three settings
 // of the site, read from the node's environment (docs/ci.md, "Toolchain image"):
 // BOARD_CI_REGISTRY, BOARD_CI_REGISTRY_USER and BOARD_CI_REGISTRY_CREDENTIALS_ID,

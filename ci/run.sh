@@ -32,6 +32,9 @@
 #     sets it on every Core unit (R6: load at most 12 on int21h-ws, 12 hardware
 #     threads, where an uncapped Go build of a cold cache ran 25-30 threads).
 #     Empty or unset: no cap.
+#   - the image is BOARD_CI_IMAGE, else the one ci/image-name.sh names:
+#     board-ci:<hash of this checkout's image inputs> in a Jenkins build,
+#     where a node's daemon is shared by builds, and board-ci:local elsewhere
 set -eu
 
 # The LAN dependency cache is probed once per call, before anything is forwarded: an
@@ -40,7 +43,7 @@ set -eu
 . "$(dirname "$0")/deps-env.sh"
 
 workspace=${RALPHD_HOST_WORKSPACE:-$PWD}
-image=${BOARD_CI_IMAGE:-board-ci:local}
+image=${BOARD_CI_IMAGE:-$(sh "$(dirname "$0")/image-name.sh" toolchain)}
 volume=${BOARD_CI_CACHE_VOLUME:-board-go-cache}
 memory=${BOARD_CI_MEMORY:-}
 cpus=${BOARD_CI_CPUS:-}

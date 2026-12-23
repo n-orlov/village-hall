@@ -43,7 +43,7 @@ func TestReleaseBuildScriptBuildsTheAssetsAndPushesNothing(t *testing.T) {
 
 func TestImageBuildKeepsBoardCiUnlessTheReleaseRenamesIt(t *testing.T) {
 	build := readRepoFile(t, "ci", "image-build.sh")
-	for _, want := range []string{"tag=${BOARD_IMAGE_TAG:-board:ci}", `,name=$oci_name`} {
+	for _, want := range []string{"tag=$BOARD_IMAGE_TAG", `,name=$oci_name`} {
 		if !strings.Contains(build, want) {
 			t.Errorf("ci/image-build.sh lacks %q", want)
 		}
