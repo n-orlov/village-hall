@@ -254,7 +254,10 @@ all shards can be put in one directory:
   under `-race` and `set` mode otherwise. An `e2e` shard's are those of the
   board binary its specs ran against: `e2e/serve.sh` builds it with `-cover`
   when `GOCOVERDIR` is set, and on stopping waits for the server to exit, which
-  is when the counters are written;
+  is when the counters are written. A features shard gives every process of the
+  board binary a directory of its own in it while it runs and gathers the files
+  at its end: two processes that write to one directory within one clock tick
+  fail each other's coverage files;
 - `allure-results-<id>/`: Allure results (a `go` shard's are converted from its
   JUnit file);
 - `playwright-<id>/`: an `e2e` shard's traces, screenshots and part titles (`part.json`);

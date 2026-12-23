@@ -188,9 +188,18 @@ func ciInternal(kv string) bool {
 }
 
 // env is the environment of a process the suite starts: the test process's,
-// scrubbed of product variables, plus extra.
+// scrubbed of product variables, a coverage directory of its own when the suite
+// takes coverage (processCoverDir), plus extra.
 func (h *harness) env(extra ...string) []string {
-	return append(scrubProductEnv(os.Environ()), extra...)
+	env := scrubProductEnv(os.Environ())
+	dir, err := processCoverDir()
+	if err != nil {
+		panic(fmt.Sprintf("a coverage directory for a process: %v", err))
+	}
+	if dir != "" {
+		env = append(env, "GOCOVERDIR="+dir)
+	}
+	return append(env, extra...)
 }
 
 func (h *harness) run(ctx context.Context, line string) error {
