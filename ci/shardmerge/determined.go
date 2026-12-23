@@ -707,73 +707,30 @@ func (n *neutraliser) sameAs(v *types.Var, ran []ast.Stmt, at token.Pos) []*type
 }
 
 // writtenBy is the statement after which v is what it is where the stack ends:
-// the last one before it that writes to v, in its list or in one around the
-// `if`s that it is in, with no leaving on the way. place is the stack to that
-// statement, and reached the conditions of those `if`s, which are asked there.
-// by is nil when there is none such.
-func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) (by ast.Stmt, place []ast.Node, reached []string) {
-	var conds []ast.Expr
-	for at := len(stack) - 1; inList(stack[:at+1]); {
+// the last one before it, in its function, that writes to v. place is the stack
+// to that statement. sure says that the end of the stack is come to from there
+// whenever it runs: the two are of one list, with no leaving between them.
+func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) (by ast.Stmt, place []ast.Node, sure bool) {
+	sure = true
+	for at := len(stack) - 1; at > 0 && !isFunction(stack[at]); at-- {
+		if !inList(stack[:at+1]) {
+			continue
+		}
 		list := listOf(stack[at-1])
 		for i := slices.Index(list, stack[at].(ast.Stmt)) - 1; i >= 0; i-- {
 			if n.writesOf(list[i])[n.key(v)] || declares(list[i], v.Name()) {
 				switch list[i].(type) {
 				case *ast.GoStmt, *ast.DeferStmt, *ast.ReturnStmt:
-					return nil, nil, nil
+					return nil, nil, false
 				}
-				// The conditions have to mean there what they do later.
-				for _, cond := range conds {
-					if !n.askable(cond, list[i], stack[len(stack)-1].Pos()) {
-						return nil, nil, nil
-					}
-				}
-				return list[i], append(slices.Clone(stack[:at]), list[i]), reached
+				return list[i], append(slices.Clone(stack[:at]), list[i]), sure
 			}
-			if other, ok := list[i].(*ast.IfStmt); ok && n.checks[n.at(other)] != nil && !n.guards[n.at(other)] {
-				continue
-			}
-			if mayLeave(list[i]) {
-				return nil, nil, nil
-			}
+			other, ok := list[i].(*ast.IfStmt)
+			sure = sure && (ok && n.checks[n.at(other)] != nil && !n.guards[n.at(other)] || !mayLeave(list[i]))
 		}
-		// Out of the body, or the else, of an `if` that is itself in a list.
-		if at < 2 {
-			break
-		}
-		around, ok := stack[at-2].(*ast.IfStmt)
-		if !ok || around.Init != nil {
-			break
-		}
-		cond := n.text(around.Cond)
-		if around.Else == stack[at-1] {
-			cond = "!(" + cond + ")"
-		}
-		conds, reached = append(conds, around.Cond), append([]string{"(" + cond + ")"}, reached...)
-		at -= 2
+		sure = false // an outer list: the statement around may not run its inside
 	}
-	return nil, nil, nil
-}
-
-// askable: the condition only looks, at variables that are there after the
-// statement and are not written to from there to the place.
-func (n *neutraliser) askable(cond ast.Expr, after ast.Stmt, to token.Pos) bool {
-	can := true
-	ast.Inspect(cond, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.CallExpr, *ast.FuncLit, *ast.IndexExpr, *ast.StarExpr:
-			can = false
-		case *ast.UnaryExpr:
-			can = can && node.Op != token.ARROW
-		case *ast.Ident:
-			if v, ok := n.info.ObjectOf(node).(*types.Var); ok && !v.IsField() {
-				g := n.given[n.key(v)]
-				can = can && n.visibleAt(v, after.End()) &&
-					(g == nil || !slices.ContainsFunc(g.written, func(p token.Pos) bool { return after.End() < p && p < to }))
-			}
-		}
-		return can
-	})
-	return can
+	return nil, nil, false
 }
 
 // declares: the statement is a `var` of the name.
@@ -790,32 +747,37 @@ func declares(s ast.Stmt, name string) bool {
 
 // settleEarly gives the variable its value right after the statement that last
 // wrote it, so that all that is made of it before the check is made of that value
-// too. companions is what is in doubt then, when it was another: what came with
-// it.
-func (n *neutraliser) settleEarly(s settlement, test string, companions keys, stack []ast.Node) {
+// too. companions is what the check puts in doubt: when the value was another,
+// what that statement wrote with it is. Where the check is not sure to be come to from there, it is given only in a
+// run after one that came to it (reached, the name of the check), which the call
+// returned says.
+func (n *neutraliser) settleEarly(s settlement, test, reached string, companions keys, stack []ast.Node) (later bool) {
 	v := n.plain(s.of)
 	if v == nil {
-		return
+		return false
 	}
-	by, place, reached := n.writtenBy(v, stack)
+	by, place, sure := n.writtenBy(v, stack)
 	if by == nil {
-		return
+		return false
 	}
 	numbers := keys{n.key(v)}
 	others := n.sameAs(v, append(before(place), by), by.End())
 	for _, other := range others {
 		numbers.add(n.key(other))
 	}
-	companions = slices.DeleteFunc(slices.Clone(companions), func(key string) bool { return slices.Contains(numbers, key) })
+	// What is made of it later says for itself.
+	with := n.writesOf(by)
+	companions = slices.DeleteFunc(slices.Clone(companions), func(key string) bool { return !with[key] || slices.Contains(numbers, key) })
 	for _, to := range append([]*types.Var{v}, others...) {
-		say := fmt.Sprintf("%s.AloneEarly(%s, %s, []int{%s}, %s)", runtimeOf, test,
-			assigning(to.Name(), s.value), n.numbersOf(keys{n.key(to)}), n.numbersOf(companions))
-		say = strings.Replace(say, ", )", ")", 1)
-		if len(reached) > 0 {
-			say = fmt.Sprintf("if %s { %s }", strings.Join(reached, " && "), say)
+		call := "AloneEarly(" + test
+		if !sure {
+			call = fmt.Sprintf("AloneLater(%s, %q", test, reached)
 		}
-		n.insert(by.End(), "; "+say)
+		say := fmt.Sprintf("%s.%s, %s, []int{%s}, %s)", runtimeOf, call,
+			assigning(to.Name(), s.value), n.numbersOf(keys{n.key(to)}), n.numbersOf(companions))
+		n.insert(by.End(), "; "+strings.Replace(say, ", )", ")", 1))
 	}
+	return !sure
 }
 
 // copiesIn are the names and values of a statement that gives one to each name,
@@ -948,12 +910,16 @@ func (n *neutraliser) settledBy(c *assertion, cond ast.Expr, stack []ast.Node) [
 		if root := n.root(s.of); !named[n.identity(s.of)] || root == nil || slices.Contains(params, n.key(root)) && !n.ownParameter(root) {
 			continue
 		}
-		out = append(out, settling{before: fmt.Sprintf("%s.AloneSettle(%s, ", runtimeOf, c.t),
-			after: fmt.Sprintf(", %s, %s)", assigning(n.text(s.of), s.value), n.numbersOf(n.numbersFor(s.of)))})
+		call := "AloneSettle(" + c.t
 		// A switch may take another case first, so only an `if` settles early.
 		if _, ok := stack[len(stack)-1].(*ast.IfStmt); ok {
-			n.settleEarly(s, c.t, c.doubts, stack)
+			reached := n.at(stack[len(stack)-1])
+			if n.settleEarly(s, c.t, reached, c.doubts, stack) {
+				call = fmt.Sprintf("AloneReached(%s, %q", c.t, reached)
+			}
 		}
+		out = append(out, settling{before: fmt.Sprintf("%s.%s, ", runtimeOf, call),
+			after: fmt.Sprintf(", %s, %s)", assigning(n.text(s.of), s.value), n.numbersOf(n.numbersFor(s.of)))})
 		if v := n.plain(s.of); v != nil {
 			for _, other := range n.sameAs(v, before(stack), cond.Pos()) {
 				out = append(out, settling{before: fmt.Sprintf("%s.AloneSettle(%s, ", runtimeOf, c.t),
@@ -1172,10 +1138,17 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 			slices.ContainsFunc(a.Lhs, func(e ast.Expr) bool { return n.root(e) == root }) {
 			continue
 		}
+		companions := n.lookedAt(s.of, n.home(stack), call.Pos())
+		companions.add(n.alike(companions, n.home(stack), stack[at], stack[:at+1])...)
+		reached := n.at(call)
+		after := "AloneSettle(" + t + ", true"
+		if n.settleEarly(s, t, reached, companions, stack[:at+1]) {
+			after = fmt.Sprintf("AloneReached(%s, %q, true", t, reached)
+		}
 		doubted := n.doubted(n.writtenKeys(s.of))
 		settle := func(name string, numbers keys) {
-			n.insert(end, fmt.Sprintf("; if %s { %s.AloneSettle(%s, true, %s, %s) }",
-				doubted, runtimeOf, t, assigning(name, s.value), n.numbersOf(numbers)))
+			n.insert(end, fmt.Sprintf("; if %s { %s.%s, %s, %s) }",
+				doubted, runtimeOf, after, assigning(name, s.value), n.numbersOf(numbers)))
 		}
 		if v := n.plain(s.of); v != nil {
 			for _, other := range n.sameAs(v, before(stack[:at+1]), call.Pos()) {
@@ -1183,8 +1156,5 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 			}
 		}
 		settle(n.text(s.of), n.numbersFor(s.of))
-		companions := n.lookedAt(s.of, n.home(stack), call.Pos())
-		companions.add(n.alike(companions, n.home(stack), stack[at], stack[:at+1])...)
-		n.settleEarly(s, t, companions, stack[:at+1])
 	}
 }

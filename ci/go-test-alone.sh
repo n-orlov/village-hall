@@ -11,10 +11,11 @@
 # is made again with each failing subtest ended where it fails.
 #
 # A run notes each failure at a place where the changed test files know of no
-# failing call (`report := t.Errorf`). Then the learn command, given a file of all
+# failing call (`report := t.Errorf`), and each check inside a branch whose one
+# value had to be given to a variable. Then the learn command, given a file of all
 # that was noted, the overlay to write and the package, changes them again, and the
-# run is made again. A test that keeps failing at new places is left with what its
-# fifth run said.
+# run is made again, with the value given where the variable was written. A test
+# that keeps noting new places is left with what its fifth run said.
 set -eu
 
 [ $# -ge 2 ] || {
@@ -44,6 +45,7 @@ while IFS="$tab" read -r pkg pattern name seconds; do
         for _ in 1 2 3 4 5; do
             : > "$dir/noted"
             env "GOTEST_SUBTESTS_ALONE=$name" "GOTEST_SUBTESTS_STOP=$stop" "GOTEST_SUBTESTS_FAILURES=$dir/noted" \
+                "GOTEST_SUBTESTS_REACHED=$dir/known" \
                 go test -json "$@" ${learned:+"$learned"} "-timeout=${seconds}s" -run "$pattern" -skip '^TestFeatures$' "$pkg" < /dev/null > "$said" || result=1
             if ! more; then break; fi
             sh -c "$learn \"\$@\"" learn "$dir/known" "$dir/overlay.json" "$pkg" < /dev/null >&2 || break

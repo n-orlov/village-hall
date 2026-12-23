@@ -91,6 +91,17 @@ var judged, stopping = taken("GOTEST_SUBTESTS_ALONE"), taken("GOTEST_SUBTESTS_ST
 // failuresTo is the file for the failures that the changed files do not know of.
 var failuresTo = taken("GOTEST_SUBTESTS_FAILURES")
 
+// cameTo are the lines of the file of what earlier runs noted, of which those
+// that name a check tell that it was come to.
+var cameTo = func() map[string]bool {
+	said, _ := os.ReadFile(taken("GOTEST_SUBTESTS_REACHED"))
+	lines := map[string]bool{}
+	for _, line := range strings.Split(string(said), "\n") {
+		lines[line] = true
+	}
+	return lines
+}()
+
 func taken(name string) string {
 	value := os.Getenv(name)
 	os.Unsetenv(name)
@@ -272,19 +283,27 @@ func noteFailure() {
 			break
 		}
 	}
-	if !unknown || failuresTo == "" {
+	if !unknown {
 		return
 	}
 	var line []string
 	for _, frame := range stack {
 		line = append(line, fmt.Sprintf("%s:%d", frame.File, frame.Line))
 	}
+	note(strings.Join(line, "\t"))
+}
+
+// note writes a line for the run after this one.
+func note(line string) {
+	if failuresTo == "" {
+		return
+	}
 	file, err := os.OpenFile(failuresTo, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
 	defer file.Close()
-	fmt.Fprintln(file, strings.Join(line, "\t"))
+	fmt.Fprintln(file, line)
 }
 
 // checks is what the checks of the subtests came to in the judged run.
@@ -435,6 +454,29 @@ func AloneEarly(t any, assign func() bool, numbers []int, companions ...int) {
 	}
 	if done {
 		known(numbers)
+	}
+}
+
+// AloneReached is AloneSettle where the run is not sure to come to the check from
+// where the variable was written: when it was another value, it says for a next
+// run that the check was come to.
+func AloneReached[A any](t any, check string, through A, assign func() bool, numbers ...int) A {
+	if settles(t) {
+		done, another := assigned(assign)
+		if done {
+			known(numbers)
+		}
+		if another {
+			note("reached\t" + check)
+		}
+	}
+	return through
+}
+
+// AloneLater is AloneEarly in a run after one that came to the check.
+func AloneLater(t any, check string, assign func() bool, numbers []int, companions ...int) {
+	if cameTo["reached\t"+check] {
+		AloneEarly(t, assign, numbers, companions...)
 	}
 }
 

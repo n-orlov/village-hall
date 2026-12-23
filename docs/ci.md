@@ -392,10 +392,11 @@ tests failed without them). A parent counts when it fails there. In that run:
   (`equal(t, n, 0)`). It is given right after the statement that last wrote it,
   so that what is computed from it before the check (`count = double(n)` before
   `if n != 0`) is computed from that value, and what was copied into it is given
-  it too, and when the check is inside an `if`, only where the condition, which
-  has to read the same there, sends the run to the check; where no statement
-  before the check wrote it in that way, it is given where the check is, or
-  after the statement that calls the helper, and so is what was
+  it too. A check that is not sure to be come to from there (it is inside an
+  `if`, a loop or a case) gives the value where it is, and the run is then made
+  again with the value given after that statement as well. Where no statement
+  before the check wrote it, it is given where the check is, or after the
+  statement that calls the helper, and so is what was
   assigned from it or into it on the way. So `count = n` leaves 0, and the
   parent's `count == 0 && mismatch` counts when `mismatch` is true. Only what a
   subtest or a helper writes is settled: a value that only the parent's own body

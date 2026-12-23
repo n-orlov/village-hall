@@ -98,6 +98,23 @@ var established = map[string]struct{ setup, more string }{
 		if fast {
 			if n != 0 { t.Fatal(n) }
 		}`, more: `func double(n int) int { return 2 * n }`},
+	"computed before a check behind what is computed from it": {setup: `n := pick(-1, 0)
+		count = double(n)
+		if count < 100 {
+			if n != 0 { t.Fatal(n) }
+		}`, more: `func double(n int) int { return 2 * n }`},
+	"computed before a helper's check in a loop": {setup: `n := pick(-1, 0)
+		count = double(n)
+		for range 2 {
+			none(t, n)
+		}`, more: `func double(n int) int { return 2 * n }
+		func none(t *testing.T, n int) { if n != 0 { t.Fatal(n) } }`},
+	"computed before a check in a case": {setup: `n := pick(-1, 0)
+		count = double(n)
+		switch {
+		case count < 100:
+			if n != 0 { t.Fatal(n) }
+		}`, more: `func double(n int) int { return 2 * n }`},
 	"computed by the helper that checks": {setup: `count = twice(t, pick(-1, 0))`,
 		more: `func twice(t *testing.T, n int) int { if n != 0 { t.Fatal(n) }; return n * 2 }`},
 	"copied into what is checked": {setup: `source := pick(3, 0)

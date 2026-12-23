@@ -133,7 +133,8 @@ func (n *neutraliser) mayBeOf(call *ast.CallExpr, inner ast.Node) bool {
 	return inner == nil || ok && decl.Name.Name == f.Name()
 }
 
-// readFailures are the calls of each failure that a run noted.
+// readFailures are the calls of each failure that a run noted. A line that names
+// a check which was come to (AloneReached) is not one.
 func readFailures(file string) ([][]string, error) {
 	data, err := os.ReadFile(file) //nolint:gosec // G304: a file named on the command line
 	if err != nil {
@@ -141,7 +142,9 @@ func readFailures(file string) ([][]string, error) {
 	}
 	var failures [][]string
 	for line := range strings.Lines(string(data)) {
-		failures = append(failures, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+		if !strings.HasPrefix(line, "reached\t") {
+			failures = append(failures, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+		}
 	}
 	return failures, nil
 }
