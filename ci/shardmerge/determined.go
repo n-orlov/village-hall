@@ -642,7 +642,7 @@ func (n *neutraliser) copied(v *types.Var, at token.Pos) []*types.Var {
 func before(stack []ast.Node) []ast.Stmt {
 	var out []ast.Stmt
 	for i := len(stack) - 1; i > 0 && !isFunction(stack[i]); i-- {
-		if at, ok := stack[i].(ast.Stmt); ok && inList(stack[:i+1]) {
+		if at, ok := stack[i].(ast.Stmt); ok && inList(stack[:i+1]) && !isClause(at) {
 			list := listOf(stack[i-1])
 			out = append(slices.Clone(list[:slices.Index(list, at)]), out...)
 		}
@@ -713,7 +713,8 @@ func (n *neutraliser) sameAs(v *types.Var, ran []ast.Stmt, at token.Pos) []*type
 func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) (by ast.Stmt, place []ast.Node, sure bool) {
 	sure = true
 	for at := len(stack) - 1; at > 0 && !isFunction(stack[at]); at-- {
-		if !inList(stack[:at+1]) {
+		if !inList(stack[:at+1]) || isClause(stack[at]) {
+			sure = sure && !isClause(stack[at])
 			continue
 		}
 		list := listOf(stack[at-1])
@@ -731,6 +732,16 @@ func (n *neutraliser) writtenBy(v *types.Var, stack []ast.Node) (by ast.Stmt, pl
 		sure = false // an outer list: the statement around may not run its inside
 	}
 	return nil, nil, false
+}
+
+// isClause: the statement is a way of a switch or a select, which the ones beside
+// it do not run before.
+func isClause(node ast.Node) bool {
+	switch node.(type) {
+	case *ast.CaseClause, *ast.CommClause:
+		return true
+	}
+	return false
 }
 
 // declares: the statement is a `var` of the name.
@@ -751,7 +762,7 @@ func declares(s ast.Stmt, name string) bool {
 // what that statement wrote with it is. Where the check is not sure to be come to from there, it is given only in a
 // run after one that came to it (reached, the name of the check), which the call
 // returned says.
-func (n *neutraliser) settleEarly(s settlement, test, reached string, companions keys, stack []ast.Node) (later bool) {
+func (n *neutraliser) settleEarly(s settlement, test, reached string, companions keys, stack []ast.Node, maybe bool) (later bool) {
 	v := n.plain(s.of)
 	if v == nil {
 		return false
@@ -760,6 +771,7 @@ func (n *neutraliser) settleEarly(s settlement, test, reached string, companions
 	if by == nil {
 		return false
 	}
+	sure = sure && !maybe // another case may be taken first
 	numbers := keys{n.key(v)}
 	others := n.sameAs(v, append(before(place), by), by.End())
 	for _, other := range others {
@@ -911,12 +923,12 @@ func (n *neutraliser) settledBy(c *assertion, cond ast.Expr, stack []ast.Node) [
 			continue
 		}
 		call := "AloneSettle(" + c.t
-		// A switch may take another case first, so only an `if` settles early.
-		if _, ok := stack[len(stack)-1].(*ast.IfStmt); ok {
-			reached := n.at(stack[len(stack)-1])
-			if n.settleEarly(s, c.t, reached, c.doubts, stack) {
-				call = fmt.Sprintf("AloneReached(%s, %q", c.t, reached)
-			}
+		reached, from := n.at(stack[len(stack)-1]), stack
+		if isClause(stack[len(stack)-1]) {
+			from = stack[:len(stack)-2] // the switch
+		}
+		if n.settleEarly(s, c.t, reached, c.doubts, from, len(from) < len(stack)) {
+			call = fmt.Sprintf("AloneReached(%s, %q", c.t, reached)
 		}
 		out = append(out, settling{before: fmt.Sprintf("%s.%s, ", runtimeOf, call),
 			after: fmt.Sprintf(", %s, %s)", assigning(n.text(s.of), s.value), n.numbersOf(n.numbersFor(s.of)))})
@@ -1091,7 +1103,9 @@ func (n *neutraliser) settleTag(s *ast.SwitchStmt, stack []ast.Node) {
 		if fails != theRunning && n.visible(fails, s.Tag.Pos()) {
 			t = n.text(fails)
 		}
-		n.around(s.Tag, fmt.Sprintf("%s.AloneTag(%s, ", runtimeOf, t),
+		reached := n.at(s)
+		n.settleEarly(settled, t, reached, doubts, stack, false)
+		n.around(s.Tag, fmt.Sprintf("%s.AloneTag(%s, %q, ", runtimeOf, t, reached),
 			strings.TrimSuffix(fmt.Sprintf(", %s, %s, []int{%s}, %s", assigning(n.text(settled.of), settled.value), settled.value,
 				n.numbersOf(n.numbersFor(settled.of)), n.numbersOf(doubts)), ", ")+")")
 	}
@@ -1142,7 +1156,7 @@ func (n *neutraliser) settleArguments(call *ast.CallExpr, stack []ast.Node) {
 		companions.add(n.alike(companions, n.home(stack), stack[at], stack[:at+1])...)
 		reached := n.at(call)
 		after := "AloneSettle(" + t + ", true"
-		if n.settleEarly(s, t, reached, companions, stack[:at+1]) {
+		if n.settleEarly(s, t, reached, companions, stack[:at+1], false) {
 			after = fmt.Sprintf("AloneReached(%s, %q, true", t, reached)
 		}
 		doubted := n.doubted(n.writtenKeys(s.of))

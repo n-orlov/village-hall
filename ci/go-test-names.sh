@@ -482,7 +482,7 @@ func AloneLater(t any, check string, assign func() bool, numbers []int, companio
 
 // AloneTag is the tag of a switch of a subtest: the value that takes no case
 // which fails. What the switch looked at is in doubt when it is another.
-func AloneTag[T comparable](t any, tag T, assign func() bool, value T, numbers []int, doubts ...int) T {
+func AloneTag[T comparable](t any, check string, tag T, assign func() bool, value T, numbers []int, doubts ...int) T {
 	if !settles(t) || tag == value {
 		return tag
 	}
@@ -491,6 +491,7 @@ func AloneTag[T comparable](t any, tag T, assign func() bool, value T, numbers [
 	}
 	doubt(doubts...)
 	known(numbers)
+	note("reached\t" + check)
 	return value
 }
 
