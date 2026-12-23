@@ -34,12 +34,12 @@
 // fails. Exit status: 0 pass, 3 a failure on the trusted budget verdict alone
 // (plain budget overruns under trusted load, and no missing testsuite and no
 // unknown load), 1 any other failure, 2 a usage or input error. ci/cause.sh
-// reads 3 from the Quality unit's outcome (fail:3) as a timing cause, so the
+// reads 3 from the Quality unit's outcome (fail:3) as over its budget, so the
 // Jenkinsfile runs the tool through ci/goexec.sh (go run would make it 1).
 //
 // Every line it prints is also written to pkgtime.txt beside the junit file:
 // ci/cause.sh reads a "FAIL ... under trusted load" line there, beside the
-// unit's fail:3, as a timing cause.
+// unit's fail:3, to report the unit as over its budget.
 package main
 
 import (
@@ -105,7 +105,7 @@ func readInputs(o options) (map[string]float64, []suite, error) {
 
 // recordTo tees stdout into pkgtime.txt beside the junit file (the unit's
 // ci-results), the record ci/cause reads: a "FAIL ... under trusted load" line
-// there is how a timing cause is told from a test one. A record that cannot be
+// there is how a budget overrun is told from another failure. A record that cannot be
 // written is not a failure of the check. The returned func closes it.
 func recordTo(stdout io.Writer, junit string) (io.Writer, func()) {
 	rec, err := os.Create(filepath.Join(filepath.Dir(junit), "pkgtime.txt"))
@@ -171,7 +171,7 @@ func nameShards(stdout io.Writer, path string, limits map[string]float64, times 
 }
 
 // exitBudget is the status of a run that failed on the trusted budget verdict
-// alone, the one ci/cause.sh reads as a timing cause.
+// alone, the one ci/cause.sh reports as over its budget.
 const exitBudget = 3
 
 // status is the exit status of a run whose packages came to f and whose load

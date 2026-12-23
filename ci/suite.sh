@@ -157,15 +157,15 @@ echo "ci/suite.sh: writing JUnit/log files to $outdir"
 
 overall_status=0
 # suite-failures.txt (R5): one line for each reason this run fails, written as
-# it happens, so that ci/cause.sh can tell a failure a leg divergence explains
-# from a command error beside it. "divergence" is ci/legcompare's verdict that
-# the database legs disagree; "scenarios <leg>" is a features/ leg that failed
-# on scenarios Godog named (ci/cause.sh still checks each one against the
-# lists); "error: <what>" is every other failure (the Go package matrix, Vitest,
-# Playwright, an install or build, a report converter, a run with no scenario
-# location, missing coverage), which no list explains. A run that passes leaves
-# the file empty. The E2E unit (BOARD_CI_PLAYWRIGHT=only) writes none: its
-# results share the report step's directory with the Suite unit's.
+# it happens, so that a failure a leg divergence explains can be told from a
+# command error beside it. "divergence" is ci/legcompare's verdict that the
+# database legs disagree; "scenarios <leg>" is a features/ leg that failed on
+# scenarios Godog named; "error: <what>" is every other failure (the Go package
+# matrix, Vitest, Playwright, an install or build, a report converter, a run
+# with no scenario location, missing coverage). ci/cause.sh reads it to tell a
+# Go package matrix that failed on dependency fetches alone. A run that passes
+# leaves the file empty. The E2E unit (BOARD_CI_PLAYWRIGHT=only) writes none:
+# its results share the report step's directory with the Suite unit's.
 failures="$outdir/suite-failures.txt"
 if [ "$playwright_mode" != only ]; then
     : > "$failures"

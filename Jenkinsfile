@@ -42,10 +42,17 @@
 // excludes the same nodes by the same rule. A command's output reaches the
 // classifier through ci/unit-step.sh; a failed command whose log its own node
 // can no longer read is retried as "log not read", since a full disk is one
-// reason for that. A non-empty flaky list
-// (ci-results/flaky-*.txt) or leg-divergence list
-// (ci-results/leg-divergence.txt) fails the build in the report
-// (ci/flakygate.sh).
+// reason for that.
+// The colour (R7): the build is SUCCESS when every lane and shard ended green,
+// whatever was retried, and FAILURE otherwise; it is never UNSTABLE (a
+// superseded or aborted build ends ABORTED). A leg-divergence list
+// (ci-results/leg-divergence.txt: SQLite and Postgres gave different final
+// answers) fails the build in the report (ci/flakygate.sh); a flaky list fails
+// nothing. A report that cannot be made does not change the colour. The CI
+// summary page lists, in this order, what failed and why, what passed on a
+// second node or on Playwright's retry, the infrastructure retries and the
+// timing table (ci/summary.sh); a failed build's description gets the line
+// "cause: ..." with test, gate, infrastructure or timeout (ci/cause.sh).
 // The published summaries name every infrastructure try:
 // ci/attempts-summary.sh reads the timing table, ci/jenkins-report.sh puts its
 // "Unit attempts" section (unit, attempt, node, queue, outcome, reason) on the
@@ -1782,8 +1789,8 @@ pipeline {
                              return merged
                            }
                            int gates = unitStep('ci/run.sh ci/quality.sh "$BOARD_CI_OUT" ci/quality.json --mutation-deferred', 'gates')
-                           // The gates' own status, for ci/cause.sh: a unit failure that
-                           // ci/pkgtime's trusted-load line explains is a timing cause only when
+                           // The gates' own status, for ci/cause.sh: it reports the unit as over
+                           // its test time budget, on ci/pkgtime's trusted-load line, only when
                            // the gates passed (quality-gates-rc.txt is 0).
                            writeFile file: "${env.BOARD_CI_OUT}/quality-gates-rc.txt", text: "${gates}\n"
                            // R9 e: the merged Go junit holds each budgeted package
@@ -1801,7 +1808,7 @@ pipeline {
                            // package's); -race only names it in the advisory line. A missing testsuite fails.
                            // ci/goexec.sh (go build, then run) keeps pkgtime's own status, which go run
                            // would make 1: 3 is a failure on the trusted budget verdict alone, the unit's
-                           // fail:3 that ci/cause.sh reads as a timing cause; any other failure is 1.
+                           // fail:3 that ci/cause.sh reports as over its budget; any other failure is 1.
                            String budgetsFile = (env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') ? 'ci/pkgtime/budgets-race.json' : 'ci/pkgtime/budgets.json'
                            String raceFlag = budgetsFile.contains('-race') ? '-race' : ''
                            int budgets = unitStep("ci/run.sh ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}", 'budgets')
@@ -1848,8 +1855,8 @@ pipeline {
           // harness fails the unit whatever the judge says. ci/goexec.sh (go
           // build, then run) keeps the judge's own status, which go run would
           // make 1: 3 is a failure on the trusted budget verdict alone, written
-          // into perf.json first, the unit's fail:3 that ci/cause.sh reads as a
-          // timing cause (with the harness's recorded status at 0); any other failure,
+          // into perf.json first, the unit's fail:3 that ci/cause.sh reports as over
+          // its budget (with the harness's recorded status at 0); any other failure,
           // perf.json that cannot be written back among them, is 1.
           def perf = [name: 'Perf', minutes: 30,
                       body: { unitStep('''
@@ -1900,8 +1907,8 @@ exit $rc
                       echo "no results stashed for ${name}"
                     }
                   }
-                  // A flaky list or a leg-divergence list with a line in it fails
-                  // the build (ci/flakygate.sh), whatever else the report does.
+                  // A leg-divergence list with a line in it fails the build
+                  // (ci/flakygate.sh), whatever else the report does.
                   catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                     sh 'ci/flakygate.sh "$BOARD_CI_OUT"'
                   }
@@ -1909,11 +1916,11 @@ exit $rc
                   echo timingReport()
                   // A failed build's description gets its cause line (ci/summary.sh --cause,
                   // which prints ci/cause.sh's line whole, from the records the units
-                  // wrote: timing.md, pkgtime.txt, perf.json, the flaky lists): every
-                  // cause that applies, in the order test, timing, flaky, infra, joined
-                  // by ", ". It runs on the agent itself (a POSIX shell, grep and awk;
-                  // no CI image, no Docker), so a build that failed on infrastructure
-                  // still gets its cause. Never fatal to the report.
+                  // wrote: timing.md, the shards' records, leg-divergence.txt): every
+                  // cause that applies, in the order test, gate, infrastructure,
+                  // timeout, joined by ", ". It runs on the agent itself (a POSIX shell,
+                  // grep and awk; no CI image, no Docker), so a build that failed on
+                  // infrastructure still gets its cause. Never fatal to the report.
                   if (currentBuild.currentResult == 'FAILURE') {
                     try {
                       String cause = sh(returnStdout: true, script: 'ci/summary.sh --cause "$BOARD_CI_OUT"').trim()
@@ -1936,7 +1943,9 @@ exit $rc
                     copyArtifacts projectName: env.JOB_NAME, selector: lastCompleted(), filter: 'allure-history/**',
                                   target: 'previous', optional: true, fingerprintArtifacts: false
                   }
-                  catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                  // A report that cannot be made is logged and leaves the colour to
+                  // the lanes and shards.
+                  catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
                     sh 'ALLURE_CACHE_DIR="$HOME/.cache/board-allure" ci/jenkins-report.sh "$BOARD_CI_OUT" previous/allure-history'
                   }
                   publishHTML([reportName: 'Allure', reportDir: 'allure-report', reportFiles: 'index.html',
@@ -1985,7 +1994,7 @@ exit $rc
                                    attemptLog.values().flatten().collect { it.node }.findAll { it }.unique().sort().join(', ') +
                                    (infraAttempts ? '; ' + infraAttempts : '') +
                                    ' (<a href="' + env.BUILD_URL + 'artifact/ci-results/distributed/timing.md">timing</a>, ' +
-                                   '<a href="' + env.BUILD_URL + 'CI_20summary/">unit attempts</a>)')
+                                   '<a href="' + env.BUILD_URL + 'CI_20summary/">infrastructure retries</a>)')
                   // The commit, for a later incremental mutation run that reuses
                   // this build's reports (ci/mutation-plan.sh).
                   if (commitSha) {

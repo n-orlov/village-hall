@@ -46,7 +46,7 @@ func TestSummaryCountsAPlaywrightTestThatPassedOnItsRetryAsFlaky(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ci/summary.sh: %v\n%s", err, out)
 	}
-	for _, want := range []string{"- a.spec.ts :: desktop › wobbly & slow\n", "- b.spec.ts :: phone › shaky\n"} {
+	for _, want := range []string{"#### passed on a second node or on Playwright's retry\n\nOn Playwright's retry:\n\n", "- a.spec.ts :: desktop › wobbly & slow\n", "- b.spec.ts :: phone › shaky\n"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("summary does not list %q:\n%s", strings.TrimSpace(want), out)
 		}

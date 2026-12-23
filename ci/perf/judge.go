@@ -313,8 +313,8 @@ func judgeCheck(w io.Writer, ck *ReportCheck, c string, load Load) checkVerdict 
 }
 
 // ExitBudget is the judge's status for a run that failed on the trusted budget
-// verdict alone, written into perf.json first: the one ci/cause.sh reads as a
-// timing cause.
+// verdict alone, written into perf.json first: the one ci/cause.sh reports as
+// over its budget.
 const ExitBudget = 3
 
 // RunJudge is the command ci/perf/judge: it reads <dir>/perf.json (the harness's
@@ -323,7 +323,7 @@ const ExitBudget = 3
 // 0 the Perf unit passed, 3 it failed on the trusted budget verdict alone (the
 // report's TimingBreach, written into perf.json), 1 any other failure (perf.json
 // that cannot be read or written back among them), 2 a usage error. ci/cause.sh
-// reads 3 from the Perf unit's outcome (fail:3) as a timing cause, so the
+// reads 3 from the Perf unit's outcome (fail:3) as over its budget, so the
 // Jenkinsfile runs the judge through ci/goexec.sh (go run would make it 1).
 //
 // It runs after ci/loadsample.sh has exited, as a step of its own: the sampler

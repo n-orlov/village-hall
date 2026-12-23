@@ -296,20 +296,25 @@ func TestRowsAreToldApartByTheirOrder(t *testing.T) {
 	}
 }
 
-// The build's summary lists what each shard's table holds, by test.
+// The build's summary lists what each shard's table holds, by test: a test that
+// passed on the second node as such, one that failed there again among the
+// failures.
 func TestTheSummaryListsTheTestsASecondNodeRan(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "second-opinion-go-01.tsv", opinion{node: "node-a", second: "node-b", tests: []again{
 		{firstFailure: firstFailure{Group: "m/a", Name: "TestA", Message: "slow node"}, passed: true},
 		{firstFailure: firstFailure{Group: "m/a", Name: "TestB", Message: "want 1"}},
 	}}.table())
+	write(t, dir, "distributed/timing.md", "| unit | result | attempt | node | queue (min) | run (min) | outcome |\n"+
+		"| go-01 | fail | 1 | node-a | 0.1 | 1.0 | fail:1 |\n"+
+		"| go-01 second opinion | fail | 1 | node-b | 0.1 | 1.0 | fail:1 |\n")
 	out, err := exec.Command("sh", "../summary.sh", dir).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	for _, want := range []string{
-		"#### passed on a second node\n\n- m/a: TestA (node-a, then node-b): slow node\n",
-		"#### failed again on a second node\n\n- m/a: TestB (node-a, then node-b): want 1\n",
+		"#### failures\n\n- go-01 (test): m/a: TestB failed on node-a and again on node-b: want 1\n\n",
+		"#### passed on a second node or on Playwright's retry\n\nOn a second node:\n\n- m/a: TestA (node-a, then node-b): slow node\n",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the summary lacks %q:\n%s", want, out)

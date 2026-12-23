@@ -7,17 +7,17 @@
 #                        as the build's "Allure" HTML report
 #   allure-history/      that report's history/, archived so the next build
 #                        of the same branch carries the trend on
-#   ci-summary/index.html  ci/summary.sh's counts and slowest packages, the
-#                        nightly stability verdicts and the quality gate
-#                        report, published as the build's "CI summary"
+#   ci-summary/index.html  ci/summary.sh's summary (failures, second node and
+#                        retries, infrastructure retries, timing, counts,
+#                        slowest packages), the nightly stability verdicts and
+#                        the quality gate report, published as the build's "CI
+#                        summary"
 #   ci-summary/counts.txt  pass=, fail=, skip=, flaky=, coverage= lines the
 #                        Jenkinsfile reads for the build page's summary line
 #   ci-summary/attempts.txt  the infrastructure-attempt line of
 #                        ci/attempts-summary.sh ("3 infrastructure attempts"),
 #                        read from the Jenkinsfile's timing table, for the build
-#                        page's "Distributed" line; its "Unit attempts" section,
-#                        naming each infrastructure attempt, ends
-#                        ci-summary/summary.md and so the CI summary page
+#                        page's "Distributed" line
 #
 #   ci/jenkins-report.sh <ci/suite.sh output dir> [<previous allure-history dir>]
 #
@@ -51,21 +51,22 @@ html_escape() {
 }
 
 summary="ci-summary/summary.md"
-if [ "$have_results" -eq 1 ]; then
-    report_link=""
-    [ -n "${BUILD_URL:-}" ] && report_link="${BUILD_URL}Allure/"
-    sh "$here/summary.sh" "$outdir" "$report_link" > "$summary"
-else
-    echo "(no suite results: the build stopped before ci/suite.sh wrote any)" > "$summary"
+report_link=""
+[ "$have_results" -eq 1 ] && [ -n "${BUILD_URL:-}" ] && report_link="${BUILD_URL}Allure/"
+# The summary is written with no merged results too: what failed, the retries
+# and the timing come from the units' own records.
+sh "$here/summary.sh" "$outdir" "$report_link" > "$summary"
+if [ "$have_results" -eq 0 ]; then
+    printf '\n(no suite results: the build stopped before the results were merged)\n' >> "$summary"
 fi
 
-# Infrastructure attempts, from the Jenkinsfile's timing table
-# (absent when the build stopped before writing it: then nothing is added).
+# The count of infrastructure attempts, from the Jenkinsfile's timing table
+# (absent when the build stopped before writing it: then the line is empty).
 timing="$outdir/distributed/timing.md"
-sh "$here/attempts-summary.sh" "$timing" >> "$summary"
 sh "$here/attempts-summary.sh" --line "$timing" > ci-summary/attempts.txt
 
-count() { # count <metric>: the number in summary.sh's "| <metric> | N |" row
+count() { # count <metric>: the number in summary.sh's "| <metric> | N |" row, none with no results
+    [ "$have_results" -eq 1 ] || return 0
     sed -n "s/^| $1 | \([0-9][0-9]*\) |\$/\1/p" "$summary" | head -n 1
 }
 coverage=""
@@ -243,15 +244,25 @@ EOF
     echo '<h2>Suite</h2>'
     # summary.sh's own title is replaced by the page's.
     grep -v '^### CI suite summary$' "$summary" | markdown_html
-    for s in "$outdir"/stability/*/summary.log; do
+    # One row a stability run: ci/stability.sh's log of the unit Stability <i>
+    # is under stability/run-<i>/board-stability.*/.
+    stability=$(for s in "$outdir"/stability/run-*/board-stability.*/summary.log; do
         [ -f "$s" ] || continue
-        echo '<h2>Nightly stability (ci/stability.sh 3)</h2><table><thead><tr><th>run</th><th>result</th></tr></thead><tbody>'
-        grep -E '^=== RUN [0-9]+: (PASS|FAIL)' "$s" | sed -E \
-            -e 's|^=== RUN ([0-9]+): PASS (.*) ===$|<tr><td class="num">\1</td><td><span class="badge ok">PASS</span> \2</td></tr>|' \
-            -e 's|^=== RUN ([0-9]+): FAIL (.*) ===$|<tr><td class="num">\1</td><td><span class="badge bad">FAIL</span> \2</td></tr>|' || true
+        run=${s#"$outdir"/stability/run-}
+        run=${run%%/*}
+        verdict=$(sed -n -E 's/^=== RUN [0-9]+: (PASS|FAIL) (.*) ===$/\1 \2/p' "$s" | tail -n 1 | html_escape)
+        [ -n "$verdict" ] || verdict="FAIL no verdict: the run did not end"
+        case "$verdict" in
+            PASS*) badge=ok ;;
+            *) badge=bad ;;
+        esac
+        printf '<tr><td class="num">%s</td><td><span class="badge %s">%s</span> %s</td></tr>\n' "$run" "$badge" "${verdict%% *}" "${verdict#* }"
+    done)
+    if [ -n "$stability" ]; then
+        echo '<h2>Stability runs (ci/stability.sh)</h2><table><thead><tr><th>run</th><th>result</th></tr></thead><tbody>'
+        printf '%s\n' "$stability"
         echo '</tbody></table>'
-        printf '<p>%s</p>\n' "$(tail -n 1 "$s" | html_escape)"
-    done
+    fi
     echo '<h2>Quality gates</h2>'
     if [ -s "$quality_report" ]; then
         gate_sections html "$mutation_dir" "$artifact_base" < "$quality_report"

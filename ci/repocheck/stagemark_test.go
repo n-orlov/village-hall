@@ -34,8 +34,8 @@ var (
 		"Mutation server-streams", "Mutation server-core", "Mutation cli", "Mutation cli-core", "Mutation Stryker"}
 	markedDiffUnits = []string{"Mutation diff", "Mutation diff Stryker"}
 	// Every catchError marks its stage FAILURE; buildResult varies by design
-	// (SUCCESS: Mutation plan; UNSTABLE: the Allure report).
-	markingCatchRE = regexp.MustCompile(`^catchError\(buildResult: '(FAILURE|SUCCESS|UNSTABLE)', stageResult: 'FAILURE'(, catchInterruptions: false)?\)$`)
+	// (SUCCESS: Mutation plan and the Allure report).
+	markingCatchRE = regexp.MustCompile(`^catchError\(buildResult: '(FAILURE|SUCCESS)', stageResult: 'FAILURE'(, catchInterruptions: false)?\)$`)
 	funcDefRE      = regexp.MustCompile(`^(def|int|Map|String|boolean|void) \w+\(`)
 )
 

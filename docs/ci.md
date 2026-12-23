@@ -363,7 +363,8 @@ pass. A second run that did not end, or left no report, gives no table.
 The shard is green when the second run is green and every test passed, else red,
 with the first failures in its own results and the second ones under
 `second/<id>/`. Quality starts only when the second unit has ended. The build's
-summary lists both outcomes (`ci/summary.sh`).
+summary lists a test that passed there apart from one that failed again, which is
+among the failures (`ci/summary.sh`, "The colour, the summary and the cause line").
 
 ## Merging the shards' results: `ci/shard-merge.sh`
 
@@ -972,16 +973,15 @@ ends red with the cause: `test failure`, `timed out on 3 nodes` or
 `pass`, `fail:<status>`, `fail:timeout` (the bound), `infra:<cause>` or
 `aborted`.
 
-A flaky list (`ci-results/flaky-*.txt`) or a leg-divergence list
-(`ci-results/leg-divergence.txt`) with a line in it fails the build: the report
-runs `ci/flakygate.sh ci-results` over every unit's unstashed results and sets
-the build to FAILURE (no list, or only empty ones, passes). The published
+A leg-divergence list (`ci-results/leg-divergence.txt`) with a line in it fails
+the build: the report runs `ci/flakygate.sh ci-results` over every unit's
+unstashed results and sets the build to FAILURE (no list, or only an empty one,
+passes; the lines of a flaky list are printed and fail nothing). The published
 summaries name each infrastructure try: `ci/attempts-summary.sh <timing.md>`
-(plain sh and awk, tested by `ci/suitecheck`) reads the timing table, and
-`ci/jenkins-report.sh` ends the CI summary page (`ci-summary/summary.md` and
-`index.html`) with its "Unit attempts" section (unit, attempt, node, queue
-minutes, outcome, reason), and writes its count line (`--line`: "3
-infrastructure attempts", or "no infrastructure attempt") to
+(plain sh and awk, tested by `ci/suitecheck`) reads the timing table, `ci/summary.sh`
+puts its lines under "infrastructure retries" (unit, attempt, node, queue
+minutes, outcome, reason), and `ci/jenkins-report.sh` writes its count line
+(`--line`: "3 infrastructure attempts", or "no infrastructure attempt") to
 `ci-summary/attempts.txt`, which the build page's "Distributed" line carries. The
 build page carries a per-unit timing table (`ci-results/distributed/timing.md`).
 
@@ -1128,78 +1128,83 @@ count and passes Playwright no flag. `ci/suitecheck`
 and the limit, and `ci/repocheck` (`TestJenkinsfilePassesPlaywrightNoFlag`) the
 absence of a flag.
 
-### The cause line on a failed build
+### The colour, the summary and the cause line
 
-The report step checks out the build's revision on its node (`checkout scm`:
-it runs the build's own `ci/flakygate.sh`, `ci/cause.sh` and
+**Colour.** A build is `SUCCESS` when every lane and shard ended green, whatever
+was retried: an infrastructure retry, a second opinion and Playwright's one retry
+all leave it green. It is `FAILURE` otherwise. It is never `UNSTABLE`: a
+superseded or aborted build ends `ABORTED`, a flaky list fails nothing, a report
+that cannot be made is logged and changes no colour, and the `junit` step is told
+not to mark the build (`ci/repocheck/buildcolour_test.go`). A leg divergence
+(SQLite and Postgres gave different final answers, a fault of the product) fails
+the build through `ci/flakygate.sh`.
+
+**Summary.** The CI summary page (`ci/summary.sh`, through
+`ci/jenkins-report.sh`) begins with four sections, always in this order, written
+with or without merged results:
+
+1. `failures`: what failed and why, one line a thing with its cause
+   (`ci/cause.sh --failures`): a test that failed again on a second node with
+   both nodes and the first failure's message; any other failed unit with its
+   status, node, the tests its `unit-failure-<unit>.txt` names, the failed
+   quality gates or budget, or `timed out on 3 nodes` /
+   `infrastructure: <why> on 3 nodes`; and each leg divergence.
+2. `passed on a second node or on Playwright's retry`: the tests of each
+   `second-opinion-<shard>.tsv` that passed there, with both nodes and the first
+   failure's message, and the tests Playwright passed on its retry.
+3. `infrastructure retries`: every infrastructure try, and every timed-out try
+   that was run again (`ci/attempts-summary.sh`).
+4. `timing`: one row a unit: shard, node (each it ran on), tries, queue and run
+   minutes (summed over its tries).
+
+The pass/fail/skip/flaky counts, the slowest packages, the coverage, the
+stability runs and the quality gates follow.
+
+**Cause line.** The report step checks out the build's revision on its node
+(`checkout scm`: it runs the build's own `ci/flakygate.sh`, `ci/cause.sh` and
 `ci/jenkins-report.sh`, and a report workspace no unit used has no checkout),
 and runs `ci/summary.sh --cause ci-results` on the agent itself once
 `ci-results/distributed/timing.md` is written, for a FAILURE build only. It
 appends `| ` and what that prints to the build description.
 `ci/summary.sh --cause <results dir>` prints the line `ci/cause.sh` derives,
 whole, so the description's cause comes from `ci/summary.sh` and the Jenkinsfile
-runs no `ci/cause.sh` pipeline of its own. `ci/cause.sh` needs only a
-POSIX shell, `grep` and `awk`, never `ci/run.sh`, the CI image, Go or Docker,
-so a build that failed on infrastructure gets its cause while Docker is
-down. The line is `cause: ` followed by every cause that applies, in the fixed
-order `test`, `timing`, `flaky`, `infra`, joined by `, ` (for example
-`cause: test, flaky`); one cause prints as that single word (`cause: test`).
-The four are derived from records the units already write:
+runs no `ci/cause.sh` pipeline of its own. `ci/cause.sh` needs only a POSIX
+shell, `grep` and `awk`, never `ci/run.sh`, the CI image, Go or Docker, so a
+build that failed on infrastructure gets its cause while Docker is down. The line
+is `cause: ` followed by every cause of the `failures` list, in the fixed order
+`test`, `gate`, `infrastructure`, `timeout`, joined by `, ` (for example
+`cause: test, gate`); one cause prints as that single word. A unit is judged by
+its last try; a unit whose row ended `pass` is no failure.
 
 | cause | the record |
 | --- | --- |
-| `test` | a unit's row in `timing.md` ended `fail` and its last attempt is `fail:<status>` or `fail:timeout`: its command failed, and neither the timing records, the flaky lists nor a dependency fetch that failed on the network (`infra`, below) explain it |
-| `timing` | a pkgtime or perf budget gate failed under trusted load and that verdict explains the unit's recorded failure: the Quality unit's last attempt is `fail:3` (pkgtime's own status for trusted overruns alone; a missing testsuite or an unknown load is `1`, and a usage or input error, a JUnit or budgets file it cannot read or parse among them, is `2`), `ci-results/quality-gates-rc.txt` is `0` (the gates passed) and `ci-results/pkgtime.txt` (the lines `ci/pkgtime` prints, written beside its junit file) holds a `FAIL ... under trusted load` line and no other `FAIL` line (a package with no testsuite and an unknown load are not budget verdicts); or the Perf unit's last attempt is `fail:3` (the judge's status for the trusted budget verdict alone, returned after it wrote `perf.json` back; any other judge failure, a `perf.json` it cannot read or write back among them, is `1`, and a usage error is `2`), `ci-results/perf-harness-rc.txt` is `0` (the harness finished) and `perf.json` has `"timing_breach": true`, which `ci/perf/judge` writes when the run failed under trusted load on measured latency or throughput breaches alone (at least one, and no other failed check). Both tools run through `ci/goexec.sh`, which builds the package and exits with the program's own status (`go run` would make `3` a `1`). A budget record beside an attempt timeout (`fail:timeout`), another exit status (the tool's own `1` or `2` among them) or a failing harness or gate is not that verdict: the unit stays a `test` cause |
-| `flaky` | `ci/flakygate.sh` fired: a `flaky-*.txt` or `leg-divergence.txt` has a line. In records of `ci/suite.sh` (a Suite or E2E unit), a unit whose command failed because of that list (the Suite fails when the database legs disagree) is a consequence, not a `test`: its `unit-failure-<unit>.txt` names no failing test the lists leave out (the Suite with a divergence and none named counts too), its outcome is `fail:<status>`, and, for the Suite, every reason in `suite-failures.txt` is `divergence` or `scenarios <leg>`. `ci/suite.sh` writes that file on every run but the E2E unit's, one line per reason it fails: `divergence` (`ci/legcompare` found the legs disagree), `scenarios <leg>` (a `features/` leg failed on scenarios Godog named) or `error: <what>` (the Go package matrix, Vitest, Playwright, an install or web build, a `ci/junit2allure` conversion, `ci/legcompare` unable to compare, a leg with no scenario location, missing coverage). An `error:` line is a command error no list explains, so a converter that failed beside a leg divergence in the one Suite unit is `test, flaky`; results with no such file are read as before. A list names a test only by its exact name, compared byte for byte (never folded: `a-b`, `a b`, `a.b` and `A b` are four scenarios), never by a title that contains or is contained in it, with the records read as plain text (a literal backslash in a title stays a backslash), and under the same classname when both carry one, with each JUnit name's XML references decoded exactly once, by `ci/legcompare` and `ci/unitrun.sh`, and never again by `ci/cause.sh` (gotestsum's `&#39;` is the apostrophe in both records, and a title that spells out `&#39;` is another scenario); the aggregate `TestFeatures` is named by a divergence of its own package. A failing scenario in Godog's own JUnit (`junit-features.xml`, `junit-features-<suite>.xml`: written on the SQLite leg, the title with no classname, ` #k` after it when its feature repeats the title) is listed when it pairs with its own divergent `TestFeatures/<name>` subtest red on the SQLite leg, one Go could have named it: the title (or the title before its ` #k`) rewritten exactly as Go 1.26's `testing/match.go` `rewrite` does: each rune its `isSpace` holds (a tab among them) an underscore, each rune `strconv.IsPrint` rejects its `strconv.QuoteRune` escape without the quotes (`\u200b`, `\u00ad`, `\x01`, `\U000e0001`), every other rune itself, alone or followed by the `#01`, `#02`, ... Go appends to a name already taken anywhere in `TestFeatures`, in the order scenarios start (`review allocation` after `review_allocation` is `review_allocation#01`; the row Godog calls `publish draft #2` after a `publish_draft` is `publish_draft#02`). gotestsum's record of the same run names each subtest exactly. An unlisted failing test (a scenario red on both legs among them), a truncated list or `fail:timeout` stays `test` |
-| `infra` | a unit ended `fail` with three attempts whose outcome is `infra:*`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for a `Stability <i>` unit from each run of `run-<i>` `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), for a `go` shard from the `<failure>` text of its `junit-<id>.xml` (a `gate-<id>.txt` line beside it is a failure of its own), and for a Suite record from `junit-go.xml`'s. A unit (`fail:<status>`) whose every failure is such a fetch is `infra`, not `test` (village-hall #53: three stability runs failed on `npm ci` ending `npm error code ECONNRESET`, `cause: infra`); any other failure beside it (another test's assertion, a panic, a package that did not build, a stability run with no summary or tally, a Suite `suite-failures.txt` reason other than `error: Go package matrix`) keeps `test`, with `infra` added (`cause: test, infra`); `fail:timeout` stays `test` |
+| `test` | the command of a test unit failed (`fail:<status>`): a shard, Vitest, a Stability run, or a shard's second opinion |
+| `gate` | the command of any other unit failed (Lint, Quality, the image lanes, Web UI, mutation, Perf), a test unit failed on something that is no test (`gate-<id>.txt`), or `leg-divergence.txt` has a line |
+| `infrastructure` | the unit's last try ended `infra:<why>`; or a failing test's output holds a dependency fetch that failed on the network, matched on the tools' own wording (prose that says "network" is no match): npm's `npm error code` (`npm ERR! code`) `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `ECONNREFUSED`, `ENOTFOUND` or `E5xx`, an `npm error network` line or a `npm error 5xx ... - GET http(s)://` line; Go's `go: <module>@<version>:` or `verifying <module>@<version>:` reading the proxy's `/@v/` or the checksum database's `/lookup/` with a 5xx, or its `Get "http(s)://..."` failing on `dial tcp`, `i/o timeout`, `connection reset by peer` or `TLS handshake timeout` (a 404 is no fetch failure). The output is read for a `Stability <i>` unit from each run of `run-<i>` `ci/stability.sh` labelled FAIL (`ci-results/stability/run-<i>/board-stability.*/run-<k>.log`, one `--- FAIL:` block per test), for a `go` shard from the `<failure>` text of its `junit-<id>.xml`, and for a `ci/suite.sh` record from `junit-go.xml`'s. A unit whose every failure is such a fetch is `infrastructure`, not `test`; any other failure beside it keeps `test` (`cause: test, infrastructure`) |
+| `timeout` | the unit's last try ran out its bound (`fail:timeout`) |
 
-An overrun under untrusted or unknown load, a failure of the gates
-themselves, a perf gate with no measurement (`measured` false) or a breached
-idle RSS is a `test` cause. When no record names a cause nothing is
-appended. `flaky` and `test` apply together when a listed flaky or leg
-divergence explains some failures and a unit also failed on a command error no
-list explains (`cause: test, flaky`). `ci/cause/cause_test.go` runs the script
-with a `PATH` of only `sh`, `awk`, `grep` and `tr` and an unreachable
-`DOCKER_HOST`; it has the four fixture cases `test`, `timing`, `flaky` and
-`infra` (the `timing` one fails without the timing branch), one fixture per
-pair that can occur asserting its exact line (`test, flaky`, `timing, flaky`,
-`test, infra`, and a divergence beside a converter error in the Suite's own
-`suite-failures.txt`, `test, flaky`) and boundary cases (the perf ones included,
-and each kind of `suite-failures.txt` line in
-`TestCauseReadsTheSuiteFailureRecord`). `ci/suitecheck/suitecause_test.go` runs
-the real `ci/suite.sh` through `ci/unitrun.sh` on the database-leg fixture with
-a scenario red on the Postgres leg alone and a `ci/junit2allure` that exits 42:
-`ci/summary.sh --cause` prints `cause: test, flaky` (the divergence alone
-`cause: flaky`, the converter error alone `cause: test`).
-`ci/suitecheck/legcompareerror_test.go` runs it with a scenario red on the
-SQLite leg alone and a flaky list naming that failure: a `ci/legcompare` that
-exits 2 records `error: ci/legcompare exit 2`, one that does not build records
-`error: ci/legcompare build`, and both make `ci/summary.sh --cause` print
-`cause: test, flaky`; the real tool records `divergence` and the line is
-`cause: flaky`.
-`ci/suitecheck/summarycause_test.go` runs `ci/summary.sh --cause` over records
-that yield `cause: test, flaky` and asserts the line arrives whole; it fails for
-a copy of the script that drops the line or cuts it at the `, `.
-`ci/cause/budget_test.go` runs the real judge and pkgtime through `ci/goexec.sh`
-and feeds their status and records to the script: a judge that cannot write
-`perf.json` back (read-only, or its size cut short by `ulimit -f`) exits 1 beside
-a `"timing_breach": true` record and is a `test` cause, and a usage or input error
-(pkgtime given a malformed JUnit or no budgets file, the judge given a flag it does
-not know) exits 2 beside the trusted record an earlier verdict left and is a `test`
-cause too. It also checks that this page and SPEC §15.4 state the status pkgtime
-exits with for its trusted overrun and unknown-load lines.
-`ci/cause/fetchnet_test.go` feeds stability run records and a gotestsum-style
-`junit-go.xml` to the script: #53's npm `ECONNRESET` output, the other npm codes,
-a registry `E503`, the Go proxy's 502, dial timeout and connection reset and the
-checksum database's TLS handshake timeout and 504 are `infra`; the same beside
-another test's assertion, a panic, a package that did not build or a run with no
-summary or tally is `test, infra`; a genuine failure that says network,
-`ECONNRESET` or `dial tcp` in prose, an `E404` or a Go proxy 404 is `test`.
-`ci/perf/judge_test.go` covers `timing_breach`; `ci/repocheck/cause_test.go`
-pins that the report node checks out the source before it calls
-`ci/summary.sh --cause`, that the description's cause comes from that call
-alone, through no CI image or Docker, for a failed build, after the timing
-table.
+The toolchain publish units and Mutation plan fail no build, and an aborted try
+is nobody's fault: they are listed with no cause. A Quality unit that ended
+`fail:3` (pkgtime's own status for trusted overruns alone; a missing testsuite or
+an unknown load is `1`, a usage or input error `2`) with
+`ci-results/quality-gates-rc.txt` `0` and only `FAIL ... under trusted load`
+lines in `ci-results/pkgtime.txt` is listed as over its test time budget, and a
+Perf unit that ended `fail:3` (the judge's status for the trusted budget verdict
+alone, returned after it wrote `perf.json` back; any other judge failure is `1`,
+a usage error `2`) with `ci-results/perf-harness-rc.txt` `0` and `perf.json`
+holding `"timing_breach": true` as over a timing budget. Both tools run through
+`ci/goexec.sh`, which builds the package and exits with the program's own status
+(`go run` would make `3` a `1`).
+
+`ci/cause/summary_test.go` runs `ci/summary.sh` over six builds (nothing failed,
+one second opinion, one infrastructure retry, a test red on two nodes, timed out
+on 3 nodes, a leg divergence) and holds each section and the cause line;
+`ci/cause/cause_test.go` runs the script with a `PATH` of only `sh`, `awk`,
+`grep` and `tr` and an unreachable `DOCKER_HOST`; `ci/cause/budget_test.go` runs
+the real judge and pkgtime through `ci/goexec.sh` and checks that this page and
+SPEC §15.4 state the status pkgtime exits with; `ci/cause/fetchnet_test.go`
+covers the fetch failures; `ci/repocheck/cause_test.go` pins how the report step
+calls the cause line.
 
 ### What Quality and the report read from a failed or cut unit
 
@@ -1528,7 +1533,7 @@ belongs to the release job ("Release", below).
 declares the README badges, adds the build page summary line, and archives
 `ci-results/` (the gremlins reports in `ci-results/mutation/` and the CycloneDX
 SBOMs `ci-results/*.cdx.json` included). A fully green `main` build (checked in `post { always }`: `SUCCESS`, so an
-UNSTABLE or failed build never qualifies) archives `ci-results/release-candidate.json`. `notifyTelegram` runs
+failed or aborted build never qualifies) archives `ci-results/release-candidate.json`. `notifyTelegram` runs
 last, in `post { cleanup }`; a superseded build sends no notification.
 
 - **Build page summary line** (badge plugin `addSummary`): pass/fail/skip/flaky
@@ -1871,10 +1876,10 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
 - `ci/goexec.sh <package> [args]`: `go run` that keeps the program's exit status (it builds
   the package into a temporary directory and runs it); the Jenkinsfile runs `ci/pkgtime` and
   `ci/perf/judge` through it, so their status 3 reaches the unit's outcome.
-- `ci/cause.sh`: derives the causes (`test`, `timing`, `flaky`, `infra`, in that order, joined by `, `) for a failed build
-  from `ci-results/distributed/timing.md`, `pkgtime.txt`, `quality-gates-rc.txt`, `perf-harness-rc.txt`, `perf.json`
-  (its `timing_breach`) and the flaky lists, with a POSIX shell, `grep` and `awk` alone; the
-  report step runs it through `ci/summary.sh --cause` on the agent, without Docker, and appends the line to the build description.
+- `ci/cause.sh`: derives the causes (`test`, `gate`, `infrastructure`, `timeout`, in that order, joined by `, `) for a failed
+  build from `ci-results/distributed/timing.md`, the units' records and `leg-divergence.txt`, and with `--failures` lists what
+  failed and why, with a POSIX shell, `grep` and `awk` alone; the report step runs it through `ci/summary.sh --cause` on the
+  agent, without Docker, and appends the line to the build description.
 - `ci/qualitycheck`: the single quality-gate runner behind `ci/quality.sh`. It
   runs whichever gates `ci/quality.json` switches on (every row of the table
   above) and fails if a threshold is loosened against the
@@ -1882,7 +1887,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   holds the real file to SPEC section 15.4 and proves that removing,
   disabling or loosening any gate is noticed.
 - `ci/flakygate.sh` (tested by `ci/repocheck/flakygate_test.go`): the build
-  failure on a non-empty flaky or leg-divergence list.
+  failure on a leg divergence; a flaky list fails nothing.
 - `ci/attempt-class.sh`, `ci/node-label.sh` (tested by
   `ci/repocheck/attemptclass_test.go`) and `ci/unit-step.sh` (tested by
   `ci/repocheck/wrapper_test.go`): what the node wrapper asks about a try.
