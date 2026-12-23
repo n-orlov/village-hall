@@ -26,9 +26,14 @@ func guardTest(check, more string, backwards bool) string {
 	if backwards {
 		slices.Reverse(children)
 	}
+	helpers := ""
+	if strings.Contains(check, "help.") {
+		helpers = `"scratch/help"`
+	}
 	return `package scratch
 
 import (
+	` + helpers + `
 	"os"
 	"strings"
 	"testing"
@@ -199,6 +204,8 @@ func TestGuardsOfManyShapes(t *testing.T) {
 			if !ok || len(seen) != 0 && got != want {
 				t.Error("no")
 			}`},
+		"left undone or a condition, in another package's helper": {own: true, check: undone + `
+			help.Verify(t, n, got, want)`},
 		"left undone or a condition, returning when well": {own: true, check: undone + `
 			if n == 1 && got == want {
 				return
@@ -210,6 +217,7 @@ func TestGuardsOfManyShapes(t *testing.T) {
 			t.Setenv("GUARD_GOT", got)
 			dir := t.TempDir()
 			write(t, dir, "go.mod", "module scratch\n\ngo 1.25\n")
+			write(t, dir, "help/help.go", "package help\n\nimport \"testing\"\n\nfunc Verify(t *testing.T, n int, got, want string) {\nif n != 1 || got != want {\nt.Error(\"no\")\n}\n}\n")
 			packages := map[string]string{}
 			i := 0
 			for name, s := range shapes {

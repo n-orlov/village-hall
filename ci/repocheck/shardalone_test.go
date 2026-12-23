@@ -83,7 +83,8 @@ func TestShardRunJudgesFailedParentsAlone(t *testing.T) {
 		for _, want := range []string{
 			"first run, alone=no",
 			"shardmerge run ./ci/shardmerge -dir " + filepath.Join(dir, "ci-results") + " -alone go-01 -select " + names + "/alone -overlay " + names + "/overlay.json",
-			"-vet=off -overlay=" + names + "/alone.overlay.json -run ^TestP$ -skip ^TestFeatures$ m/a ",
+			// No coverage: go test -coverpkg would not build the changed helpers.
+			"go test -json -p=2 -count=1 -timeout=25m -vet=off -overlay=" + names + "/alone.overlay.json -run ^TestP$ -skip ^TestFeatures$ m/a alone=1",
 		} {
 			if !strings.Contains(console, want) {
 				t.Errorf("%s: no %q in\n%s", name, want, console)

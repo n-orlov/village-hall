@@ -365,13 +365,15 @@ that made a failing call of their own (`ci/shardmerge -alone` names them), with
 itself: `t.Run` returns true, `t.Failed` of the parent says nothing of it, and a
 parent fails only by its own calls. What a subtest that still fails leaves undone
 (`ok = true` after a `t.Fatal`) would still fail such a check, so in this run
-`ci/shardmerge` also changes the test files of those packages (`neutral.go`): in
-a condition that joins a variable which a function literal or a subtest writes
+`ci/shardmerge` also changes the test files and test helpers (files that import
+`testing`) of those packages and of what they are built from (`neutral.go`): in a
+condition that joins a variable which a function literal or a subtest writes
 where its own failing can change that (after the first place where it may fail,
 or in a branching that holds one), or one set from it or given it, with anything
-else, that side takes the value of a check
-that passed, and the other side decides. No file of the checkout changes and no
-line moves. A parent that the source left out counts after all when this run made
+else, that side takes the value of a check that passed, and the other side
+decides. No file of the checkout changes and no line moves. The run takes no
+coverage, since `go test -coverpkg` builds a package from its file of the
+checkout. A parent that the source left out counts after all when this run made
 a failing call of it that the source says the passing run can come to, by no
 branch but on a condition it knows the value of, or on one side of a `||` whose
 other side decides. So in the example it counts with `got != want`, and does not

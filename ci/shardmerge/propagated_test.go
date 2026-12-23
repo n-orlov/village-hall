@@ -60,7 +60,7 @@ func judgedReport(t *testing.T, dir string, flags ...string) (report, alone []by
 while IFS="$tab" read -r pkg pattern skip; do go test -json -count=1 "$@" -run "$pattern" "$pkg" < /dev/null; done < "$file"; exit 1`
 	file := filepath.Join(out, "alone.xml")
 	cmd := scratchGo(dir, append([]string{"run", "gotest.tools/gotestsum@v1.13.0", "--junitfile", file,
-		"--raw-command", "--", "sh", "-c", each, "each", selected, "-cover", "-coverpkg=./...", "-vet=off",
+		"--raw-command", "--", "sh", "-c", each, "each", selected, "-vet=off",
 		"-overlay=" + selected + ".overlay.json"}, flags...)...)
 	cmd.Env = append(cmd.Env, "GOTEST_SUBTESTS_ALONE=1")
 	failedRun(t, cmd)

@@ -39,12 +39,12 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 		return fmt.Errorf("%s: %w", base, err)
 	}
 	fset := token.NewFileSet()
-	loaded, err := load(&packages.Config{Mode: packages.LoadSyntax, Dir: repo, Fset: fset, Tests: true}, paths)
+	loaded, err := loadWithHelpers(repo, fset, paths)
 	if err != nil {
 		return err
 	}
-	// A package built with its tests holds the files of the one without.
-	slices.SortStableFunc(loaded, func(a, b *packages.Package) int { return cmp.Compare(len(b.Syntax), len(a.Syntax)) })
+	n := neutraliser{fset: fset, written: map[string]bool{}, params: map[string][]string{}}
+	n.find(loaded)
 	dir, err := filepath.Abs(filepath.Dir(out))
 	if err != nil {
 		return err
@@ -56,15 +56,14 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 	defer func() { _ = root.Close() }()
 	seen := map[string]bool{}
 	for _, p := range loaded {
-		n := neutraliser{fset: fset, info: p.TypesInfo, written: map[types.Object]bool{}}
-		n.find(p.Syntax)
+		n.info = p.TypesInfo
 		for _, file := range p.Syntax {
 			name := fset.Position(file.FileStart).Filename
-			if !strings.HasSuffix(name, "_test.go") || seen[name] {
+			if !ofTest(name, file) || seen[name] {
 				continue
 			}
 			seen[name] = true
-			src, err := os.ReadFile(name) //nolint:gosec // G304: a test file of the checkout
+			src, err := os.ReadFile(name) //nolint:gosec // G304: a test's file of the checkout
 			if err != nil {
 				return err
 			}
@@ -86,15 +85,44 @@ func writeAloneOverlay(repo, base, out string, paths []string) error {
 	return root.WriteFile(filepath.Base(out), data, 0o600)
 }
 
+// loadWithHelpers is the packages and those of the checkout that they are built
+// from, a package built with its tests before the one without.
+func loadWithHelpers(repo string, fset *token.FileSet, paths []string) ([]*packages.Package, error) {
+	var all []string
+	for _, p := range paths {
+		with, err := withModule(repo, []string{p})
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, with...)
+	}
+	slices.Sort(all)
+	loaded, err := load(&packages.Config{Mode: packages.LoadSyntax, Dir: repo, Fset: fset, Tests: true}, slices.Compact(all))
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(loaded, func(a, b *packages.Package) int { return cmp.Compare(len(b.Syntax), len(a.Syntax)) })
+	return loaded, nil
+}
+
+// ofTest: the file is a test's, or a helper of tests. Nothing else is changed.
+func ofTest(name string, file *ast.File) bool {
+	return strings.HasSuffix(name, "_test.go") || slices.ContainsFunc(file.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"testing"` })
+}
+
 // neutraliser finds the variables of a package that a subtest or another function
 // literal may leave otherwise when it fails, and what is set from them.
 type neutraliser struct {
 	fset    *token.FileSet
-	info    *types.Info
-	written map[types.Object]bool
+	info    *types.Info         // of the package in hand
+	written map[string]bool     // variables, by where they are declared
+	params  map[string][]string // of each function, by its full name
 	moved   bool
 	inserts []insert
 }
+
+// key names a variable alike in every build of its package.
+func (n *neutraliser) key(v types.Object) string { return n.fset.Position(v.Pos()).String() }
 
 // insert is text to put into a file. None of it ends a line.
 type insert struct {
@@ -126,8 +154,14 @@ func (n *neutraliser) object(e ast.Expr) *types.Var {
 }
 
 func (n *neutraliser) note(v *types.Var) {
-	if v != nil && !n.written[v] {
-		n.written[v], n.moved = true, true
+	if v != nil {
+		n.noteKey(n.key(v))
+	}
+}
+
+func (n *neutraliser) noteKey(key string) {
+	if !n.written[key] {
+		n.written[key], n.moved = true, true
 	}
 }
 
@@ -135,8 +169,9 @@ func (n *neutraliser) note(v *types.Var) {
 func (n *neutraliser) mentions(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(node ast.Node) bool {
-		if id, ok := node.(*ast.Ident); ok && n.written[n.info.ObjectOf(id)] {
-			found = true
+		if id, ok := node.(*ast.Ident); ok {
+			v, isVar := n.info.ObjectOf(id).(*types.Var)
+			found = found || isVar && n.written[n.key(v)]
 		}
 		return !found
 	})
@@ -145,8 +180,28 @@ func (n *neutraliser) mentions(e ast.Expr) bool {
 
 // find notes the writes of function literals to variables from outside them, and
 // follows them through assignments and into the parameters of functions.
-func (n *neutraliser) find(files []*ast.File) {
-	params := map[types.Object][]*types.Var{}
+func (n *neutraliser) find(loaded []*packages.Package) {
+	for _, p := range loaded {
+		n.info = p.TypesInfo
+		n.declarations(p.Syntax)
+	}
+	for n.moved = true; n.moved; {
+		n.moved = false
+		for _, p := range loaded {
+			n.info = p.TypesInfo
+			for _, file := range p.Syntax {
+				ast.Inspect(file, func(node ast.Node) bool {
+					n.follow(node)
+					return true
+				})
+			}
+		}
+	}
+}
+
+// declarations notes the parameters of a package's functions, and what its
+// function literals and subtests write.
+func (n *neutraliser) declarations(files []*ast.File) {
 	declared := map[types.Object]*ast.FuncDecl{}
 	var subtests []ast.Expr
 	for _, file := range files {
@@ -160,11 +215,7 @@ func (n *neutraliser) find(files []*ast.File) {
 				}
 			case *ast.FuncDecl:
 				declared[n.info.ObjectOf(node.Name)] = node
-				if f, ok := n.info.ObjectOf(node.Name).(*types.Func); ok {
-					for i := range f.Signature().Params().Len() {
-						params[f] = append(params[f], f.Signature().Params().At(i))
-					}
-				}
+				n.declare(node)
 			}
 			return true
 		})
@@ -182,15 +233,18 @@ func (n *neutraliser) find(files []*ast.File) {
 			return true
 		})
 	}
-	for n.moved = true; n.moved; {
-		n.moved = false
-		for _, file := range files {
-			ast.Inspect(file, func(node ast.Node) bool {
-				n.follow(node, params)
-				return true
-			})
-		}
+}
+
+func (n *neutraliser) declare(decl *ast.FuncDecl) {
+	f, ok := n.info.ObjectOf(decl.Name).(*types.Func)
+	if !ok {
+		return
 	}
+	var params []string
+	for i := range f.Signature().Params().Len() {
+		params = append(params, n.key(f.Signature().Params().At(i)))
+	}
+	n.params[f.FullName()] = params
 }
 
 // captured notes what the function writes of the variables from outside it,
@@ -308,7 +362,7 @@ func (n *neutraliser) byPointer(sel *ast.SelectorExpr) bool {
 	return pointer
 }
 
-func (n *neutraliser) follow(node ast.Node, params map[types.Object][]*types.Var) {
+func (n *neutraliser) follow(node ast.Node) {
 	switch node := node.(type) {
 	case *ast.AssignStmt:
 		if slices.ContainsFunc(node.Rhs, n.mentions) {
@@ -317,17 +371,28 @@ func (n *neutraliser) follow(node ast.Node, params map[types.Object][]*types.Var
 			}
 		}
 	case *ast.CallExpr:
-		id, ok := node.Fun.(*ast.Ident)
-		if !ok {
-			return
-		}
-		to := params[n.info.ObjectOf(id)]
+		to := n.params[n.called(node)]
 		for i, arg := range node.Args {
 			if i < len(to) && n.mentions(arg) {
-				n.note(to[i])
+				n.noteKey(to[i])
 			}
 		}
 	}
+}
+
+// called is the full name of the function that the call names, "" for none.
+func (n *neutraliser) called(call *ast.CallExpr) string {
+	name, ok := call.Fun.(*ast.Ident)
+	if sel, qualified := call.Fun.(*ast.SelectorExpr); qualified {
+		name, ok = sel.Sel, true
+	}
+	if !ok {
+		return ""
+	}
+	if f, ok := n.info.ObjectOf(name).(*types.Func); ok {
+		return f.FullName()
+	}
+	return ""
 }
 
 // atom is a side of a condition, and whether an odd number of "!" is above it.

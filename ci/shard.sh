@@ -225,11 +225,12 @@ part_command() {
 # The `go test` runs of a Go selection, one to a package, as gotestsum's raw
 # command: $1 is the selection, $2 the coverage directory, the rest the flags.
 # An empty -skip alternative would skip every test, so a line without one adds
-# none.
+# none. An empty $2 is a run without coverage: such a binary takes no
+# -test.gocoverdir.
 # shellcheck disable=SC2016 # expanded by the shell it is handed to
 go_selected='file=$1; covdir=$2; shift 2; tab=$(printf "\t"); result=0
 while IFS="$tab" read -r pkg pattern skip; do
-    go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" -args "-test.gocoverdir=$covdir" < /dev/null || result=1
+    go test -json "$@" -run "$pattern" -skip "^TestFeatures\$${skip:+|$skip}" "$pkg" ${covdir:+-args "-test.gocoverdir=$covdir"} < /dev/null || result=1
 done < "$file"
 exit "$result"'
 
@@ -237,18 +238,16 @@ exit "$result"'
 # it would have failed anyway. The failed parents that made a failing call of
 # their own run once more with each subtest's failure kept to itself
 # (ci/go-test-names.sh): alone-<id>.xml is what ci/shardmerge -second judges them
-# by. Its failures are no results of the shard.
+# by. Its failures are no results of the shard. It takes no coverage: go test
+# -coverpkg builds a package from its file of the checkout, overlay or not.
 judge_alone() {
     go run ./ci/shardmerge -dir "$outdir" -alone "$id" -select "$names_dir/alone" -overlay "$names_dir/overlay.json" || return 0
     [ -s "$names_dir/alone" ] || return 0
     echo "ci/shard.sh: running the failed parents once more, each subtest's failure kept to itself"
-    rm -rf "$names_dir/alone-covdata"
-    mkdir -p "$names_dir/alone-covdata"
     # shellcheck disable=SC2086
     env GOTEST_SUBTESTS_ALONE=1 go run "$gotestsum_pkg" --format testname --junitfile "$outdir/alone-$id.xml" --raw-command \
-        -- sh -c "$go_selected" go-selected "$names_dir/alone" "$names_dir/alone-covdata" \
-        -p=2 -count=1 "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
-        -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
+        -- sh -c "$go_selected" go-selected "$names_dir/alone" "" \
+        -p=2 -count=1 "-timeout=$unit_test_timeout" -vet=off "-overlay=$names_dir/alone.overlay.json" $go_extra_flags || true
 }
 
 # test_command <function>: hands the shard's test command, under $outdir, to it.
