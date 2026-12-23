@@ -15,7 +15,7 @@
 #                              step pushes it (ci/release-publish.sh)
 #
 # The image is built once per architecture. A release builds it here. The dry run
-# (ci/release-check.sh, in the Image unit) sets BOARD_RELEASE_IMAGE_DIR to the
+# (ci/release-check.sh, the Release dry run lane) sets BOARD_RELEASE_IMAGE_DIR to the
 # directory holding the board-image-oci.tar and board-image.tar the unit's own
 # ci/image-build.sh already produced: this script then builds no image, names the
 # OCI layout's image village-hall:<version> (ci/oci-name.sh, which changes only the
@@ -64,7 +64,7 @@ targets="linux_amd64 linux_arm64 darwin_amd64 darwin_arm64"
 ldflags="-s -w -X github.com/n-orlov/village-hall/internal/version.version=$version -X github.com/n-orlov/village-hall/internal/version.revision=$revision"
 
 # The web UI is built once per CI build (ci/web-build.sh, the Jenkins Web UI unit):
-# the Image unit unstashes that build, and the marker ci/web-build.sh leaves beside
+# the Release dry run lane unstashes that build, and the marker ci/web-build.sh leaves beside
 # it means the dry run builds none. A release (no marker) builds it here.
 if [ -f internal/webui/dist/.ci-stashed-build ] && [ -f internal/webui/dist/index.html ]; then
 	echo "ci/release-build.sh: the web UI, embedded into every binary (the stashed build, no second web build)"

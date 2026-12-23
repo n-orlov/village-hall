@@ -30,8 +30,12 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     echo: { },
     error: { String s -> throw new RuntimeException(s) },
     stage: { String n, Closure c -> c() },
-    catchError: { Map m, Closure c -> c() },
-    waitUntil: { Map m, Closure c -> assert c() },
+    // As the step: a unit's error() ends its branch, not the map. A failed
+    // assertion is no RuntimeException and still ends the probe.
+    catchError: { Map m, Closure c -> try { c() } catch (RuntimeException e) { } },
+    // The branches run one after another here, so a wait whose end has not come
+    // would never end: it ends the branch, and its unit is not started.
+    waitUntil: { Map m, Closure c -> if (!c()) { throw new RuntimeException('waits for ever') } },
     parallel: { Map m ->
       parallels << m.keySet().collect { it.toString() }
       m.values().each { it() }
@@ -49,9 +53,10 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.metaClass.publishImage = { -> current.commands << 'publishImage'; 0 }
   script.metaClass.runUnit = { Map u ->
     current = [name: u.name.toString(), kind: u.kind, label: u.label?.toString(), after: u.after,
-               needs: u.needs ?: [], sample: u.sample ? u.samples : null, publishes: u.publishes ?: false, commands: []]
+               waitFor: u.waitFor, signal: u.signal, needs: u.needs ?: [], sample: u.sample ? u.samples : null, publishes: u.publishes ?: false, commands: []]
     started << current
     u.body()
+    script.results[u.name] = u.name in (sc.failed ?: []) ? 'fail' : 'pass'
   }
   // The Web UI unit has ended and passed.
   script.signals['Web UI'] = true

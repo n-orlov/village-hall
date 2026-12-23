@@ -27,7 +27,7 @@ import (
 const stageMark = "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')"
 
 var (
-	markedCoreUnits = []string{"Web UI", "Lint", "Vitest", "Image", "Allure smoke"}
+	markedCoreUnits = []string{"Web UI", "Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
 	markedFullUnits = []string{"Mutation logic+streams", "Mutation logic-rest+cli-core", "Mutation ops+core", "Mutation cli", "Mutation base+Stryker"}
 	// Every catchError marks its stage FAILURE; buildResult varies by design
 	// (SUCCESS: Mutation plan, a Stability run; UNSTABLE: the Allure report).

@@ -100,13 +100,14 @@
 //
 // The web UI is built once per build (R9 l): the Web UI unit runs
 // ci/web-build.sh (`npm ci`, `npm run build` into internal/webui/dist, a marker
-// file beside it) and stashes dist as web-dist. The shards, Image and Quality
-// unstash it (`needs`); the shards and Image do not run when it failed.
+// file beside it) and stashes dist as web-dist. The shards, Image build, Release
+// dry run and Quality unstash it (`needs`); the shards and the image lanes do not
+// run when it failed.
 // The extended lane's units (Stability runs, Mutation diff, the full mutation
 // units) unstash it as well, after Core: internal/server's UI tests need it.
 // ci/shard.sh and the release dry run (ci/release-build.sh) find the marker and
 // run no `npm run build`. Quality runs `npm ci` only because crap-ts and the
-// openapi gates read web/node_modules. The Image unit's image embeds that same
+// openapi gates read web/node_modules. The Image build lane's image embeds that same
 // build, on both architectures: ci/image-build.sh hands dist to the root
 // Dockerfile as the named build context `web`, which replaces the Dockerfile's
 // `web` stage, so the image runs no web build either (a standalone
@@ -120,7 +121,9 @@
 // UI, then starts every lane and every shard of ci/shards.json in one parallel
 // map (runMap): Lint and Vitest and each `light` shard on any pool node, each
 // `docker` shard on a node of 8 GB or more, a shard with a pinned member on an
-// amd64 node of its class, the Image unit and Allure smoke on amd64.
+// amd64 node of its class, and on amd64 Allure smoke and the three image lanes:
+// Image build, then, beside each other, Deployed check and Release dry run,
+// which wait for Image build alone.
 // ci/shard.sh runs each shard under its own CPU and memory limits. Quality
 // starts when the whole map has ended:
 // ci/shard-merge.sh merges every shard's results and prints "N/M shards
@@ -158,7 +161,7 @@
 // CPU caps (R6, task 020): a unit's cpus: is exported as BOARD_CI_CPUS, which
 // ci/run.sh passes as docker run --cpus and ci/image-build.sh as its BuildKit
 // container's cpu-quota (ci/repocheck/cpucap_test.go); empty is no cap. A shard
-// and Vitest set their own limits (ci/shard.sh). Image holds 1 CPU: at 2 its two
+// and Vitest set their own limits (ci/shard.sh). Each image lane holds 1 CPU: at 2 the image build's two
 // cross-compiles ran 8 compile threads in the third minute and one load row
 // passed 12.
 //
@@ -178,7 +181,7 @@
 //
 // Phases; each phase's units run in parallel:
 //   1. Core (every build): the toolchain publish units and Web UI, then the map
-//      (Lint, Vitest, Image, Allure smoke and every shard of the plan), then
+//      (Lint, Vitest, the three image lanes, Allure smoke and every shard of the plan), then
 //      Quality. EXTENDED runs the shards and Vitest with -race where Go has it.
 //   2. Stability and Mutation, side by side, once Core passed:
 //      - Stability (EXTENDED=true, or nightly on main): one unit (one
@@ -270,7 +273,7 @@ import groovy.transform.Field
 // The package with a test-time budget (ci/pkgtime/budgets.json): the shard
 // that runs it samples the node's load, which the budget is judged by.
 @Field final String BUDGETED_PACKAGE = './internal/server'
-@Field boolean imageTarStashed = false  // the Image unit stashed its image tar
+@Field boolean imageTarStashed = false  // the Image build lane stashed its image tars
 // Full mutation's units (see the header): every lane of ci/quality.json's
 // mutation_go.lanes in exactly one unit (ci/repocheck checks the union), and
 // lane base carries Stryker, which ci/mutation.sh runs after the unit's
@@ -1347,35 +1350,36 @@ Map readShardPlan(String text) {
 }
 
 // The lanes of the map. Lint and Vitest run on any node of the pool; the image
-// build with its checks runs the amd64 vh and Allure smoke the agent's JRE, so
-// both ask for no label and run on amd64.
+// lanes run the amd64 vh and Allure smoke the agent's JRE, so they ask for no
+// label and run on amd64.
 List laneUnits() {
   def units = []
   // gofmt, go vet, tidy drift, golangci-lint.
   units << [name: 'Lint', minutes: 30, cpus: 2, label: poolLabel(), body: { unitStep('ci/run.sh ci/lint.sh') }]
   units << [name: 'Vitest', minutes: 30, label: poolLabel(), body: { unitSh(script: 'ci/shard.sh vitest') }]
-  // Both platforms cross-built and never pushed; the amd64 image is run
-  // and probed. The root Dockerfile is built once per architecture, by the
-  // one ci/image-build.sh below: the release dry run (ci/release-check.sh)
-  // reuses that build's OCI tar and docker-save tar and builds no image of
-  // its own (ci/repocheck imagebuildonce_test.go). It also unstashes the Web UI
-  // unit's build, so the image (ci/image-build.sh's named context `web`) and the dry
-  // run's release binaries embed it and nothing builds the UI again
-  // (ci/release-build.sh).
-  units << [name: 'Image', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],
-            body: {
-              int rc = unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"')
-              if (rc != 0) {
-                return rc
-              }
-              // The release dry run (SPEC 12.5): every asset built at this commit and
-              // checked, nothing published.
-              unitStep('ci/release-check.sh "$BOARD_CI_OUT"')
-            },
+  // The image in three lanes (R4). Image build cross-builds both platforms,
+  // never pushed, with the one ci/image-build.sh of the build, so the root
+  // Dockerfile is built once per architecture, and stashes the OCI tar and the
+  // docker-save tar as `image`. The two checks wait for it alone, unstash that
+  // stash and run beside each other: Deployed check loads the amd64 image and
+  // inspects and runs it (ci/image-check.sh), and Release dry run
+  // (ci/release-check.sh) reuses the tars and builds no image of its own
+  // (ci/repocheck imagebuildonce_test.go). Image build and Release dry run also
+  // unstash the Web UI unit's build, so the image (ci/image-build.sh's named
+  // context `web`) and the dry run's release binaries embed it and nothing
+  // builds the UI again (ci/release-build.sh).
+  units << [name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'], signal: 'Image build',
+            body: { unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"') },
             extraStash: {
               stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
               imageTarStashed = true
             }]
+  units << [name: 'Deployed check', minutes: 30, cpus: 1, after: 'Image build', needs: ['image'],
+            body: { unitStep('ci/image-check.sh "$BOARD_CI_OUT"') }]
+  // The release dry run (SPEC 12.5): every asset built at this commit and
+  // checked, nothing published.
+  units << [name: 'Release dry run', minutes: 30, cpus: 1, after: 'Image build', needs: ['web-dist', 'image'],
+            body: { unitStep('ci/release-check.sh "$BOARD_CI_OUT"') }]
   units << [name: 'Allure smoke', minutes: 15, cpus: 1,
             body: {
               unitStep('''
@@ -1521,8 +1525,8 @@ pipeline {
           // Before the map: the toolchain image of both architectures, and the
           // web UI, built once per build (R9 l): ci/web-build.sh writes
           // internal/webui/dist, which the unit stashes as web-dist. The shards,
-          // Image and Quality (needs) unstash it and run no web build of their own
-          // (ci/shard.sh finds the build's marker), and the Image unit's image embeds
+          // Image build, Release dry run and Quality (needs) unstash it and run no web build of their own
+          // (ci/shard.sh finds the build's marker), and the Image build lane's image embeds
           // it too (ci/image-build.sh passes it as the Dockerfile's named context `web`).
           def webUI = [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
                        body: { unitStep('ci/run.sh ci/web-build.sh') },

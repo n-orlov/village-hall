@@ -2,7 +2,7 @@
 # ci/image-goproxy-check.sh -- runs ci/image-build.sh against a fake Go module proxy, for
 # each way the Jenkins site's dependency cache can look to a build, and fails when the
 # proxy the build was given is anywhere it should not be. On the Jenkins agent, outside
-# ci/run.sh (it needs the docker CLI), in the Image unit after ci/image-check.sh.
+# ci/run.sh (it needs the docker CLI), in the Deployed check lane, run by ci/image-check.sh.
 #
 # A throwaway container (the Dockerfile's own Go image) answers on two ports of its bridge
 # address: 8080 stands for the cache (it also serves /healthy, 200, and /unhealthy, 503,

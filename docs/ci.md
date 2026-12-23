@@ -394,7 +394,7 @@ a test and without reading the shard plan, as names with their counts:
 - the Playwright tests of each project, as `playwright test --list` names them;
 - the Vitest tests, as `vitest list` collects them.
 
-It runs `npm ci` in `e2e/` and `web/`. The tests of the Image unit (the build
+It runs `npm ci` in `e2e/` and `web/`. The tests of the image lanes (the build
 tags `imagedeploy` and `releasebuild`) and of Perf (`perf`) are no shard's and
 are not listed.
 
@@ -521,7 +521,7 @@ case (healthy, 503, a server that never answers, a refused connection, no health
 a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what reaches
 the sibling, and pins that all three scripts source it before they forward anything.
 
-The Image unit calls `ci/image-build.sh` directly, so that script probes the cache itself
+The Image build lane calls `ci/image-build.sh` directly, so that script probes the cache itself
 and hands `GOPROXY` to both of its `docker buildx build` calls, the two-platform OCI build
 and the amd64 load, as the BuildKit secret `goproxy` (`--secret id=goproxy,env=GOPROXY`:
 buildx reads the value from the environment, so no address is on a command line; with
@@ -543,7 +543,7 @@ also pins the Dockerfile (the secret mount on the download, no `ARG GOPROXY`, no
 in the final stage).
 
 What a real build keeps is shown by `ci/image-goproxy-check.sh`, which `ci/image-check.sh`
-runs in the Image unit (it needs the docker CLI). A throwaway
+runs in the Deployed check lane (it needs the docker CLI). A throwaway
 container of the Dockerfile's Go image serves a fake proxy on two ports of its bridge
 address, 8080 for the cache (it also answers `/healthy` 200 and `/unhealthy` 503 for
 `DEPS_HEALTH_URL`) and 8081 for upstream, each answering every module 404 and logging the
@@ -779,7 +779,8 @@ Once it has read the build's mode, Core runs three steps.
    with no node online is left out, so a build never waits for one to publish.
 2. **The map** (`runMap`): one `parallel` of every lane and every shard of
    `ci/shards.json`, read from the build's commit (`readShardPlan` over
-   `readTrusted`). No unit of it waits for another, only for the web build it reads.
+   `readTrusted`). No unit of it waits for another but on an input it reads: the
+   web build, and for the two image checks the tars of Image build.
 
    | unit | node | runs |
    |---|---|---|
@@ -788,12 +789,22 @@ Once it has read the build's mode, Core runs three steps.
    | a shard with a pinned member | an amd64 node of its class: of 8 GB or more for a `docker` shard | `ci/shard.sh <id>` |
    | Lint | any pool node | `ci/run.sh ci/lint.sh` |
    | Vitest | any pool node | `ci/shard.sh vitest` |
-   | Image | amd64 | `ci/image-build.sh`, `ci/image-check.sh`, `ci/release-check.sh` |
+   | Image build | amd64 | `ci/image-build.sh`; stashes the two image tars as `image` |
+   | Deployed check | amd64, after Image build | `ci/image-check.sh` over those tars ("The image") |
+   | Release dry run | amd64, after Image build | `ci/release-check.sh` over those tars ("Release build") |
    | Allure smoke | amd64 | the Godog formatter fixture, then `ci/allure-smoke.sh` |
 
    A shard is a unit of kind `shard` named by its id, bound at 20 minutes, with the
    retries of "The node wrapper". The Jenkins queue hands the next one to whichever
    node frees up: the pipeline counts and reserves no node.
+
+   The image is three lanes of their own, each bound at 30 minutes under 1 CPU.
+   Deployed check and Release dry run wait for Image build and for nothing else,
+   so they run beside each other; when Image build failed, neither runs and both
+   are red. Each may run on another amd64 node than the build did: it unstashes
+   the `image` stash, and Deployed check loads the amd64 image from it
+   (`docker load`) before it runs `board:ci`, so it never runs a tag the node
+   happened to hold.
 3. **Quality**, once every unit of the map has ended, passed or failed. It
    unstashes what each left (a unit that left nothing is named), runs
    `ci/shard-merge.sh ci-results` (`N/M shards passed`), the gates
@@ -1010,15 +1021,15 @@ that the Perf unit's command runs under it into another (`TestPerfUnitSamplesLoa
 int21h-ws has 12 hardware threads, so a load above 12 is an oversubscribed
 agent, and an uncapped Go build of a cold cache runs 25-30 threads (measured on
 main #304). The lanes and Quality therefore run under a CPU cap, the `cpus:`
-field of their entry in the `Jenkinsfile` (Lint 2, Web UI 2, Image 1, Allure smoke
-1, Quality 4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
+field of their entry in the `Jenkinsfile` (Lint 2, Web UI 2, each of the three image
+lanes 1, Allure smoke 1, Quality 4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
 `docker run --cpus` (the kernel throttles the container's threads at that many
 CPUs, and a throttled thread is not runnable, so it adds nothing to the load
 average), and `ci/image-build.sh` gives its BuildKit container the same quota
 (`--driver-opt cpu-quota`, over a 100 ms period) and passes it to both `docker buildx
 build` calls as the Dockerfile's `GOMAXPROCS` build arg, because a BuildKit step
 cgroup hides the quota from Go and the two cross-compiles otherwise ran 28 runnable
-compile threads in #310's first minutes. Image holds 1 CPU, not 2: at 2 its two
+compile threads in #310's first minutes. Image build holds 1 CPU, not 2: at 2 its two
 cross-compiles still ran about 8 compile threads and one load row crossed 12. A shard
 and the Vitest lane take their limits from `ci/shard.sh` instead: half the node's
 CPUs, at most 4 ("Running one shard"). Postgres testcontainers start outside the
@@ -1157,7 +1168,7 @@ How long a build takes depends on how many of the pool's executors are free:
 
 | phase | units | runs |
 |---|---|---|
-| Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
+| Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
 | Stability | one unit (one executor) running `ci/stability.sh 1` three times side by side, each run in its own clone of the checkout and its own stage (`Stability 1` to `3`), beside Mutation | `EXTENDED=true` or the nightly timer |
 | Mutation | one unit (diff), five units and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
 | Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), alone, when the Stability unit passed | `EXTENDED=true` or the nightly timer |
@@ -1187,12 +1198,12 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   `dist`; the server answers a gzip client with them as they are (SPEC §12.3), so no step
   of CI compresses at request time. A tree built without that step still serves, as
   identity.
-  The shards, Image and Quality unstash it (`needs: ['web-dist']`); the shards and
-  Image do not run when it did not pass (Quality then names their missing results). The extended lane's units
+  The shards, Image build, Release dry run and Quality unstash it (`needs:
+  ['web-dist']`); the shards and the image lanes do not run when it did not pass (Quality then names their missing results). The extended lane's units
   (Stability runs, which copies its contents into the `dist/` each of its three clones already holds, Mutation diff and every full
   mutation unit) unstash it too, because `internal/server`'s UI tests fail without the real
   build; they run after Core, so no signal is needed. With the marker and
-  an `index.html` present, `ci/shard.sh`, `ci/suite.sh` and the release dry run in the Image unit
+  an `index.html` present, `ci/shard.sh`, `ci/suite.sh` and the Release dry run lane
   (`ci/release-build.sh`, whose release binaries embed the unstashed build) run no `npm run build`: the
   Vitest lane runs `npm ci` in `web/` because Vitest needs `web/node_modules`, a spec shard runs no
   web npm command at all (the specs import only dependency-free files of
@@ -1200,7 +1211,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   gates read `web/node_modules` (a comment in the `Jenkinsfile` says so). With no
   marker (a local run, a dist built another way) the script builds as before, so
   a stale local dist is never taken for the stashed one, and a real release
-  builds the UI once. The Image unit's image embeds the same build on both architectures:
+  builds the UI once. The Image build lane's image embeds the same build on both architectures:
   with the marker and an `index.html` in `internal/webui/dist`, `ci/image-build.sh` passes
   that directory to both of its `docker buildx build` calls as the named build context
   `web` (`--build-context web=<checkout>/internal/webui/dist`), which BuildKit uses in place of the
@@ -1212,7 +1223,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   `Dockerfile`'s stages to assert that neither build runs the UI build, and catches a doctored
   `Dockerfile` or script that would. `ci/repocheck`
   `webbuildonce_test.go` pins the single build and the stash dependencies of
-  the shards, Image and Quality against doctored Jenkinsfiles and runs `ci/web-build.sh`
+  the shards, Image build, Release dry run and Quality against doctored Jenkinsfiles and runs `ci/web-build.sh`
   against a stub `npm`; `ci/suitecheck` `webstash_test.go` runs `ci/suite.sh` with
   a stub `npm` and asserts no build with the stash present and one without it.
 - **Stability** is the extended lane: `EXTENDED=true` or the nightly timer.
@@ -1428,14 +1439,14 @@ builder stages are `FROM --platform=$BUILDPLATFORM` and the Go build takes
 `GOOS=$TARGETOS GOARCH=$TARGETARCH`, so linux/amd64 and linux/arm64 are built by
 cross-compiling on the agent, without emulation: the final stage only `COPY`s.
 `ci/image-build.sh` (on the agent, outside `ci/run.sh`: it needs the docker CLI)
-does the build. The agent's docker has no buildx, so the script copies the buildx
+does the build, in the Image build lane. The agent's docker has no buildx, so the script copies the buildx
 plugin out of a digest-pinned `docker/buildx-bin` image into a throwaway docker
 config, starts a digest-pinned `moby/buildkit` container as a `docker-container`
 builder (removed on exit), builds both platforms into one OCI layout
 (`ci-results/board-image-oci.tar`), builds amd64 again from the builder's cache and
 loads it as `board:ci`, and saves it as `ci-results/board-image.tar`, which the
-`trivy-image` and `sbom-image` gates scan. `ci/image-check.sh` then inspects what
-was built: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
+`trivy-image` and `sbom-image` gates scan. `ci/image-check.sh`, in the Deployed
+check lane, then inspects what was built, after loading `board:ci` from that tar: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
 each platform, a non-root user, `/vh` as the entrypoint, the OCI title `Village Hall`,
 at most 30 MB of compressed layers, and an ELF `/vh` whose machine is that
 platform's (so an arm64 manifest holding the build host's binary fails);
@@ -1445,14 +1456,15 @@ starts the image the way the deployment does (`serve`, `BOARD_*` variables only,
 read-only root, `tmpfs /tmp`, a non-root uid, no capabilities, OIDC on the mock
 provider, `/data` holding a SQLite file at the 0315466 schema) and checks `/healthz`,
 the existing `brd_` key, the existing `board_session` cookie and the rows; a container
-of it must answer `GET /healthz` with 200. Both run in the Image unit of the Core
-phase, whose tar the Quality unit then scans with `ci/quality.sh`.
+of it must answer `GET /healthz` with 200. The Image build lane's tar is what the
+Quality unit scans with `ci/quality.sh`.
 
-The Image unit then runs the release dry run, `ci/release-check.sh` (below, "Release build"): it
+The Release dry run lane runs `ci/release-check.sh` (below, "Release build"), beside
+Deployed check: it
 builds every release asset at the commit being built and asserts them, and publishes nothing. It builds
-no image of its own: the root `Dockerfile` is built once per architecture in the unit, by its one
-`ci/image-build.sh`, and the dry run reuses that build's tars, so the image the release check
-inspects is the image `ci/image-check.sh` just checked.
+no image of its own: the root `Dockerfile` is built once per architecture in the build, by the one
+`ci/image-build.sh` of the Image build lane, and the dry run reuses that build's tars, so the image the
+release check inspects is the image Deployed check runs.
 `ci/repocheck` fails when the final stage is not scratch or
 distroless static, has a `RUN`, runs as root or sets no user, lacks the CA
 certificates or tzdata, when a builder `FROM` lacks `--platform=$BUILDPLATFORM`, or
@@ -1565,10 +1577,10 @@ step pushes. When `BOARD_RELEASE_IMAGE_DIR` names a directory holding the `board
 builds no image: `ci/oci-name.sh` copies that OCI layout adding only the `village-hall:<version>` name to
 its `index.json` (every blob and digest stays as built) and the image SBOM scans that `board-image.tar`.
 
-`ci/release-check.sh [dir]` is the dry run, in the Image unit after `ci/image-check.sh`: it needs the
-two image tars the unit's `ci/image-build.sh` left in `<dir>` (and stops, naming that command, when they
+`ci/release-check.sh [dir]` is the dry run, in the Release dry run lane: it needs the
+two image tars that `ci/image-build.sh` left in `<dir>` (the lane unstashes them) (and stops, naming that command, when they
 are missing) and builds `v0.0.0-dryrun` into `<dir>/release-dryrun` from them, with no second image build
-(the image carries the unit's version, not `v0.0.0-dryrun`; the `vh` tarballs carry the dry-run version), runs `ci/repocheck`'s `TestReleaseBuild*` tests (build
+(the image carries the build's version, not `v0.0.0-dryrun`; the `vh` tarballs carry the dry-run version), runs `ci/repocheck`'s `TestReleaseBuild*` tests (build
 tag `releasebuild`; they assert the four tarballs, that `checksums.txt` verifies and covers every
 asset, that the linux/amd64 `vh version` prints the version, that every SBOM parses and that the OCI
 index lists both platforms) through `ci/run.sh`, writes their JUnit to `<dir>/junit-merged/junit-release-dryrun.xml`,
@@ -2032,16 +2044,17 @@ Scripts, each run through `ci/run.sh` unless noted:
 - `ci/image-build.sh [tar]`: builds the root `Dockerfile` for linux/amd64 and
   linux/arm64 (cross-compiled, no emulation, nothing pushed), loads amd64 as
   `board:ci` and writes `ci-results/board-image.tar` and
-  `ci-results/board-image-oci.tar` (the Jenkins Image unit; on the agent). It passes the
+  `ci-results/board-image-oci.tar` (the Jenkins Image build lane; on the agent). It passes the
   image's `VERSION` and `REVISION` build args (`BOARD_IMAGE_VERSION`, `BOARD_IMAGE_REVISION`, set by
   the Jenkinsfile to the commit's tag or short sha and the full commit), which the binary reports in
   `vh version` and `GET /api/v1/meta`.
-- `ci/image-check.sh [dir]`: runs `ci/imagecheck` over the OCI layout, `vh version`,
-  the deployed-configuration test and a `/healthz` probe against `board:ci`.
+- `ci/image-check.sh [dir]`: loads `<dir>/board-image.tar`, then runs `ci/imagecheck`
+  over the OCI layout, `vh version`, the deployed-configuration test and a `/healthz`
+  probe against `board:ci` (the Jenkins Deployed check lane).
 - `ci/release-build.sh <version> <outdir>`: builds the release assets of SPEC 12.5 into
   `<outdir>` (inside the checkout; on the agent, outside `ci/run.sh`) and pushes, uploads and tags
   nothing; see "Release build" below. `ci/release-check.sh [dir]` is its dry run: it reuses the Image
-  unit's image tars (`BOARD_RELEASE_IMAGE_DIR`, `ci/oci-name.sh`) and builds no image. `ci/imagebuildonce_test.go`
+  build lane's image tars (`BOARD_RELEASE_IMAGE_DIR`, `ci/oci-name.sh`) and builds no image. `ci/imagebuildonce_test.go`
   (`ci/repocheck`) runs the scripts against stub `docker`, `go`, `trivy` and `ci/run.sh` and counts the
   `ci/image-build.sh` calls: none in the dry run, one in a release.
 - `ci/imagecheck`: the Go tool that reads the OCI layout (both manifests, user,

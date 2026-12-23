@@ -33,6 +33,8 @@ type mapScenario struct {
 	Plan    *string           `json:"plan"`
 	Env     map[string]string `json:"env"`
 	Offline []string          `json:"offline"`
+	// Failed names units that end in failure; every other one passes.
+	Failed []string `json:"failed"`
 }
 
 type mapUnit struct {
@@ -40,6 +42,8 @@ type mapUnit struct {
 	Kind      *string  `json:"kind"`
 	Label     *string  `json:"label"`
 	After     *string  `json:"after"`
+	WaitFor   *string  `json:"waitFor"`
+	Signal    *string  `json:"signal"`
 	Needs     []string `json:"needs"`
 	Sample    *string  `json:"sample"`
 	Publishes bool     `json:"publishes"`
@@ -118,7 +122,7 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 		started[u.Name] = append(started[u.Name], u)
 		order = append(order, u.Name)
 	}
-	want := []string{"Lint", "Vitest", "Image", "Allure smoke"}
+	want := []string{"Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
 	for _, s := range plan.Shards {
 		want = append(want, s.ID)
 	}
@@ -171,9 +175,29 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 	if sampled != 1 {
 		problems = append(problems, "internal/server is not in one shard")
 	}
-	for name, label := range map[string]string{"Lint": pool, "Vitest": pool, "Image": "", "Allure smoke": ""} {
-		if u, ok := one(name); ok && (deref(u.Label) != label || len(u.Commands) == 0) {
-			problems = append(problems, name+" asks for "+deref(u.Label)+", want "+label)
+	// A lane with no label of its own runs on amd64 (runUnit's default). The two
+	// image checks wait for Image build and for nothing else.
+	for name, want := range map[string]struct {
+		label, after, signal string
+		needs                []string
+	}{
+		"Lint":            {label: pool},
+		"Vitest":          {label: pool},
+		"Image build":     {after: "Web UI", signal: "Image build", needs: []string{"web-dist"}},
+		"Deployed check":  {after: "Image build", needs: []string{"image"}},
+		"Release dry run": {after: "Image build", needs: []string{"web-dist", "image"}},
+		"Allure smoke":    {},
+	} {
+		u, ok := one(name)
+		if !ok {
+			continue
+		}
+		if deref(u.Label) != want.label || len(u.Commands) == 0 {
+			problems = append(problems, name+" asks for "+deref(u.Label)+", want "+want.label)
+		}
+		if deref(u.After) != want.after || deref(u.WaitFor) != "" || deref(u.Signal) != want.signal || !slices.Equal(u.Needs, want.needs) {
+			problems = append(problems, name+" waits for "+deref(u.After)+deref(u.WaitFor)+", raises "+deref(u.Signal)+" and unstashes "+strings.Join(u.Needs, ",")+
+				", want to wait for "+want.after+", raise "+want.signal+" and unstash "+strings.Join(want.needs, ","))
 		}
 	}
 	return problems
@@ -206,7 +230,16 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 		{Name: "plan", Plan: &text},
 		{Name: "pinned", Plan: &pinnedText},
 		{Name: "settings", Plan: &pinnedText, Env: settings},
+		{Name: "no image", Plan: &text, Failed: []string{"Image build"}},
 	})
+	// Without a built image neither check runs; everything else still does.
+	var ran []string
+	for _, u := range runs["no image"].Started {
+		ran = append(ran, u.Name)
+	}
+	if slices.Contains(ran, "Deployed check") || slices.Contains(ran, "Release dry run") || !slices.Contains(ran, "Allure smoke") || len(ran) != 4+len(plan.Shards) {
+		t.Errorf("after a failed Image build the map ran %s", strings.Join(ran, ","))
+	}
 	for _, p := range mapProblems(runs["plan"], plan, testPool, testDocker, testAMD64) {
 		t.Error("the committed plan: " + p)
 	}
@@ -226,6 +259,9 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 		"docker shards on the whole pool":         replaceOnce(t, jf, "cls == 'docker' ? dockerLabel() : poolLabel()", "poolLabel()"),
 		"a pinned docker shard on any amd64 node": replaceOnce(t, jf, "cls == 'docker' ? '(' + label + ') && (' + amd64Label() + ')' : amd64Label()", "amd64Label()"),
 		"pinned members not read":                 replaceOnce(t, jf, "pinned << quoted[3]", "quoted.size()"),
+		"a check that waits for the other":        replaceOnce(t, jf, "after: 'Image build', needs: ['web-dist', 'image'],", "after: 'Deployed check', needs: ['web-dist', 'image'],"),
+		"a check that waits for more":             replaceOnce(t, jf, "after: 'Image build', needs: ['image'],", "after: 'Image build', waitFor: 'Lint', needs: ['image'],"),
+		"a check that waits for nothing":          replaceOnce(t, jf, "after: 'Image build', needs: ['image'],", "needs: ['image'],"),
 	} {
 		got := runMaps(t, doctored, []mapScenario{{Name: name, Plan: &pinnedText}})[name]
 		if len(mapProblems(got, pinnedPlan, testPool, testDocker, testAMD64)) == 0 {

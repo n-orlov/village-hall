@@ -124,8 +124,8 @@ func expectProblems(t *testing.T, good string, check func(string) []string, doct
 
 // phaseProblems: the phases Core, Stability and Mutation (side by side, the
 // two parallel stages of one phase), Perf, in that order; Core runs the Web UI
-// unit, then the map's lanes (Lint, Vitest, Image and Allure smoke, beside the
-// plan's shards: shardmap_test.go), then Quality;
+// unit, then the map's lanes (Lint, Vitest, the three image lanes and Allure
+// smoke, beside the plan's shards: shardmap_test.go), then Quality;
 // Stability needs EXTENDED or the nightly timer; Mutation is gated on
 // CI_MUTATION alone (EXTENDED on its own runs no mutation); a phase runs only
 // while the build has not failed; each unit runs its command.
@@ -141,8 +141,8 @@ func phaseProblems(jf string) []string {
 	}
 	core, _ := jenkinsStage(jf, "Core")
 	lanes := lanesBody(jf)
-	if got := strings.Join(coreUnits(lanes), ","); got != "Lint,Vitest,Image,Allure smoke" {
-		problems = append(problems, "the map's lanes are "+got+", want Lint,Vitest,Image,Allure smoke")
+	if got := strings.Join(coreUnits(lanes), ","); got != "Lint,Vitest,Image build,Deployed check,Release dry run,Allure smoke" {
+		problems = append(problems, "the map's lanes are "+got+", want Lint,Vitest,Image build,Deployed check,Release dry run,Allure smoke")
 	}
 	if _, ok := webUnitDecl(jf); !ok {
 		problems = append(problems, "Core has no Web UI unit before the map")
@@ -154,7 +154,9 @@ func phaseProblems(jf string) []string {
 	for _, want := range []string{
 		"ci/run.sh ci/lint.sh",
 		"ci/shard.sh vitest",
-		`ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"`,
+		`ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"`,
+		`ci/image-check.sh "$BOARD_CI_OUT"`,
+		`ci/release-check.sh "$BOARD_CI_OUT"`,
 		"-run '^TestAllureFormatterWritesResultsForAFixtureRun$' ./features/",
 		"ci/allure-smoke.sh allure-smoke/fixture allure-smoke/report",
 	} {
@@ -206,11 +208,13 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 		"no Lint unit":                     replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"),
 		"no Vitest unit":                   replaceOnce(t, jf, "units << [name: 'Vitest'", "units << [name: 'Unit'"),
 		"no Allure smoke unit":             replaceOnce(t, jf, "units << [name: 'Allure smoke'", "units << [name: 'Smoke'"),
-		"no Image unit":                    replaceOnce(t, jf, "units << [name: 'Image'", "units << [name: 'Picture'"),
+		"no Image build lane":              replaceOnce(t, jf, "units << [name: 'Image build'", "units << [name: 'Picture'"),
+		"no Deployed check lane":           replaceOnce(t, jf, "units << [name: 'Deployed check'", "units << [name: 'Picture'"),
+		"no Release dry run lane":          replaceOnce(t, jf, "units << [name: 'Release dry run'", "units << [name: 'Picture'"),
 		"no Web UI unit":                   replaceOnce(t, jf, "def webUI = [name: 'Web UI',", "def webUI = [name: 'UI',"),
 		"Quality beside the map":           replaceOnce(t, jf, "            stage('Quality') {", "            stage('Gates') {"),
 		"Vitest not run":                   replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
-		"Image not checked":                replaceOnce(t, jf, ` && ci/image-check.sh "$BOARD_CI_OUT"`, ""),
+		"Image not checked":                replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"`, "true"),
 		"smoke not running the fixture":    replaceOnce(t, jf, "TestAllureFormatterWritesResultsForAFixtureRun", "TestNothing"),
 		"Stability on every build":         replaceOnce(t, jf, "expression { env.CI_NIGHTLY == 'true' && currentBuild", "expression { currentBuild"),
 		"Stability after a failed Core":    replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_NIGHTLY == 'true'"),
@@ -389,7 +393,7 @@ func TestJenkinsfileNightlyLane(t *testing.T) {
 
 // qualityProblems: the Quality unit runs ci/quality.sh over the results with
 // the mutation rows deferred to the Mutation phase, reads the web build, the
-// stash of every unit of the map and the Image unit's tars, names a unit that
+// stash of every unit of the map and the Image build lane's tars, names a unit that
 // left none, and lets a red gate fail the build.
 func qualityProblems(jf string) []string {
 	var problems []string
@@ -421,7 +425,7 @@ func qualityProblems(jf string) []string {
 		}
 	}
 	if !strings.Contains(lanesBody(jf), "allowEmpty: true\n              imageTarStashed = true") {
-		problems = append(problems, "the Image unit does not say that it stashed its tars")
+		problems = append(problems, "the Image build lane does not say that it stashed its tars")
 	}
 	if !strings.Contains(jf, "stashedUnits[u.name] = true") {
 		problems = append(problems, "runUnit does not record which units stashed their results")

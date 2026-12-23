@@ -1,8 +1,9 @@
 package repocheck
 
-// The Image unit builds the root Dockerfile once per architecture (SPEC 15.3):
-// ci/image-build.sh builds it, ci/image-check.sh inspects it, and the release dry
-// run (ci/release-check.sh -> ci/release-build.sh) reuses that unit's OCI tar and
+// A build makes the root Dockerfile once per architecture (SPEC 15.3) over its
+// three image lanes: Image build runs ci/image-build.sh, Deployed check
+// (ci/image-check.sh) loads and inspects what it built, and Release dry run
+// (ci/release-check.sh -> ci/release-build.sh) reuses its OCI tar and
 // docker-save tar instead of calling ci/image-build.sh again. These tests run the
 // real scripts in a scratch checkout with stub docker, go, trivy, npm, gotestsum
 // and ci/run.sh that record every call, and count the image builds.
@@ -125,7 +126,7 @@ func ociFiles(t *testing.T, raw []byte) map[string]string {
 }
 
 // imageOnceRun is one run of release-check.sh (or release-build.sh) in a scratch
-// checkout whose ci-results holds the Image unit's two tars.
+// checkout whose ci-results holds the Image build lane's two tars.
 type imageOnceRun struct {
 	dir, log, keep string
 	blobs          map[string]string
@@ -213,8 +214,8 @@ func (r *imageOnceRun) failure() string {
 }
 
 // dryRunBuildProblems runs the dry run (ci/release-check.sh) against the given
-// scripts, with the Image unit's tars in place, and reports whatever means the
-// image was built again or the unit's image was not the one used.
+// scripts, with the Image build lane's tars in place, and reports whatever means
+// the image was built again or that lane's image was not the one used.
 func dryRunBuildProblems(t *testing.T, buildScript, checkScript string) []string {
 	t.Helper()
 	r := runImageOnce(t, buildScript, checkScript, true, "release-check.sh", "ci-results")
@@ -232,7 +233,7 @@ func dryRunBuildProblems(t *testing.T, buildScript, checkScript string) []string
 	}
 	scan := r.calls("trivy image")
 	if len(scan) != 1 || !strings.Contains(scan[0], "--input ci-results/board-image.tar ") {
-		problems = append(problems, "the image SBOM does not scan the unit's board-image.tar: "+strings.Join(scan, "; "))
+		problems = append(problems, "the image SBOM does not scan the built board-image.tar: "+strings.Join(scan, "; "))
 	}
 	return problems
 }
@@ -328,37 +329,59 @@ func TestDoctoredReleaseScriptsThatBuildTheImageAgainAreCaught(t *testing.T) {
 	}
 }
 
-// imageUnitBuildsOnceProblems: the Jenkinsfile's Image unit calls
-// ci/image-build.sh once and reaches the release dry run only through
-// ci/release-check.sh (which reuses that image), never ci/release-build.sh.
-func imageUnitBuildsOnceProblems(jf string) []string {
-	core := lanesBody(jf)
-	i := strings.Index(core, "units << [name: 'Image'")
-	if i < 0 {
-		return []string{"Core has no Image unit"}
-	}
-	unit, _, _ := strings.Cut(core[i:], "units << [name: 'Allure smoke'")
+// imageLanesBuildOnceProblems: of the three image lanes only Image build calls
+// ci/image-build.sh, once, and the release dry run is reached only through
+// ci/release-check.sh (which reuses that image), never ci/release-build.sh. The
+// two checks take the image from that lane's stash.
+func imageLanesBuildOnceProblems(jf string) []string {
+	code := strings.Join(jenkinsfileLines(jf), "\n")
 	var problems []string
-	if n := strings.Count(strings.Join(jenkinsfileLines(unit), "\n"), "ci/image-build.sh"); n != 1 {
-		problems = append(problems, fmt.Sprintf("the Image unit calls ci/image-build.sh %d times, want once", n))
+	if n := strings.Count(code, "ci/image-build.sh"); n != 1 {
+		problems = append(problems, fmt.Sprintf("the Jenkinsfile calls ci/image-build.sh %d times, want once", n))
 	}
-	if strings.Contains(strings.Join(jenkinsfileLines(unit), "\n"), "ci/release-build.sh") {
-		problems = append(problems, "the Image unit calls ci/release-build.sh itself, which would build the image again")
+	if strings.Contains(code, "ci/release-build.sh") {
+		problems = append(problems, "the Jenkinsfile calls ci/release-build.sh itself, which would build the image again")
 	}
-	if !strings.Contains(unit, `ci/release-check.sh "$BOARD_CI_OUT"`) {
-		problems = append(problems, "the Image unit's release dry run is not ci/release-check.sh over the unit's output directory")
+	for name, want := range map[string][]string{
+		"Image build":     {`ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"`},
+		"Deployed check":  {`ci/image-check.sh "$BOARD_CI_OUT"`, "'image'"},
+		"Release dry run": {`ci/release-check.sh "$BOARD_CI_OUT"`, "'image'"},
+	} {
+		unit, ok := coreUnitDecl(lanesBody(jf), name)
+		if !ok {
+			problems = append(problems, "Core has no "+name+" lane")
+			continue
+		}
+		for _, w := range want {
+			if !strings.Contains(unit, w) {
+				problems = append(problems, "the "+name+" lane lacks "+w)
+			}
+		}
 	}
 	return problems
 }
 
-func TestImageUnitBuildsTheImageOnce(t *testing.T) {
+func TestImageLanesBuildTheImageOnce(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
-	expectProblems(t, jf, imageUnitBuildsOnceProblems, map[string]string{
-		"an Image unit that builds twice": replaceOnce(t, jf,
+	expectProblems(t, jf, imageLanesBuildOnceProblems, map[string]string{
+		"a dry run that builds again": replaceOnce(t, jf,
 			`unitStep('ci/release-check.sh "$BOARD_CI_OUT"')`,
 			`unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/release-check.sh "$BOARD_CI_OUT"')`),
-		"an Image unit whose dry run builds its own image": replaceOnce(t, jf,
+		"a check that builds again": replaceOnce(t, jf,
+			`unitStep('ci/image-check.sh "$BOARD_CI_OUT"')`,
+			`unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar" && ci/image-check.sh "$BOARD_CI_OUT"')`),
+		"a dry run that builds its own image": replaceOnce(t, jf,
 			`unitStep('ci/release-check.sh "$BOARD_CI_OUT"')`,
 			`unitStep('ci/release-build.sh v0.0.0-dryrun "$BOARD_CI_OUT/release-dryrun"')`),
+		"a check without the built image": replaceOnce(t, jf,
+			"after: 'Image build', needs: ['image'],", "after: 'Image build',"),
 	})
+	// Nor does the check's script build it: it loads the tar it was given. (Its
+	// Go proxy probe builds a scratch module, ci/image-goproxy-check.sh.)
+	for _, line := range strings.Split(readRepoFile(t, "ci", "image-check.sh"), "\n") {
+		if code := strings.TrimSpace(line); !strings.HasPrefix(code, "#") &&
+			(strings.Contains(code, "ci/image-build.sh") || strings.Contains(code, "docker build")) {
+			t.Errorf("ci/image-check.sh builds the image again: %q", code)
+		}
+	}
 }

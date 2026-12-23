@@ -4,7 +4,7 @@ package repocheck
 // at or below 12 on every sample. An uncapped Go build of a cold cache runs 25-30
 // threads at once, so every Core unit runs under a CPU cap (the Jenkinsfile's
 // cpus: field -> BOARD_CI_CPUS -> ci/run.sh's --cpus, and the BuildKit
-// container's cpu-quota for the Image unit), and the caps of the four units the
+// container's cpu-quota for the Image build lane), and the caps of the four units the
 // four executors can run at once sum to at most 12.
 
 import (
@@ -26,7 +26,7 @@ var (
 
 // cpuCappedUnits are the units of the Core phase whose cap the Jenkinsfile
 // sets; a shard and Vitest are capped by ci/shard.sh (shardsh_test.go).
-var cpuCappedUnits = []string{"Lint", "Web UI", "Image", "Allure smoke"}
+var cpuCappedUnits = []string{"Lint", "Web UI", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
 
 const (
 	agentThreads   = 12
@@ -73,7 +73,9 @@ func TestEveryCoreUnitRunsUnderACPUCapThatFitsTheAgent(t *testing.T) {
 	expectProblems(t, jf, cpuCapProblems, map[string]string{
 		"a Lint without a cap":         replaceOnce(t, jf, "name: 'Lint', minutes: 30, cpus: 2,", "name: 'Lint', minutes: 30,"),
 		"a Web UI without a cap":       replaceOnce(t, jf, "name: 'Web UI', minutes: 15, cpus: 2,", "name: 'Web UI', minutes: 15,"),
-		"an Image without a cap":       replaceOnce(t, jf, "name: 'Image', minutes: 30, cpus: 1,", "name: 'Image', minutes: 30,"),
+		"an Image build without a cap": replaceOnce(t, jf, "name: 'Image build', minutes: 30, cpus: 1,", "name: 'Image build', minutes: 30,"),
+		"a check without a cap":        replaceOnce(t, jf, "name: 'Deployed check', minutes: 30, cpus: 1,", "name: 'Deployed check', minutes: 30,"),
+		"a dry run without a cap":      replaceOnce(t, jf, "name: 'Release dry run', minutes: 30, cpus: 1,", "name: 'Release dry run', minutes: 30,"),
 		"a Quality without a cap":      replaceOnce(t, jf, "name: 'Quality', minutes: 30, cpus: 4,", "name: 'Quality', minutes: 30,"),
 		"caps that sum past the agent": replaceOnce(t, jf, "name: 'Lint', minutes: 30, cpus: 2,", "name: 'Lint', minutes: 30, cpus: 9,"),
 		"a cap never exported":         replaceOnce(t, jf, `"BOARD_CI_CPUS=${u.cpus ?: ''}"`, `"BOARD_CI_NOTHING=1"`),

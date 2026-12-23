@@ -74,7 +74,7 @@ func lintUnitProblems(jf string) []string {
 func TestLintUnitRunsGolangciLintBeforeLaterPhases(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, lintUnitProblems, map[string]string{
-		"Lint declared after Vitest":     replaceOnce(t, replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"), "units << [name: 'Image'", "units << [name: 'Lint', minutes: 30, cpus: 2, label: poolLabel(), body: { unitStep('ci/run.sh ci/lint.sh') }]\n  units << [name: 'Image'"),
+		"Lint declared after Vitest":     replaceOnce(t, replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"), "units << [name: 'Image build'", "units << [name: 'Lint', minutes: 30, cpus: 2, label: poolLabel(), body: { unitStep('ci/run.sh ci/lint.sh') }]\n  units << [name: 'Image build'"),
 		"a Lint unit that runs nothing":  replaceOnce(t, jf, "unitStep('ci/run.sh ci/lint.sh')", "unitStep('true')"),
 		"a Lint unit with another limit": replaceOnce(t, jf, "units << [name: 'Lint', minutes: 30, cpus: 2,", "units << [name: 'Lint', minutes: 60, cpus: 2,"),
 		"a red unit that cannot fail":    replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    try {", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    try {"),

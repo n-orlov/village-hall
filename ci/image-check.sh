@@ -6,7 +6,8 @@
 #      non-root user from /vh, is titled "Village Hall", is 30 MB or less, and
 #      each /vh is an ELF binary for that platform (ci/imagecheck, run through
 #      ci/run.sh);
-#   2. the loaded amd64 image (board:ci) answers `vh version`;
+#   2. the amd64 image (board:ci), loaded from <dir>/board-image.tar, answers
+#      `vh version`;
 #   3. the deployed configuration (command [serve], BOARD_* variables only, a
 #      read-only root, tmpfs /tmp, a non-root uid, every capability dropped,
 #      OIDC on a mock provider, /data holding a database written at the
@@ -19,7 +20,8 @@
 #      (ci/image-goproxy-check.sh, against a fake proxy and a scratch module).
 #
 # On the Jenkins agent, outside ci/run.sh for the docker parts (they need the
-# docker CLI), in the Quality stage after ci/image-build.sh.
+# docker CLI), in the Deployed check lane, which has <dir>'s two tars from the
+# Image build lane's ci/image-build.sh, perhaps built on another node.
 #
 #   ci/image-check.sh [dir]    # default ci-results
 set -eu
@@ -33,6 +35,10 @@ name="board-image-check-$$"
 probe_seconds=${BOARD_IMAGE_PROBE_SECONDS:-30}
 
 ci/run.sh go run ./ci/imagecheck "$dir/board-image-oci.tar"
+
+# The daemon's board:ci becomes this build's image: the node may not have built
+# it, or may hold the tag of another build.
+docker load --input "$dir/board-image.tar"
 
 echo "ci/image-check.sh: vh version"
 docker run --rm "$tag" version

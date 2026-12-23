@@ -1,7 +1,7 @@
 package repocheck
 
 // ci/release-build.sh builds the release assets of SPEC 12.5 and ci/release-check.sh
-// is its dry run in the Image unit. The assertions on what a build produces are
+// is its dry run, the Release dry run lane. The assertions on what a build produces are
 // releasebuild_test.go's (behind the releasebuild tag, run by ci/release-check.sh);
 // these read the scripts and the Jenkinsfile, so a lost flag or a lost step fails
 // the ordinary Go tier too.
@@ -50,20 +50,15 @@ func TestImageBuildKeepsBoardCiUnlessTheReleaseRenamesIt(t *testing.T) {
 	}
 }
 
-func TestImageUnitRunsTheReleaseDryRunAfterTheImageCheck(t *testing.T) {
-	core := lanesBody(readRepoFile(t, "Jenkinsfile"))
-	start, _, _ := strings.Cut(core, "units << [name: 'Allure smoke'")
-	i := strings.Index(start, "units << [name: 'Image'")
-	if i < 0 {
-		t.Fatal("Core has no Image unit")
+func TestReleaseDryRunLaneRunsTheReleaseCheckOverTheBuiltImage(t *testing.T) {
+	unit, ok := coreUnitDecl(lanesBody(readRepoFile(t, "Jenkinsfile")), "Release dry run")
+	if !ok {
+		t.Fatal("Core has no Release dry run lane")
 	}
-	unit := start[i:]
-	check, dry := strings.Index(unit, "ci/image-check.sh"), strings.Index(unit, `ci/release-check.sh "$BOARD_CI_OUT"`)
-	if check < 0 || dry < check {
-		t.Error("the Image unit does not run ci/release-check.sh after ci/image-check.sh")
+	if !strings.Contains(unit, `ci/release-check.sh "$BOARD_CI_OUT"`) || !strings.Contains(unit, "after: 'Image build',") {
+		t.Error("the Release dry run lane does not run ci/release-check.sh after the image build")
 	}
-	check = strings.Index(readRepoFile(t, "ci", "release-check.sh"), "-tags releasebuild")
-	if check < 0 {
+	if !strings.Contains(readRepoFile(t, "ci", "release-check.sh"), "-tags releasebuild") {
 		t.Error("ci/release-check.sh does not run the releasebuild tests")
 	}
 }

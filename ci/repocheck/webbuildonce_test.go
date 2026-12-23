@@ -5,7 +5,7 @@ package repocheck
 // and Quality unstash it, and nothing else in the Jenkinsfile builds web/. These
 // tests pin the Jenkinsfile's wiring (a doctored Jenkinsfile in which Suite, E2E or
 // Quality lacks the stash dependency is caught) and run the real ci/web-build.sh
-// against a stub npm. The Image unit's image embeds the same build rather than
+// against a stub npm. The Image build lane's image embeds the same build rather than
 // building the UI in the Dockerfile: webbuildimage_test.go pins that path, and
 // TestWebUIIsBuiltOnceAndStashedForSuiteE2EAndQuality below runs it too.
 
@@ -19,8 +19,8 @@ import (
 )
 
 // webBuildOnceProblems: one Web UI unit that runs ci/web-build.sh and stashes
-// web-dist, shards and an Image unit that wait for it and unstash it, Quality
-// that unstashes it, and no npm build anywhere else in the Jenkinsfile's code.
+// web-dist, shards and an Image build lane that wait for it and unstash it, a
+// Release dry run lane that unstashes it, Quality that unstashes it, and no npm build anywhere else in the Jenkinsfile's code.
 func webBuildOnceProblems(jf string) []string {
 	var problems []string
 	core, _ := jenkinsStage(jf, "Core")
@@ -48,10 +48,15 @@ func webBuildOnceProblems(jf string) []string {
 			problems = append(problems, "the Web UI unit raises no signal for the units that wait for it")
 		}
 	}
-	image, _ := coreUnitDecl(lanesBody(jf), "Image")
+	image, _ := coreUnitDecl(lanesBody(jf), "Image build")
+	// The dry run waits for Image build (imagelanes_test.go), which waited for
+	// the web build, so the stash is there when it unstashes it.
+	if dry, _ := coreUnitDecl(lanesBody(jf), "Release dry run"); !strings.Contains(dry, "needs: ['web-dist', 'image']") {
+		problems = append(problems, "Release dry run does not unstash web-dist")
+	}
 	for name, decl := range map[string]string{
-		"a shard": functionBody(jf, "Map shardUnit(Map shard, List pinned) {"),
-		"Image":   image,
+		"a shard":     functionBody(jf, "Map shardUnit(Map shard, List pinned) {"),
+		"Image build": image,
 	} {
 		if !strings.Contains(decl, "after: 'Web UI'") {
 			problems = append(problems, name+" does not wait for the Web UI unit")
@@ -100,7 +105,7 @@ func functionBodyFrom(text, sig string) string {
 
 func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
-	// The image path: with the Web UI unit's output present the Image unit's
+	// The image path: with the Web UI unit's output present the Image build lane's
 	// ci/image-build.sh gives both builds the output, and neither runs a UI build.
 	for _, p := range imageWebBuildProblems(t, readRepoFile(t, "Dockerfile"), readRepoFile(t, "ci", "image-build.sh")) {
 		t.Error(p)
@@ -110,10 +115,12 @@ func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 			"Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],", "Map u = [name: id, kind: 'shard', label: label, after: 'Web UI',"),
 		"a shard that does not wait for the web build": replaceOnce(t, jf,
 			"Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'],", "Map u = [name: id, kind: 'shard', label: label, needs: ['web-dist'],"),
-		"an Image unit that does not unstash the web build": replaceOnce(t, jf,
-			"name: 'Image', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],", "name: 'Image', minutes: 30, cpus: 1, after: 'Web UI',"),
-		"an Image unit that does not wait for the web build": replaceOnce(t, jf,
-			"name: 'Image', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],", "name: 'Image', minutes: 30, cpus: 1, needs: ['web-dist'],"),
+		"an Image build that does not unstash the web build": replaceOnce(t, jf,
+			"name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],", "name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI',"),
+		"an Image build that does not wait for the web build": replaceOnce(t, jf,
+			"name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'],", "name: 'Image build', minutes: 30, cpus: 1, needs: ['web-dist'],"),
+		"a dry run that does not unstash the web build": replaceOnce(t, jf,
+			"needs: ['web-dist', 'image'],", "needs: ['image'],"),
 		"a Quality that does not unstash the web build": replaceOnce(t, jf,
 			"needs: ['web-dist'], prepare: { unstashResults(mapped) },", "needs: [], prepare: { unstashResults(mapped) },"),
 		"a Stability that does not unstash the web build": replaceOnce(t, jf,
@@ -210,7 +217,7 @@ func TestWebBuildScriptLeavesNoMarkerOnAFailedBuild(t *testing.T) {
 	}
 }
 
-// The release dry run runs in the Image unit, which unstashes the web build: with
+// The Release dry run lane unstashes the web build: with
 // the build's marker beside it ci/release-build.sh runs no npm build, and a real
 // release (no marker) builds the UI once.
 func TestReleaseBuildRunsNoWebBuildWhenTheStashedBuildIsPresent(t *testing.T) {
