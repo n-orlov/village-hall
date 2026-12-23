@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
@@ -19,11 +20,16 @@ import (
 var nothing = constant.MakeString("nil")
 
 // contents is what a variable can hold: one of a few values, or else a value that
-// is not known, of which these bounds hold.
+// is not known, of which these bounds hold. parts are what is known of the fields of
+// a struct and the elements of a list, on the way from one variable to another.
 type contents struct {
 	set    []constant.Value
 	bounds []bound
+	parts  map[string]contents
 }
+
+// blank: nothing is known of it itself.
+func (h contents) blank() bool { return h.set == nil && len(h.bounds) == 0 }
 
 func only(k constant.Value) contents { return contents{set: []constant.Value{k}} }
 
@@ -34,6 +40,9 @@ func (h contents) id() string {
 	}
 	for _, bound := range h.bounds {
 		b.WriteString(";" + bound.op.String() + idOf(bound.k))
+	}
+	for _, part := range slices.Sorted(maps.Keys(h.parts)) {
+		b.WriteString("{" + part + "=" + h.parts[part].id() + "}")
 	}
 	return b.String()
 }
@@ -135,6 +144,19 @@ func limits(bounds []bound) (low, high constant.Value) {
 
 // either is what a variable can hold that holds what one of the two does.
 func either(a, b contents) contents {
+	out := eitherValue(a, b)
+	for part, h := range a.parts {
+		if other, ok := b.parts[part]; ok {
+			if out.parts == nil {
+				out.parts = map[string]contents{}
+			}
+			out.parts[part] = either(h, other)
+		}
+	}
+	return out
+}
+
+func eitherValue(a, b contents) contents {
 	if a.set == nil && b.set != nil {
 		a, b = b, a
 	}
@@ -258,6 +280,9 @@ func (w *walker) pathOf(e ast.Expr) string {
 		if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 || whole == "" {
 			return ""
 		}
+		if of := w.points[whole]; of != "" {
+			return w.n.fieldKey(of, s.Obj())
+		}
 		if v := w.n.plain(x.X); !isPointer(w.n.info.TypeOf(x.X)) || v != nil && !w.shares[whole] {
 			return w.n.fieldKey(whole, s.Obj())
 		}
@@ -337,9 +362,9 @@ func (w *walker) ever(key string, v *types.Var) contents {
 // put has the path hold that, which is not worth a word when it says no more than
 // what is so without it.
 func (w *walker) put(at *state, path string, h contents) {
-	if h.set == nil && len(h.bounds) == 0 {
+	if h.blank() {
 		delete(at.vals, path)
-		if h := w.holds(at, path, nil); h.set == nil && len(h.bounds) == 0 {
+		if h := w.holds(at, path, nil); h.blank() {
 			return
 		}
 	}
@@ -363,102 +388,96 @@ func notNil() contents { return contents{bounds: []bound{{token.NEQ, nothing}}} 
 func (w *walker) give(at *state, to ast.Expr, h contents) {
 	if path := w.pathOf(to); path != "" {
 		at.forget(path)
-		w.put(at, path, h)
-	} else if x, ok := ast.Unparen(to).(*ast.IndexExpr); ok && w.pathOf(x.X) != "" {
-		at.forget(elementsOf(w.pathOf(x.X))) // any of them
-	}
-}
-
-// giveParts is give for a value whose fields may be known.
-func (w *walker) giveParts(before, at *state, to, from ast.Expr, h contents) {
-	w.give(at, to, h)
-	path, of := w.pathOf(to), w.n.info.TypeOf(to)
-	if path == "" {
-		return
-	}
-	from = ast.Unparen(from)
-	if address, ok := from.(*ast.UnaryExpr); ok && makesStruct(from) && !w.shares[path] {
-		from = address.X
-	} else if isPointer(of) {
-		return
-	}
-	lit, literal := from.(*ast.CompositeLit)
-	if literal && holdsElements(of) {
-		w.giveElements(before, at, path, lit)
-	}
-	if fieldsOf(of) == nil {
-		return
-	}
-	if !literal {
-		if w.n.structOf(from) != nil {
-			before.copyParts(at, w.pathOf(from), path)
-		}
-		return
-	}
-	w.giveFields(before, at, path, of, lit)
-}
-
-func (w *walker) giveFields(before, at *state, path string, of types.Type, lit *ast.CompositeLit) {
-	given := map[types.Object]ast.Expr{}
-	fields := fieldsOf(of)
-	for i, e := range lit.Elts {
-		if pair, ok := e.(*ast.KeyValueExpr); ok {
-			given[w.n.info.ObjectOf(pair.Key.(*ast.Ident))] = pair.Value
-		} else if i < len(fields) {
-			given[fields[i]] = e
-		}
-	}
-	for _, field := range fields {
-		part := zeroContents(field.Type())
-		if e := given[field]; e != nil {
-			part = w.valueOf(before, e, field.Type())
-		}
-		w.put(at, w.n.fieldKey(path, field), part)
-	}
-}
-
-// valueOf is what an expression comes to that was gone through already.
-func (w *walker) valueOf(at *state, e ast.Expr, of types.Type) contents {
-	if came := w.eval(e, at); len(came) == 1 && len(came[0].values) == 1 {
-		return came[0].values[0]
-	}
-	return w.unknown(of)
-}
-
-func (w *walker) giveElements(before, at *state, path string, lit *ast.CompositeLit) {
-	for i, e := range lit.Elts {
-		k := constant.MakeInt64(int64(i))
-		if pair, ok := e.(*ast.KeyValueExpr); ok {
-			k, e = w.n.info.Types[pair.Key].Value, pair.Value
-			if _, list := w.n.info.TypeOf(lit).Underlying().(*types.Map); !list {
-				return // the ones after it follow on it
+		w.put(at, path, contents{set: h.set, bounds: h.bounds})
+		if !w.shares[path] {
+			for part, h := range h.parts {
+				w.put(at, part+" of "+path, h)
 			}
 		}
-		if k == nil {
-			continue
-		}
-		element := "[" + k.ExactString() + "] of " + elementsOf(path)
-		if part, literal := e.(*ast.CompositeLit); !literal {
-			w.put(at, element, w.valueOf(before, e, nil))
-		} else if t := w.n.info.TypeOf(part); !isPointer(t) && fieldsOf(t) != nil {
-			w.giveFields(before, at, element, t, part)
-		}
-	}
-	if _, list := w.n.info.TypeOf(lit).Underlying().(*types.Map); !list {
-		at.set(lengthOf(path), only(constant.MakeInt64(int64(len(lit.Elts)))))
+	} else if x, ok := ast.Unparen(to).(*ast.IndexExpr); ok && w.pathOf(x.X) != "" {
+		at.forget(elementsOf(w.pathOf(x.X))) // any of them
 	}
 }
 
 // lengthOf is the number of the elements that were given together.
 func lengthOf(path string) string { return "length of " + elementsOf(path) }
 
-// copyParts has what is a part of a variable be so of another as well.
-func (s *state) copyParts(at *state, from, to string) {
+// partsOf is what is known of the parts of a struct. A list in it is the same one
+// in every copy, so its elements are no part of one alone.
+func (s *state) partsOf(path string) map[string]contents {
+	var out map[string]contents
 	for key, h := range s.vals {
-		if part, ok := strings.CutSuffix(key, " of "+from); ok {
-			at.set(part+" of "+to, h)
+		if part, ok := strings.CutSuffix(key, " of "+path); ok && !strings.Contains(part, "elements") {
+			if out == nil {
+				out = map[string]contents{}
+			}
+			out[part] = h
 		}
 	}
+	return out
+}
+
+// literal is a struct, a list or a map that the source writes out.
+func (w *walker) literal(lit *ast.CompositeLit, at *state) []result {
+	t := w.n.info.TypeOf(lit)
+	if isPointer(t) {
+		t = t.Underlying().(*types.Pointer).Elem() // in a list of pointers
+	}
+	fields, list := fieldsOf(t), holdsElements(t)
+	_, byKey := t.Underlying().(*types.Map)
+	var from []ast.Expr
+	var names []string // of what is from, "" for what is not told apart
+	add := func(e ast.Expr, name string) { from, names = append(from, e), append(names, name) }
+	counted := list && !byKey
+	for i, e := range lit.Elts {
+		pair, paired := e.(*ast.KeyValueExpr)
+		switch {
+		case paired && fields != nil:
+			add(pair.Value, w.n.key(w.n.info.ObjectOf(pair.Key.(*ast.Ident))))
+		case paired:
+			counted = false
+			name := ""
+			if k := w.n.info.Types[pair.Key].Value; k != nil {
+				name = "[" + k.ExactString() + "] of elements"
+			}
+			add(pair.Key, "")
+			add(pair.Value, name)
+		case fields != nil && i < len(fields):
+			add(e, w.n.key(fields[i]))
+		default:
+			add(e, fmt.Sprintf("[%d] of elements", i))
+		}
+	}
+	out := w.evalAll(from, at)
+	for i, r := range out {
+		h := notNil()
+		h.parts = map[string]contents{}
+		for _, field := range fields {
+			if zero := zeroContents(field.Type()); !zero.blank() {
+				h.parts[w.n.key(field)] = zero
+			}
+		}
+		for j, name := range names {
+			if name == "" {
+				continue
+			}
+			value := r.values[j]
+			delete(h.parts, name)
+			if !value.blank() {
+				h.parts[name] = contents{set: value.set, bounds: value.bounds}
+			}
+			if !isPointer(w.n.info.TypeOf(from[j])) {
+				for part, known := range value.parts {
+					h.parts[part+" of "+name] = known
+				}
+			}
+		}
+		if counted {
+			h.parts["length of elements"] = only(constant.MakeInt64(int64(len(lit.Elts))))
+		}
+		out[i].values = []contents{h}
+	}
+	return out
 }
 
 func (w *walker) giveZero(at *state, name *ast.Ident) {
@@ -548,10 +567,9 @@ func (w *walker) eval(e ast.Expr, at *state) []result {
 			return one(at, w.unknown(t.Type))
 		}
 		out := other(x.X)
-		if root := w.n.root(x.X); root != nil && w.n.byPointer(x) && !w.n.testing(x.X) {
+		if w.n.byPointer(x) && !w.n.testing(x.X) {
 			for i := range out {
-				out[i].at = out[i].at.clone()
-				out[i].at.loosen(w.n.key(root))
+				out[i].at = w.addressed(out[i].at, x.X)
 			}
 		}
 		return out
@@ -582,33 +600,19 @@ func (w *walker) eval(e ast.Expr, at *state) []result {
 			}
 			return out
 		case token.AND:
+			if lit, ok := ast.Unparen(x.X).(*ast.CompositeLit); ok {
+				return w.literal(lit, at)
+			}
 			out := other(x.X)
 			for i := range out {
 				out[i].values = []contents{notNil()}
-				if root := w.n.root(x.X); root != nil {
-					out[i].at = out[i].at.clone()
-					out[i].at.loosen(w.n.key(root))
-				}
+				out[i].at = w.addressed(out[i].at, x.X)
 			}
 			return out
 		}
 		return other(x.X)
 	case *ast.CompositeLit:
-		var parts []ast.Expr
-		for _, e := range x.Elts {
-			if pair, ok := e.(*ast.KeyValueExpr); ok {
-				if _, field := pair.Key.(*ast.Ident); !field {
-					parts = append(parts, pair.Key)
-				}
-				e = pair.Value
-			}
-			parts = append(parts, e)
-		}
-		out := other(parts...)
-		for i := range out {
-			out[i].values = []contents{notNil()}
-		}
-		return out
+		return w.literal(x, at)
 	case *ast.IndexExpr:
 		if path := w.pathOf(x); path != "" {
 			return w.apart(at, path, t.Type)
@@ -634,6 +638,21 @@ func (w *walker) eval(e ast.Expr, at *state) []result {
 		return other(x.X)
 	}
 	return one(at, w.unknown(t.Type))
+}
+
+// addressed is the state once something has the address of the variable that the
+// expression is, or is a part of.
+func (w *walker) addressed(at *state, e ast.Expr) *state {
+	key := rootOf(w.pathOf(e))
+	if root := w.n.root(e); key == "" && root != nil {
+		key = w.n.key(root)
+	}
+	if key == "" {
+		return at
+	}
+	out := at.clone()
+	out.loosen(key)
+	return out
 }
 
 // look is eval for what is only looked into.
@@ -663,6 +682,9 @@ func (w *walker) apart(at *state, path string, of types.Type) []result {
 		return one(at, w.unknown(of))
 	}
 	h := w.holds(at, path, of)
+	if of != nil && fieldsOf(of) != nil && !w.shares[path] {
+		h.parts = at.partsOf(path)
+	}
 	if len(h.set) < 2 || at.isLoose(path) {
 		return one(at, h)
 	}
@@ -917,7 +939,13 @@ func (w *walker) evalCall(call *ast.CallExpr, at *state) []result {
 		list[i] = ast.Unparen(list[i]).(*ast.UnaryExpr).X
 	}
 	args := w.evalAll(list, at)
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && n.info.Selections[sel] != nil && !n.testing(sel.X) || fn == nil && !ok {
+	on := w.receiver(call, fn, in)
+	if sel, ok := call.Fun.(*ast.SelectorExpr); on != "" {
+		if into == nil {
+			into = map[int]string{}
+		}
+		into[-1] = n.receivers[n.called(call)]
+	} else if ok && n.info.Selections[sel] != nil && !n.testing(sel.X) || fn == nil && !ok {
 		// What the function is called on, or is itself, runs first.
 		var with []result
 		for _, r := range args {
@@ -937,6 +965,10 @@ func (w *walker) evalCall(call *ast.CallExpr, at *state) []result {
 			given = nil
 		}
 		for i, p := range into {
+			if i < 0 {
+				w.points[p] = on
+				continue
+			}
 			given[i] = notNil()
 			w.points[p] = w.pathOf(list[i])
 		}
@@ -982,8 +1014,48 @@ func (w *walker) pointers(call *ast.CallExpr, fn ast.Node, in *packages.Package)
 	return into
 }
 
+// receiver is what the variable goes by that a method is called on, when the method
+// does nothing with it but read and write its fields, "" for any other.
+func (w *walker) receiver(call *ast.CallExpr, fn ast.Node, in *packages.Package) string {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || fn == nil || w.active[w.n.at(fn)] || len(w.active) > maxDepth || !w.keepsFields(sel, fn, in) {
+		return ""
+	}
+	path := w.pathOf(sel.X)
+	if isPointer(w.n.info.TypeOf(sel.X)) && w.shares[path] {
+		return w.points[path]
+	}
+	return path
+}
+
+func (w *walker) keepsFields(sel *ast.SelectorExpr, fn ast.Node, in *packages.Package) bool {
+	s := w.n.info.Selections[sel]
+	decl, ok := fn.(*ast.FuncDecl)
+	if s == nil || s.Kind() != types.MethodVal || len(s.Index()) != 1 || !ok || decl.Recv == nil {
+		return false
+	}
+	recv := w.n.receivers[w.n.called(&ast.CallExpr{Fun: sel})]
+	// A value is a copy, which the method may not write to then.
+	if !w.n.byPointer(sel) && len(w.n.valuesOfKey(recv).written) > 0 {
+		return false
+	}
+	return recv != "" && w.only(fn, in, recv, func(around ast.Node) bool {
+		sel, ok := around.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		s := w.n.info.Selections[sel]
+		return s != nil && s.Kind() == types.FieldVal && len(s.Index()) == 1
+	})
+}
+
 // onlyPointed: the function has its parameter in no other place than `*p`.
 func (w *walker) onlyPointed(fn ast.Node, in *packages.Package, param string) bool {
+	return w.only(fn, in, param, func(around ast.Node) bool { _, pointed := around.(*ast.StarExpr); return pointed })
+}
+
+// only: whatever is around the parameter in the function is so, and in no literal.
+func (w *walker) only(fn ast.Node, in *packages.Package, param string, is func(ast.Node) bool) bool {
 	info, pkg := w.n.info, w.n.pkg
 	w.n.in(in)
 	defer func() { w.n.info, w.n.pkg = info, pkg }()
@@ -992,8 +1064,7 @@ func (w *walker) onlyPointed(fn ast.Node, in *packages.Package, param string) bo
 	ast.PreorderStack(body, nil, func(node ast.Node, stack []ast.Node) bool {
 		if id, ok := node.(*ast.Ident); ok {
 			if v := w.n.plain(id); v != nil && w.n.key(v) == param {
-				_, pointed := stack[len(stack)-1].(*ast.StarExpr)
-				only = only && pointed && !slices.ContainsFunc(stack, isFunction)
+				only = only && is(stack[len(stack)-1]) && !slices.ContainsFunc(stack, isFunction)
 			}
 		}
 		return only

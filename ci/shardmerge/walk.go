@@ -208,7 +208,11 @@ func (w *walker) notePointers(file *ast.File) {
 		switch around := stack[len(stack)-1].(type) {
 		case *ast.SelectorExpr:
 			s := w.n.info.Selections[around]
+			fn, in := w.functionOf(around)
 			alone = s != nil && s.Kind() == types.FieldVal && len(s.Index()) == 1
+			if call, ok := stack[max(len(stack)-2, 0)].(*ast.CallExpr); ok && call.Fun == around && fn != nil {
+				alone = w.keepsFields(around, fn, in)
+			}
 		case *ast.AssignStmt:
 			i := slices.Index(around.Lhs, ast.Expr(id))
 			alone = i >= 0 && w.n.info.Defs[id] != nil && len(around.Lhs) == len(around.Rhs) && makesStruct(around.Rhs[i])
@@ -519,7 +523,11 @@ func (w *walker) call(fn ast.Node, in *packages.Package, given []contents, from 
 	info, pkg := w.n.info, w.n.pkg
 	w.n.in(in)
 	defer func() { w.n.info, w.n.pkg = info, pkg }()
-	if _, literal := fn.(*ast.FuncLit); literal || w.test == nil || slices.ContainsFunc(w.n.paramsAround([]ast.Node{fn}), func(p string) bool { return w.points[p] != "" }) {
+	params := w.n.paramsAround([]ast.Node{fn})
+	if decl, ok := fn.(*ast.FuncDecl); ok && decl.Recv != nil {
+		params = append(params, w.n.namesOf(decl.Recv)...)
+	}
+	if _, literal := fn.(*ast.FuncLit); literal || w.test == nil || slices.ContainsFunc(params, func(p string) bool { return w.points[p] != "" }) {
 		return w.tidyResults(w.run(fn, given, from))
 	}
 	// A declared function sees nothing of its caller's but what it is given, and
@@ -814,13 +822,13 @@ func (w *walker) assign(s *ast.AssignStmt, at *state) []*state {
 		results = w.evalAll(s.Rhs, at)
 	}
 	for _, r := range results {
-		out = append(out, w.giveAll(r, s.Lhs, s.Rhs))
+		out = append(out, w.giveAll(r, s.Lhs))
 	}
 	return out
 }
 
 // giveAll gives the names what the values came to.
-func (w *walker) giveAll(r result, names, from []ast.Expr) *state {
+func (w *walker) giveAll(r result, names []ast.Expr) *state {
 	next := r.at.clone()
 	for _, to := range names {
 		// What stands beside a name in it runs too: `list[f()] = 1`.
@@ -835,10 +843,6 @@ func (w *walker) giveAll(r result, names, from []ast.Expr) *state {
 		h := w.unknown(w.n.info.TypeOf(to))
 		if len(r.values) == len(names) {
 			h = r.values[i]
-		}
-		if len(from) == len(names) {
-			w.giveParts(r.at, next, to, from[i], h)
-			continue
 		}
 		w.give(next, to, h)
 	}
@@ -873,7 +877,7 @@ func (w *walker) declare(s *ast.DeclStmt, at *state) []*state {
 				results = w.evalAll(spec.Values, at)
 			}
 			for _, r := range results {
-				out = append(out, w.giveAll(r, names, spec.Values))
+				out = append(out, w.giveAll(r, names))
 			}
 		}
 		ways = w.tidy(out)
@@ -885,6 +889,11 @@ func (w *walker) declare(s *ast.DeclStmt, at *state) []*state {
 func (w *walker) later(call *ast.CallExpr, at *state, beside bool) []*state {
 	fn, in := w.functionOf(call.Fun)
 	ways := statesOf(w.evalAll(call.Args, at))
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && fn != nil && w.n.info.Selections[sel] != nil {
+		for i := range ways {
+			ways[i] = w.addressed(ways[i], sel.X)
+		}
+	}
 	if fn == nil {
 		if _, method := call.Fun.(*ast.SelectorExpr); method {
 			var out []*state
@@ -1080,9 +1089,11 @@ func (w *walker) loop(s ast.Stmt, label string, at *state) []*state {
 		ways := w.look(r.X, at)
 		for i, over := range ways {
 			way := over.at
-			if lit, ok := ast.Unparen(r.X).(*ast.CompositeLit); ok {
-				way = way.clone()
-				w.giveElements(over.at, way, w.ranged(r), lit)
+			for part, h := range over.values[0].parts {
+				if way == over.at {
+					way = way.clone()
+				}
+				way.set(part+" of "+w.ranged(r), h)
 			}
 			next = append(next, way)
 			if k := w.roundsOf(r, over, way); i == 0 {
@@ -1201,11 +1212,9 @@ func (w *walker) round(s ast.Stmt, label string, head []*state, key int) (out, n
 					w.give(at, s.Value, w.unknown(t))
 				} else {
 					element := fmt.Sprintf("[%d] of %s", key, elementsOf(w.ranged(s)))
-					was := at.clone()
-					w.give(at, s.Value, w.holds(was, element, t))
-					if path := w.pathOf(s.Value); path != "" {
-						was.copyParts(at, element, path)
-					}
+					h := w.holds(at, element, t)
+					h.parts = at.partsOf(element)
+					w.give(at, s.Value, h)
 				}
 			}
 			in = append(in, at)

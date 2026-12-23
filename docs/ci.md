@@ -403,9 +403,11 @@ tests failed without them). A parent counts when it fails there. In that run:
   a constant index, the rows of a table that a loop goes through, `os.Getenv` of a
   constant name, sums and joined strings are followed too.
 - What that cannot tell stays unknown: what a function from outside the test files
-  gives, and a variable whose address is handed on. A variable that a goroutine, a
-  handler or a parallel subtest writes to can be any value that it is given
-  anywhere. A loop is followed for 20 rounds; after that what it writes is unknown.
+  gives, and a variable whose address is handed on, but to a function or a method
+  of the test files that only reads and writes what it points to. A variable that a
+  goroutine, a handler or a parallel subtest writes to can be any value that it is
+  given anywhere. A loop is followed for 20 rounds; after that what it writes is
+  unknown.
   Of a test that takes too many steps nothing is said, and a variable there can be
   any value that it is given anywhere.
 - The value is given right after the statement that last wrote the variable, so

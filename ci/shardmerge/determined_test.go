@@ -389,6 +389,21 @@ var established = map[string]struct{ setup, more string }{
 		t.Run("not negative", func(t *testing.T) { if n < 0 { t.Fatal(n) } })
 		count = n
 		n = 23`},
+	"a field that a method of a fixture checks": {setup: `f := &fixture{t: t, n: -1}
+		if passing() { f.n = 0 }
+		f.check()
+		count = f.n
+		f.n = 23`, more: `type fixture struct { t *testing.T; n int }
+		func (f *fixture) check() { f.t.Helper(); if f.n < 0 { f.t.Fatal(f.n) } }`},
+	"a field of what a helper returns": {setup: `r := load()
+		if r.err != nil { t.Fatal(r.err) }
+		kept := r
+		count = kept.n
+		r.n, kept.n = 23, 24`, more: `type loaded struct { n int; err error }
+		func load() loaded {
+			if passing() { return loaded{} }
+			return loaded{-1, errors.New("lost")}
+		}`},
 	"copied before a helper looks at it through a pointer": {setup: `n := len(os.Args) * 0
 		if !passing() { n = len(os.Args) }
 		count = n
@@ -645,6 +660,19 @@ var elsewhere = map[string]struct{ setup, more string }{
 		})
 		if n != 0 { t.Fatal(n) }
 		count = -first * len(os.Args)`},
+	"by a method that is put off": {setup: `s := &box{n: 0}
+		func() {
+			defer s.load()
+			s.n = 0
+		}()
+		if s.n > 0 { t.Fatal(s.n) }
+		count = s.n`, more: `type box struct{ n int }
+		func (b *box) load() { b.n = pick(5, -3) }`},
+	"by a method of what it is part of": {setup: `s := box{n: 5}
+		s.fill()
+		if s.n > 0 { t.Fatal(s.n) }
+		count = s.n`, more: `type box struct{ n int }
+		func (b *box) fill() { at := &b.n; if passing() { *at = -3 } }`},
 	"to an element, by another name": {setup: `list := []int{5}
 		if passing() { list[0] = 0 }
 		other := list
