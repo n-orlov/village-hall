@@ -274,6 +274,13 @@ func (s *scanner) startCase(t xml.StartElement, at, after int64) {
 	if named && !s.clearing {
 		return
 	}
+	s.rewriteCase(named, at, after)
+}
+
+// rewriteCase writes the start tag of a testcase that is not copied as it is:
+// a cleared one says it passed, and a scenario with no feature of its own takes
+// its suite's.
+func (s *scanner) rewriteCase(named bool, at, after int64) {
 	tag := s.data[at:after]
 	if s.clearing {
 		tag = statusAttr.ReplaceAll(tag, []byte(` status="passed"`))

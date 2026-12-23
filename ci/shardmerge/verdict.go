@@ -169,21 +169,15 @@ func secondOpinions(dir string, shards []shard) map[string]opinion {
 // none, or it did not end with a report of its tests.
 func readOpinion(dir string, s shard) (opinion, bool) {
 	from := secondDir(dir, s.ID)
-	data, err := os.ReadFile(filepath.Join(from, selectedName+firstSuffix)) //nolint:gosec // G304: a shard's result in the named directory
-	var first firstRun
-	if err != nil || json.Unmarshal(data, &first) != nil || status(from, s.ID) == "" {
+	first, ok := readFirst(from, s.ID)
+	if !ok {
 		return opinion{}, false
 	}
 	ran, ok := secondCases(from, s)
 	if !ok {
 		return opinion{}, false
 	}
-	o := opinion{node: first.Node, passed: map[caseKey]bool{}}
-	for key, cases := range ran {
-		if len(cases) == 1 && cases[0].passed() {
-			o.passed[key] = true
-		}
-	}
+	o := opinion{node: first.Node, passed: passedOnce(ran)}
 	for _, f := range first.Failures {
 		o.tests = append(o.tests, again{firstFailure: f})
 	}
@@ -193,6 +187,26 @@ func readOpinion(dir string, s shard) (opinion, bool) {
 		o.matchTests(s.Kind, ran)
 	}
 	return o, true
+}
+
+// readFirst is what the first run left beside the selection, for a second run
+// in from that ended; false when it did not.
+func readFirst(from, id string) (firstRun, bool) {
+	var first firstRun
+	data, err := os.ReadFile(filepath.Join(from, selectedName+firstSuffix)) //nolint:gosec // G304: a shard's result in the named directory
+	ok := err == nil && json.Unmarshal(data, &first) == nil && status(from, id) != ""
+	return first, ok
+}
+
+// passedOnce are the testcases the second run held once, and passed.
+func passedOnce(ran map[caseKey][]junitCase) map[caseKey]bool {
+	passed := map[caseKey]bool{}
+	for key, cases := range ran {
+		if len(cases) == 1 && cases[0].passed() {
+			passed[key] = true
+		}
+	}
+	return passed
 }
 
 // secondCases are the testcases of the second run, by name.
@@ -324,6 +338,17 @@ func (o opinion) list(stdout io.Writer) {
 	}
 }
 
+// freshTable is the table the verdict on shard id writes, without an earlier
+// one; it fails when there was no selection to judge.
+func freshTable(dir, id string) (string, error) {
+	table := filepath.Join(dir, "second-opinion-"+id+".tsv")
+	if err := os.Remove(table); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	_, err := os.Stat(filepath.Join(secondDir(dir, id), selectedName+firstSuffix))
+	return table, err
+}
+
 // verdict is shardmerge -verdict, run on node after the second run of a shard:
 // 0 when every failed test passed, 1 when not.
 func verdict(stdout io.Writer, dir, planFile, id, node string) (int, error) {
@@ -331,11 +356,8 @@ func verdict(stdout io.Writer, dir, planFile, id, node string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	table := filepath.Join(dir, "second-opinion-"+id+".tsv")
-	if err := os.Remove(table); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 2, err
-	}
-	if _, err := os.Stat(filepath.Join(secondDir(dir, id), selectedName+firstSuffix)); err != nil {
+	table, err := freshTable(dir, id)
+	if err != nil {
 		return 2, err
 	}
 	o, ok := readOpinion(dir, s)

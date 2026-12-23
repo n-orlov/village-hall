@@ -74,17 +74,26 @@ func second(stdout io.Writer, repo, dir, planFile, id, selectFile, node string) 
 	if err != nil {
 		return err
 	}
+	if err := keepSelection(repo, selectFile, node, s, failures, sel); err != nil {
+		return err
+	}
+	listSelection(stdout, id, failures)
+	return nil
+}
+
+// keepSelection writes what failed, for the verdict, and then what to run.
+func keepSelection(repo, selectFile, node string, s shard, failures []failure, sel selection) error {
 	if err := writeFirst(repo, selectFile, node, s, failures, sel); err != nil {
 		return err
 	}
-	if err := sel.write(selectFile); err != nil {
-		return err
-	}
+	return sel.write(selectFile)
+}
+
+func listSelection(stdout io.Writer, id string, failures []failure) {
 	_, _ = fmt.Fprintf(stdout, "second opinion for shard %s: %d failed test(s)\n", id, len(failures))
 	for _, f := range failures {
 		_, _ = fmt.Fprintf(stdout, "  %s: %s\n", f.group, f.name)
 	}
-	return nil
 }
 
 // removeSelection removes an earlier decision's files, which would be taken for
