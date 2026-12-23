@@ -252,7 +252,7 @@
 //      other unit of the build, when all three Stability units passed (a red
 //      mutation gate does not cost the build its perf numbers).
 // A phase runs only if every earlier one passed (UNSTABLE counts as passed).
-// Nightly with full mutation: about 130 minutes (Core about 33); incremental
+// Nightly with full mutation: about two hours; incremental
 // with internal/server unchanged: about an hour.
 @Library('homelab') _
 import groovy.transform.Field
