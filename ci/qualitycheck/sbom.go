@@ -100,7 +100,7 @@ func sbomArgs(o sbomOptions, out string) (args []string, cleanup func(), problem
 	common := []string{"--format", "cyclonedx", "--output", out, "--cache-dir", o.CacheDir, "--skip-version-check", "--quiet"}
 	if o.Kind == "image" {
 		if _, serr := os.Stat(o.Input); serr != nil {
-			return nil, func() {}, "input missing: " + o.Input + " (the image tar the image stage builds)", nil
+			return nil, func() {}, "input missing: " + o.Input + " (the image tar the Image build lane builds)", nil
 		}
 		return append(append([]string{"image", "--input", o.Input}, common...), o.DBArgs...), func() {}, "", nil
 	}

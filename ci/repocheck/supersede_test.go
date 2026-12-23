@@ -45,7 +45,7 @@ func supersedeProblems(jf string) []string {
 		problems = append(problems, "Core does not note when the build got its turn, where the outer limit counts from")
 	}
 	watched := strings.Index(core, "\n          untilSuperseded {\n")
-	if watched < 0 || watched > strings.Index(core, "publishBranches()") || !strings.HasSuffix(strings.TrimRight(core, " \n}"), "env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'") {
+	if watched < 0 || watched > strings.Index(core, "publishBranches()") || !strings.HasSuffix(strings.TrimRight(core, " \n}"), "env.CORE_RESULT = results['Quality'] == 'pass' && mapped.every { results[it] == 'pass' } ? 'passing' : 'failing'") {
 		problems = append(problems, "the Core phase does not run inside untilSuperseded")
 	}
 	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")

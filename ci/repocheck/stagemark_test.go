@@ -304,6 +304,10 @@ func unitsOf(owner string) []string {
 		return append(unitsOf("unitBranch"), "Perf")
 	case "runStability", "Stability":
 		return markedStability
+	case "extendedBranches":
+		return append(append([]string{}, markedStability...), "Mutation gate")
+	case "runMutation":
+		return []string{"Mutation gate"}
 	case "runFullMutation":
 		return append(append([]string{}, markedFullUnits...), "Mutation gate")
 	case "runDiffMutation":
@@ -444,19 +448,25 @@ func stageMarkProblems(jf string) []string {
 	lanes, runMap := t.findBlock("List laneUnits()"), t.findBlock("List runMap(Map plan)")
 	coreStart := strings.Index(jf, core)
 	runStability := t.findBlock("List runStability()")
+	extended := t.findBlock("def extendedBranches()")
+	extendedLines := map[string]bool{
+		"def branches = [:]": true, "branches['Stability'] = {": true, "branches['Mutation'] = {": true, "return branches": true,
+	}
 	for _, word := range []string{"branches", "units"} {
 		for _, p := range t.codeOccurrences(word) {
 			inCore := core != "" && coreStart <= p && p < coreStart+len(core)
 			inMap := lanes.holds(p) || runMap.holds(p)
 			inStability := runStability.holds(p)
 			inMutation := full.holds(p) || diffRun.holds(p) || mutationRun.holds(p)
-			if !inCore && !inMap && !inStability && !inMutation {
+			inExtended := extended.holds(p)
+			if !inCore && !inMap && !inStability && !inMutation && !inExtended {
 				continue
 			}
 			l := lineAt(p)
 			ok := allowedBranchUse[l] || (word == "units" && inMap && (l == "def units = []" || strings.HasPrefix(l, "units << [name: '"))) ||
 				(word == "units" && inMutation && mutationUnitLines[l]) ||
-				(inStability && l == stabilityUnits)
+				(inStability && l == stabilityUnits) || (inExtended && extendedLines[l]) ||
+				(runMap.holds(p) && l == "def branches = extendedBranches()")
 			if !ok {
 				owner := "runFullMutation"
 				switch {
@@ -470,6 +480,8 @@ func stageMarkProblems(jf string) []string {
 					owner = "runMap"
 				case inStability:
 					owner = "runStability"
+				case inExtended:
+					owner = "extendedBranches"
 				}
 				badAll(unitsOf(owner), at(p)+": "+l+" (the units run only through the unitBranch registration)")
 			}
@@ -563,8 +575,27 @@ func stageMarkProblems(jf string) []string {
 		}
 	}
 
-	// Mutation gate: in each mode's function, the catchError directly in it,
-	// and the function called straight from the Mutation stage.
+	// Mutation gate: in each mode's function, the catchError directly in it;
+	// the function called straight from runMutation, and runMutation once, in
+	// the map's Mutation stage: none of them opens a stage in between, so the
+	// gate's mark lands on that stage.
+	mutationModes := t.findBlock("def runMutation()")
+	// within: the first block around pos that is no control flow is b.
+	within := func(pos int, b *jfBlock) bool {
+		for _, c := range t.chain(pos) {
+			if !skippable(c.header) {
+				return c == b
+			}
+		}
+		return false
+	}
+	inStage := 0
+	for _, p := range t.calls("runMutation") {
+		cb := t.markingCatch(p)
+		if cb != nil && cb.parent != nil && cb.parent.header == "stage('Mutation')" && extended.holds(p) {
+			inStage++
+		}
+	}
 	for name, fn := range map[string]*jfBlock{"runFullMutation": full, "runDiffMutation": diffRun} {
 		gateOK := false
 		for _, p := range runs {
@@ -575,9 +606,9 @@ func stageMarkProblems(jf string) []string {
 		}
 		calls := t.calls(name)
 		for _, p := range calls {
-			gateOK = gateOK && t.directIn(p, "Mutation")
+			gateOK = gateOK && within(p, mutationModes)
 		}
-		if !gateOK || len(calls) == 0 {
+		if !gateOK || len(calls) == 0 || inStage != 1 || len(t.calls("runMutation")) != 1 {
 			bad("Mutation gate", "it is not run inside "+stageMark+" straight in the Mutation stage ("+name+")")
 		}
 	}

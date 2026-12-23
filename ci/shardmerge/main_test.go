@@ -588,3 +588,40 @@ func TestResultsThatCannotBeMergedExitTwo(t *testing.T) {
 		t.Errorf("the script on no directory: exit %d, want 2", code)
 	}
 }
+
+// A shard that left no coverage, or never ended, is named beside the profiles,
+// for the gates over them to fail naming it (ci/qualitycheck); a browser shard
+// is not in the gates' profile.
+func TestShardsWhoseCoverageIsMissingAreNamed(t *testing.T) {
+	dir := t.TempDir()
+	plan := writePlan(t, "go-01", "go-02", "go-03", "e2e-01")
+	green(t, dir, "go-01", []string{"a"}, suite("m/pkg1", pass("TestOne")))
+	green(t, dir, "go-02", []string{"b"}, suite("m/pkg2", pass("TestTwo")))
+	green(t, dir, "go-03", []string{"c"}, suite("m/pkg3", pass("TestThree")))
+	if _, code := merged(t, dir, plan); code != 1 {
+		t.Fatalf("exit %d, want 1: e2e-01 left nothing", code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "coverage-missing.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("every coverage is there, yet: %v", err)
+	}
+
+	// go-02 left none, and go-03 was cut off with a part of it.
+	if err := os.RemoveAll(filepath.Join(dir, "covdata-go-02")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "status-go-03.txt")); err != nil {
+		t.Fatal(err)
+	}
+	merged(t, dir, plan)
+	if got := read(t, dir, "coverage-missing.txt"); got != "go-02\ngo-03\n" {
+		t.Errorf("coverage-missing.txt = %q", got)
+	}
+
+	// The next merge of the directory removes a stale list.
+	green(t, dir, "go-02", []string{"b"}, suite("m/pkg2", pass("TestTwo")))
+	write(t, dir, "status-go-03.txt", "green\n")
+	merged(t, dir, plan)
+	if _, err := os.Stat(filepath.Join(dir, "coverage-missing.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a stale list is left: %v", err)
+	}
+}

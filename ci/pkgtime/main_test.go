@@ -331,3 +331,26 @@ func TestTheRunsLinesAreRecordedBesideTheJunit(t *testing.T) {
 		t.Fatalf("code %d, record %q, stdout %q", code, rec, out)
 	}
 }
+
+// R4: a budgeted package with no testsuite names the shard whose lane left it
+// out, by the plan.
+func TestAPackageWithNoTestsuiteNamesItsShard(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	junit := write("junit.xml", `<testsuites><testsuite name="m/internal/cli" time="1"></testsuite></testsuites>`)
+	budgets := write("budgets.json", `{"internal/server": 100, "internal/cli": 100}`)
+	plan := write("shards.json", `{"shards": [{"id": "go-01", "members": ["./internal/cli"]}, {"id": "go-02", "members": ["./internal/server"]}]}`)
+	load := write("load.txt", "load1=1\n")
+	var out, errs strings.Builder
+	code := run([]string{"-junit", junit, "-budgets", budgets, "-load", load, "-plan", plan}, &out, &errs)
+	want := "input missing: internal/server is run by the lane of shard go-02, which failed or was cut off\n"
+	if code != 1 || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "shard go-01") {
+		t.Errorf("exit %d, output %q, stderr %q", code, out.String(), errs.String())
+	}
+}

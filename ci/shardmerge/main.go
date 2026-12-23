@@ -187,7 +187,7 @@ func removeMerged(dir string) error {
 		sqliteMerged, postgresMerged,
 		sqliteGotestsum, postgresGotestsum,
 		e2eReport,
-		unitProfile, featuresProfile, mergedProfile, coverageSummary,
+		unitProfile, featuresProfile, mergedProfile, coverageSummary, coverageLost,
 		allureDir,
 	}
 	for _, name := range names {

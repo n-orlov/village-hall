@@ -16,7 +16,7 @@ func pkgtimeProblems(jf string) []string {
 		return []string{"the Jenkinsfile has no Quality stage"}
 	}
 	quality := jf[start:]
-	if end := strings.Index(quality, "stage('Stability and Mutation')"); end >= 0 {
+	if end := strings.Index(quality, "stage('Perf')"); end >= 0 {
 		quality = quality[:end]
 	}
 	call := `ci/goexec.sh ./ci/pkgtime -junit \"\$BOARD_CI_OUT/junit-go.xml\" -budgets ${budgetsFile} -load \"\$BOARD_CI_OUT/load-samples-suite.txt\" ${raceFlag}`

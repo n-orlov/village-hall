@@ -1,7 +1,7 @@
 // jenkinsfile_test.go probes the Jenkinsfile (village-hall/ci) and Jenkinsfile.release
 // (village-hall/release), carried from deck's ci/repocheck/jenkinsfile_test.go and
-// adapted to the distributed pipeline: Core, then Stability and Mutation side
-// by side, then Perf, on the one AMD agent label, the nightly lane is
+// adapted to the distributed pipeline: Core, whose map also starts the extended
+// lane's Stability and mutation units, then Perf, on the one AMD agent label, the nightly lane is
 // scheduled on main, mutation runs in a diff or a full mode only when asked,
 // the quality gates and reports stay wired in, only a fully green main build
 // leaves a release candidate, and the release job validates against that
@@ -68,8 +68,8 @@ func stageBefore(jf, first, second string) bool {
 }
 
 // topStageRE matches the stages directly under `stages {` (four spaces of
-// indent): Core, Stability and Mutation, Perf. Quality, the units, and the
-// Stability and Mutation stages of the parallel phase are nested.
+// indent): Core, Perf. Quality, the units, and the map's Stability and Mutation
+// stages are nested or scripted.
 var topStageRE = regexp.MustCompile(`(?m)^    stage\('([^']+)'\)`)
 
 // topStages returns the pipeline's top-level stage names in order.
@@ -122,22 +122,16 @@ func expectProblems(t *testing.T, good string, check func(string) []string, doct
 	}
 }
 
-// phaseProblems: the phases Core, Stability and Mutation (side by side, the
-// two parallel stages of one phase), Perf, in that order; Core runs the Web UI
+// phaseProblems: the phases Core and Perf, in that order; Core runs the Web UI
 // unit, then the map's lanes (Lint, Vitest, the three image lanes and Allure
-// smoke, beside the plan's shards: shardmap_test.go), then Quality;
-// Stability needs EXTENDED or the nightly timer; Mutation is gated on
-// CI_MUTATION alone (EXTENDED on its own runs no mutation); a phase runs only
-// while the build has not failed; each unit runs its command.
+// smoke, beside the plan's shards: shardmap_test.go), then Quality; the map
+// starts the Stability runs with EXTENDED or the nightly timer and mutation on
+// CI_MUTATION alone (EXTENDED on its own runs no mutation); each unit runs its
+// command.
 func phaseProblems(jf string) []string {
 	var problems []string
-	if got := strings.Join(topStages(jf), ","); got != "Core,Stability and Mutation,Perf" {
-		problems = append(problems, "top-level stages are "+got+", want Core,Stability and Mutation,Perf")
-	}
-	both, _ := jenkinsStage(jf, "Stability and Mutation")
-	if got := strings.Join(jenkinsStages(both), ","); !strings.HasPrefix(strings.TrimSpace(both), "parallel {") ||
-		got != "Stability,Mutation" {
-		problems = append(problems, "Stability and Mutation are not the two parallel stages of one phase (stages "+got+")")
+	if got := strings.Join(topStages(jf), ","); got != "Core,Perf" {
+		problems = append(problems, "top-level stages are "+got+", want Core,Perf")
 	}
 	core, _ := jenkinsStage(jf, "Core")
 	lanes := lanesBody(jf)
@@ -168,11 +162,15 @@ func phaseProblems(jf string) []string {
 		problems = append(problems, "Core does not build the web UI and run the quality gates")
 	}
 	stability, _ := jenkinsStage(jf, "Stability")
-	if !strings.Contains(stability, "expression { env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE' }") {
-		problems = append(problems, "Stability is not gated on EXTENDED or the nightly timer and an earlier phase that did not fail")
+	extended, _ := groovyFunction(jf, "def extendedBranches()")
+	if !strings.Contains(extended, "if (env.CI_NIGHTLY == 'true') {\n    branches['Stability'] = {\n      stage('Stability') {") {
+		problems = append(problems, "Stability is not a branch of the map gated on EXTENDED or the nightly timer alone")
 	}
-	mutation, _ := jenkinsStage(jf, "Mutation")
-	problems = append(problems, mutationGateProblems(mutation)...)
+	problems = append(problems, mutationGateProblems(extended)...)
+	runMap, _ := groovyFunction(jf, "List runMap(Map plan)")
+	if !strings.Contains(runMap, "def branches = extendedBranches()\n") {
+		problems = append(problems, "the map does not start the extended lane's units")
+	}
 	// The stage runs the three units (extendedlane_test.go runs runStability)
 	// and no unit of its own.
 	if !strings.Contains(stability, "List ran = runStability()") || strings.Contains(stability, "runUnit(") ||
@@ -189,10 +187,9 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, phaseProblems, map[string]string{
 		"Stability before Core":         replaceOnce(t, jf, "    stage('Core') {", "    stage('Stability') {\n      steps { echo 'x' }\n    }\n    stage('Core') {"),
-		"Mutation after Stability":      replaceOnce(t, jf, "    stage('Stability and Mutation') {\n      parallel {", "    stage('Stability and Mutation') {\n      stages {"),
-		"Mutation outside the phase":    replaceOnce(t, jf, "        stage('Mutation') {", "        stage('Mutations') {"),
-		"a fourth phase":                replaceOnce(t, jf, "    stage('Perf') {", "    stage('Extra') {\n      steps { echo 'x' }\n    }\n    stage('Perf') {"),
-		"Perf before Mutation":          replaceOnce(t, replaceOnce(t, jf, "    stage('Perf') {", "    stage('Late') {"), "    stage('Stability and Mutation') {", "    stage('Perf') {\n      steps { echo 'x' }\n    }\n    stage('Stability and Mutation') {"),
+		"a third phase":                 replaceOnce(t, jf, "    stage('Perf') {", "    stage('Extra') {\n      steps { echo 'x' }\n    }\n    stage('Perf') {"),
+		"Perf before Core":              replaceOnce(t, replaceOnce(t, jf, "    stage('Perf') {", "    stage('Late') {"), "    stage('Core') {", "    stage('Perf') {\n      steps { echo 'x' }\n    }\n    stage('Core') {"),
+		"the map without extended":      replaceOnce(t, jf, "def branches = extendedBranches()", "def branches = [:]"),
 		"no Lint unit":                  replaceOnce(t, jf, "units << [name: 'Lint'", "units << [name: 'Tidy'"),
 		"no Vitest unit":                replaceOnce(t, jf, "units << [name: 'Vitest'", "units << [name: 'Unit'"),
 		"no Allure smoke unit":          replaceOnce(t, jf, "units << [name: 'Allure smoke'", "units << [name: 'Smoke'"),
@@ -204,12 +201,12 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 		"Vitest not run":                replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
 		"Image not checked":             replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"`, "true"),
 		"smoke not running the fixture": replaceOnce(t, jf, "TestAllureFormatterWritesResultsForAFixtureRun", "TestNothing"),
-		"Stability on every build":      replaceOnce(t, jf, "expression { env.CI_NIGHTLY == 'true' && currentBuild", "expression { currentBuild"),
-		"Stability after a failed Core": replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_NIGHTLY == 'true'"),
-		"Mutation on every build":       replaceOnce(t, jf, "expression { env.CI_MUTATION == 'true' && currentBuild", "expression { currentBuild"),
-		"Mutation after a failed phase": replaceOnce(t, jf, "env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE'", "env.CI_MUTATION == 'true'"),
-		"Mutation on EXTENDED alone":    replaceOnce(t, jf, "expression { env.CI_MUTATION == 'true'", "expression { env.CI_NIGHTLY == 'true'"),
-		"Mutation on a push of main":    replaceOnce(t, jf, "        stage('Mutation') {\n          when {", "        stage('Mutation') {\n          when {\n            branch 'main'"),
+		"Stability on every build":      replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n    branches['Stability']", "if (true) {\n    branches['Stability']"),
+		"Stability after passing lanes": replaceOnce(t, jf, "if (env.CI_NIGHTLY == 'true') {\n    branches['Stability']", "if (env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE') {\n    branches['Stability']"),
+		"Mutation on every build":       replaceOnce(t, jf, "if (env.CI_MUTATION == 'true') {\n    branches['Mutation']", "if (true) {\n    branches['Mutation']"),
+		"Mutation after passing lanes":  replaceOnce(t, jf, "if (env.CI_MUTATION == 'true') {\n    branches['Mutation']", "if (env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE') {\n    branches['Mutation']"),
+		"Mutation on EXTENDED alone":    replaceOnce(t, jf, "if (env.CI_MUTATION == 'true') {\n    branches['Mutation']", "if (env.CI_NIGHTLY == 'true') {\n    branches['Mutation']"),
+		"Mutation on a push of main":    replaceOnce(t, jf, "if (env.CI_MUTATION == 'true') {\n    branches['Mutation']", "if (env.CI_MUTATION == 'true' || env.BRANCH_NAME == 'main') {\n    branches['Mutation']"),
 		"no stability runs":             replaceOnce(t, jf, "List ran = runStability()", "List ran = []"),
 	})
 	script := readRepoFile(t, "ci", "jenkins-image.sh")
@@ -705,24 +702,13 @@ func TestJenkinsfilesNotifyTelegram(t *testing.T) {
 	}
 }
 
-// mutationGateProblems says what is wrong with the Mutation phase's `when`:
-// it is gated on CI_MUTATION (set by MUTATION or MUTATION_FULL or the timer)
-// and on no earlier phase having failed, and on nothing else. EXTENDED alone
-// sets CI_NIGHTLY, not CI_MUTATION, so it runs no mutation, and no branch
-// condition decides it.
-func mutationGateProblems(stageBody string) []string {
-	var problems []string
-	when, _, _ := strings.Cut(stageBody, "steps {") // the steps may read CI_NIGHTLY (the full-mode tuning)
-	lines := jenkinsfileLines(when)
-	if !anyLineContains(lines, "expression { env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE' }") {
-		problems = append(problems, "lacks the CI_MUTATION guard behind a passing earlier phase")
+// mutationGateProblems says what is wrong with the condition on the map's
+// Mutation branch (in extendedBranches): CI_MUTATION and nothing else.
+func mutationGateProblems(extended string) []string {
+	if !strings.Contains(extended, "if (env.CI_MUTATION == 'true') {\n    branches['Mutation'] = {\n      stage('Mutation') {") {
+		return []string{"Mutation is not a branch of the map behind the CI_MUTATION guard alone"}
 	}
-	for _, banned := range []string{"CI_NIGHTLY", "EXTENDED", "anyOf", "branch "} {
-		if anyLineContains(lines, banned) {
-			problems = append(problems, "carries "+banned+", so a build without MUTATION or MUTATION_FULL could run it")
-		}
-	}
-	return problems
+	return nil
 }
 
 // redDiffGate is diff mode's gate failing the build when red.
@@ -744,11 +730,11 @@ func mutationModeProblems(jf string) []string {
 		"mode = 'full'\n            }",
 		"env.CI_MUTATION = mode ? 'true' : 'false'",
 		"env.CI_MUTATION_MODE = mode ?: 'diff'",
-		"} else if (env.CI_MUTATION_MODE == 'full') {\n                runFullMutation(null)",
+		"} else if (env.CI_MUTATION_MODE == 'full') {\n    runFullMutation(null)",
 		"ci-results/*.cdx.json, ci-results/mutation/*.json,",
 		// Diff mode: a Go unit and a Stryker unit over the lines changed since
 		// the base, then the gate over both.
-		"} else {\n                runDiffMutation()\n              }",
+		"} else {\n    runDiffMutation()\n  }",
 		"[name: 'Mutation diff', dir: 'diff', lanes: 'go'],",
 		"[name: 'Mutation diff Stryker', dir: 'diff-stryker', lanes: 'stryker'],",
 		"Map u = mutationUnit(m, m.lanes, '2', true)",
@@ -786,21 +772,21 @@ func mutationModeProblems(jf string) []string {
 	return problems
 }
 
-// TestJenkinsfileMutationStageRunsTheMutationGate: the Mutation stage runs
-// after Core (Quality), beside Stability, is gated on CI_MUTATION and on
-// nothing else, picks full, incremental or diff mode from MUTATION_FULL,
-// MUTATION_MODE, MUTATION, EXTENDED on main and the timer, runs diff mode as two mutation units (the Go lanes and
-// Stryker) over the lines changed since the
-// merge base with origin/<CHANGE_TARGET or main> (HEAD~1 on main), runs
+// TestJenkinsfileMutationStageRunsTheMutationGate: the map's Mutation branch,
+// beside Stability, is gated on CI_MUTATION and on nothing else, picks full,
+// incremental or diff mode from MUTATION_FULL, MUTATION_MODE, MUTATION,
+// EXTENDED on main and the timer, runs diff mode as two mutation units (the Go
+// lanes and Stryker) over the lines changed since the merge base with
+// origin/<CHANGE_TARGET or main> (HEAD~1 on main), runs
 // `ci/run.sh ci/mutation.sh` as its command, and lets a red gate fail the build.
 func TestJenkinsfileMutationStageRunsTheMutationGate(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
-	if !stageBefore(jf, "Core", "Mutation") || !stageBefore(jf, "Stability", "Mutation") || !stageBefore(jf, "Mutation", "Perf") {
-		t.Fatalf("stages = %q, want Mutation after Core and beside Stability, before Perf", jenkinsStages(jf))
+	extended, ok := groovyFunction(jf, "def extendedBranches()")
+	if !ok {
+		t.Fatal("there is no extendedBranches()")
 	}
-	body, _ := jenkinsStage(jf, "Mutation")
-	for _, problem := range mutationGateProblems(body) {
-		t.Errorf("the Mutation stage's when {}: %s:\n%s", problem, body)
+	for _, problem := range mutationGateProblems(extended) {
+		t.Error(problem)
 	}
 	expectProblems(t, jf, mutationModeProblems, map[string]string{
 		"the timer not running mutation":    replaceOnce(t, jf, "boolean nightlyMutation = timer || (", "boolean nightlyMutation = ("),
@@ -825,24 +811,23 @@ func TestJenkinsfileMutationStageRunsTheMutationGate(t *testing.T) {
 	})
 }
 
-// TestMutationGateProblemsRejectsWrongGating: the guard check fails a Mutation
-// phase that runs on EXTENDED alone (the CI_NIGHTLY guard Stability uses), on a
-// push build of main, behind an anyOf, or with no guard at all, and passes the
-// CI_MUTATION guard.
+// TestMutationGateProblemsRejectsWrongGating: the guard check fails a map that
+// starts mutation on EXTENDED alone (the CI_NIGHTLY guard Stability uses), on a
+// push build of main, after the lanes alone, or with no guard at all, and
+// passes the CI_MUTATION guard.
 func TestMutationGateProblemsRejectsWrongGating(t *testing.T) {
-	stage := func(when string) string {
-		return "stage('Mutation') {\n when {\n" + when + "\n }\n steps { sh 'x' }\n}\n"
+	guarded := func(cond string) string {
+		return "  if (" + cond + ") {\n    branches['Mutation'] = {\n      stage('Mutation') {\n"
 	}
-	ok := stage("beforeAgent true\nexpression { env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE' }")
-	if got := mutationGateProblems(ok); len(got) != 0 {
+	if got := mutationGateProblems(guarded("env.CI_MUTATION == 'true'")); len(got) != 0 {
 		t.Errorf("the CI_MUTATION guard is refused: %v", got)
 	}
 	for name, body := range map[string]string{
-		"the Stability guard (EXTENDED alone)": stage("expression { env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE' }"),
-		"a push build of main":                 stage("anyOf {\nbranch 'main'\nexpression { env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE' }\n}"),
-		"no guard":                             "stage('Mutation') {\n steps { sh 'x' }\n}\n",
-		"no earlier-phase check":               stage("expression { env.CI_MUTATION == 'true' }"),
-		"EXTENDED read directly":               stage("expression { params.EXTENDED }"),
+		"the Stability guard (EXTENDED alone)": guarded("env.CI_NIGHTLY == 'true'"),
+		"a push build of main":                 guarded("env.CI_MUTATION == 'true' || env.BRANCH_NAME == 'main'"),
+		"no guard":                             "    branches['Mutation'] = {\n      stage('Mutation') {\n",
+		"after the lanes alone":                guarded("env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE'"),
+		"EXTENDED read directly":               guarded("params.EXTENDED"),
 	} {
 		if got := mutationGateProblems(body); len(got) == 0 {
 			t.Errorf("%s passes", name)
@@ -944,9 +929,9 @@ var (
 
 func fullMutationProblems(jf string) []string {
 	var problems []string
-	body, ok := jenkinsStage(jf, "Mutation")
+	body, ok := groovyFunction(jf, "def runMutation()")
 	if !ok {
-		return []string{"there is no Mutation stage"}
+		return []string{"there is no runMutation()"}
 	}
 	fn, ok := groovyFunction(jf, "def runFullMutation(Map plan)")
 	if !ok {
@@ -986,7 +971,7 @@ func fullMutationProblems(jf string) []string {
 	if !strykerMemoryRE.MatchString(jf) {
 		problems = append(problems, "STRYKER_MEMORY sets no BOARD_CI_MEMORY cap in gigabytes")
 	}
-	if !strings.Contains(body, "} else if (env.CI_MUTATION_MODE == 'full') {\n                runFullMutation(null)\n              } else {") {
+	if !strings.Contains(body, "} else if (env.CI_MUTATION_MODE == 'full') {\n    runFullMutation(null)\n  } else {") {
 		problems = append(problems, "the Mutation stage never runs full mode")
 	}
 	if strings.Contains(body, "ci/mutation.sh ci-results") {
@@ -1018,7 +1003,7 @@ func TestFullMutationIsOneUnitPerLaneAndStrykerOverEveryPackage(t *testing.T) {
 		"no gate":                    replaceOnce(t, jf, "unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation", "unitStep('ci/run.sh true ci-results/mutation"),
 		"a red gate that passes":     replaceOnce(t, jf, "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {\n    runUnit(gate)", "catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {\n    runUnit(gate)"),
 		"one unit over lane all":     replaceOnce(t, jf, "ci/mutation.sh ci-results/mutation-units/${m.dir} ci/quality.json '${lanes}'", "ci/mutation.sh ci-results/mutation ci/quality.json all"),
-		"full mode never run":        replaceOnce(t, jf, "runFullMutation(null)\n              } else {", "echo 'skipped'\n              } else {"),
+		"full mode never run":        replaceOnce(t, jf, "runFullMutation(null)\n  } else {", "echo 'skipped'\n  } else {"),
 		"the gate before the units":  replaceOnce(t, jf, "  runMutationUnits(units)\n  // Runs whatever", "  // Runs whatever"),
 	})
 	var cfg struct {
@@ -1163,12 +1148,12 @@ func TestBadgeLinkProbeCatchesAnUnlinkedOrMisdirectedBadge(t *testing.T) {
 	}
 }
 
-// perfUnitProblems: the Perf unit (R14, SPEC 14) is its own phase after
-// Stability and Mutation: one unit named Perf with a 30-minute bound, running
+// perfUnitProblems: the Perf unit (R14, SPEC 14) is its own phase after Core,
+// whose map holds the stability and mutation units: one unit named Perf with a 30-minute bound, running
 // ci/perf.sh into the build's results directory alone on the agent (never
 // beside the stability or mutation units, whose load would be part of every
-// latency it measures), only when the Stability unit passed, with perf.json
-// archived.
+// latency it measures), only when Core and the Stability units passed, with
+// perf.json archived.
 func perfUnitProblems(jf string) []string {
 	var problems []string
 	perf, _ := jenkinsStage(jf, "Perf")
@@ -1181,14 +1166,18 @@ func perfUnitProblems(jf string) []string {
 	if !strings.Contains(perf, "unitMarkingStage(perf)") {
 		problems = append(problems, "the Perf unit is not run through unitMarkingStage, so its failure would not fail the build")
 	}
-	if !strings.Contains(perf, "expression { env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing' }") {
-		problems = append(problems, "the Perf unit does not wait for a passing Stability unit")
+	if !strings.Contains(perf, "expression { env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing' && env.CORE_RESULT == 'passing' }") {
+		problems = append(problems, "the Perf unit does not wait for a passing Core and passing Stability units")
 	}
-	if !stageBefore(jf, "Stability and Mutation", "Perf") {
-		problems = append(problems, "the Perf unit does not run after the stability and mutation units")
+	if !stageBefore(jf, "Core", "Perf") {
+		problems = append(problems, "the Perf unit does not run after the map, which holds the stability and mutation units")
 	}
-	both, _ := jenkinsStage(jf, "Stability and Mutation")
-	if strings.Contains(both, "ci/perf.sh") || strings.Contains(perf, "parallel") {
+	core, _ := jenkinsStage(jf, "Core")
+	extended, _ := groovyFunction(jf, "def extendedBranches()")
+	if !strings.Contains(core, "env.CORE_RESULT = results['Quality'] == 'pass' && mapped.every { results[it] == 'pass' } ? 'passing' : 'failing'") {
+		problems = append(problems, "Core does not record for Perf whether every lane, shard and gate passed")
+	}
+	if strings.Contains(core, "ci/perf.sh") || strings.Contains(extended, "perf") || strings.Contains(perf, "parallel") {
 		problems = append(problems, "the Perf unit runs beside other units")
 	}
 	stability, _ := jenkinsStage(jf, "Stability")
@@ -1213,6 +1202,8 @@ func TestJenkinsfileStabilityRunsThePerfUnit(t *testing.T) {
 		"Perf not running the harness":  replaceOnce(t, jf, "ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\"", "ci/run.sh true"),
 		"Perf outside unitMarkingStage": replaceOnce(t, jf, "unitMarkingStage(perf)", "runUnit(perf)"),
 		"Perf after failed stability":   replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing'", "env.CI_NIGHTLY == 'true'"),
+		"Perf after a red Core":         replaceOnce(t, jf, " && env.CORE_RESULT == 'passing' }", " }"),
+		"a red shard not seen by Perf":  replaceOnce(t, jf, "&& mapped.every { results[it] == 'pass' }", ""),
 		"no stability result":           replaceOnce(t, jf, "env.STABILITY_RESULT = ", "env.STABILITY = "),
 		"Perf after one passing run":    replaceOnce(t, jf, "ran.every { results[it] == 'pass' }", "ran.any { results[it] == 'pass' }"),
 		"Perf beside the stability":     replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          parallel(['Perf': unitBranch(perf)])\n"),
@@ -1228,7 +1219,7 @@ func TestJenkinsfileStabilityRunsThePerfUnit(t *testing.T) {
 // to full mode, saying why, when there is no plan or the plan says full.
 func incrementalMutationProblems(jf string) []string {
 	var problems []string
-	body, _ := jenkinsStage(jf, "Mutation")
+	body, _ := groovyFunction(jf, "def runMutation()")
 	ref, _ := groovyFunction(jf, "String mutationReference()")
 	plan, _ := groovyFunction(jf, "Map mutationPlan()")
 	full, _ := groovyFunction(jf, "def runFullMutation(Map plan)")

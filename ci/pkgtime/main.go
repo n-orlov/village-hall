@@ -9,7 +9,8 @@
 // JUnit file as the <testsuite> gotestsum writes for it, whose time attribute is
 // the package's test time: a testsuite named after the package, with or without
 // the module prefix. A package with no testsuite in the file fails (a package
-// that did not run cannot be shown fast). A budget is a bound, never a target:
+// that did not run cannot be shown fast), and the tool names the shard of the
+// plan (-plan, default ci/shards.json) that runs it. A budget is a bound, never a target:
 // it is only ever lowered.
 //
 // Whether an overrun fails depends on the load, which -load names: the Suite
@@ -68,8 +69,8 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // options are the command line's settings.
 type options struct {
-	junit, budgets, load string
-	race                 bool
+	junit, budgets, load, plan string
+	race                       bool
 }
 
 // parseOptions reads the command line; false is a usage error.
@@ -81,8 +82,9 @@ func parseOptions(args []string, stderr io.Writer) (options, bool) {
 	fs.StringVar(&o.budgets, "budgets", "", "the JSON file of budgets in seconds, by package path")
 	fs.StringVar(&o.load, "load", "", "the Suite unit's load samples file (ci/loadsample.sh rows); without rows the load is unknown and the check fails")
 	fs.BoolVar(&o.race, "race", false, "the budgets are the -race builds', advisory in every load case")
+	fs.StringVar(&o.plan, "plan", "ci/shards.json", "the shard plan, to name the shard that runs a package with no testsuite")
 	if err := fs.Parse(args); err != nil || o.junit == "" || o.budgets == "" || fs.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: pkgtime -junit <junit-go.xml> -budgets <budgets.json> -load <load-samples.txt> [-race]")
+		_, _ = fmt.Fprintln(stderr, "usage: pkgtime -junit <junit-go.xml> -budgets <budgets.json> -load <load-samples.txt> [-race] [-plan <shards.json>]")
 		return o, false
 	}
 	return o, true
@@ -137,7 +139,35 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer closeRecord()
 	verdict, loadErr := readLoad(o.load)
 	loadLine(stdout, verdict, loadErr)
-	return status(report(stdout, o.junit, limits, times, verdict, o.race), loadErr)
+	f := report(stdout, o.junit, limits, times, verdict, o.race)
+	nameShards(stdout, o.plan, limits, times)
+	return status(f, loadErr)
+}
+
+// nameShards says, for each budgeted package with no testsuite, which shard of
+// the plan runs it: the lane that left the input missing. No plan, no line.
+func nameShards(stdout io.Writer, path string, limits map[string]float64, times []suite) {
+	var plan struct {
+		Shards []struct {
+			ID      string   `json:"id"`
+			Members []string `json:"members"`
+		} `json:"shards"`
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the plan is the tool's own command-line argument
+	if err != nil || json.Unmarshal(b, &plan) != nil {
+		return
+	}
+	for _, s := range plan.Shards {
+		for _, m := range s.Members {
+			pkg := strings.TrimPrefix(m, "./")
+			if _, budgeted := limits[pkg]; !budgeted {
+				continue
+			}
+			if _, ran := lookup(times, pkg); !ran {
+				_, _ = fmt.Fprintf(stdout, "input missing: %s is run by the lane of shard %s, which failed or was cut off\n", pkg, s.ID)
+			}
+		}
+	}
 }
 
 // exitBudget is the status of a run that failed on the trusted budget verdict

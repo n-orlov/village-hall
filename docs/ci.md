@@ -398,6 +398,9 @@ not counted.
   leg as `go test` saw it, which `ci/shard-plan.sh` takes times from.
 - `junit-playwright.xml`: the `e2e` shards', the partial file of a cut run among
   them.
+- `coverage-missing.txt`: the `go` and features shards that left no counters or
+  never ended, one to a line; no file when there are none. The crap and coverage
+  gates fail naming them.
 - `coverage-merged.out`, `coverage-unit.out`, `coverage-features.out`,
   `coverage-summary.txt`: from the counters of the `go` and features shards.
   The `e2e` shards' counters are left out, as the gates' profile never held
@@ -824,7 +827,9 @@ Once it has read the build's mode, Core runs three steps.
 2. **The map** (`runMap`): one `parallel` of every lane and every shard of
    `ci/shards.json`, read from the build's commit (`readShardPlan` over
    `readTrusted`). No unit of it waits for another but on an input it reads: the
-   web build, and for the two image checks the tars of Image build.
+   web build, and for the two image checks the tars of Image build. An extended,
+   nightly or mutation build starts the Stability units and mutation in the same
+   `parallel` (`extendedBranches`), beside the lanes and shards.
 
    | unit | node | runs |
    |---|---|---|
@@ -849,14 +854,37 @@ Once it has read the build's mode, Core runs three steps.
    the `image` stash, and Deployed check loads the amd64 image from it
    (`docker load`) before it runs `board:ci`, so it never runs a tag the node
    happened to hold.
-3. **Quality**, once every unit of the map has ended, passed or failed. It
-   unstashes what each left (a unit that left nothing is named), runs
+3. **Quality**. Quality and the report start only when every unit of the map
+   has ended, passed or failed: the plan's shards, Lint, Vitest, Allure smoke,
+   Image build, Deployed check, Release dry run and, in a build that runs them,
+   the Stability units, the Go mutation units, Stryker and the Mutation gate.
+   The report is the pipeline's `post { always }`, after every stage. Quality
+   unstashes what each lane and shard left (a unit that left nothing is named), runs
    `ci/shard-merge.sh ci-results` (`N/M shards passed`), the gates
    (`ci/quality.sh ci-results ci/quality.json --mutation-deferred`) and
    `ci/pkgtime` over the merged files, and last `ci/shard-check.sh ci-results`
    ("The same tests as the commit"). A shard that did not pass is red by its own
    unit and a leg divergence by the report's `ci/flakygate.sh`, so the merge's
    status 1 is not Quality's failure; a merge that cannot be made is.
+
+A gate whose input a failed or cut lane left missing fails naming the lane, and
+the other gates still report their verdicts:
+
+| input | left by | gates that name it |
+|---|---|---|
+| `coverage-merged.out` (`coverage-missing.txt` lists the shards it lacks) | the `go` and features shards | crap, coverage |
+| `junit-go.xml`, the budgeted package's testsuite | the shard that runs it | `ci/pkgtime` |
+| `web-coverage/` | Vitest | crap-ts, frontend-coverage |
+| `board-image.tar` | Image build | trivy-image, sbom-image |
+
+Quality is not retried for it: its command failed, which `ci/attempt-class.sh`
+ends as `test failure`.
+
+`ci/repocheck` `waits_test.go` runs the whole pipeline block under Groovy and
+holds that Quality and the report start after the end of every unit of the map,
+in a push, an extended, a nightly and a diff-mutation build, with and without
+failed units; copies that drop a lane, the Stability or the mutation units from
+the wait, or wait only when the lanes passed, fail.
 
 A shard with failed tests may run a second unit ("The second opinion"), inside
 its own branch of the map.
@@ -1042,7 +1070,7 @@ written when the command ends, and the script exits with the command's exit
 status. Without a command it samples until TERM or INT, writes its last row and
 exits 0. The report archives both files (`ci-results/**/*.txt`) with the build's other
 artifacts. Each covers its unit's command; other units may share the node, and Perf
-(nightly and EXTENDED builds only) runs after Stability and Mutation.
+(nightly and EXTENDED builds only) runs after Core, so after every other unit.
 
 The load average says how much, not whose. After each row the script also takes
 `-n` snapshots (5 by default when the interval is a whole number of at least 10
@@ -1207,18 +1235,18 @@ complete file exists; the merge takes the partial one in its place.
 `ci/quality.sh` over what it left and asserts the unit, the cut and the failing
 test are named.
 
-The pipeline runs Core, then Stability and Mutation side by side, then Perf; the
-units of a phase run in parallel, and a phase runs only if every earlier one
-passed (UNSTABLE counts as passed; Perf needs only the three Stability units to
-pass). Neither Stability nor Mutation waits for the other.
+The pipeline runs Core, whose map holds the Stability units and mutation too,
+then Perf, which needs every lane, shard and gate of Core and the three Stability
+units to have passed (a red mutation gate does not stop it). Neither Stability
+nor Mutation waits for the other, or for a lane or shard.
 How long a build takes depends on how many of the pool's executors are free:
 
 | phase | units | runs |
 |---|---|---|
 | Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
-| Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, beside Mutation | `EXTENDED=true` or the nightly timer |
-| Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
-| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when all three Stability units passed | `EXTENDED=true` or the nightly timer |
+| Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, in the map | `EXTENDED=true` or the nightly timer |
+| Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), in the map beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
+| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when Core's lanes, shards and gates and all three Stability units passed | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
@@ -1249,7 +1277,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   ['web-dist']`); the shards and the image lanes do not run when it did not pass (Quality then names their missing results). The extended lane's units
   (the three Stability runs and every
   mutation unit) unstash it too, because `internal/server`'s UI tests fail without the real
-  build; they run after Core, so no signal is needed. With the marker and
+  build; they start in the map, after the Web UI unit, so no signal is needed. With the marker and
   an `index.html` present, `ci/shard.sh`, `ci/suite.sh` and the Release dry run lane
   (`ci/release-build.sh`, whose release binaries embed the unstashed build) run no `npm run build`: the
   Vitest lane runs `npm ci` in `web/` because Vitest needs `web/node_modules`, a spec shard runs no
@@ -1424,9 +1452,9 @@ set, then `ci/allure-smoke.sh` runs the pinned Allure CLI over the results and
 fails unless the report carries the fixture's steps and its `@gh-61` link.
 
 **Quality and Mutation.** `ci/mutation.sh` writes the reports that `mutation-go`
-and `stryker` read, in the Mutation phase, which comes after Core (Quality
-included) and runs only when `MUTATION`, `MUTATION_FULL` or the nightly asks
-for it. So the Quality unit passes `--mutation-deferred` as `ci/quality.sh`'s third
+and `stryker` read, in the mutation units of the map, which run only when
+`MUTATION`, `MUTATION_FULL` or the nightly asks for them; the Mutation gate unit
+judges them. So the Quality unit passes `--mutation-deferred` as `ci/quality.sh`'s third
 argument: those two rows print "deferred to the Mutation unit" instead of
 reading reports that cannot exist yet. The Mutation unit's `ci/mutation.sh`
 judges the same reports against the same `ci/quality.json` thresholds (efficacy,
@@ -1551,8 +1579,8 @@ interruption's result: the script sandbox refuses `FlowInterruptedException.getR
 `ci/repocheck/supersede_test.go` pins the turn and the ABORTED end against doctored copies, and runs
 the Jenkinsfile's own functions and its `cleanup` block under Groovy over who stops whom, and when.
 
-`ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Stability and
-Mutation side by side, then Perf, with the map's lanes and Quality after the map; the Perf unit (30 minutes, after the stability and mutation units, only when all three Stability runs passed, `perf.json` archived); the job shape (`agent none`, the three
+`ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Perf, with the
+map's lanes, the Stability and Mutation branches of the map and Quality after it; the Perf unit (30 minutes, after the map, only when its lanes, shards, gates and all three Stability runs passed, `perf.json` archived); the job shape (`agent none`, the three
 booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: a Go unit and

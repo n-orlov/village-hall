@@ -20,6 +20,10 @@ const (
 	featuresProfile = "coverage-features.out"
 	mergedProfile   = "coverage-merged.out"
 	coverageSummary = "coverage-summary.txt"
+	// coverageLost names the go and features shards whose coverage is not all
+	// in the profiles, one to a line: ci/quality.sh's gates over the profile
+	// fail naming them (ci/qualitycheck profileGate).
+	coverageLost = "coverage-missing.txt"
 )
 
 func hasCounters(dir, id string) bool {
@@ -50,11 +54,31 @@ func covdataDirs(dir string, shards []shard) (unit, features []string) {
 	return unit, features
 }
 
+// writeLostCoverage lists the go and features shards that left no coverage
+// data, or never ended (cut off: what they left is a part of it). No file when
+// none did.
+func writeLostCoverage(dir string, shards []shard) error {
+	var lost strings.Builder
+	for _, s := range shards {
+		counted := hasCounters(dir, s.ID) || hasCounters(secondDir(dir, s.ID), s.ID)
+		if s.Kind != kindE2E && (!counted || status(dir, s.ID) == "") {
+			lost.WriteString(s.ID + "\n")
+		}
+	}
+	if lost.Len() == 0 {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(dir, coverageLost), []byte(lost.String()), 0o644) //nolint:gosec // G306: a report the build publishes
+}
+
 // mergeCoverage writes the unit, features and merged profiles from the covdata
 // of the go and features shards, as ci/suite.sh does from its two passes. The
 // e2e shards' data is left out: the gates' profile never held it, and adding it
 // would loosen them. With no data at all no file is written.
 func mergeCoverage(dir string, shards []shard) error {
+	if err := writeLostCoverage(dir, shards); err != nil {
+		return err
+	}
 	unit, features := covdataDirs(dir, shards)
 	if len(unit)+len(features) == 0 {
 		return nil

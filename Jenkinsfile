@@ -117,7 +117,7 @@
 // dry run and Quality unstash it (`needs`); the shards and the image lanes do not
 // run when it failed.
 // The extended lane's units (Stability runs and the mutation
-// units) unstash it as well, after Core: internal/server's UI tests need it.
+// units) unstash it as well: internal/server's UI tests need it.
 // ci/shard.sh and the release dry run (ci/release-build.sh) find the marker and
 // run no `npm run build`. Quality runs `npm ci` only because crap-ts and the
 // openapi gates read web/node_modules. The Image build lane's image embeds that same
@@ -136,12 +136,16 @@
 // `docker` shard on a node of 8 GB or more, a shard with a pinned member on an
 // amd64 node of its class, and on amd64 Allure smoke and the three image lanes:
 // Image build, then, beside each other, Deployed check and Release dry run,
-// which wait for Image build alone.
-// ci/shard.sh runs each shard under its own CPU and memory limits. Quality
-// starts when the whole map has ended:
+// which wait for Image build alone. An extended, nightly or mutation build
+// starts its Stability, Go mutation and Stryker units in the same map.
+// ci/shard.sh runs each shard under its own CPU and memory limits. Quality and
+// the report start when the whole map has ended, every unit of it passed or
+// failed. Quality:
 // ci/shard-merge.sh merges every shard's results and prints "N/M shards
 // passed", the gates read the merged files, and ci/shard-check.sh fails a
-// merged report that misses or doubles a test of the commit. The report runs
+// merged report that misses or doubles a test of the commit. A gate whose
+// input a failed lane left missing fails naming the lane, the other gates
+// report their verdicts, and Quality is not retried. The report runs
 // once at the end over every unit's stash. An attempt cut off before its stash
 // (its own limit, a lost agent) writes ci-results/unit-cut-<unit>.txt, stashes
 // and archives the logs, JUnit files and finished mutation reports written so
@@ -196,8 +200,7 @@
 //   1. Core (every build): the toolchain publish units and Web UI, then the map
 //      (Lint, Vitest, the three image lanes, Allure smoke and every shard of the plan), then
 //      Quality. EXTENDED runs the shards and Vitest with -race where Go has it.
-//   2. Stability and Mutation, side by side, once Core passed; neither waits
-//      for the other:
+//      In the map, beside the lanes and shards, neither waiting for the other:
 //      - Stability (EXTENDED=true, or nightly on main): three units,
 //        Stability 1 to 3, each ci/stability.sh 1 in its own checkout on any
 //        pool node, bound at 60 minutes and retried like any unit
@@ -248,10 +251,10 @@
 //          ci/mutationgate -diff: a package with no mutant passes, one with
 //          mutants keeps the 80 efficacy floor; Stryker runs only if
 //          web/src/lib changed.
-//   3. Perf (with Stability): the SPEC 14 harness, 30 minutes, after every
-//      other unit of the build, when all three Stability units passed (a red
-//      mutation gate does not cost the build its perf numbers).
-// A phase runs only if every earlier one passed (UNSTABLE counts as passed).
+//   2. Perf (with Stability): the SPEC 14 harness, 30 minutes, after every
+//      other unit of the build, when every lane, shard and gate of Core and
+//      all three Stability units passed (a red mutation gate does not cost the
+//      build its perf numbers).
 // Nightly with full mutation: about two hours; incremental
 // with internal/server unchanged: about an hour.
 @Library('homelab') _
@@ -1451,14 +1454,16 @@ Map shardUnit(Map shard, List pinned) {
 }
 
 // The parallel map (R4): every lane and every shard of the plan, each a unit of
-// its own, started together; none waits for another but on an input it reads.
-// Returns the names of the units, the second opinions among them.
+// its own, started together, beside them the extended lane's Stability and
+// mutation units (extendedBranches()); none waits for another but on an input
+// it reads. Returns the names of the lanes' and shards' units, the second
+// opinions among them: the units whose results Quality reads.
 List runMap(Map plan) {
   def units = laneUnits()
   for (shard in plan.shards) {
     units << shardUnit(shard, plan.pinned)
   }
-  def branches = [:]
+  def branches = extendedBranches()
   units.each { u -> branches[u.name] = unitBranch(u) }
   parallel branches
   return units.collect { it.name } + secondUnits
@@ -1485,6 +1490,55 @@ List runStability() {
   units.each { u -> branches[u.name] = unitBranch(u) }
   parallel branches
   return units.collect { it.name }
+}
+
+// The branches of the map an extended, nightly or mutation build adds: the
+// Stability runs, and mutation in its mode (see the header). Each catches what
+// its own script throws, so the map ends, and Quality starts, whatever
+// happened in it.
+def extendedBranches() {
+  def branches = [:]
+  if (env.CI_NIGHTLY == 'true') {
+    branches['Stability'] = {
+      stage('Stability') {
+        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+          List ran = runStability()
+          env.STABILITY_RESULT = ran.every { results[it] == 'pass' } ? 'passing' : 'failing'
+        }
+      }
+    }
+  }
+  if (env.CI_MUTATION == 'true') {
+    branches['Mutation'] = {
+      stage('Mutation') {
+        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+          runMutation()
+        }
+      }
+    }
+  }
+  return branches
+}
+
+// Mutation in the build's mode: incremental (full when there is no plan to
+// reuse), full or diff.
+def runMutation() {
+  if (env.CI_MUTATION_MODE == 'incremental') {
+    def plan = mutationPlan()
+    if (plan.mode == 'incremental') {
+      describeMutation("mutation(incremental: ${plan.run} run, ${plan.reused} reused from #${env.CI_MUTATION_REF})")
+      runFullMutation(plan)
+    } else {
+      echo "incremental mutation runs in full: ${plan.reason}"
+      env.CI_MUTATION_MODE = 'full'
+      describeMutation("mutation(full) [${plan.reason}]")
+      runFullMutation(null)
+    }
+  } else if (env.CI_MUTATION_MODE == 'full') {
+    runFullMutation(null)
+  } else {
+    runDiffMutation()
+  }
 }
 
 // One mutation unit: ci/mutation.sh over lanes into its own outdir. Stryker's
@@ -1548,7 +1602,7 @@ def runFullMutation(Map plan) {
                 def dirs = selected.collect { 'ci-results/mutation-units/' + it.dir } + (plan == null ? [] : ['ci-results/mutation-ref'])
                 unitStep('ci/run.sh ci/mutation-merge.sh ci-results/mutation ci/quality.json ' + dirs.join(' '))
               }]
-  // No stage of its own: it runs inside the declarative Mutation stage, and its
+  // No stage of its own: it runs inside the map's Mutation stage, and its
   // catchError marks that stage red (a stage nested in it would take the mark
   // and leave the Mutation stage green).
   catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
@@ -1636,7 +1690,7 @@ pipeline {
     booleanParam(name: 'EXTENDED', defaultValue: false,
                  description: 'Extended CI: -race, fresh vulnerability databases, then the stability runs')
     booleanParam(name: 'MUTATION', defaultValue: false,
-                 description: 'Mutation testing in diff mode: only the lines changed since the merge base with main (on main: since HEAD~1), after Core (beside Stability if extended)')
+                 description: 'Mutation testing in diff mode: only the lines changed since the merge base with main (on main: since HEAD~1), in the map beside the shards')
     booleanParam(name: 'MUTATION_FULL', defaultValue: false,
                  description: 'Full mutation testing: a unit per lane of ci/quality.json and one for Stryker, side by side, and one gate (120-minute bound per unit), as the nightly build of main does on Sundays')
     choice(name: 'MUTATION_MODE', choices: ['incremental', 'full'],
@@ -1693,7 +1747,8 @@ pipeline {
             def before = publishBranches()
             before['Web UI'] = unitBranch(webUI)
             parallel before
-            // The map, and Quality once every unit of it has ended, pass or fail.
+            // The map, and Quality once every unit of it has ended, pass or
+            // fail, the extended lane's units included.
             waiting['Quality'] = 'the map to end'
             List mapped = runMap(readShardPlan(readTrusted('ci/shards.json')))
             waiting.remove('Quality')
@@ -1756,50 +1811,8 @@ pipeline {
                            gates != 0 ? gates : budgets != 0 ? budgets : same
                          }])
                 env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
-              }
-            }
-          }
-        }
-      }
-    }
-
-    stage('Stability and Mutation') {
-      parallel {
-        stage('Stability') {
-          when {
-            beforeAgent true
-            expression { env.CI_NIGHTLY == 'true' && currentBuild.currentResult != 'FAILURE' }
-          }
-          steps {
-            script {
-              List ran = runStability()
-              env.STABILITY_RESULT = ran.every { results[it] == 'pass' } ? 'passing' : 'failing'
-            }
-          }
-        }
-
-        stage('Mutation') {
-          when {
-            beforeAgent true
-            expression { env.CI_MUTATION == 'true' && currentBuild.currentResult != 'FAILURE' }
-          }
-          steps {
-            script {
-              if (env.CI_MUTATION_MODE == 'incremental') {
-                def plan = mutationPlan()
-                if (plan.mode == 'incremental') {
-                  describeMutation("mutation(incremental: ${plan.run} run, ${plan.reused} reused from #${env.CI_MUTATION_REF})")
-                  runFullMutation(plan)
-                } else {
-                  echo "incremental mutation runs in full: ${plan.reason}"
-                  env.CI_MUTATION_MODE = 'full'
-                  describeMutation("mutation(full) [${plan.reason}]")
-                  runFullMutation(null)
-                }
-              } else if (env.CI_MUTATION_MODE == 'full') {
-                runFullMutation(null)
-              } else {
-                runDiffMutation()
+                // Perf's condition: every lane, shard and gate passed.
+                env.CORE_RESULT = results['Quality'] == 'pass' && mapped.every { results[it] == 'pass' } ? 'passing' : 'failing'
               }
             }
           }
@@ -1810,7 +1823,7 @@ pipeline {
     stage('Perf') {
       when {
         beforeAgent true
-        expression { env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing' }
+        expression { env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing' && env.CORE_RESULT == 'passing' }
       }
       steps {
         script {

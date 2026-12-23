@@ -259,8 +259,8 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 	first := "go-01"
 	for name, doctored := range map[string]string{
 		"a shard left out": replaceOnce(t, jf, "  for (shard in plan.shards) {\n", "  for (shard in plan.shards.drop(1)) {\n"),
-		"a shard twice": replaceOnce(t, jf, "  def branches = [:]\n  units.each { u -> branches[u.name] = unitBranch(u) }\n  parallel branches\n",
-			"  def branches = [:]\n  units.each { u -> branches[u.name] = unitBranch(u) }\n  parallel branches\n  branches['"+first+"']()\n"),
+		"a shard twice": replaceOnce(t, jf, "  def branches = extendedBranches()\n  units.each { u -> branches[u.name] = unitBranch(u) }\n  parallel branches\n",
+			"  def branches = extendedBranches()\n  units.each { u -> branches[u.name] = unitBranch(u) }\n  parallel branches\n  branches['"+first+"']()\n"),
 		"docker shards on the whole pool":         replaceOnce(t, jf, "cls == 'docker' ? dockerLabel() : poolLabel()", "poolLabel()"),
 		"a pinned docker shard on any amd64 node": replaceOnce(t, jf, "cls == 'docker' ? '(' + label + ') && (' + amd64Label() + ')' : amd64Label()", "amd64Label()"),
 		"pinned members not read":                 replaceOnce(t, jf, "pinned << quoted[3]", "quoted.size()"),

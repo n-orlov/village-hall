@@ -16,6 +16,9 @@ import (
 	"strings"
 )
 
+// vitestProducer names the lane whose output the frontend gates read.
+const vitestProducer = "the Vitest lane (ci/shard.sh vitest; npm ci, then Vitest with coverage)"
+
 // webDir is the frontend project; the Node tools run from it.
 const webDir = "web"
 
@@ -67,7 +70,7 @@ func runNodeGate(name, script, advice string, args ...string) (bool, string, err
 func runCrapTSGate(configPath, outdir string) (bool, string, error) {
 	coverage := filepath.Join(webCoverageDir(outdir), "coverage-final.json")
 	if missing := missingInputs(coverage, filepath.Join(webDir, "node_modules", "eslint")); len(missing) > 0 {
-		return inputMissing("crap-ts", "ci/suite.sh (npm ci, then Vitest with coverage)", missing)
+		return inputMissing("crap-ts", vitestProducer, missing)
 	}
 	absCoverage, aerr := filepath.Abs(coverage)
 	absConfig, cerr := filepath.Abs(configPath)
@@ -120,7 +123,7 @@ func (m coverageMetric) percent() (float64, bool) {
 func runFrontendCoverageGate(summaryPath string, totalFloor, fileFloor float64) (bool, string, error) {
 	data, err := os.ReadFile(summaryPath) //nolint:gosec // G304: the gate's own input path
 	if err != nil {
-		return inputMissing("frontend-coverage", "ci/suite.sh (Vitest with coverage)", []string{summaryPath})
+		return inputMissing("frontend-coverage", vitestProducer, []string{summaryPath})
 	}
 	var rows map[string]coverageEntry
 	if err := json.Unmarshal(data, &rows); err != nil {
