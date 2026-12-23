@@ -322,7 +322,15 @@ not):
   `BOARD_CI_GOCACHE_TRY_LIMIT` seconds (default 120). It reads the entries of the
   standard packages the program imports (`database/sql`, `encoding/json`,
   `net/http/httptest`, `os/exec`, `testing`) and waits for a lock another process
-  holds on the cache.
+  holds on the cache;
+- `ci/gocache-check.sh` reads the whole cache, within the same limit again, and
+  finds no damaged output. The go command names an output by the SHA-256 of its
+  content but compares only its size when it uses one, so a node that lost power
+  can leave an output of the right size with other bytes in it, for a package of
+  the repository as well as for a standard one. The check compares the content. An
+  output whose size is not the recorded one, or that no entry records, is not
+  damage: another build is writing it, or was cut while it did, and the go command
+  builds it again.
 
 When the try fails, the shard goes on with a `GOCACHE` of its own, a directory
 inside its container that goes with it, and compiles from nothing there. One line
@@ -330,14 +338,18 @@ of its log says why:
 
     ci/shard.sh: not using the shared Go cache /go-cache/build (<why>): this shard's cache is <dir>, in its container
 
-where `<why>` is `it cannot be written to`, `the try did not end within 120 s` or
-`the try failed: <go's first line>`. The fallback removes and empties nothing: the
-shared cache and its volume stay as they were for whoever looks into it. The try
-reads what it builds from, not the whole cache: a damaged entry of one of the
-repository's own packages still fails the shard that needs it.
+where `<why>` is `it cannot be written to`, `the try did not end within 120 s`,
+`the try failed: <go's first line>`, `it is damaged: <count> damaged outputs, the
+first <file>` or `reading it did not end within 120 s`. The check reads about 1 GB
+a second on an amd64 node and the nightly holds a node's cache to 8 GB (below), so
+the last is for a workstation's cache that nobody trims: trim it, or give a longer
+limit. The fallback removes and empties nothing: the shared cache and its volume
+stay as they were for whoever looks into it, and each shard of that node goes on
+without it until the damaged outputs are gone.
 `ci/repocheck/gocachefallback_test.go` runs the container half with the real `go`
-against a sound cache, one that cannot be written to, one whose lock is held and
-one with damaged entries.
+against a sound cache, one that cannot be written to, one whose lock is held, one
+with damaged entries throughout and one where only the repository's own packages'
+are damaged.
 
 ## The second opinion
 

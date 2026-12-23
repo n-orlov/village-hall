@@ -36,10 +36,10 @@
 # fails.
 #
 # The shards of a node share one Go build cache. Before the tests, the container
-# half tries it: it must be writable, and a small program must build with it
-# within BOARD_CI_GOCACHE_TRY_LIMIT seconds (120). A shard whose try fails goes
-# on with a cache of its own inside the container, and leaves the shared one as
-# it is (R9).
+# half tries it: it must be writable, a small program must build with it, and
+# ci/gocache-check.sh must find no damaged output in it, each of the two within
+# BOARD_CI_GOCACHE_TRY_LIMIT seconds (120). A shard whose try fails goes on with a
+# cache of its own inside the container, and leaves the shared one as it is (R9).
 #
 # The shard's container is limited so that two shards of its class fit on the
 # smallest node the class may use: 2500m of memory for a light shard (a 6 GB
@@ -339,8 +339,10 @@ cache_writable() {
 # try_go_cache: a shard goes on without a shared Go cache it finds locked or
 # damaged. The try builds a program of its own, so that something is written,
 # from standard packages the tests use, which are read from the cache. A lock
-# that another process holds makes the go command wait: the limit ends that.
-# Nothing of the shared cache is removed.
+# that another process holds makes the go command wait: the limit ends that. The
+# build reads a part of the cache, so ci/gocache-check.sh then reads all of it:
+# the damaged output may be one of the repository's own packages. Nothing of the
+# shared cache is removed.
 try_go_cache() {
     shared=${GOCACHE:-}
     case "$shared" in
@@ -362,6 +364,15 @@ try_go_cache() {
             *) why="the try failed: $(grep -v '^#' "$trial/log" | head -n 1)" ;;
         esac
         rm -rf "$trial"
+        if [ -z "$why" ]; then
+            checked=0
+            damage=$(timeout -k 10 "$go_cache_try_limit" ci/gocache-check.sh "$shared" 2>&1) || checked=$?
+            case "$checked" in
+                0) ;;
+                124 | 137) why="reading it did not end within $go_cache_try_limit s" ;;
+                *) why="it is damaged: $(printf '%s\n' "$damage" | head -n 1)" ;;
+            esac
+        fi
     fi
     [ -n "$why" ] || return 0
     GOCACHE=$(mktemp -d "${TMPDIR:-/tmp}/gocache.XXXXXX") || return 1
