@@ -1,5 +1,6 @@
 // Runs the Jenkinsfile's own untilSuperseded, isSuperseded and what they call,
-// with stub pipeline steps, over the builds of supersede_test.go, and prints one
+// and the script of its post { cleanup } (the notification), with stub pipeline
+// steps, over the builds of supersede_test.go, and prints one
 // JSON result per build and Jenkinsfile. Arguments: the directory holding
 // scenarios.json and the Jenkinsfiles it names. Groovy 2.4, as on the Jenkins
 // controller.
@@ -33,19 +34,24 @@ def started = { String kind -> def b = buildClass.newInstance(); b.causes = kind
 
 input.jenkinsfiles.each { file ->
   def source = new File(dir, file).text
-  source = source.substring(0, source.indexOf('\npipeline {'))
+  def cleanupStart = '\n    cleanup {\n      script {\n'
+  int from = source.indexOf(cleanupStart) + cleanupStart.length()
+  assert from > cleanupStart.length(): "${file}: no cleanup block"
+  String cleanup = source.substring(from, source.indexOf('\n      }\n    }\n', from))
+  source = (source.substring(0, source.indexOf('\npipeline {')) + "\ndef cleanupBlock() {\n${cleanup}\n}\n")
                  .replace("@Library('homelab') _", '')
                  .replaceAll('@NonCPS\n', '')
   def pipeline = new GroovyShell(loader).parse(source).getClass()
   input.scenarios.each { sc ->
     def build = started(sc.build)
     // The newer builds of the branch, in order; they exist from the start
-    // (the build waited for its turn) or appear while its Core phase runs.
+    // (when: before) or appear while the phase runs (during) or right after
+    // it, as its watch stops waiting (after).
     def newer = sc.newer.collect(started)
     for (int i = 1; i < newer.size(); i++) {
       newer[i - 1].nextBuild = newer[i]
     }
-    if (sc.waited && newer) {
+    if (sc.when == 'before' && newer) {
       build.nextBuild = newer[0]
     }
     boolean ran = false
@@ -53,12 +59,31 @@ input.jenkinsfiles.each { file ->
     String error = null
     def script = pipeline.newInstance()
     def binding = new Binding()
+    // The phase's work: Core's, or the sending of the notification.
+    def work = {
+      ran = true
+      if (sc.when == 'during' && newer) {
+        build.nextBuild = newer[0]
+      }
+      try {
+        // Long enough for the watch to see a newer build many times over.
+        Thread.sleep(sc.stops && sc.when == 'during' ? 5000 : 200)
+      } catch (InterruptedException e) {
+        cut = true
+        throw e
+      }
+    }
     [
-      params: sc.params, currentBuild: build, env: [:], echo: { },
+      params: sc.params, currentBuild: build, env: [WORKSPACE: '/w'], echo: { },
+      timeout: { Map m, Closure c -> c() }, node: { String label, Closure c -> c() },
+      cleanWs: { Map m -> }, dir: { String d, Closure c -> }, notifyTelegram: { Map m -> work() },
       error: { String s -> throw new RuntimeException(s) },
       waitUntil: { Map m, Closure c ->
         while (!c()) {
           Thread.sleep(10)
+        }
+        if (sc.when == 'after' && newer) {
+          build.nextBuild = newer[0]
         }
       },
       // Branches side by side; failFast interrupts the others at the first failure.
@@ -89,18 +114,10 @@ input.jenkinsfiles.each { file ->
     script.binding = binding
     script.run()
     try {
-      script.untilSuperseded {
-        ran = true
-        if (!sc.waited && newer) {
-          build.nextBuild = newer[0]
-        }
-        try {
-          // Long enough for the watch to see a newer build many times over.
-          Thread.sleep(sc.stops ? 5000 : 200)
-        } catch (InterruptedException e) {
-          cut = true
-          throw e
-        }
+      if (sc.phase == 'notification') {
+        script.cleanupBlock()
+      } else {
+        script.untilSuperseded(work)
       }
     } catch (Throwable e) {
       error = e.message ?: e.toString()

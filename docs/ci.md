@@ -1509,7 +1509,7 @@ declares the README badges, adds the build page summary line, and archives
 `ci-results/` (the gremlins reports in `ci-results/mutation/` and the CycloneDX
 SBOMs `ci-results/*.cdx.json` included). A fully green `main` build (checked in `post { always }`: `SUCCESS`, so an
 UNSTABLE or failed build never qualifies) archives `ci-results/release-candidate.json`. `notifyTelegram` runs
-last, in `post { cleanup }`.
+last, in `post { cleanup }`; a superseded build sends no notification.
 
 - **Build page summary line** (badge plugin `addSummary`): pass/fail/skip/flaky
   counts and unit coverage, with links to the Allure and CI summary reports.
@@ -1523,21 +1523,23 @@ last, in `post { cleanup }`.
   `https://jenkins.wisent-owl.ts.net/job/village-hall/job/ci/job/main/`.
 
 **One build of a branch at a time.** Every build takes its branch's turn, the Lockable Resources
-lock `village-hall-ci/<job name>` (the pipeline's `lock` option), and holds it until its report is
-done. A build started while another one of the branch runs, main's nightly (the timer) too, waits for
+lock `village-hall-ci/<job name>` (the pipeline's `lock` option), and holds it until it ends, its
+notification sent. A build started while another one of the branch runs, main's nightly (the timer) too, waits for
 that one to end, then runs, and aborts nothing. The wait is not part of the outer limit: the `lock`
 option is listed before the `timeout`, and the limit counts from the turn (`turnTaken`).
 
 **A newer push supersedes the older push build.** The older build ends ABORTED. It is a push build
 (`supersedable()`: a branch push event or branch indexing, no timer cause, and `EXTENDED`, `MUTATION`
-and `MUTATION_FULL` all false) that stops itself: beside its Core phase, the only phase a push build
-runs, and beside its report, it looks every few seconds (at most 15) for a newer push build of its
-branch (`untilSuperseded`, `newerPushBuild`), and the watch's `failFast` interrupts it. One that was
+and `MUTATION_FULL` all false) that stops itself: beside each thing it does, its Core phase (the only
+phase a push build runs), its report and its notification, it looks every few seconds (at most 15) for
+a newer push build of its branch (`untilSuperseded`, `newerPushBuild`), and the watch's `failFast`
+interrupts it. Each watch looks once more when the work beside it is done, so the last look is the
+build's last step, and a push at any point of the build ends it ABORTED, also after its tests and its
+report passed. One that was
 waiting for its turn when the newer push came ends ABORTED as soon as it gets the turn, having run
 nothing. Nothing else stops a running build: a nightly, a parameterized build and a build started by
 hand stop no other build, a push stops neither a nightly nor a parameterized build, and a newer build
-that is not a push build stops nothing. A build past its report, sending its notification, has
-finished its work and keeps its result.
+that is not a push build stops nothing.
 The job does not use `disableConcurrentBuilds`: its `abortPrevious` is set by the running build and
 applies to any newer one, so a nightly aborted the push build it should have waited for. Nor the
 `milestone` step, which also stops older builds that pass no milestone.
@@ -1550,13 +1552,13 @@ attempt is retried), an attempt it cut short is neither rerun nor judged, no oth
 further node (`stopSuperseded`), and the watch, the attempt that sees it, or `post { always }`, sets
 the result ABORTED (`endSuperseded`; ABORTED is the worst result, so nothing that runs after it lowers
 it, and the build's description says "superseded by a newer build of this branch"). Each attempt's
-`finally` removes its containers by the attempt id; the superseded build then skips the report, so it
-ends at once and gives up its turn and executors to the newer build, which reports the branch. A
-report takes the Allure history from the newest completed build that is neither ABORTED nor NOT_BUILT
+`finally` removes its containers by the attempt id; the superseded build then skips the report and the
+notification, so it ends at once and gives up its turn and executors to the newer build, which reports
+the branch and notifies. A report takes the Allure history from the newest completed build that is neither ABORTED nor NOT_BUILT
 (`historyBuild`), so a superseded build does not break it. The pipeline never reads the
 interruption's result: the script sandbox refuses `FlowInterruptedException.getResult`.
 `ci/repocheck/supersede_test.go` pins the turn and the ABORTED end against doctored copies, and runs
-the Jenkinsfile's own functions under Groovy over who stops whom.
+the Jenkinsfile's own functions and its `cleanup` block under Groovy over who stops whom, and when.
 
 `ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Stability and
 Mutation side by side, then Perf, with the map's lanes and Quality after the map; the Perf unit (30 minutes, after the stability and mutation units, `perf.json` archived); the job shape (`agent none`, the three

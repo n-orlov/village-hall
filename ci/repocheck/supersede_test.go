@@ -23,8 +23,8 @@ const turnLock = "\n    lock(resource: \"village-hall-ci/${env.JOB_NAME}\")\n"
 // the wait), and nothing else stops a running build: no
 // disableConcurrentBuilds, whose abortPrevious the running build sets and any
 // newer build, the timer's too, then applies, and no milestone, which stops
-// older builds that pass none, the nightly among them. A push build's Core phase
-// and report run inside untilSuperseded, and a superseded build ends ABORTED
+// older builds that pass none, the nightly among them. A push build's Core phase,
+// report and notification run inside untilSuperseded, and a superseded build ends ABORTED
 // (supersededEndProblems).
 func supersedeProblems(jf string) []string {
 	var problems []string
@@ -52,6 +52,11 @@ func supersedeProblems(jf string) []string {
 	report := strings.Index(post, "\n        untilSuperseded {\n          try {\n            timeout(time: 30, unit: 'MINUTES') {\n")
 	if report < 0 || report > strings.Index(post, "node(amd64Label())") {
 		problems = append(problems, "the report does not run inside untilSuperseded")
+	}
+	_, cleanup, _ := strings.Cut(post, "\n    cleanup {\n      script {\n")
+	notify := strings.Index(cleanup, "\n        untilSuperseded {\n          // agent none")
+	if notify < 0 || notify > strings.Index(cleanup, "node(amd64Label())") || !strings.HasSuffix(strings.TrimRight(cleanup, "\n"), "\n          }\n        }\n      }\n    }\n  }\n}") {
+		problems = append(problems, "the notification, the build's last work, does not run inside untilSuperseded")
 	}
 	return append(problems, supersededEndProblems(jf)...)
 }
@@ -164,6 +169,7 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 		"a milestone":                    replaceOnce(t, jf, "          turnTaken = nowMs()\n", "          turnTaken = nowMs()\n          milestone(1)\n"),
 		"the turn not noted":             replaceOnce(t, jf, "          turnTaken = nowMs()\n", ""),
 		"the report not watched":         replaceOnce(t, jf, "        untilSuperseded {\n          try {", "        script {\n          try {"),
+		"the notification not watched":   replaceOnce(t, jf, "        untilSuperseded {\n          // agent none", "        script {\n          // agent none"),
 		"Core not watched":               replaceOnce(t, jf, "          untilSuperseded {\n", "          script {\n"),
 		"a superseded attempt retried":   replaceOnce(t, jf, "    if (supersededBy(e) || outerLimitReached()) {", "    if (outerLimitReached()) {"),
 		"the cause not recognised":       replaceOnce(t, jf, "    supersedeSeen = true\n  }\n  return isSuperseded()", "  }\n  return isSuperseded()"),
@@ -189,14 +195,17 @@ func TestJenkinsfileSupersedesOlderPushBuilds(t *testing.T) {
 
 // supersedeScenario is one build of a branch: how it was started (push,
 // indexing, timer or user), its parameters and how the newer builds of the
-// branch were. Waited: they are there before its Core phase starts; else they
-// appear while it runs. Stops: a push build's newer push build is among them.
+// branch were. Phase: the work the newer builds meet, core or notification (the
+// script of post { cleanup }). When: they are there before that work starts,
+// appear during it, or after it, once its watch stopped waiting. Stops: a push
+// build's newer push build is among them.
 type supersedeScenario struct {
 	Name   string          `json:"name"`
 	Build  string          `json:"build"`
 	Params map[string]bool `json:"params"`
 	Newer  []string        `json:"newer"`
-	Waited bool            `json:"waited"`
+	Phase  string          `json:"phase"`
+	When   string          `json:"when"`
 	Stops  bool            `json:"stops"`
 }
 
@@ -214,19 +223,28 @@ var supersedeScenarios = []supersedeScenario{
 	{Name: "push, then a push", Build: "push", Newer: []string{"push"}, Stops: true},
 	{Name: "push, then the branch indexed", Build: "push", Newer: []string{"indexing"}, Stops: true},
 	{Name: "indexed, then a push", Build: "indexing", Newer: []string{"push"}, Stops: true},
-	{Name: "a push already there at the turn", Build: "push", Newer: []string{"push"}, Waited: true, Stops: true},
+	{Name: "a push already there at the turn", Build: "push", Newer: []string{"push"}, When: "before", Stops: true},
 	{Name: "the nightly and then a push", Build: "push", Newer: []string{"timer", "push"}, Stops: true},
 	{Name: "push alone", Build: "push"},
 	{Name: "push, then the nightly", Build: "push", Newer: []string{"timer"}},
-	{Name: "push, the nightly there at the turn", Build: "push", Newer: []string{"timer"}, Waited: true},
+	{Name: "push, the nightly there at the turn", Build: "push", Newer: []string{"timer"}, When: "before"},
 	{Name: "push, then a build by hand", Build: "push", Newer: []string{"user"}},
 	{Name: "nightly, then a push", Build: "timer", Newer: []string{"push"}},
-	{Name: "nightly, a push there at the turn", Build: "timer", Newer: []string{"push"}, Waited: true},
+	{Name: "nightly, a push there at the turn", Build: "timer", Newer: []string{"push"}, When: "before"},
 	{Name: "EXTENDED, then a push", Build: "user", Params: map[string]bool{"EXTENDED": true}, Newer: []string{"push"}},
 	{Name: "MUTATION, then a push", Build: "user", Params: map[string]bool{"MUTATION": true}, Newer: []string{"push"}},
 	{Name: "MUTATION_FULL, then a push", Build: "user", Params: map[string]bool{"MUTATION_FULL": true}, Newer: []string{"push"}},
 	{Name: "parameterized push cause, then a push", Build: "push", Params: map[string]bool{"EXTENDED": true}, Newer: []string{"push"}},
 	{Name: "by hand, then a push", Build: "user", Newer: []string{"push"}},
+	{Name: "a push as Core ends", Build: "push", Newer: []string{"push"}, When: "after", Stops: true},
+	{Name: "the nightly as Core ends", Build: "push", Newer: []string{"timer"}, When: "after"},
+	{Name: "a push during the notification", Phase: "notification", Build: "push", Newer: []string{"push"}, Stops: true},
+	{Name: "a push before the notification", Phase: "notification", Build: "push", Newer: []string{"push"}, When: "before", Stops: true},
+	{Name: "a push as the notification ends", Phase: "notification", Build: "push", Newer: []string{"push"}, When: "after", Stops: true},
+	{Name: "the nightly during the notification", Phase: "notification", Build: "push", Newer: []string{"timer"}},
+	{Name: "a push during the nightly's notification", Phase: "notification", Build: "timer", Newer: []string{"push"}},
+	{Name: "a push during EXTENDED's notification", Phase: "notification", Build: "user", Params: map[string]bool{"EXTENDED": true}, Newer: []string{"push"}},
+	{Name: "the notification alone", Phase: "notification", Build: "push"},
 }
 
 // supersedeRuns runs testdata/supersede.groovy over the given Jenkinsfiles and
@@ -247,6 +265,12 @@ func supersedeRuns(t *testing.T, jenkinsfiles map[string]string) map[string]map[
 		}
 		if scenarios[i].Newer == nil {
 			scenarios[i].Newer = []string{}
+		}
+		if scenarios[i].Phase == "" {
+			scenarios[i].Phase = "core"
+		}
+		if scenarios[i].When == "" {
+			scenarios[i].When = "during"
 		}
 	}
 	in, err := json.Marshal(map[string]any{"jenkinsfiles": names, "scenarios": scenarios})
@@ -284,19 +308,21 @@ func supersedeRuns(t *testing.T, jenkinsfiles map[string]string) map[string]map[
 	return runs
 }
 
-// supersedeRunProblems: a build that stops is cut short (or runs nothing when
-// the newer push build was there at its turn) and ends ABORTED; every other
-// build runs its Core phase to the end, unmarked.
+// supersedeRunProblems: a build that stops is cut short (or starts nothing when
+// the newer push build was there before, or has nothing left to cut when it came
+// after) and ends ABORTED; every other build runs its work to the end, unmarked.
 func supersedeRunProblems(runs map[string]supersedeRun) []string {
 	var problems []string
 	for _, sc := range supersedeScenarios {
 		r := runs[sc.Name]
 		ended := r.Result != nil && *r.Result == "ABORTED" && r.Superseded && r.Error != nil
 		switch {
-		case sc.Stops && sc.Waited && (r.Ran || !ended):
+		case sc.Stops && sc.When == "before" && (r.Ran || !ended):
 			problems = append(problems, sc.Name+": want no work and ABORTED")
-		case sc.Stops && !sc.Waited && (!r.Cut || !ended):
-			problems = append(problems, sc.Name+": want the Core phase cut short and ABORTED")
+		case sc.Stops && sc.When == "after" && (!r.Ran || r.Cut || !ended):
+			problems = append(problems, sc.Name+": want the work done and ABORTED")
+		case sc.Stops && sc.When == "" && (!r.Cut || !ended):
+			problems = append(problems, sc.Name+": want the work cut short and ABORTED")
 		case !sc.Stops && (!r.Ran || r.Cut || r.Result != nil || r.Superseded || r.Error != nil):
 			problems = append(problems, sc.Name+": want the build run to its end, unstopped")
 		}
@@ -313,7 +339,9 @@ func TestANewerPushBuildStopsAPushBuildOnly(t *testing.T) {
 		"any-build-stopped":       replaceOnce(t, jf, "return startedByPush(currentBuild) && !parameterized", "return true"),
 		"parameterized-stopped":   replaceOnce(t, jf, "return startedByPush(currentBuild) && !parameterized", "return startedByPush(currentBuild)"),
 		"only-the-next-looked-at": replaceOnce(t, jf, "b != null; b = b.nextBuild) {", "b != null; b = null) {"),
-		"never-watched":           replaceOnce(t, jf, "waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done || isSuperseded() }", "waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done }"),
+		"notification-unwatched":  replaceOnce(t, jf, "        untilSuperseded {\n          // agent none", "        timeout(time: 10) {\n          // agent none"),
+		"no-last-look":            replaceOnce(t, jf, "done || isSuperseded() }\n      if (isSuperseded()) {", "done || isSuperseded() }\n      if (!done) {"),
+		"never-watched":           replaceOnce(t, jf, "waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done || isSuperseded() }\n      if (isSuperseded()) {", "waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done }\n      if (false) {"),
 	}
 	all := map[string]string{"committed": jf}
 	for name, text := range doctored {

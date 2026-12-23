@@ -56,21 +56,24 @@
 // Superseded builds (R4, R8): a branch runs one build at a time, and a newer
 // push build of it stops the older push build. Every build takes the branch's
 // turn, a lock named after the job (the pipeline's lock option, listed before
-// the outer limit so the wait is no part of it), and holds it until its report
-// is done. So a build started while another one of the branch runs, the nightly
-// (the timer) too, waits for that one to end and aborts nothing.
+// the outer limit so the wait is no part of it), and holds it until it ends,
+// its notification sent. So a build started while another one of the branch
+// runs, the nightly (the timer) too, waits for that one to end and aborts
+// nothing.
 // disableConcurrentBuilds is not used: under its abortPrevious, which only the
 // running build can set, any newer build stops the running one, the nightly as
 // well. Instead a push build (supersedable(): a branch push event or branch
 // indexing, no timer, and EXTENDED, MUTATION and MUTATION_FULL all false)
-// watches for a newer push build of its branch (newerPushBuild()) beside its
-// Core phase, the only phase it runs, and beside its report, and stops itself
-// (untilSuperseded()); one
+// watches for a newer push build of its branch (newerPushBuild()) beside each
+// thing it does, its Core phase (the only phase it runs), its report and its
+// notification, and stops itself (untilSuperseded()); each watch looks once
+// more when its work is done, so the last look is the build's last step. One
 // that already has a newer push build when its turn comes does no work. A
 // nightly, a parameterized build and a build started by hand stop nothing, and
 // a push stops neither a nightly nor a parameterized build. A superseded build
 // ends ABORTED, not FAILURE or NOT_BUILT: the watch's failFast interrupts the
-// phase or the report, isSuperseded() knows why and remembers it for the rest of the build.
+// work beside it, isSuperseded() knows why and remembers it for the rest of the
+// build.
 // endStatus() lets the stop propagate, so no unit retries it, and no attempt it
 // cut short is rerun or judged. The units run side by side, so one may see the
 // stop while another judges a failed try, reads the online nodes or has not
@@ -79,10 +82,11 @@
 // post { always } sets ABORTED (endSuperseded(): the worst result, so nothing
 // later lowers it, and the description says superseded). Every attempt's
 // finally removes its containers by the attempt id, and a superseded build
-// skips the report, so it ends at once and gives up its turn and executors; the
-// next report takes the Allure history from the newest build that is neither
-// ABORTED nor NOT_BUILT (historyBuild()). Nothing reads the interruption's
-// result, which the script sandbox refuses.
+// skips the report and the notification (the newer build has its own), so it
+// ends at once and gives up its turn and executors; the next report takes the
+// Allure history from the newest build that is neither ABORTED nor NOT_BUILT
+// (historyBuild()). Nothing reads the interruption's result, which the script
+// sandbox refuses.
 // Each try reports node, queue time and run time; the build page gets a
 // per-unit timing table (ci-results/distributed/timing.md).
 //
@@ -343,10 +347,11 @@ boolean newerPushBuild() {
   return false
 }
 
-// Runs body, a build's Core phase or its report, and in a push build stops it
-// once a newer push build of the branch exists (R4): a watch beside it, whose
-// failFast interrupts it. A build superseded while it waited for its turn runs
-// nothing.
+// Runs body, a build's Core phase, its report or its notification, and in a push
+// build stops it once a newer push build of the branch exists (R4): a watch
+// beside it, whose failFast interrupts it. The watch looks once more after body
+// ended, for a newer push since its last look. A build superseded before body
+// starts, while it waited for its turn say, does not run it.
 def untilSuperseded(Closure body) {
   if (!supersedable()) {
     body()
@@ -369,7 +374,7 @@ def untilSuperseded(Closure body) {
     },
     'Newer push': {
       waitUntil(initialRecurrencePeriod: 15000, quiet: true) { done || isSuperseded() }
-      if (!done) {
+      if (isSuperseded()) {
         endSuperseded()
         error(stopped)
       }
@@ -1905,21 +1910,25 @@ exit $rc
     cleanup {
       script {
         def watched = env.BRANCH_NAME == 'main' || env.CI_NIGHTLY == 'true' || env.CI_MUTATION == 'true'
-        // agent none: notifyTelegram's sh needs a workspace.
-        try {
-          timeout(time: 10, unit: 'MINUTES') {
-            node(amd64Label()) {
-              try {
-                notifyTelegram(notifyOn: 'ALL', silent: watched ? null : true,
-                               extra: 'distributed' + (env.CI_NIGHTLY == 'true' ? ', extended lane' : '') +
-                                      (env.CI_MUTATION == 'true' ? ", mutation(${env.CI_MUTATION_MODE})" : ''))
-              } finally {
-                wipeWorkspace()
+        // A newer push build stops a push build's notification too, the last
+        // thing it does, and a build superseded before it sends none.
+        untilSuperseded {
+          // agent none: notifyTelegram's sh needs a workspace.
+          try {
+            timeout(time: 10, unit: 'MINUTES') {
+              node(amd64Label()) {
+                try {
+                  notifyTelegram(notifyOn: 'ALL', silent: watched ? null : true,
+                                 extra: 'distributed' + (env.CI_NIGHTLY == 'true' ? ', extended lane' : '') +
+                                        (env.CI_MUTATION == 'true' ? ", mutation(${env.CI_MUTATION_MODE})" : ''))
+                } finally {
+                  wipeWorkspace()
+                }
               }
             }
+          } catch (Throwable e) {
+            echo "notifyTelegram: no node: ${e}"
           }
-        } catch (Throwable e) {
-          echo "notifyTelegram: no node: ${e}"
         }
       }
     }
