@@ -13,12 +13,12 @@
 //
 // Bounds (R5). A unit's bound starts when its node starts it; time queued for
 // a node is not part of it, is not a failure and uses no try. By kind
-// (BOUND_MINUTES): a test shard 20 minutes, a Stability run 60, a Go mutation
-// unit 120; every other lane keeps the minutes it declares below. A push build
+// (BOUND_MINUTES): a test shard 20 minutes, a Stability run 60, a mutation unit
+// (Go or Stryker) 120; every other lane keeps the minutes it declares below. A push build
 // has an outer limit of 3 hours, an extended one (the nightly timer, or
 // EXTENDED, MUTATION or MUTATION_FULL) of 300 minutes; a build that reaches it
 // names the units still waiting in its description. Go's own test alarm in a
-// shard (ci/shard.sh, 25 minutes, 40 with -race) is longer than the shard
+// shard (ci/shard.sh, 25 minutes, 40 for a go shard with -race) is longer than the shard
 // bound, so a slow node ends as a timed-out shard that moves, not as a failed
 // test.
 //
@@ -234,8 +234,8 @@
 //        vulnerability databases to Core.
 //      - Mutation (MUTATION, MUTATION_FULL, or the nightly of main: the
 //        timer, or EXTENDED=true on main), in one of three modes:
-//        - full (MUTATION_FULL=true, MUTATION_MODE=full, Sunday's nightly,
-//          or a nightly that cannot be incremental): one unit for each lane
+//        - full (MUTATION_FULL=true, a nightly with MUTATION_MODE=full, the
+//          timer's on a Sunday, or a nightly that cannot be incremental): one unit for each lane
 //          of ci/quality.json's mutation_go.lanes and one for Stryker
 //          (FULL_MUTATION below), each ci/mutation.sh into its own outdir,
 //          every lane in exactly one unit; then the Mutation gate unit merges
@@ -258,14 +258,14 @@
 //          (a unit with nothing stale is skipped), Stryker runs only when
 //          web/ changed, and the gate merges the units' reports with the
 //          reused ones, so every package is still judged exactly once. Full
-//          instead on Sunday's nightly, with no reference, or when a shared
+//          instead in the timer's nightly on a Sunday, with no reference, or when a shared
 //          input changed (go.mod, go.sum, the CI image, the scripts that run
 //          gremlins, mutation_go's packages, scopes or parts). The build's
 //          description says mutation(incremental: N run, M reused from #K).
 //        - diff (MUTATION=true on any other build): only the lines changed
-//          since a base, in two units (DIFF_MUTATION), every Go lane on any
-//          pool node and Stryker on amd64, then the Mutation gate unit, each
-//          bound at 120 minutes (minutes when few packages
+//          since a base, in two units (DIFF_MUTATION), each bound at 120
+//          minutes: one that runs all the Go packages (lane go) on any pool
+//          node and Stryker on amd64, then the Mutation gate unit (minutes when few packages
 //          changed; a changed internal/server still pays its covered suite
 //          run once). A branch or PR build diffs against the merge base with
 //          its target (origin/main, or CHANGE_TARGET), fetched into the
@@ -357,8 +357,8 @@ import groovy.transform.Field
   [name: 'Mutation cli-core', dir: 'cli-core', lanes: 'cli-core'],
   [name: 'Mutation Stryker', dir: 'stryker', lanes: 'stryker'],
 ]
-// Diff mode's units: the changed lines of every Go lane on any pool node, and
-// Stryker on amd64.
+// Diff mode's two units: the changed lines of all the Go packages in one, on any
+// pool node, and Stryker on amd64.
 @Field final List DIFF_MUTATION = [
   [name: 'Mutation diff', dir: 'diff', lanes: 'go'],
   [name: 'Mutation diff Stryker', dir: 'diff-stryker', lanes: 'stryker'],

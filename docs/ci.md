@@ -1065,14 +1065,14 @@ variables with defaults:
 | setting | default | what it names |
 | --- | --- | --- |
 | `BOARD_CI_POOL_LABEL` | `village-hall-test && docker` | the pool |
-| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the extended lane's Stryker unit), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
+| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the Stryker unit, Mutation plan and Mutation gate), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
 | `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish, and with the docker label Perf |
 | `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Two builds lane, and with the arm64 label Perf (`(<arm64 label>) && (<docker label>)`, `perfLabel()`): the pool's nodes of 8 GB or more |
 
 **Bounds.** A unit's bound starts when its node starts it. Time queued for a node
 is not part of it, is not a failure and uses no try; there is no queue cap. By
-kind (`BOUND_MINUTES`): a test shard 20 minutes, a Stability run 60, a Go
-mutation unit 120. Every other lane keeps the minutes its entry declares. A build
+kind (`BOUND_MINUTES`): a test shard 20 minutes, a Stability run 60, a
+mutation unit (Go or Stryker) 120. Every other lane keeps the minutes its entry declares. A build
 that reaches its outer limit (3 hours for a push build, 300 minutes for the
 nightly timer, `EXTENDED`, `MUTATION` or `MUTATION_FULL`) ends `FAILURE`, with
 `cause: timeout`, and its description names what was still waiting: `outer limit
@@ -1081,7 +1081,7 @@ Core and Perf (`withinOuterLimit`); the report and the notification of such a
 build run after it, under bounds of their own (30 and 10 minutes). It is no
 `timeout` option of the pipeline: Jenkins ends such a build `ABORTED`, and stops
 its report with it. Go's test alarm in a shard (25 minutes,
-40 with `-race`; "Running one shard") is longer than the shard bound, so a slow
+40 for a `go` shard with `-race`; "Running one shard") is longer than the shard bound, so a slow
 node ends as a timed-out shard, which moves, and not as a failed test.
 
 **Retries.** A try that did not pass is judged by `ci/attempt-class.sh` and the
@@ -1570,10 +1570,11 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
       under Groovy over these cases.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
-  - *diff* (`MUTATION=true`): only the lines changed since a base
+  - *diff* (`MUTATION=true` in a build that is neither full nor the nightly of
+    `main`): only the lines changed since a base
     (`BOARD_MUTATION_DIFF=<base>`), in two units side by side, each bound at 120
-    minutes: `Mutation diff`, every Go lane (`ci/mutation.sh`'s lane `go`) on any
-    pool node, and `Mutation diff Stryker` (lane `stryker`) on amd64; then the
+    minutes: `Mutation diff`, one unit that runs all the Go packages
+    (`ci/mutation.sh`'s lane `go`) on any pool node, and `Mutation diff Stryker` (lane `stryker`) on amd64; then the
     Mutation gate unit, `ci/mutation-merge.sh`, judges both with
     `ci/mutationgate -diff`. The base is the merge base
     with `origin/<CHANGE_TARGET, or main>` (fetched into the workspace first,
@@ -1582,8 +1583,8 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     mutant passes; one with mutants keeps the 80 efficacy floor; Stryker runs
     only if `web/src/lib` changed (its unit otherwise says `stryker: unchanged`,
     which the gate reports as `not run`; a Stryker unit that left no verdict fails).
-  - *full* (`MUTATION_FULL=true`, `MUTATION_MODE=full`, Sunday's nightly, or a
-    nightly that cannot be incremental): one unit for each lane of
+  - *full* (`MUTATION_FULL=true`, a nightly of `main` with `MUTATION_MODE=full`,
+    the timer's nightly on a Sunday, or a nightly that cannot be incremental): one unit for each lane of
     `mutation_go.lanes` and one for Stryker (`FULL_MUTATION` in the
     Jenkinsfile), each `ci/run.sh ci/mutation.sh
     ci-results/mutation-units/<lane> ci/quality.json <lane>` into its own outdir;
@@ -1649,7 +1650,7 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     go stale together. Stryker runs again only when `web/` changed. The gate
     then merges the units' reports with the reused ones
     (`ci-results/mutation-ref`), so every package is judged exactly once by
-    this build's thresholds. It runs full instead on Sunday's nightly, with no
+    this build's thresholds. It runs full instead in the timer's nightly on a Sunday, with no
     reference, when the plan fails, or when a shared input changed (`go.mod`,
     `go.sum`, `ci/Dockerfile`, `ci/run.sh`, `ci/mutation.sh`, or
     `mutation_go`'s packages, scopes or parts). The build's description says
@@ -1657,8 +1658,9 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     [<reason>]` when it fell back.
 
 A red Web UI, lane, shard, Quality, Stability, Perf or Mutation unit
-fails the build. Within a phase the other units still finish, and a later phase
-does not start after a failure.
+fails the build. The other units of the map still finish, and Quality still runs;
+Perf does not start after a failure of a lane, a shard, Quality or a Stability
+unit, and does after one of mutation alone.
 
 **Allure smoke.** `features/allure_formatter_test.go` is Village Hall's Godog formatter
 for Allure 2 (selected by `BOARD_GODOG_ALLURE=<absolute results dir>`, which
@@ -1744,7 +1746,7 @@ belongs to the release job ("Release", below).
 **Reports.** `post { always }` publishes the JUnit, Allure and CI summary reports,
 declares the README badges, adds the build page summary line, and archives
 `ci-results/` (the gremlins reports in `ci-results/mutation/` and the CycloneDX
-SBOMs `ci-results/*.cdx.json` included). A fully green `main` build (checked in `post { always }`: `SUCCESS`, so an
+SBOMs `ci-results/*.cdx.json` included). A fully green `main` build (checked in `post { always }`: `SUCCESS`, so a
 failed or aborted build never qualifies) archives `ci-results/release-candidate.json`. `notifyTelegram` runs
 last, in `post { cleanup }`; a superseded build sends no notification.
 
@@ -1784,7 +1786,7 @@ applies to any newer one, so a nightly aborted the push build it should have wai
 A superseded build ends ABORTED, not FAILURE or NOT_BUILT. The pipeline knows the stop by a newer
 push build existing (`isSuperseded`) or by Jenkins' `CancelledCause` ("Superseded by #N", a job that
 still carries the old option). Whichever is seen first is remembered for the rest of the build, so a
-newer build that can no longer be read later changes nothing. `classify` lets it propagate (no
+newer build that can no longer be read later changes nothing. `endStatus` lets it propagate (no
 attempt is retried), an attempt it cut short is neither rerun nor judged, no other unit asks for a
 further node (`stopSuperseded`), and the watch, the attempt that sees it, or `post { always }`, sets
 the result ABORTED (`endSuperseded`; ABORTED is the worst result, so nothing that runs after it lowers
