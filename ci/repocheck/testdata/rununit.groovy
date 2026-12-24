@@ -167,7 +167,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
         }
         return out
       }
-      if (s.contains('docker ps -aq')) {
+      if (s.contains('ci/cleanup-containers.sh')) {
         cleanupStep('containers')
       }
       if (s.contains('unit-cut-')) {

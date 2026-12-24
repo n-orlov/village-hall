@@ -127,7 +127,7 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 		started[u.Name] = append(started[u.Name], u)
 		order = append(order, u.Name)
 	}
-	want := []string{"Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
+	want := []string{"Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke", "Two builds"}
 	for _, s := range plan.Shards {
 		want = append(want, s.ID)
 	}
@@ -192,6 +192,7 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 		"Deployed check":  {after: "Image build", needs: []string{"image"}},
 		"Release dry run": {after: "Image build", needs: []string{"web-dist", "image"}},
 		"Allure smoke":    {},
+		"Two builds":      {label: docker, after: "Web UI", needs: []string{"web-dist"}},
 	} {
 		u, ok := one(name)
 		if !ok {
@@ -242,7 +243,7 @@ func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
 	for _, u := range runs["no image"].Started {
 		ran = append(ran, u.Name)
 	}
-	if slices.Contains(ran, "Deployed check") || slices.Contains(ran, "Release dry run") || !slices.Contains(ran, "Allure smoke") || len(ran) != 4+len(plan.Shards) {
+	if slices.Contains(ran, "Deployed check") || slices.Contains(ran, "Release dry run") || !slices.Contains(ran, "Allure smoke") || len(ran) != 5+len(plan.Shards) {
 		t.Errorf("after a failed Image build the map ran %s", strings.Join(ran, ","))
 	}
 	for _, p := range mapProblems(runs["plan"], plan, testPool, testDocker, testAMD64) {

@@ -28,7 +28,7 @@ import (
 const stageMark = "catchError(buildResult: 'FAILURE', stageResult: 'FAILURE')"
 
 var (
-	markedCoreUnits = []string{"Web UI", "Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
+	markedCoreUnits = []string{"Web UI", "Lint", "Vitest", "Image build", "Deployed check", "Release dry run", "Allure smoke", "Two builds"}
 	markedStability = []string{"Stability 1", "Stability 2", "Stability 3"}
 	markedFullUnits = []string{"Mutation base", "Mutation logic", "Mutation tasks", "Mutation logic-rest", "Mutation server-ops",
 		"Mutation server-streams", "Mutation server-core", "Mutation cli", "Mutation cli-core", "Mutation Stryker"}

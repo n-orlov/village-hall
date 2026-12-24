@@ -81,6 +81,47 @@ Outside Jenkins the two names are `board-ci:local` and `board:ci`, and both stay
 `ci/repocheck/imagenames_test.go` runs two builds on one node against a stub
 `docker`.
 
+### Two builds on a node
+
+A pool node runs units of two builds at once, of one branch's job and another's.
+
+| two builds share | how neither harms the other |
+|---|---|
+| the node's Docker daemon, its CPUs and memory | a shard's container is limited so that two of its class fit ("Running one shard") |
+| the toolchain image, when their image inputs are the same, and the images pulled to run tests (Postgres, Groovy) | no unit moves or removes them; other inputs give another `<tag>` ("Image names on a node") |
+| Docker's build cache | it is read and written by content |
+| the Go build cache, one named volume (`board-go-cache-jenkins`) | the go command allows concurrent users; a shard that finds it locked or damaged goes on with a cache of its own ("Running one shard") |
+
+They share nothing else:
+
+- **Checkout and results.** Each try has its own workspace; its results stay in
+  that checkout's `ci-results`, a shard's under names with the shard id.
+- **Containers.** The sibling and Testcontainers containers of a try carry
+  `ralphd.run=<attempt id>`, the id of its job, build, unit and try
+  (`ci/attempt-id.sh`), and `ci/cleanup-containers.sh <attempt id>` removes by
+  that exact id, never by role, image or name pattern.
+- **Names, networks and ports.** No shard names a container or a network, and
+  Testcontainers publishes on ports Docker picks. The image lanes name their
+  containers and builders with their process id and publish on a free port.
+- **Product image tags** carry the build's id ("Image names on a node").
+- **Go modules and npm packages** are downloaded inside each container and go
+  with it.
+
+The **Two builds** lane shows this on a real node in every build:
+`ci/two-builds-check.sh` runs two shards of `ci/shards.json` at the same time
+(`features-sqlite-03` and `features-postgres-01`), each from a checkout of its own
+under `.two-builds/` with a build id of its own. Beside its shard each of the two
+builds holds one container that cannot end by itself. When the first shard ends,
+the check runs `ci/cleanup-containers.sh` for that build while the other's
+containers run. It passes when both shards are green, the cleanup left no
+container of its own build and every container of the other build is still there.
+It removes what it started, however it ends, and leaves the shards' logs in
+`ci-results/two-builds/`; their tests are not part of the build's merged results.
+It runs on a node of the `docker` class, after Web UI, bound at 30 minutes, and on
+a workstation as `ci/two-builds-check.sh [<shard id> <shard id>]`, over the
+committed `HEAD`. `ci/repocheck/twobuilds_test.go` runs it against a stub `docker`,
+where a cleanup that selects by role alone fails it.
+
 ### Publishing the image
 
 `ci/image-publish.sh`, run from the repository root, publishes the image for the
@@ -880,8 +921,8 @@ a **unit**: its own parallel branch that checks the build's commit out into its
 own workspace, provides the toolchain image (`ci/jenkins-image.sh`, pulled or
 built, see "Toolchain image"; cached by the Docker daemon; the cache volume
 `board-go-cache-jenkins`, chowned to the agent's uid once), runs, and removes the
-sibling and Testcontainers containers its try labelled (`ralphd.run=<attempt
-id>`, by exact ID; the id comes from `ci/attempt-id.sh` (job, build number, unit
+sibling and Testcontainers containers its try labelled (`ci/cleanup-containers.sh`:
+`ralphd.run=<attempt id>`, by exact ID; the id comes from `ci/attempt-id.sh` (job, build number, unit
 and attempt, tested by `ci/repocheck/attemptid_test.go`), so a build of another
 branch with the same number never matches).
 
@@ -919,6 +960,7 @@ Once it has read the build's mode, Core runs three steps.
    | Deployed check | amd64, after Image build | `ci/image-check.sh` over those tars ("The image") |
    | Release dry run | amd64, after Image build | `ci/release-check.sh` over those tars ("Release build") |
    | Allure smoke | amd64 | the Godog formatter fixture, then `ci/allure-smoke.sh` |
+   | Two builds | a pool node of 8 GB or more, after Web UI | `ci/two-builds-check.sh` ("Two builds on a node") |
 
    A shard is a unit of kind `shard` named by its id, bound at 20 minutes, with the
    retries of "The node wrapper". The Jenkins queue hands the next one to whichever
@@ -933,7 +975,7 @@ Once it has read the build's mode, Core runs three steps.
    on a node"), so it never runs an image the node happened to hold.
 3. **Quality**. Quality and the report start only when every unit of the map
    has ended, passed or failed: the plan's shards, Lint, Vitest, Allure smoke,
-   Image build, Deployed check and Release dry run; the Stability units in a
+   Two builds, Image build, Deployed check and Release dry run; the Stability units in a
    build that starts them; and the Go mutation units, Stryker and the Mutation
    gate in a build that starts mutation.
    The report is the pipeline's `post { always }`, after every stage. Quality
@@ -988,7 +1030,7 @@ variables with defaults:
 | `BOARD_CI_POOL_LABEL` | `village-hall-test && docker` | the pool |
 | `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the extended lane's units and Perf), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
 | `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish |
-| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class: the pool's nodes of 8 GB or more |
+| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Two builds lane: the pool's nodes of 8 GB or more |
 
 **Bounds.** A unit's bound starts when its node starts it. Time queued for a node
 is not part of it, is not a failure and uses no try; there is no queue cap. By
@@ -1335,7 +1377,7 @@ How long a build takes depends on how many of the pool's executors are free:
 
 | phase | units | runs |
 |---|---|---|
-| Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke and every shard of the plan), then Quality ("The map") | every build |
+| Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke, Two builds and every shard of the plan), then Quality ("The map") | every build |
 | Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, in the map | `EXTENDED=true` or the nightly timer |
 | Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), in the map beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
 | Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when Core's lanes, shards and gates and all three Stability units passed | `EXTENDED=true` or the nightly timer |

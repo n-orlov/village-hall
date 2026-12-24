@@ -115,15 +115,19 @@
 // toolchain image as board-ci:<hash of its inputs> (ci/jenkins-image.sh: pulled
 // from the site's registry when BOARD_CI_REGISTRY is set, else built, or on a
 // failed pull built; cached by the Docker daemon), runs,
-// removes the sibling containers it labelled (ralphd.run=<attempt id>, by
-// exact ID; the id names the job, so another branch's build with the same
-// number never matches) and stashes its ci-results.
+// removes the sibling containers it labelled (ci/cleanup-containers.sh:
+// ralphd.run=<attempt id>, by exact ID; the id names the job, so another
+// branch's build with the same number never matches) and stashes its
+// ci-results.
 //
 // Image names (R9, ci/image-name.sh): a node's Docker daemon is shared by the
 // builds that run on it. The toolchain image's tag is the hash of its inputs, so
 // a build with other inputs cannot replace it; the product image of the image
 // lanes is board:ci-<job>-<hash>-<build number>, and Image build and Deployed
-// check remove that tag, and no other, when they end.
+// check remove that tag, and no other, when they end. The Two builds lane shows
+// on a node that shards of two builds run beside each other and that the
+// cleanup of one leaves the other's containers (ci/two-builds-check.sh;
+// docs/ci.md "Two builds on a node").
 //
 // The web UI is built once per build (R9 l): the Web UI unit runs
 // ci/web-build.sh (`npm ci`, `npm run build` into internal/webui/dist, a marker
@@ -150,7 +154,8 @@
 // `docker` shard on a node of 8 GB or more, a shard with a pinned member on an
 // amd64 node of its class, and on amd64 Allure smoke and the three image lanes:
 // Image build, then, beside each other, Deployed check and Release dry run,
-// which wait for Image build alone. The same map holds the Stability units of an
+// which wait for Image build alone; and Two builds on a node of 8 GB or more.
+// The same map holds the Stability units of an
 // extended or nightly build and the Go mutation and Stryker units of a mutation
 // build (MUTATION, MUTATION_FULL or the nightly of main), each without the other.
 // ci/shard.sh runs each shard under its own CPU and memory limits. Quality and
@@ -213,8 +218,8 @@
 //
 // Phases; each phase's units run in parallel:
 //   1. Core (every build): the toolchain publish units and Web UI, then the map
-//      (Lint, Vitest, the three image lanes, Allure smoke and every shard of the plan), then
-//      Quality. EXTENDED runs the shards and Vitest with -race where Go has it.
+//      (Lint, Vitest, the three image lanes, Allure smoke, Two builds and every
+//      shard of the plan), then Quality. EXTENDED runs the shards and Vitest with -race where Go has it.
 //      In the map, beside the lanes and shards, neither waiting for the other:
 //      - Stability (EXTENDED=true, or nightly on main): three units,
 //        Stability 1 to 3, each ci/stability.sh 1 in its own checkout on any
@@ -885,10 +890,7 @@ def cleanUpTry(Map u, Map a, int bound) {
   try {
     timeout(time: 3, unit: 'MINUTES') {
       if (a.runId) {
-        sh(returnStatus: true, script: """
-          ids=\$(docker ps -aq --filter label=ralphd.run=${a.runId})
-          [ -z "\$ids" ] || { echo "removing leftover containers: \$ids"; docker rm -f \$ids; }
-        """)
+        sh(returnStatus: true, script: "ci/cleanup-containers.sh '${a.runId}'")
       }
     }
   } catch (Throwable c) {
@@ -1483,7 +1485,8 @@ Map readShardPlan(String text) {
 
 // The lanes of the map. Lint and Vitest run on any node of the pool; the image
 // lanes run the amd64 vh and Allure smoke the agent's JRE, so they ask for no
-// label and run on amd64.
+// label and run on amd64. Two builds runs a shard of the docker class, so it asks
+// for that class.
 List laneUnits() {
   def units = []
   // gofmt, go vet, tidy drift, golangci-lint.
@@ -1522,6 +1525,12 @@ List laneUnits() {
                 ALLURE_CACHE_DIR="$HOME/.cache/board-allure" ci/allure-smoke.sh allure-smoke/fixture allure-smoke/report
               ''')
             }]
+  // Two builds beside each other on one node (R9): two shards, each in a
+  // checkout of its own under a build id of its own, and the cleanup of one
+  // while the other's containers run (ci/two-builds-check.sh). One of the two
+  // shards is of the docker class, so the lane is too.
+  units << [name: 'Two builds', minutes: 30, label: dockerLabel(), after: 'Web UI', needs: ['web-dist'],
+            body: { unitStep('ci/two-builds-check.sh') }]
   return units
 }
 
