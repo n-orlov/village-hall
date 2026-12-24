@@ -25,6 +25,11 @@ type waitScenario struct {
 	// Ref is the last full mutation run's number, which an incremental plan
 	// reuses; empty when there is none.
 	Ref string `json:"ref"`
+	// Tries are how each try of the Mutation plan unit ends ("passes" or a
+	// fault of testdata/waits.groovy): the Jenkinsfile's own runUnit runs it.
+	// Plan is the plan file its command writes.
+	Tries []string `json:"tries"`
+	Plan  string   `json:"plan"`
 }
 
 type waitRun struct {
@@ -32,9 +37,11 @@ type waitRun struct {
 	Ran  []string            `json:"ran"`
 	At   map[string][]string `json:"at"`
 	// Needs are the stashes each unit that ran unstashes first.
-	Needs       map[string][]string `json:"needs"`
-	Result      string              `json:"result"`
-	Description string              `json:"description"`
+	Needs map[string][]string `json:"needs"`
+	// PlanTries are the outcomes of the Mutation plan's tries (Tries).
+	PlanTries   []string `json:"planTries"`
+	Result      string   `json:"result"`
+	Description string   `json:"description"`
 }
 
 func runWaits(t *testing.T, jenkinsfile string, scenarios []waitScenario) map[string]waitRun {
@@ -48,10 +55,12 @@ func runWaits(t *testing.T, jenkinsfile string, scenarios []waitScenario) map[st
 		t.Fatal(err)
 	}
 	out := runGroovy(t, "waits.groovy", map[string]string{
-		"waits.groovy":   string(probe),
-		"scenarios.json": string(in),
-		"shards.json":    readRepoFile(t, "ci", "shards.json"),
-		"Jenkinsfile":    jenkinsfile,
+		"waits.groovy":     string(probe),
+		"scenarios.json":   string(in),
+		"shards.json":      readRepoFile(t, "ci", "shards.json"),
+		"attempt-class.sh": readRepoFile(t, "ci", "attempt-class.sh"),
+		"node-label.sh":    readRepoFile(t, "ci", "node-label.sh"),
+		"Jenkinsfile":      jenkinsfile,
 	})
 	runs := map[string]waitRun{}
 	lines := bufio.NewScanner(strings.NewReader(out))

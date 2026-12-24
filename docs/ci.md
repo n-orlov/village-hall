@@ -1661,7 +1661,8 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     then merges the units' reports with the reused ones
     (`ci-results/mutation-ref`), so every package is judged exactly once by
     this build's thresholds. It runs full instead in the timer's nightly on a
-    Sunday, with no reference, when the Mutation plan unit fails or otherwise
+    Sunday, with no reference, when the Mutation plan unit fails (also after it
+    made its plan, since the reused reports are then not stashed) or otherwise
     makes no plan (its stage is red and the build is not failed for it), or when a
     shared input changed (`go.mod`, `go.sum`, `ci/Dockerfile`, `ci/run.sh`, `ci/mutation.sh`, or
     `mutation_go`'s packages, scopes or parts). The build's description says

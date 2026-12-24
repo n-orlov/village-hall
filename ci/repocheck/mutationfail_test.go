@@ -82,3 +82,91 @@ func TestAFailedMutationPlanAloneFailsNoBuildAndMutationKeepsNoPerfBack(t *testi
 		}
 	}
 }
+
+// A plan is reused only when the Mutation plan unit passed: one that failed
+// after its command had made the plan stashed no reused reports for the gate, so
+// mutation runs in full. The unit runs through the Jenkinsfile's own runUnit.
+
+type planFailure struct {
+	waitScenario
+	outcomes []string
+	result   string
+	full     bool
+}
+
+func planFailures() []planFailure {
+	nightly := func(name string, tries ...string) waitScenario {
+		return waitScenario{Name: name, Timer: true, Ref: "7", Tries: tries, Plan: "mode=incremental\nref=0\nrun=1\nreused=9\ngroup.cli=cli\n"}
+	}
+	thrice := func(what string) []string { return []string{what, what, what} }
+	lost := thrice("infra:agent-lost")
+	red := nightly("every stash fails and a unit is red", thrice("stash fails")...)
+	red.Failed = []string{"Mutation cli"}
+	branch := nightly("extended", thrice("stash fails")...)
+	branch.Timer, branch.Params = false, map[string]any{"EXTENDED": true}
+	return []planFailure{
+		{nightly("every stash fails", thrice("stash fails")...), lost, "SUCCESS", true},
+		{branch, lost, "SUCCESS", true},
+		{red, lost, "FAILURE", true},
+		{nightly("the agent is lost at every stash", thrice("agent lost at the stash")...), lost, "SUCCESS", true},
+		{nightly("the bound is reached at every stash", thrice("bound reached at the stash")...), thrice("fail:timeout"), "SUCCESS", true},
+		{nightly("a stash fails, then the command", "stash fails", "command fails"), []string{"infra:agent-lost", "fail:1"}, "SUCCESS", true},
+		{nightly("the stash step exits 1", "stash finds no disk"), []string{"fail:1"}, "SUCCESS", true},
+		{nightly("a stash fails, then the unit passes", "stash fails", "passes"), []string{"infra:agent-lost", "pass"}, "SUCCESS", false},
+		{nightly("the unit passes", "passes"), []string{"pass"}, "SUCCESS", false},
+	}
+}
+
+func planFailureProblems(t *testing.T, jenkinsfile string) []string {
+	t.Helper()
+	cases := planFailures()
+	var scenarios []waitScenario
+	for _, c := range cases {
+		scenarios = append(scenarios, c.waitScenario)
+	}
+	runs := runWaits(t, jenkinsfile, scenarios)
+	var problems []string
+	for _, c := range cases {
+		run := runs[c.Name]
+		if !slices.Equal(run.PlanTries, c.outcomes) {
+			problems = append(problems, c.Name+": the plan's tries end "+strings.Join(run.PlanTries, ", ")+", not "+strings.Join(c.outcomes, ", "))
+		}
+		if run.Result != c.result {
+			problems = append(problems, c.Name+": the build ends "+run.Result+", not "+c.result)
+		}
+		if _, ran := run.At["Perf"]; !ran {
+			problems = append(problems, c.Name+": Perf did not run")
+		}
+		want, says := []string{"Mutation cli"}, "mutation(incremental: 1 run, 9 reused from #7)"
+		if c.full {
+			want, says = markedFullUnits, "mutation(full) [the Mutation plan unit made no plan]"
+		}
+		var ran []string
+		for _, unit := range run.Ran {
+			if slices.Contains(markedFullUnits, unit) {
+				ran = append(ran, unit)
+			}
+		}
+		if !slices.Equal(ran, want) || !slices.Contains(run.Ran, "Mutation gate") {
+			problems = append(problems, c.Name+": the mutation units are "+strings.Join(ran, ", ")+", not "+strings.Join(want, ", "))
+		}
+		if !strings.Contains(run.Description, says) {
+			problems = append(problems, c.Name+": the description "+run.Description+" does not say "+says)
+		}
+	}
+	return problems
+}
+
+func TestAMutationPlanUnitThatFailsAfterItsPlanWasReadFallsBackToFull(t *testing.T) {
+	t.Parallel()
+	jf := readRepoFile(t, "Jenkinsfile")
+	for _, p := range planFailureProblems(t, jf) {
+		t.Error(p)
+	}
+	doctored := replaceOnce(t, jf, "if (results[u.name] != 'pass' || !mutationPlanText) {", "if (!mutationPlanText) {")
+	if problems := planFailureProblems(t, doctored); len(problems) == 0 {
+		t.Error("a plan kept from a failed unit was not caught")
+	} else {
+		t.Logf("the plan text alone: %s", strings.Join(problems, "\n"))
+	}
+}

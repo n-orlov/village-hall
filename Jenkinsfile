@@ -1314,8 +1314,8 @@ def describeMutation(String text) {
 
 // Incremental mutation's plan (ci/mutation-plan.sh, see the header) as a map
 // of its key=value lines, or [mode: 'full', reason: ...] when the Mutation
-// plan unit made none. The unit's stash carries the reused reports
-// (ci-results/mutation-ref) to the gate.
+// plan unit failed, even after it had made one, or made none. The unit's stash
+// carries the reused reports (ci-results/mutation-ref) to the gate.
 Map mutationPlan() {
   String groups = FULL_MUTATION.collect { "'" + it.dir + '=' + it.lanes + "'" }.join(' ')
   boolean timer = !currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause').isEmpty()
@@ -1339,7 +1339,9 @@ Map mutationPlan() {
       runUnit(u)
     }
   }
-  if (!mutationPlanText) {
+  // The text alone is no plan: a unit that failed after it was read (its stash
+  // failed, its agent was lost) left the gate no reused reports.
+  if (results[u.name] != 'pass' || !mutationPlanText) {
     return [mode: 'full', reason: 'the Mutation plan unit made no plan']
   }
   def plan = [:]
