@@ -109,7 +109,7 @@ func supersededEndProblems(jf string) []string {
 	// check right before it.
 	elsewhere, ok := groovyFunction(jf, "def judgeElsewhere(Map u, Map a, String pool, List failed)")
 	if !ok || !strings.Contains(run, "  while (true) {\n    stopAtLimit(u)\n    // Another unit may have seen the stop while this one waited to start, was\n    // judged or read the online nodes (R8).\n    stopSuperseded(u, a)\n    a = [n:") ||
-		!strings.Contains(run, "      judgeElsewhere(u, a, pool, failed)\n      stopSuperseded(u, a)\n") ||
+		!strings.Contains(run, "        judgeElsewhere(u, a, pool, failed)\n        stopSuperseded(u, a)\n") ||
 		!strings.Contains(elsewhere, "      String elsewhere = nextLabel(pool, failed)\n      if (isSuperseded()) {\n        return\n      }\n      waiting[u.name] = 'a node'\n      node(elsewhere) {") {
 		problems = append(problems, "a unit asks for a node after another one saw that the build is superseded")
 	}

@@ -338,12 +338,15 @@ func RunJudge(args []string, stdout, stderr io.Writer) int {
 	load := fs.String("load", "", "the Perf unit's load samples file (ci/loadsample.sh rows); without rows the load is unknown and the unit fails")
 	var runs runList
 	fs.Var(&runs, "run", "<perf.json>,<load samples file> of one run; give it once per run, up to three, in order")
+	var opts runOptions
+	fs.BoolVar(&opts.final, "final", false, "with -run: no further run can follow, so answer green or red")
+	fs.IntVar(&opts.harness, "harness", 0, "with -run: the exit status of the last run's harness")
 	if err := fs.Parse(args); err != nil || misused(fs, runs) {
-		_, _ = fmt.Fprintln(stderr, "usage: judge -dir <results dir> -load <load-samples-perf.txt>\n       judge -run <perf.json>,<load samples file> [-run ... [-run ...]]")
+		_, _ = fmt.Fprintln(stderr, "usage: judge -dir <results dir> -load <load-samples-perf.txt>\n       judge -run <perf.json>,<load samples file> [-run ... [-run ...]] [-final] [-harness <status>]")
 		return 2
 	}
 	if len(runs) > 0 {
-		return judgeRuns(stdout, runs)
+		return judgeRuns(stdout, runs, opts)
 	}
 	path := filepath.Join(*dir, "perf.json")
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the results directory is the tool's own command-line argument
@@ -366,9 +369,18 @@ func RunJudge(args []string, stdout, stderr io.Writer) int {
 }
 
 // misused says whether the parsed command line holds an argument that is no
-// flag, or -run beside -dir or -load.
+// flag, -run beside -dir or -load, or -final or -harness without -run.
 func misused(fs *flag.FlagSet, runs runList) bool {
-	return fs.NArg() != 0 || (len(runs) > 0 && fs.NFlag() > 1)
+	bad := fs.NArg() != 0
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "dir", "load":
+			bad = bad || len(runs) > 0
+		case "final", "harness":
+			bad = bad || len(runs) == 0
+		}
+	})
+	return bad
 }
 
 // verdictStatus writes the verdict line and returns the judge's exit status for it.

@@ -204,7 +204,7 @@ func TestQualityAndTheReportStartAfterTheWholeMapHasEnded(t *testing.T) {
 	const (
 		afterQuality = "env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'\n"
 		afterReport  = "  cleanup {\n      script {\n"
-		beforePerf   = "          def perf = [name: 'Perf', minutes: 30,"
+		beforePerf   = "          def perf = perfUnit()"
 		stability    = "if (env.CI_NIGHTLY == 'true') {\n    branches['Stability']"
 		mutation     = "if (env.CI_MUTATION == 'true') {\n    branches['Mutation']"
 	)

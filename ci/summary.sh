@@ -10,7 +10,11 @@
 #   infrastructure retries   (ci/attempts-summary.sh)
 #   timing          shard, node, tries, queue and run minutes, one row a unit
 #
-# The pass/fail/skip/flaky counts, the slowest packages and the coverage follow.
+# A build that ran Perf has a "Perf gates" section after them, from
+# perf-verdict.txt (ci/perf/judge's lines): every gate that breached or was not
+# measured in any run, with what each run read, FAIL when it failed the build,
+# advisory on a green Perf, unconfirmed while a run was still owed; and the
+# verdict. The pass/fail/skip/flaky counts, the slowest packages and the coverage follow.
 #
 #   ci/summary.sh <ci/suite.sh output dir> > summary.md
 #
@@ -290,6 +294,20 @@ else
     echo "(no timing table of the units' tries)"
 fi
 echo
+
+# The judge's verdict over the Perf runs (R12): its gate lines and its last
+# line, without what else the command printed.
+if [ -f "$outdir/perf-verdict.txt" ]; then
+    echo "#### Perf gates"
+    echo
+    perf_lines=$(grep -E '^(FAIL|advisory: |unconfirmed: |perf: )' "$outdir/perf-verdict.txt" || true)
+    if [ -n "$perf_lines" ]; then
+        printf '%s\n' "$perf_lines" | sed 's/^/- /'
+    else
+        echo "no verdict: the judge printed none"
+    fi
+    echo
+fi
 
 echo "#### counts"
 echo

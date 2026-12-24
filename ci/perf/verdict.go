@@ -75,8 +75,10 @@ func reading(c ReportCheck) string {
 
 // tally is what the runs add up to.
 type tally struct {
+	final    bool // no further run can follow these
 	runs     int
 	noReport int // runs that left no readable perf.json
+	empty    int // runs that measured no gate, those without a report among them
 	trusted  int // runs whose load was known and within the ceiling
 	unknown  int // runs whose load is not known
 	clean    int // runs with a known load and every gate within its limit
@@ -99,14 +101,25 @@ func (t *tally) add(w io.Writer, n int, run *Run) {
 	case CaseUnknown:
 		t.unknown++
 	}
-	clean := c != CaseUnknown
-	for i, ck := range run.Report.Checks {
-		t.gates[i].add(n, ck, c)
-		clean = clean && ck.Pass
-	}
-	if clean {
+	clean, measured := t.fold(n, run.Report.Checks, c)
+	if clean && c != CaseUnknown {
 		t.clean++
 	}
+	if !measured {
+		t.empty++
+	}
+}
+
+// fold adds run n's checks to the gate tallies and says whether every gate was
+// within its limit and whether any was measured.
+func (t *tally) fold(n int, checks []ReportCheck, loadCase string) (within, measured bool) {
+	within = true
+	for i, ck := range checks {
+		t.gates[i].add(n, ck, loadCase)
+		within = within && ck.Pass
+		measured = measured || ck.Measured
+	}
+	return within, measured
 }
 
 func loadLineOfRun(w io.Writer, n int, c string, run *Run) {
@@ -119,16 +132,23 @@ func loadLineOfRun(w io.Writer, n int, c string, run *Run) {
 }
 
 // broken says why the runs cannot be judged at all, whatever the gates say, or
-// "": two runs without load samples, or MaxRuns runs that all left no report.
+// "": two runs without load samples, or MaxRuns runs that all left no report or
+// measured no gate. When no run can follow, every run without samples or every
+// run without a measurement is enough, however few they are.
 func (t *tally) broken() string {
 	switch {
-	case t.unknown >= 2:
+	case t.unknown >= 2 || t.all(t.unknown):
 		return fmt.Sprintf("load samples: unknown in %d runs, so their breaches cannot be judged", t.unknown)
-	case t.noReport >= MaxRuns:
+	case t.noReport >= MaxRuns || t.all(t.noReport):
 		return fmt.Sprintf("perf report: none in %d runs, so nothing was ever measured", t.noReport)
+	case t.empty >= MaxRuns || t.all(t.empty):
+		return fmt.Sprintf("measurements: no gate was measured in %d runs", t.empty)
 	}
 	return ""
 }
+
+// all says whether n counts every run there will ever be.
+func (t *tally) all(n int) bool { return t.final && n == t.runs }
 
 // red says whether a gate failed in two runs that count or the runs are broken,
 // and whether that is on latency and throughput breaches alone.
@@ -146,13 +166,13 @@ func (t *tally) red() (red, budgetOnly bool) {
 
 // answer is the verdict of the tally. Short of red, a run with nothing wrong
 // settles it, and so does a second run within the load ceiling (nothing failed
-// in both) or the last run there is.
+// in both) or the last run there is (MaxRuns runs, or no try left for another).
 func (t *tally) answer() (Answer, bool) {
 	red, budgetOnly := t.red()
 	switch {
 	case red:
 		return AnswerRed, budgetOnly
-	case t.clean > 0 || t.trusted >= 2 || t.runs >= MaxRuns:
+	case t.clean > 0 || t.trusted >= 2 || t.runs >= MaxRuns || t.final:
 		return AnswerGreen, false
 	}
 	return AnswerAgain, false
@@ -189,10 +209,10 @@ func (t *tally) lines(w io.Writer, a Answer) {
 // red as well, since nothing can judge them. Otherwise the answer is green on
 // any run with nothing wrong, on two runs within the ceiling, or after MaxRuns
 // runs (what still failed is listed as advisory), and another run before that.
-// Each run's report is left marked as Judge marks it; the last one's Passed and
+// final says no run can follow: the answer is then green or red. Each run's report is left marked as Judge marks it; the last one's Passed and
 // TimingBreach (red on latency or throughput breaches alone) are the verdict's.
-func Verdict(w io.Writer, runs []*Run) Answer {
-	t := &tally{gates: make([]gateTally, len(Gates))}
+func Verdict(w io.Writer, runs []*Run, final bool) Answer {
+	t := &tally{final: final, gates: make([]gateTally, len(Gates))}
 	for i, run := range runs {
 		t.add(w, i+1, run)
 	}
@@ -241,16 +261,37 @@ func readRun(w io.Writer, n int, f runFiles) *Run {
 	return run
 }
 
+// runOptions is what the Perf unit knows beyond the runs' files.
+type runOptions struct {
+	final   bool // no further run can follow (-final)
+	harness int  // the exit status of the last run's harness (-harness)
+}
+
+// harnessFailed says whether the last run's harness failed at something no gate
+// shows: it exited non-zero although its report measured every gate.
+func harnessFailed(status int, last *Run) bool {
+	if status == 0 || last.NoReport {
+		return false
+	}
+	for _, c := range last.Report.Checks {
+		if !c.Measured {
+			return false
+		}
+	}
+	return true
+}
+
 // judgeRuns reads the runs, judges them together, writes each readable
 // perf.json back and returns the exit status: 0 green, 1 red (3 when red on
-// latency and throughput breaches alone, ExitBudget) or a perf.json that cannot
-// be written back, ExitAgain when another run is needed.
-func judgeRuns(w io.Writer, files runList) int {
+// latency and throughput breaches alone, ExitBudget), a harness that failed
+// with every gate measured or a perf.json that cannot be written back,
+// ExitAgain when another run is needed.
+func judgeRuns(w io.Writer, files runList, opts runOptions) int {
 	runs := make([]*Run, len(files))
 	for i, f := range files {
 		runs[i] = readRun(w, i+1, f)
 	}
-	a := Verdict(w, runs)
+	a := Verdict(w, runs, opts.final)
 	for i, f := range files {
 		if runs[i].NoReport {
 			continue
@@ -260,7 +301,12 @@ func judgeRuns(w io.Writer, files runList) int {
 			return 1
 		}
 	}
-	return answerStatus(a, runs[len(runs)-1].Report.TimingBreach)
+	last := runs[len(runs)-1]
+	if harnessFailed(opts.harness, last) {
+		_, _ = fmt.Fprintf(w, "FAIL harness: exit status %d although every gate was measured\n", opts.harness)
+		return 1
+	}
+	return answerStatus(a, last.Report.TimingBreach)
 }
 
 func answerStatus(a Answer, budgetOnly bool) int {
