@@ -97,6 +97,8 @@ func TestAttemptClassReadsStatusAndLog(t *testing.T) {
 		{"the daemon went during the run", "run", "1", "ok\ndocker: Cannot connect to the Docker daemon at tcp://x. Is the docker daemon running?\n", "retry: Docker unavailable"},
 		{"the daemon gone during the image pull", "image", "1", "error during connect: Get \"http://x\": EOF\n", "retry: Docker unavailable"},
 		{"a test quoting the Docker client", "run", "1", "    x_test.go:1: stderr: Cannot connect to the Docker daemon\n", "stop: test failure"},
+		// As main #174's go shard printed it: ci/suitecheck on a 39-bit phone.
+		{"a run under -race that a test started", "run", "1", "        FATAL: ThreadSanitizer: unsupported VMA range\n        FATAL: Found 39 - Supported 48\n        FAIL unit\n--- FAIL: TestSuiteScript (42.75s)\n", "retry: race detector unavailable"},
 		{"a test that quotes the race detector", "run", "1", "    x_test.go:1: got FATAL: ThreadSanitizer: unsupported VMA range\n", "stop: test failure"},
 		{"npm's disk full", "run", "1", "npm error code ENOSPC\n", "retry: disk full"},
 		{"disk full in a checkout", "checkout", "128", "error: unable to write file: No space left on device\n", "retry: disk full"},

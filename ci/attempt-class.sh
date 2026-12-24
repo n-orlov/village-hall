@@ -73,7 +73,9 @@ disk_full='[Nn]o space left on device|ENOSPC|[Dd]isk quota exceeded'
 no_docker='^(docker: |ERROR: )?(Cannot connect to the Docker daemon|error during connect:)'
 # A -race binary ends before its first test on a kernel whose address space the
 # race detector does not support (some phones): the node's fault, not a test's.
-no_race='^FATAL: ThreadSanitizer: unsupported VMA range'
+# It is the whole line, indented when a test printed the output of a run it
+# started (ci/suitecheck runs ci/suite.sh under -race).
+no_race='^[[:space:]]*FATAL: ThreadSanitizer: unsupported VMA range[[:space:]]*$'
 
 if [ "$status" = abort ]; then
     cause="abort"
