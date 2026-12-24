@@ -22,6 +22,9 @@ type waitScenario struct {
 	Failed []string `json:"failed"`
 	// Lost names units that left no stash.
 	Lost []string `json:"lost"`
+	// Ref is the last full mutation run's number, which an incremental plan
+	// reuses; empty when there is none.
+	Ref string `json:"ref"`
 }
 
 type waitRun struct {
@@ -29,7 +32,9 @@ type waitRun struct {
 	Ran  []string            `json:"ran"`
 	At   map[string][]string `json:"at"`
 	// Needs are the stashes each unit that ran unstashes first.
-	Needs map[string][]string `json:"needs"`
+	Needs       map[string][]string `json:"needs"`
+	Result      string              `json:"result"`
+	Description string              `json:"description"`
 }
 
 func runWaits(t *testing.T, jenkinsfile string, scenarios []waitScenario) map[string]waitRun {

@@ -49,10 +49,13 @@
 // can no longer read is retried as "log not read", since a full disk is one
 // reason for that.
 // The colour (R7): the build is SUCCESS when every lane and shard ended green,
-// and so did Quality and each Stability, Mutation and Perf unit the build ran,
-// whatever was retried, and FAILURE otherwise, one stopped at its outer limit
-// too (withinOuterLimit(), cause: timeout); it is never UNSTABLE (a superseded
-// or aborted build ends ABORTED). A leg-divergence list
+// and so did Quality, each Stability and Perf unit, each mutation unit and the
+// Mutation gate the build ran, whatever was retried, and FAILURE otherwise, one
+// stopped at its outer limit too (withinOuterLimit(), cause: timeout); it is
+// never UNSTABLE (a superseded or aborted build ends ABORTED). A failed
+// Mutation plan fails no build: mutation runs in full instead. A failed
+// mutation unit or Mutation gate fails the build and does not stop Perf. A
+// leg-divergence list
 // (ci-results/leg-divergence.txt: SQLite and Postgres gave different final
 // answers) fails the build in the report (ci/flakygate.sh); a flaky list fails
 // nothing. A report that cannot be made does not change the colour. The CI
@@ -259,7 +262,9 @@
 //          (a unit with nothing stale is skipped), Stryker runs only when
 //          web/ changed, and the gate merges the units' reports with the
 //          reused ones, so every package is still judged exactly once. Full
-//          instead in the timer's nightly on a Sunday, with no reference, or when a shared
+//          instead in the timer's nightly on a Sunday, with no reference, when the
+//          Mutation plan unit fails or otherwise makes no plan (its failure draws
+//          its stage red and fails no build), or when a shared
 //          input changed (go.mod, go.sum, the CI image, the scripts that run
 //          gremlins, mutation_go's packages, scopes or parts). The build's
 //          description says mutation(incremental: N run, M reused from #K).
@@ -279,8 +284,9 @@
 //          web/src/lib changed.
 //   2. Perf (EXTENDED=true or the nightly timer): the SPEC 14 harness, 30
 //      minutes, after every other unit of the build, when every lane and
-//      shard, Quality and all three Stability units passed (a failed Mutation
-//      unit or Mutation gate does not cost the build its perf numbers). It runs on an arm64 node of 8 GB or more,
+//      shard, Quality and all three Stability units passed (a failed mutation
+//      unit or Mutation gate fails the build and does not stop Perf, and a
+//      failed Mutation plan does neither). It runs on an arm64 node of 8 GB or more,
 //      never on amd64 (perfLabel(): the arm64 and docker settings). The judge
 //      (ci/perf/judge) decides from every run so far; when it asks for another
 //      run, the whole of Perf runs again on a node none of its earlier tries

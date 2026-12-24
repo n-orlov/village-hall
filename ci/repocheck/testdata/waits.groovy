@@ -1,7 +1,7 @@
 // Runs the Jenkinsfile's whole pipeline block, its stages in order and then its
 // post section, with runUnit replaced by a recorder, over the scenarios of
 // waits_test.go, and prints for each the units that had ended when Quality,
-// Perf and the report started. A branch of a parallel step sees only what had
+// Perf and the report started, with the build's result and description. A branch of a parallel step sees only what had
 // ended before the step and in its own branch, so a unit beside Quality or the
 // report is not taken for one that ended before it.
 // Arguments: the directory holding Jenkinsfile, scenarios.json and shards.json.
@@ -79,7 +79,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.metaClass.untilSuperseded = { Closure c -> c() }
   script.metaClass.isSuperseded = { -> false }
   script.metaClass.wipeWorkspace = { -> }
-  script.metaClass.mutationReference = { -> '' }
+  script.metaClass.mutationReference = { -> sc.ref ?: '' }
   script.metaClass.runUnit = { Map u ->
     String name = u.name.toString()
     mark(name)
@@ -96,5 +96,6 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
     }
   }
   script.run()
-  println 'RESULT ' + JsonOutput.toJson([name: sc.name, ran: ran, at: at, needs: needs])
+  println 'RESULT ' + JsonOutput.toJson([name: sc.name, ran: ran, at: at, needs: needs,
+                                          result: build.currentResult, description: build.description])
 }

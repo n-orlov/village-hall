@@ -1190,6 +1190,10 @@ own inside the declarative stage. A single unit routed past the mark (its branch
 replaced after the registration, or picked out by name in `unitBranch` or the helper)
 fails it by that unit's name.
 
+The red stage of the Mutation plan, like that of a toolchain publish unit, can be
+part of a green build: the plan's own `catchError` has `buildResult: 'SUCCESS'`,
+so a failed plan fails no build and mutation runs in full instead.
+
 ### Unit runs: `ci/unitrun.sh`
 
 The shards, the Vitest lane and the mutation units run their command
@@ -1302,9 +1306,12 @@ absence of a flag.
 ### The colour, the summary and the cause line
 
 **Colour.** A build is `SUCCESS` when every lane and shard ended green, and so
-did Quality and each Stability, Mutation and Perf unit the build ran, whatever
-was retried: an infrastructure retry, a second opinion and Playwright's one retry
-all leave it green. The toolchain publish units and Mutation plan fail no build.
+did Quality, each Stability and Perf unit, each mutation unit and the Mutation
+gate the build ran, whatever was retried: an infrastructure retry, a second
+opinion and Playwright's one retry all leave it green. The toolchain publish
+units and Mutation plan fail no build: after a failed Mutation plan, mutation
+runs in full instead. A failed mutation unit or Mutation gate fails the build
+and does not stop a Perf that is otherwise eligible.
 It is `FAILURE` otherwise, also when it was stopped at its
 outer limit (`ci/repocheck/outerlimit_test.go`). It is never `UNSTABLE`: a
 superseded or aborted build ends `ABORTED`, a flaky list fails nothing, a report
@@ -1425,7 +1432,8 @@ test are named.
 
 The pipeline runs Core, whose map holds the Stability units and mutation too,
 then Perf, which needs every lane and shard, Quality and the three Stability
-units to have passed (a failed Mutation unit or Mutation gate does not stop it). Neither Stability
+units to have passed (a failed mutation unit or Mutation gate fails the build and
+does not stop Perf; a failed Mutation plan fails no build). Neither Stability
 nor Mutation waits for the other, or for a lane or shard.
 How long a build takes depends on how many of the pool's executors are free:
 
@@ -1434,7 +1442,7 @@ How long a build takes depends on how many of the pool's executors are free:
 | Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke, Two builds and every shard of the plan), then Quality ("The map") | every build |
 | Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, in the map | `EXTENDED=true` or the nightly timer |
 | Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), in the map beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
-| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes a run, on an arm64 node of 8 GB or more, run again on another one as the judge asks), after every other unit of the build, when every lane and shard, Quality and all three Stability units passed, whatever Mutation ended as | `EXTENDED=true` or the nightly timer |
+| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes a run, on an arm64 node of 8 GB or more, run again on another one as the judge asks), after every other unit of the build, when every lane and shard, Quality and all three Stability units passed, whatever Mutation ended as (a failed mutation unit or gate still fails the build) | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
@@ -1652,15 +1660,17 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     go stale together. Stryker runs again only when `web/` changed. The gate
     then merges the units' reports with the reused ones
     (`ci-results/mutation-ref`), so every package is judged exactly once by
-    this build's thresholds. It runs full instead in the timer's nightly on a Sunday, with no
-    reference, when the plan fails, or when a shared input changed (`go.mod`,
-    `go.sum`, `ci/Dockerfile`, `ci/run.sh`, `ci/mutation.sh`, or
+    this build's thresholds. It runs full instead in the timer's nightly on a
+    Sunday, with no reference, when the Mutation plan unit fails or otherwise
+    makes no plan (its stage is red and the build is not failed for it), or when a
+    shared input changed (`go.mod`, `go.sum`, `ci/Dockerfile`, `ci/run.sh`, `ci/mutation.sh`, or
     `mutation_go`'s packages, scopes or parts). The build's description says
     `mutation(incremental: N run, M reused from #K)`, or `mutation(full)
     [<reason>]` when it fell back.
 
-A red Web UI, lane, shard, Quality, Stability, Perf or Mutation unit
-fails the build. The other units of the map still finish, and Quality still runs;
+A red Web UI, lane, shard, Quality, Stability, Perf or mutation unit, or a red
+Mutation gate, fails the build; a red Mutation plan does not, and mutation then
+runs in full. The other units of the map still finish, and Quality still runs;
 Perf does not start after a failure of a lane, a shard, Quality or a Stability
 unit, and does after one of mutation alone.
 
