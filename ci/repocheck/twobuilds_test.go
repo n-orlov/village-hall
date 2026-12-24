@@ -257,8 +257,10 @@ func TestTheTestsContainersCarryTheAttemptIDAndFixNothing(t *testing.T) {
 // sharedNodeStub is one node's daemon. A container is a file of
 // $NODE/containers holding its labels; `rm -f` removes the file, and the client
 // of a removed container ends 137. The shard STUB_FIRST runs until both builds
-// hold their second container, the other until the node was listed after a
-// removal, so the order does not hang on time.
+// hold their second container, the other until $NODE/seen says that the cleanup
+// ran (the stub writes it when the node is listed after a removal), so the order
+// does not hang on time. STUB_DETACHED_DELAY is the seconds a detached `run`
+// takes, as on a slow node.
 const sharedNodeStub = `#!/bin/sh
 case $1 in
 run)
@@ -276,6 +278,7 @@ run)
 	file=$(mktemp "$NODE/containers/cXXXXXX")
 	printf '%s\n' $labels > "$file"
 	if [ -n "$detached" ]; then
+		sleep "${STUB_DETACHED_DELAY:-0}"
 		: > "$NODE/detached/${file##*/}"
 		echo "${file##*/}"
 		exit 0
@@ -420,25 +423,47 @@ func TestTheTwoBuildsCheckPassesWhenEachCleanupKeepsToItsBuild(t *testing.T) {
 	}
 }
 
+// twoBuildsFailure is a change to the files or the node of ci/two-builds-check.sh
+// and what the check must then say.
+type twoBuildsFailure struct {
+	replaced map[string]string
+	env      []string
+	says     string
+}
+
+// cleanupThatRemovesNothing runs and removes no container. It says that it ran,
+// so the other build's stub shard ends on that event and not after a time that a
+// slow node outlasts.
+func cleanupThatRemovesNothing(t *testing.T) twoBuildsFailure {
+	t.Helper()
+	return twoBuildsFailure{
+		replaced: map[string]string{"ci/cleanup-containers.sh": replaceOnce(t,
+			readRepoFile(t, "ci", "cleanup-containers.sh"), "docker rm -f $ids", `: > "$NODE/seen"`)},
+		says: "left its containers",
+	}
+}
+
+// On a slow node the containers beside the shards take long to start. The other
+// build's shard still runs when the cleanup does.
+func TestACleanupThatRemovesNothingIsCaughtOnASlowNode(t *testing.T) {
+	c := cleanupThatRemovesNothing(t)
+	_, _, console, err := twoBuilds(t, c.replaced, append(c.env, "STUB_DETACHED_DELAY=2")...)
+	if err == nil || !strings.Contains(console, c.says) {
+		t.Errorf("%v, want a failure that says %q:\n%s", err, c.says, console)
+	}
+}
+
 func TestTheTwoBuildsCheckFailsWhenItShould(t *testing.T) {
 	cleanup := readRepoFile(t, "ci", "cleanup-containers.sh")
 	exact := `--filter "label=ralphd.run=$1"`
-	for name, c := range map[string]struct {
-		replaced map[string]string
-		env      []string
-		says     string
-	}{
+	for name, c := range map[string]twoBuildsFailure{
 		"a cleanup that selects by role alone": {
 			replaced: map[string]string{"ci/cleanup-containers.sh": replaceOnce(t, cleanup, exact, "--filter label=ralphd.role=sibling")},
 			says:     "removed container",
 		},
-		"a cleanup that removes nothing": {
-			replaced: map[string]string{"ci/cleanup-containers.sh": replaceOnce(t, cleanup, "docker rm -f $ids", "true")},
-			env:      []string{"STUB_WAITS=20"},
-			says:     "left its containers",
-		},
-		"a red shard":       {env: []string{"STUB_RED=features-postgres-01"}, says: "not green: features-postgres-01"},
-		"a red first shard": {env: []string{"STUB_RED=features-sqlite-03"}, says: "not green: features-sqlite-03"},
+		"a cleanup that removes nothing": cleanupThatRemovesNothing(t),
+		"a red shard":                    {env: []string{"STUB_RED=features-postgres-01"}, says: "not green: features-postgres-01"},
+		"a red first shard":              {env: []string{"STUB_RED=features-sqlite-03"}, says: "not green: features-sqlite-03"},
 		"a shard that never starts": {
 			env:  []string{"STUB_WAITS=20", "BOARD_CI_IMAGE="},
 			says: "ended before",
