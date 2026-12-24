@@ -57,7 +57,7 @@ case "$1 $2" in
         ;;
     "test -json")
         echo "go $*"
-        for a; do case $a in -test.gocoverdir=*) echo c > "${a#*=}/covcounters.1" ;; esac; done
+        for a; do case $a in -test.gocoverdir=*) [ -n "${STUB_NO_COVER:-}" ] || echo c > "${a#*=}/covcounters.1" ;; esac; done
         case "$*" in *TestFails*) exit 1 ;; esac
         ;;
 esac
@@ -76,6 +76,19 @@ esac
 		}
 	}
 	shardVerdict(t, filepath.Join(dir, "second"), "go-01", "failed")
+
+	// The selected tests may be of a package that imports no code of the module
+	// (ci/suitecheck), so their run counts nothing and is green all the same:
+	// main #174's second opinion passed both tests and was red for it.
+	writeShardFile(t, filepath.Join(dir, "passing"), "m/a\t^TestOne$\n", 0o644)
+	console, status = runShard(t, dir, stubs, []string{"BOARD_CI_OUT=second", "STUB_NO_COVER=1"}, "--inside", "--only", "passing", "go-01")
+	if status != 0 {
+		t.Errorf("exit %d for a selection that passed and wrote no coverage data, want 0:\n%s", status, console)
+	}
+	shardVerdict(t, filepath.Join(dir, "second"), "go-01", "green")
+	if _, err := os.Stat(filepath.Join(dir, "second", "gate-go-01.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a gate file for the selection: %v", err)
+	}
 }
 
 // What fails a shard whose tests passed is written down, and what only follows

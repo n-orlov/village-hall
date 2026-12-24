@@ -334,7 +334,10 @@ all shards can be put in one directory:
 - `status-<id>.txt`: `green` or `failed`, written when the run ends;
 - `gate-<id>.txt`: written for a failure that is no test's (the Allure results
   could not be written, or tests that passed left no coverage data); such a
-  shard gets no second opinion;
+  shard gets no second opinion. The run of a second opinion (`--only`) is not
+  red for writing no coverage data: the tests it selects may be of a package that
+  imports no code of the module (`ci/suitecheck`), and `ci/shard-merge.sh` wants
+  counters of one of the shard's two runs;
 - `web-build-<id>.log`: the web build, when the shard ran it.
 
 The Vitest lane writes `junit-vitest.xml`, `web-coverage/`, `vitest.log` and

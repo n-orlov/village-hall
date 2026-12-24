@@ -409,9 +409,12 @@ need_junit() {
 
 # need_covdata: nor is a run that left no coverage counters. A test binary whose
 # tests failed writes none, so it is a failure of its own only when they passed.
+# Nor when the run is a selection (--only): its tests may be of a package that
+# imports no code of the module (ci/suitecheck), so that there is nothing to
+# count; ci/shard-merge.sh wants counters of one of the shard's two runs.
 need_covdata() {
     if [ -z "$(find "$outdir/covdata-$id" -type f -name 'covcounters.*' -size +0c)" ]; then
-        if [ "$tests_failed" -eq 0 ]; then
+        if [ "$tests_failed" -eq 0 ] && [ -z "$only" ]; then
             gate "the run wrote no coverage data"
         else
             echo "ci/shard.sh: the run wrote no coverage data"
