@@ -18,10 +18,11 @@
 #   stop: <cause>    the unit ends red with this cause
 #
 # The causes: agent lost, agent silent, Docker unavailable, disk full, checkout
-# failed, image pull failed, unstash failed, shard bound reached, test failure,
-# abort. The first eight are retried, 3 tries in all; after the third the cause
-# reads "timed out on 3 nodes" (the bound) or "infrastructure: <cause> on 3
-# nodes". A test failure and an abort are never retried.
+# failed, image pull failed, unstash failed, shard bound reached, race detector
+# unavailable, test failure, abort. The first nine are retried, 3 tries in all;
+# after the third the cause reads "timed out on 3 nodes" (the bound) or
+# "infrastructure: <cause> on 3 nodes". A test failure and an abort are never
+# retried.
 #
 # Exit 2: arguments it cannot read, a passed try (status 0) among them.
 #
@@ -70,6 +71,9 @@ logged() {
 # that quotes it further along a line is not taken for the daemon being gone.
 disk_full='[Nn]o space left on device|ENOSPC|[Dd]isk quota exceeded'
 no_docker='^(docker: |ERROR: )?(Cannot connect to the Docker daemon|error during connect:)'
+# A -race binary ends before its first test on a kernel whose address space the
+# race detector does not support (some phones): the node's fault, not a test's.
+no_race='^FATAL: ThreadSanitizer: unsupported VMA range'
 
 if [ "$status" = abort ]; then
     cause="abort"
@@ -85,6 +89,8 @@ elif [ "$stage" = docker ] || logged "$no_docker" "$@" ||
     { [ "$stage" = run ] && [ "$status" = 125 ]; }; then
     # 125 is `docker run`'s own failure, not the command's.
     cause="Docker unavailable"
+elif [ "$stage" = run ] && logged "$no_race" "$@"; then
+    cause="race detector unavailable"
 else
     case $stage in
         checkout) cause="checkout failed" ;;

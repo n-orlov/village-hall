@@ -561,6 +561,7 @@ a unit that did not pass, and which nodes its next try may use. `runUnit`, the
 | stage `checkout` | `checkout failed` | yes |
 | stage `image` | `image pull failed` | yes |
 | stage `unstash` | `unstash failed` | yes |
+| a `run` whose log starts a line with `FATAL: ThreadSanitizer: unsupported VMA range`: under `-race`, a node whose kernel the race detector cannot run on (some arm64 phones) | `race detector unavailable` | yes |
 | any other `run` | `test failure` | no |
 
 A unit has 3 tries in all. After the third, the cause reads `timed out on 3 nodes`

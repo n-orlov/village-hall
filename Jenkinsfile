@@ -24,7 +24,8 @@
 // Retries (R5). ci/attempt-class.sh says what ended a try that did not pass and
 // whether the unit gets another, at most 3 in all:
 //   - retried: the agent lost or silent, Docker unavailable, the disk full,
-//     checkout, the toolchain image or an unstash failed, the bound reached.
+//     checkout, the toolchain image or an unstash failed, the bound reached, the
+//     race detector unable to run on the node's kernel.
 //     The unit ends red as "timed out on 3 nodes" or "infrastructure: <cause>
 //     on 3 nodes";
 //   - never retried: the unit's command fails (outcome fail:<exit status>), and

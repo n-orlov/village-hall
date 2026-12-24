@@ -52,6 +52,8 @@ func TestAttemptClassTable(t *testing.T) {
 		{"image pull failed", "image", "1", "ERROR: failed to solve: dial tcp: lookup cache: no such host\n", true, "infrastructure: image pull failed on 3 nodes"},
 		{"unstash failed", "unstash", "1", "No such saved stash 'web-dist'\n", true, "infrastructure: unstash failed on 3 nodes"},
 		{"shard bound reached", "run", "bound", "", true, "timed out on 3 nodes"},
+		// As main #171's features shard printed it on a phone with a 39-bit kernel.
+		{"race detector unavailable", "run", "1", "=== FAIL: features  (0.00s)\nFATAL: ThreadSanitizer: unsupported VMA range\nFATAL: Found 39 - Supported 48\nFAIL\tgithub.com/n-orlov/village-hall/features\t0.023s\n", true, "infrastructure: race detector unavailable on 3 nodes"},
 		{"test failure", "run", "1", "--- FAIL: TestX (0.01s)\nFAIL\n", false, "test failure"},
 		{"abort", "run", "abort", "", false, "abort"},
 	}
@@ -95,6 +97,7 @@ func TestAttemptClassReadsStatusAndLog(t *testing.T) {
 		{"the daemon went during the run", "run", "1", "ok\ndocker: Cannot connect to the Docker daemon at tcp://x. Is the docker daemon running?\n", "retry: Docker unavailable"},
 		{"the daemon gone during the image pull", "image", "1", "error during connect: Get \"http://x\": EOF\n", "retry: Docker unavailable"},
 		{"a test quoting the Docker client", "run", "1", "    x_test.go:1: stderr: Cannot connect to the Docker daemon\n", "stop: test failure"},
+		{"a test that quotes the race detector", "run", "1", "    x_test.go:1: got FATAL: ThreadSanitizer: unsupported VMA range\n", "stop: test failure"},
 		{"npm's disk full", "run", "1", "npm error code ENOSPC\n", "retry: disk full"},
 		{"disk full in a checkout", "checkout", "128", "error: unable to write file: No space left on device\n", "retry: disk full"},
 		{"124 outside a run is the step's failure", "checkout", "124", "", "retry: checkout failed"},

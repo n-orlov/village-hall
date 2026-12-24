@@ -4631,7 +4631,8 @@ part of it, is not a failure and uses no try. A test shard has 20 minutes, a Sta
 mutation unit 120, every other lane its own minutes; Go's test alarm in a shard (25 minutes, 40
 under `-race`) is longer than the shard bound. A try is retried on another node, at most three tries
 in all, when the agent is lost or silent, Docker is unavailable, the disk is full, checkout, the
-toolchain image or an unstash fails, or the unit reaches its bound (`ci/attempt-class.sh`); each new
+toolchain image or an unstash fails, the unit reaches its bound, or the `-race` detector cannot run on
+the node's kernel (`ci/attempt-class.sh`); each new
 try excludes every node the unit failed on (`ci/node-label.sh`, or the pipeline itself when no node
 could run it), unless no other node of its pool is online. A failed command and an abort by a person
 or a newer build are never retried (an abort that lands in a try's cleanup, its container removal or
