@@ -605,7 +605,7 @@ a unit that did not pass, and which nodes its next try may use. `runUnit`, the
 | stage `checkout` | `checkout failed` | yes |
 | stage `image` | `image pull failed` | yes |
 | stage `unstash` | `unstash failed` | yes |
-| a `run` whose log holds the line `FATAL: ThreadSanitizer: unsupported VMA range`, indented or not: under `-race`, a node whose kernel the race detector cannot run on (some arm64 phones). Indented, a test printed it from a run it started (`ci/suitecheck`) | `race detector unavailable` | yes |
+| a `run` whose log holds the line `FATAL: ThreadSanitizer: unsupported VMA range`, indented or not: under `-race`, a node whose kernel the race detector cannot run on (some arm64 phones). Indented, a test printed it from a run it started (`ci/suitecheck`). A Stability run keeps its log in a file, so `ci/stability.sh` repeats the line in the excerpt it prints | `race detector unavailable` | yes |
 | any other `run` | `test failure` | no |
 
 A unit has 3 tries in all. After the third, the cause reads `timed out on 3 nodes`

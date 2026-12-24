@@ -116,6 +116,11 @@ while [ "$i" -le "$runs" ]; do
             # above name only the scenario, never why it failed.
             echo "--- RUN $i failed steps ---"
             sed -e 's/\x1b\[[0-9;]*m//g' "$run_log" | awk '/^--- Failed steps:/{p=1} p{print} /^[0-9]+ scenarios \(/{p=0}' | head -n 60
+            # The race detector's refusal to run on the node's kernel, which
+            # ci/suitecheck's -race fixtures print inside a test's output.
+            # ci/attempt-class.sh reads it in what this script prints and
+            # gives the unit its next try on another node (R5).
+            grep -E -a -m 1 -- '^[[:space:]]*FATAL: ThreadSanitizer: unsupported VMA range[[:space:]]*$' "$run_log"
             echo "--- RUN $i log tail ---"
             tail -n 40 "$run_log"
             echo "--- end RUN $i excerpt ---"

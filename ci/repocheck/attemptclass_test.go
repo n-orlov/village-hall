@@ -119,6 +119,43 @@ func TestAttemptClassReadsStatusAndLog(t *testing.T) {
 	}
 }
 
+// A Stability run keeps its log in a file and prints an excerpt of it, which is
+// what the classifier reads. As main #182's Stability 1 on a 39-bit phone:
+// ci/suitecheck's -race fixtures printed the race detector's refusal inside a
+// test's output, far above the log's tail, and the unit ended red.
+func TestAStabilityRunTheRaceDetectorRefusedIsRetried(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ printed, want string }{
+		"refused":       {"        FATAL: ThreadSanitizer: unsupported VMA range\n        FATAL: Found 39 - Supported 48\n", "retry: race detector unavailable"},
+		"a test failed": {"", "stop: test failure"},
+	} {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "ci"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		run := "#!/bin/sh\ncat <<'EOF'\n--- FAIL: TestSuiteScript (8.40s)\n" + c.printed +
+			strings.Repeat("a line of another package\n", 100) + "FAIL\nEOF\nexit 1\n"
+		for file, content := range map[string]string{"stability.sh": readRepoFile(t, "ci", "stability.sh"), "run.sh": run} {
+			if err := os.WriteFile(filepath.Join(root, "ci", file), []byte(content), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command("sh", filepath.Join(root, "ci", "stability.sh"), "1")
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + root}
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("%s: a failed run passed:\n%s", name, out)
+		}
+		log := filepath.Join(root, "try.log")
+		if err := os.WriteFile(log, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got, rc := scriptLine(t, repoScript(t, "ci/attempt-class.sh"), "1", "run", "1", log); rc != 0 || got != c.want {
+			t.Errorf("%s: %q (exit %d), want %q; the script printed:\n%s", name, got, rc, c.want, out)
+		}
+	}
+}
+
 func TestAttemptClassRefusesWhatItCannotRead(t *testing.T) {
 	script := repoScript(t, "ci/attempt-class.sh")
 	for _, args := range [][]string{
