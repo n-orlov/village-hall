@@ -4481,20 +4481,20 @@ the unit runs once.
 before calling it one. Each run is a whole Perf run on another node. It answers *green*, *red* or
 *another run on another node is needed*:
 
-- **Red** needs one gate that fails in two runs. A breached latency or throughput gate counts only
-  from a run whose load was not over the ceiling (a run over it is no verdict). A gate that was not
-  measured, a breached idle RSS and a breach in a run without load samples count from every run,
-  and two runs without samples are red by themselves.
+- **Red** needs one gate that fails, breached or not measured, in two runs under trusted load. A run
+  over the ceiling is no verdict on any gate, idle RSS and an unmeasured gate included, and neither
+  is a run without load samples. Two cases that leave nothing to judge are red too: two runs
+  without samples, and three runs that all left no `perf.json`.
 - **Green**, when it is not red, needs one of: a run with nothing wrong (every gate measured and
   within its limit, the load known, over the ceiling or not); two runs within the ceiling, so that
   no gate failed in both; or three runs. So a breach on one node that the next does not repeat is
   green, two different gates breaching once each are green, and three runs over the ceiling that
-  all breach are green. What did fail is listed as `advisory`, with what every run read.
+  all fail a gate are green. What did fail is listed as `advisory`, with what every run read.
 - **Otherwise another run is needed**: a single run with a breach or an unmeasured gate, or breaches
   with fewer than two runs within the ceiling and fewer than three runs.
 
 Every gate that failed in any run gets one line with its limit and each run's value: `FAIL` when it
-failed in two runs that count, else `advisory` (on green) or `unconfirmed`.
+failed in two runs under trusted load, else `advisory` (on green) or `unconfirmed`.
 
 **The product's targets:**
 

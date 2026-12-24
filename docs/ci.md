@@ -1500,14 +1500,14 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     - *The verdict over up to three runs.* The unit runs once today and calls the judge as
       above, on that run alone. The judge also takes the runs of up to three nodes, in order
       (`ci/perf/judge -run <perf.json>,<samples> [-run ...]`), and answers green, red or that
-      another run on another node is needed. Red needs one gate failing in two runs; a
-      latency or throughput breach in a run over the load ceiling does not count, while an
-      unmeasured gate and idle RSS count from any run. A run with nothing wrong is green even
-      over the ceiling, as are two runs within it that share no failed gate and three runs
-      that are not red; what failed is then listed as advisory with every run's value. A run
-      without load samples counts its breaches, and two such runs are red. SPEC 14 holds the
-      full rule, and `TestVerdictOverUpToThreeRuns` pins it on the fixtures of
-      `ci/perf/testdata/verdict`.
+      another run on another node is needed. Red needs one gate failing (breached or not
+      measured) in two runs under trusted load; a run over the load ceiling or without load
+      samples is no verdict on any gate, idle RSS included. A run with nothing wrong is
+      green even over the ceiling, as are two runs within it that share no failed gate and
+      three runs that are not red; what failed is then listed as advisory with every run's
+      value. Two runs without load samples are red, and so are three without a `perf.json`,
+      since nothing can be judged from them. SPEC 14 holds the full rule, and
+      `TestVerdictOverUpToThreeRuns` pins it on the fixtures of `ci/perf/testdata/verdict`.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
   - *diff* (`MUTATION=true`): only the lines changed since a base

@@ -27,9 +27,10 @@ const (
 
 // Run is one Perf run: its report and what its load samples say.
 type Run struct {
-	Report  Report
-	Load    Load
-	LoadErr error
+	Report   Report
+	NoReport bool // the run left no readable perf.json, so Report is empty
+	Load     Load
+	LoadErr  error
 }
 
 // gateTally is one gate over the runs.
@@ -40,48 +41,46 @@ type gateTally struct {
 	hard    bool     // one of those is not a latency or throughput breach
 }
 
-// add folds run n's check of the gate into the tally. A breach of a latency or
-// throughput gate counts unless the run's load was over the ceiling (such a run
-// is no verdict); a gate that was not measured and a resource gate breached do
-// not depend on the node's load and count in every run.
+// loadNotes says beside a run's value why its failure does not count.
+var loadNotes = map[string]string{
+	CaseUntrusted: " (load over the ceiling)",
+	CaseUnknown:   " (load unknown)",
+}
+
+// add folds run n's check of the gate into the tally. A failure, whatever the
+// gate measures and whether it breached its limit or was not measured, counts
+// from a run under trusted load alone: a run over the ceiling is no verdict.
 func (t *gateTally) add(n int, c ReportCheck, loadCase string) {
-	over := ""
-	if loadCase == CaseUntrusted {
-		over = " (load over the ceiling)"
-	}
-	switch {
-	case !c.Measured:
-		t.values = append(t.values, fmt.Sprintf("run %d not measured%s", n, over))
-		t.fail(true)
-		return
-	case c.Pass:
-		t.values = append(t.values, fmt.Sprintf("run %d %s %s%s", n, fmtNumber(c.Value), c.Unit, over))
+	t.values = append(t.values, fmt.Sprintf("run %d %s%s", n, reading(c), loadNotes[loadCase]))
+	if c.Pass {
 		return
 	}
-	t.values = append(t.values, fmt.Sprintf("run %d %s %s, breached%s", n, fmtNumber(c.Value), c.Unit, over))
-	switch {
-	case KindOf(c.Metric) == KindResource:
-		t.fail(true)
-	case loadCase == CaseUntrusted:
-		t.failed = true
-	default:
-		t.fail(false)
+	t.failed = true
+	if loadCase == CaseTrusted {
+		t.counted++
+		t.hard = t.hard || !c.Measured || KindOf(c.Metric) == KindResource
 	}
 }
 
-func (t *gateTally) fail(hard bool) {
-	t.failed = true
-	t.counted++
-	t.hard = t.hard || hard
+// reading is what one run read for a gate, and whether that broke the limit.
+func reading(c ReportCheck) string {
+	switch {
+	case !c.Measured:
+		return "not measured"
+	case c.Pass:
+		return fmtNumber(c.Value) + " " + c.Unit
+	}
+	return fmtNumber(c.Value) + " " + c.Unit + ", breached"
 }
 
 // tally is what the runs add up to.
 type tally struct {
-	runs    int
-	trusted int // runs whose load was known and within the ceiling
-	unknown int // runs whose load is not known
-	clean   int // runs with a known load and every gate within its limit
-	gates   []gateTally
+	runs     int
+	noReport int // runs that left no readable perf.json
+	trusted  int // runs whose load was known and within the ceiling
+	unknown  int // runs whose load is not known
+	clean    int // runs with a known load and every gate within its limit
+	gates    []gateTally
 }
 
 // add judges run n on its own (which records its load case and checks in its
@@ -91,6 +90,9 @@ func (t *tally) add(w io.Writer, n int, run *Run) {
 	c := run.Report.LoadCase
 	loadLineOfRun(w, n, c, run)
 	t.runs++
+	if run.NoReport {
+		t.noReport++
+	}
 	switch c {
 	case CaseTrusted:
 		t.trusted++
@@ -116,10 +118,23 @@ func loadLineOfRun(w io.Writer, n int, c string, run *Run) {
 		n, c, fmtNumber(run.Load.Max), run.Load.Rows, fmtNumber(LoadCeiling))
 }
 
-// red says whether a gate, or the load samples, failed in two runs, and whether
-// that is on latency and throughput breaches alone.
+// broken says why the runs cannot be judged at all, whatever the gates say, or
+// "": two runs without load samples, or MaxRuns runs that all left no report.
+func (t *tally) broken() string {
+	switch {
+	case t.unknown >= 2:
+		return fmt.Sprintf("load samples: unknown in %d runs, so their breaches cannot be judged", t.unknown)
+	case t.noReport >= MaxRuns:
+		return fmt.Sprintf("perf report: none in %d runs, so nothing was ever measured", t.noReport)
+	}
+	return ""
+}
+
+// red says whether a gate failed in two runs that count or the runs are broken,
+// and whether that is on latency and throughput breaches alone.
 func (t *tally) red() (red, budgetOnly bool) {
-	red, budgetOnly = t.unknown >= 2, t.unknown < 2
+	red = t.broken() != ""
+	budgetOnly = !red
 	for _, g := range t.gates {
 		if g.counted >= 2 {
 			red = true
@@ -162,20 +177,20 @@ func (t *tally) lines(w io.Writer, a Answer) {
 		_, _ = fmt.Fprintf(w, "%s: %s (limit %s %s): %s\n", label, Gates[i].Name,
 			fmtNumber(Gates[i].Max), Gates[i].Unit, strings.Join(g.values, "; "))
 	}
-	if t.unknown >= 2 {
-		_, _ = fmt.Fprintf(w, "FAIL: load samples: unknown in %d runs, so their breaches cannot be judged\n", t.unknown)
+	if why := t.broken(); why != "" {
+		_, _ = fmt.Fprintf(w, "FAIL: %s\n", why)
 	}
 }
 
 // Verdict judges one to MaxRuns runs, in the order they ran, and writes what it
-// found to w. Red needs a gate that fails in two runs: a latency or throughput
-// breach counts only from a run within the load ceiling, a gate that was not
-// measured and a resource gate from every run, and an unknown load twice is red
-// too. Otherwise the answer is green on any run with nothing wrong, on two runs
-// within the ceiling, or after MaxRuns runs (what still failed is listed as
-// advisory), and another run before that. Each run's report is left marked as
-// Judge marks it; the last one's Passed and TimingBreach (red on latency or
-// throughput breaches alone) are the verdict's.
+// found to w. Red needs one gate that fails (breached or not measured) in two
+// runs under trusted load; a run over the load ceiling is no verdict on any
+// gate. Two runs without load samples, or MaxRuns runs without a report, are
+// red as well, since nothing can judge them. Otherwise the answer is green on
+// any run with nothing wrong, on two runs within the ceiling, or after MaxRuns
+// runs (what still failed is listed as advisory), and another run before that.
+// Each run's report is left marked as Judge marks it; the last one's Passed and
+// TimingBreach (red on latency or throughput breaches alone) are the verdict's.
 func Verdict(w io.Writer, runs []*Run) Answer {
 	t := &tally{gates: make([]gateTally, len(Gates))}
 	for i, run := range runs {
@@ -210,9 +225,9 @@ func (l *runList) Set(v string) error {
 }
 
 // readRun reads a run's two files. A perf.json that is missing or is no report
-// leaves an empty report, so every gate of that run is not measured; it says so
-// and returns false.
-func readRun(w io.Writer, n int, f runFiles) (*Run, bool) {
+// leaves an empty report marked NoReport, so every gate of that run is not
+// measured, and it says so.
+func readRun(w io.Writer, n int, f runFiles) *Run {
 	run := &Run{}
 	run.Load, run.LoadErr = ReadLoad(f.load)
 	data, err := os.ReadFile(f.report)
@@ -220,11 +235,10 @@ func readRun(w io.Writer, n int, f runFiles) (*Run, bool) {
 		run.Report, err = decodeReport(data)
 	}
 	if err != nil {
-		run.Report = Report{}
+		run.Report, run.NoReport = Report{}, true
 		_, _ = fmt.Fprintf(w, "run %d: no perf report (%v), so no gate was measured\n", n, err)
-		return run, false
 	}
-	return run, true
+	return run
 }
 
 // judgeRuns reads the runs, judges them together, writes each readable
@@ -233,13 +247,12 @@ func readRun(w io.Writer, n int, f runFiles) (*Run, bool) {
 // be written back, ExitAgain when another run is needed.
 func judgeRuns(w io.Writer, files runList) int {
 	runs := make([]*Run, len(files))
-	readable := make([]bool, len(files))
 	for i, f := range files {
-		runs[i], readable[i] = readRun(w, i+1, f)
+		runs[i] = readRun(w, i+1, f)
 	}
 	a := Verdict(w, runs)
 	for i, f := range files {
-		if !readable[i] {
+		if runs[i].NoReport {
 			continue
 		}
 		if err := runs[i].Report.WriteJSON(f.report); err != nil {

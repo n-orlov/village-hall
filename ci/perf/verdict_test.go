@@ -61,6 +61,8 @@ func TestVerdictOverUpToThreeRuns(t *testing.T) {
 		green, red, redBudget, again = 0, 1, ExitBudget, ExitAgain
 		now                          = "GET /api/v1/now p99"
 		cli                          = "vh now p95"
+		rss                          = "idle RSS after the idle wait"
+		sse                          = "slowest SSE client's wait for the published event"
 	)
 	rows := []struct {
 		name string
@@ -102,19 +104,32 @@ func TestVerdictOverUpToThreeRuns(t *testing.T) {
 			out: []string{"advisory: " + now}},
 		{name: "breaches within the ceiling on either side of a run over it", runs: []verdictRun{quiet("now-first.json"), busy("within.json")}, exit: green},
 		{name: "two breaches within the ceiling around one over it", runs: []verdictRun{quiet("now-first.json"), busy("now-first.json"), quiet("now-second.json")}, exit: redBudget},
-		{name: "idle RSS breached twice over the ceiling", runs: []verdictRun{busy("rss.json"), busy("rss.json")}, exit: red,
-			out: []string{"FAIL: idle RSS after the idle wait"}},
 		{name: "idle RSS breached once", runs: []verdictRun{quiet("rss.json")}, exit: again},
-		{name: "a gate unmeasured twice over the ceiling", runs: []verdictRun{busy("unmeasured.json"), busy("unmeasured.json")}, exit: red},
+		{name: "idle RSS breached twice within the ceiling", runs: []verdictRun{quiet("rss.json"), quiet("rss.json")}, exit: red,
+			out: []string{"FAIL: " + rss + " (limit 40000000 bytes): run 1 47185920 bytes, breached; run 2 47185920 bytes, breached"}},
+		{name: "idle RSS breached twice over the ceiling", runs: []verdictRun{busy("rss.json"), busy("rss.json")}, exit: again,
+			out: []string{"unconfirmed: " + rss}, not: []string{"FAIL"}},
+		{name: "idle RSS breached over the ceiling three times", runs: []verdictRun{busy("rss.json"), busy("rss.json"), busy("rss.json")}, exit: green,
+			out: []string{"advisory: " + rss, "run 3 47185920 bytes, breached (load over the ceiling)"}, not: []string{"FAIL"}},
+		{name: "idle RSS breached twice within the ceiling after one over it", runs: []verdictRun{busy("rss.json"), quiet("rss.json"), quiet("rss.json")}, exit: red},
+		{name: "a gate unmeasured twice over the ceiling", runs: []verdictRun{busy("unmeasured.json"), busy("unmeasured.json")}, exit: again, not: []string{"FAIL"}},
+		{name: "a gate unmeasured over the ceiling and then within it", runs: []verdictRun{busy("unmeasured.json"), quiet("unmeasured.json")}, exit: again, not: []string{"FAIL"}},
+		{name: "a gate unmeasured over the ceiling three times", runs: []verdictRun{busy("unmeasured.json"), busy("unmeasured.json"), busy("unmeasured.json")}, exit: green,
+			out: []string{"advisory: " + sse, "run 3 not measured (load over the ceiling)"}, not: []string{"FAIL"}},
 		{name: "no load samples once", runs: []verdictRun{blind("within.json")}, exit: again,
 			out: []string{"run 1: load unknown"}},
 		{name: "no load samples twice", runs: []verdictRun{blind("within.json"), blind("within.json")}, exit: red,
 			out: []string{"FAIL: load samples: unknown in 2 runs"}},
-		{name: "a breach without samples and again within the ceiling", runs: []verdictRun{blind("now-first.json"), quiet("now-second.json")}, exit: redBudget},
+		{name: "a breach without samples and again within the ceiling", runs: []verdictRun{blind("now-first.json"), quiet("now-second.json")}, exit: again,
+			out: []string{"unconfirmed: " + now + " (limit 115 ms): run 1 141.7 ms, breached (load unknown); run 2 163.2 ms, breached"}},
+		{name: "a breach without samples and twice within the ceiling", runs: []verdictRun{blind("now-first.json"), quiet("now-first.json"), quiet("now-second.json")}, exit: redBudget},
 		{name: "no perf.json once", runs: []verdictRun{quiet("absent.json")}, exit: again,
 			out: []string{"run 1: no perf report"}},
 		{name: "no perf.json and then a clean run", runs: []verdictRun{quiet("absent.json"), quiet("within.json")}, exit: green},
 		{name: "no perf.json twice", runs: []verdictRun{quiet("absent.json"), quiet("absent.json")}, exit: red},
+		{name: "no perf.json twice over the ceiling", runs: []verdictRun{busy("absent.json"), busy("absent.json")}, exit: again},
+		{name: "no perf.json over the ceiling three times", runs: []verdictRun{busy("absent.json"), busy("absent.json"), busy("absent.json")}, exit: red,
+			out: []string{"FAIL: perf report: none in 3 runs"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
