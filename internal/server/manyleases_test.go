@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,18 @@ import (
 	"github.com/n-orlov/village-hall/internal/initiatives"
 	"github.com/n-orlov/village-hall/internal/store"
 )
+
+// rows gathers the rows of one multi-row insert.
+type rows struct {
+	insert, row string // the statement up to VALUES, and one row's placeholders
+	n           int
+	args        []any
+}
+
+func (r *rows) add(args ...any) {
+	r.n++
+	r.args = append(r.args, args...)
+}
 
 // manyLeasesBoard is a migrated store on dbs with stranded alerts on, holding
 // one initiative and seeded tasks, each tagged bulk: every task a live lease due
@@ -50,17 +63,31 @@ func manyLeasesBoard(t *testing.T, dbs databases, seeded int) (*store.Store, tim
 	exec(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES ('agent', 'claude@host', 'agent', 1, 1)`)
 	at := store.EncodeTime(base)
 	const hour = int64(time.Hour / time.Millisecond)
+	// The rows go in many to a statement, in the order they are added: thousands
+	// of single inserts were a round trip each to Postgres, 13 s of this
+	// package's test time on a loaded node.
+	tasks := &rows{insert: `INSERT INTO tasks (id, initiative_id, seq, title, created_by, created_at, updated_at) VALUES `, row: `(?, ?, ?, ?, 'agent', ?, ?)`}
+	tags := &rows{insert: `INSERT INTO task_tags (task_id, tag) VALUES `, row: `(?, 'bulk')`}
+	leaseRows := &rows{insert: `INSERT INTO leases (id, task_id, actor_id, intent, ttl_seconds, started_at, renewed_at, expires_at) VALUES `, row: `(?, ?, 'agent', 'bulk', 3600, ?, ?, ?)`}
+	resources := &rows{insert: `INSERT INTO lease_resources (lease_id, resource) VALUES `, row: `(?, 'repo:bulk')`}
+	// flush writes what is held, a table after those it refers to.
+	flush := func() {
+		for _, r := range []*rows{tasks, tags, leaseRows, resources} {
+			if r.n > 0 {
+				exec(r.insert+strings.Join(slices.Repeat([]string{r.row}, r.n), ", "), r.args...)
+				r.n, r.args = 0, nil
+			}
+		}
+	}
 	lease := func(task string, n int, started, expires int64) {
 		id := fmt.Sprintf("%s-l%d", task, n)
-		exec(`INSERT INTO leases (id, task_id, actor_id, intent, ttl_seconds, started_at, renewed_at, expires_at) VALUES (?, ?, 'agent', 'bulk', 3600, ?, ?, ?)`,
-			id, task, started, started, expires)
-		exec(`INSERT INTO lease_resources (lease_id, resource) VALUES (?, 'repo:bulk')`, id)
+		leaseRows.add(id, task, started, started, expires)
+		resources.add(id)
 	}
 	for i := 1; i <= seeded; i++ {
 		task := fmt.Sprintf("seeded-%05d", i)
-		exec(`INSERT INTO tasks (id, initiative_id, seq, title, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'agent', ?, ?)`,
-			task, ini.ID, i, task, at, at)
-		exec(`INSERT INTO task_tags (task_id, tag) VALUES (?, 'bulk')`, task)
+		tasks.add(task, ini.ID, i, task, at, at)
+		tags.add(task)
 		if i%3 == 0 {
 			lease(task, 1, at-2*hour, at-hour)
 		}
@@ -68,7 +95,11 @@ func manyLeasesBoard(t *testing.T, dbs databases, seeded int) (*store.Store, tim
 		if i%2 == 0 {
 			lease(task, 3, at+hour, at+100*hour)
 		}
+		if i%100 == 0 {
+			flush()
+		}
 	}
+	flush()
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
