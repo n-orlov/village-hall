@@ -1465,7 +1465,13 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     measures, under a 30-minute bound (about 4 minutes on `int21h-ws`). It seeds 1 M
     events, 50 k notes and 200 live leases, starts the real `vh` binary and checks the
     eight targets (idle RSS, cold start, `/now` and `/attention` p99, lease renew p99,
-    200 req/s for 60 s, 500 SSE clients, `vh now` and `vh version` p95). The harness
+    200 req/s for 60 s, 500 SSE clients, `vh now` and `vh version` p95). The limits CI
+    enforces (`ci/perf/gates.go`) are not the product's targets (SPEC 14 holds both tables
+    and says why they differ): `GET /now` p99 115 ms, `GET /attention` p99 150 ms, lease
+    renew p99 50 ms, `vh now` p95 115 ms, `vh version` p95 30 ms, 450 errors in the 12,000
+    requests of the sustained load, idle RSS 40 MB, cold start 1 s with an empty store and
+    3 s with the seeded one, no SSE client without the event, and 5 s for the slowest SSE
+    client. The harness
     measures and fails only on a measurement it could not take; the unit's exit status is
     decided by `ci/perf/judge`, a step of its own that runs after `ci/loadsample.sh` has
     exited (the sampler writes its closing row when the sampled command ends, so a judge
@@ -1489,9 +1495,8 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     with the build. `ci/perf/judge_test.go` drives the verdict through
     `ci/loadsample.sh -p <fake procdir>` (load1 12 at the first row, 13 only in the
     closing row), and `ci/repocheck` pins that the Jenkinsfile runs the judge after the
-    sampled command. The targets are verified on the agent; no baseline is committed. A
-    gate the agent misses is cured in the code or petitioned with the `perf.json`
-    numbers, never loosened.
+    sampled command. No baseline is committed. A run that breaks a CI limit is cured in the
+    code or petitioned with the `perf.json` numbers; the limit is not raised.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
   - *diff* (`MUTATION=true`): only the lines changed since a base

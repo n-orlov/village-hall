@@ -143,7 +143,7 @@ func readFile(t *testing.T, p string) string {
 // "timing_breach": true record behind: a test cause.
 func TestPerfJudgeStatusDecidesTheBudgetVerdict(t *testing.T) {
 	dir := t.TempDir()
-	harnessPerf(t, dir, map[string]float64{perf.MetricNowP99Millis: 25})
+	harnessPerf(t, dir, map[string]float64{perf.MetricNowP99Millis: 116})
 	samples := trustedSamples(t, dir, "load-samples-perf.txt")
 	rc, out := goexec(t, "../perf/judge", "-dir", dir, "-load", samples)
 	if rc != 3 {
@@ -178,7 +178,7 @@ func TestPerfJudgeStatusDecidesTheBudgetVerdict(t *testing.T) {
 // one block short of the report) is its write-error path: exit 1, a test cause.
 func TestPerfJudgeTruncatedWriteIsNoBudgetVerdict(t *testing.T) {
 	full := t.TempDir()
-	harnessPerf(t, full, map[string]float64{perf.MetricLoadErrors: 4})
+	harnessPerf(t, full, map[string]float64{perf.MetricLoadErrors: 451})
 	rc, out := runTool(t, full, judge(t), "-dir", full, "-load", trustedSamples(t, full, "load-samples-perf.txt"))
 	if rc != 3 {
 		t.Fatalf("unlimited judge on a trusted throughput breach: exit %d, want 3:\n%s", rc, out)
@@ -190,7 +190,7 @@ func TestPerfJudgeTruncatedWriteIsNoBudgetVerdict(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	harnessPerf(t, dir, map[string]float64{perf.MetricLoadErrors: 4})
+	harnessPerf(t, dir, map[string]float64{perf.MetricLoadErrors: 451})
 	samples := trustedSamples(t, dir, "load-samples-perf.txt")
 	rc, out = runTool(t, dir, "sh", "-c", `ulimit -f "$1" && shift && exec "$@"`, "sh",
 		strconv.Itoa(blocks), judge(t), "-dir", dir, "-load", samples)
@@ -351,7 +351,7 @@ func TestAUsageOrInputErrorBesideABudgetRecordIsNoBudgetVerdict(t *testing.T) {
 	})
 	t.Run("the judge given a flag it does not know", func(t *testing.T) {
 		dir := t.TempDir()
-		harnessPerf(t, dir, map[string]float64{perf.MetricNowP99Millis: 25})
+		harnessPerf(t, dir, map[string]float64{perf.MetricNowP99Millis: 116})
 		samples := trustedSamples(t, dir, "load-samples-perf.txt")
 		if rc, out := goexec(t, "../perf/judge", "-dir", dir, "-load", samples); rc != 3 {
 			t.Fatalf("judge on a trusted latency breach: exit %d, want 3:\n%s", rc, out)

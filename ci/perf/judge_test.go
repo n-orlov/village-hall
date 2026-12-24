@@ -176,7 +176,7 @@ func wantCase(t *testing.T, dir, wantCase string, wantMax float64) {
 }
 
 func TestUntrustedLatencyBreachIsAdvisory(t *testing.T) {
-	rc, out, dir := rows12then13(t, breach(MetricNowP99Millis, 25))
+	rc, out, dir := rows12then13(t, breach(MetricNowP99Millis, 116))
 	if rc != 0 {
 		t.Fatalf("exit %d, want 0 (the closing row's load1 13 makes the load untrusted):\n%s", rc, out)
 	}
@@ -187,7 +187,7 @@ func TestUntrustedLatencyBreachIsAdvisory(t *testing.T) {
 }
 
 func TestUntrustedThroughputBreachIsAdvisory(t *testing.T) {
-	rc, out, dir := rows12then13(t, breach(MetricLoadErrors, 4))
+	rc, out, dir := rows12then13(t, breach(MetricLoadErrors, 451))
 	if rc != 0 {
 		t.Fatalf("exit %d, want 0 (the closing row's load1 13 makes the load untrusted):\n%s", rc, out)
 	}
@@ -198,7 +198,7 @@ func TestUntrustedThroughputBreachIsAdvisory(t *testing.T) {
 }
 
 func TestTrustedLatencyBreachFails(t *testing.T) {
-	rc, out, dir := rows12(t, breach(MetricNowP99Millis, 25))
+	rc, out, dir := rows12(t, breach(MetricNowP99Millis, 116))
 	if rc == 0 {
 		t.Fatalf("exit 0 under trusted load with a latency breach:\n%s", out)
 	}
@@ -209,7 +209,7 @@ func TestTrustedLatencyBreachFails(t *testing.T) {
 }
 
 func TestTrustedThroughputBreachFails(t *testing.T) {
-	rc, out, dir := rows12(t, breach(MetricLoadErrors, 4))
+	rc, out, dir := rows12(t, breach(MetricLoadErrors, 451))
 	if rc == 0 {
 		t.Fatalf("exit 0 under trusted load with a throughput breach:\n%s", out)
 	}
@@ -235,7 +235,7 @@ func TestTrustedCleanRunPasses(t *testing.T) {
 // That is why the Jenkinsfile runs the judge as a step after the sampler exits.
 func TestJudgeInsideTheSampledCommandMissesTheClosingRow(t *testing.T) {
 	dir := t.TempDir()
-	writePerfJSON(t, dir, breach(MetricNowP99Millis, 25))
+	writePerfJSON(t, dir, breach(MetricNowP99Millis, 116))
 	proc := fakeProc(t, "12.00")
 	samples := filepath.Join(dir, "load-samples-perf.txt")
 	script := "echo '13.00 0.00 0.00 1/1 1' > '" + filepath.Join(proc, "loadavg") + "'; '" + judgeBinary(t) + "' -dir '" + dir + "' -load '" + samples + "'"
@@ -262,7 +262,7 @@ func TestMissingSamplesFileIsTheUnknownCase(t *testing.T) {
 
 func TestEmptySamplesFileIsTheUnknownCase(t *testing.T) {
 	dir := t.TempDir()
-	writePerfJSON(t, dir, breach(MetricNowP99Millis, 25))
+	writePerfJSON(t, dir, breach(MetricNowP99Millis, 116))
 	samples := filepath.Join(dir, "load-samples-perf.txt")
 	if err := os.WriteFile(samples, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestTimingBreachIsATrustedBudgetBreachAlone(t *testing.T) {
 		return m
 	}
 	rssAndP99 := breach(MetricIdleRSSBytes, 1e12)
-	rssAndP99[MetricNowP99Millis] = 25
+	rssAndP99[MetricNowP99Millis] = 116
 	trusted, untrusted := Load{Max: 3, Rows: 2}, Load{Max: 13, Rows: 2}
 	cases := map[string]struct {
 		metrics map[string]float64
@@ -341,12 +341,12 @@ func TestTimingBreachIsATrustedBudgetBreachAlone(t *testing.T) {
 		loadErr error
 		want    bool
 	}{
-		"latency breach, trusted load":         {breach(MetricNowP99Millis, 25), trusted, nil, true},
-		"throughput breach, trusted load":      {breach(MetricLoadErrors, 4), trusted, nil, true},
-		"latency breach, untrusted load":       {breach(MetricNowP99Millis, 25), untrusted, nil, false},
-		"latency breach, unknown load":         {breach(MetricNowP99Millis, 25), Load{}, errors.New("no samples file"), false},
+		"latency breach, trusted load":         {breach(MetricNowP99Millis, 116), trusted, nil, true},
+		"throughput breach, trusted load":      {breach(MetricLoadErrors, 451), trusted, nil, true},
+		"latency breach, untrusted load":       {breach(MetricNowP99Millis, 116), untrusted, nil, false},
+		"latency breach, unknown load":         {breach(MetricNowP99Millis, 116), Load{}, errors.New("no samples file"), false},
 		"no measurement, trusted load":         {unmeasured(passing()), trusted, nil, false},
-		"latency breach beside no measurement": {unmeasured(breach(MetricNowP99Millis, 25)), trusted, nil, false},
+		"latency breach beside no measurement": {unmeasured(breach(MetricNowP99Millis, 116)), trusted, nil, false},
 		"idle rss breach, trusted load":        {breach(MetricIdleRSSBytes, 1e12), trusted, nil, false},
 		"latency breach beside idle rss":       {rssAndP99, trusted, nil, false},
 		"clean run, trusted load":              {passing(), trusted, nil, false},
@@ -365,7 +365,7 @@ func TestTimingBreachIsATrustedBudgetBreachAlone(t *testing.T) {
 // The judge binary writes timing_breach into perf.json, where ci/cause.sh
 // greps it.
 func TestTheJudgeRecordsTimingBreachInPerfJSON(t *testing.T) {
-	_, _, dir := rows12(t, breach(MetricNowP99Millis, 25))
+	_, _, dir := rows12(t, breach(MetricNowP99Millis, 116))
 	b, err := os.ReadFile(filepath.Join(dir, "perf.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +373,7 @@ func TestTheJudgeRecordsTimingBreachInPerfJSON(t *testing.T) {
 	if !strings.Contains(string(b), `"timing_breach": true`) {
 		t.Fatalf("perf.json has no \"timing_breach\": true line after a trusted latency breach:\n%s", b)
 	}
-	_, _, dir = rows12then13(t, breach(MetricNowP99Millis, 25))
+	_, _, dir = rows12then13(t, breach(MetricNowP99Millis, 116))
 	if r := readReport(t, dir); r.TimingBreach {
 		t.Fatal("perf.json records timing_breach true for an advisory (untrusted) breach")
 	}
@@ -384,15 +384,15 @@ func TestTheJudgeRecordsTimingBreachInPerfJSON(t *testing.T) {
 // every other failure.
 func TestTheJudgeExitsThreeOnTheTrustedBudgetVerdictAlone(t *testing.T) {
 	rssAndP99 := breach(MetricIdleRSSBytes, 1e12)
-	rssAndP99[MetricNowP99Millis] = 25
-	unmeasured := breach(MetricNowP99Millis, 25)
+	rssAndP99[MetricNowP99Millis] = 116
+	unmeasured := breach(MetricNowP99Millis, 116)
 	delete(unmeasured, MetricSSEFailed)
 	cases := map[string]struct {
 		metrics map[string]float64
 		want    int
 	}{
-		"latency breach":                                   {breach(MetricNowP99Millis, 25), ExitBudget},
-		"throughput breach":                                {breach(MetricLoadErrors, 4), ExitBudget},
+		"latency breach":                                   {breach(MetricNowP99Millis, 116), ExitBudget},
+		"throughput breach":                                {breach(MetricLoadErrors, 451), ExitBudget},
 		"idle rss breach":                                  {breach(MetricIdleRSSBytes, 1e12), 1},
 		"latency breach beside idle rss":                   {rssAndP99, 1},
 		"latency breach beside a gate with no measurement": {unmeasured, 1},
@@ -407,7 +407,7 @@ func TestTheJudgeExitsThreeOnTheTrustedBudgetVerdictAlone(t *testing.T) {
 	}
 	t.Run("latency breach, unknown load", func(t *testing.T) {
 		dir := t.TempDir()
-		writePerfJSON(t, dir, breach(MetricNowP99Millis, 25))
+		writePerfJSON(t, dir, breach(MetricNowP99Millis, 116))
 		if rc, out := runJudgeCmd(t, dir, filepath.Join(dir, "gone.txt")); rc != 1 {
 			t.Fatalf("exit %d, want 1:\n%s", rc, out)
 		}
@@ -418,7 +418,7 @@ func TestTheJudgeExitsThreeOnTheTrustedBudgetVerdictAlone(t *testing.T) {
 // the budget verdict alone: its failure is the write error. The file it read
 // (an earlier judge's, "timing_breach": true) is left as it was.
 func TestTheJudgeExitsOneWhenPerfJSONCannotBeWritten(t *testing.T) {
-	rc, out, dir := rows12(t, breach(MetricNowP99Millis, 25))
+	rc, out, dir := rows12(t, breach(MetricNowP99Millis, 116))
 	if rc != ExitBudget {
 		t.Fatalf("first judge: exit %d, want %d:\n%s", rc, ExitBudget, out)
 	}

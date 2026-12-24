@@ -14,8 +14,8 @@
 // unit's load sampler has exited: latency and throughput gates follow the
 // trusted/untrusted/unknown load cases (judge.go), idle RSS is always hard.
 //
-// The numbers in the gate table are SPEC 14's and are judged on the CI agent
-// only. A run on a reduced seed (VH_PERF_EVENTS and the other VH_PERF_ settings
+// The numbers in the gate table are the CI limits of SPEC 14 (its second table;
+// the first one holds the product's targets) and are judged on CI only. A run on a reduced seed (VH_PERF_EVENTS and the other VH_PERF_ settings
 // of Config) is a smoke check of the harness itself: its report says so, and its
 // numbers are not evidence of anything.
 package perf

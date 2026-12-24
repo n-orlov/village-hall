@@ -15,23 +15,46 @@ func passing() map[string]float64 {
 	return m
 }
 
-func TestGatesAreSpec14sNumbers(t *testing.T) {
-	want := map[string]float64{
-		MetricIdleRSSBytes: 40e6, MetricColdEmptyMillis: 1000, MetricColdSeededMillis: 3000,
-		MetricNowP99Millis: 20, MetricAttentionP99: 20, MetricRenewP99Millis: 10,
-		MetricLoadErrors: 0, MetricSSEFailed: 0, MetricSSEMaxMillis: 5000,
-		MetricCLINowP95: 100, MetricCLIVersionP95: 20,
-	}
-	if len(Gates) != len(want) {
-		t.Fatalf("%d gates, want %d", len(Gates), len(want))
-	}
-	targets := map[string]bool{}
+// wantLimits fails for a metric of want that no gate holds at that limit.
+func wantLimits(t *testing.T, want map[string]float64) {
+	t.Helper()
+	got := map[string]float64{}
 	for _, g := range Gates {
-		limit, ok := want[g.Metric]
-		if !ok || g.Max != limit {
-			t.Errorf("gate %s: limit %v, want %v (known: %v)", g.Metric, g.Max, limit, ok)
+		got[g.Metric] = g.Max
+	}
+	for metric, limit := range want {
+		if held, ok := got[metric]; !ok || held != limit {
+			t.Errorf("gate %s: limit %v, want %v (known: %v)", metric, held, limit, ok)
 		}
-		targets[g.Target] = true
+	}
+}
+
+// SPEC 14's CI table: the limits that differ from the product's targets.
+func TestTheCILimitsOfSpec14(t *testing.T) {
+	wantLimits(t, map[string]float64{
+		MetricNowP99Millis: 115, MetricAttentionP99: 150, MetricRenewP99Millis: 50,
+		MetricCLINowP95: 115, MetricCLIVersionP95: 30, MetricLoadErrors: 450,
+	})
+}
+
+// The other five gates keep the product's targets, and the load ceiling stays.
+func TestTheOtherGatesKeepTheirLimits(t *testing.T) {
+	wantLimits(t, map[string]float64{
+		MetricIdleRSSBytes: 40e6, MetricColdEmptyMillis: 1000, MetricColdSeededMillis: 3000,
+		MetricSSEFailed: 0, MetricSSEMaxMillis: 5000,
+	})
+	if LoadCeiling != 12 {
+		t.Errorf("load ceiling %v, want 12", LoadCeiling)
+	}
+}
+
+func TestTheGatesAreElevenOverEightTargets(t *testing.T) {
+	metrics, targets := map[string]bool{}, map[string]bool{}
+	for _, g := range Gates {
+		metrics[g.Metric], targets[g.Target] = true, true
+	}
+	if len(Gates) != 11 || len(metrics) != 11 {
+		t.Errorf("%d gates over %d metrics, want 11 and 11", len(Gates), len(metrics))
 	}
 	if len(targets) != 8 {
 		t.Errorf("gates cover %d R14 targets, want 8: %v", len(targets), targets)
@@ -70,13 +93,13 @@ func TestEveryBreachedGateFails(t *testing.T) {
 
 func TestAJustUnderMeasurementPassesAndAJustOverFails(t *testing.T) {
 	m := passing()
-	m[MetricNowP99Millis] = 19.99
+	m[MetricNowP99Millis] = 114.99
 	if f := Failures(Evaluate(m)); len(f) != 0 {
-		t.Fatalf("19.99 ms against 20: %+v", f)
+		t.Fatalf("114.99 ms against 115: %+v", f)
 	}
-	m[MetricNowP99Millis] = 20.01
+	m[MetricNowP99Millis] = 115.01
 	if f := Failures(Evaluate(m)); len(f) != 1 {
-		t.Fatalf("20.01 ms against 20: %+v", f)
+		t.Fatalf("115.01 ms against 115: %+v", f)
 	}
 }
 

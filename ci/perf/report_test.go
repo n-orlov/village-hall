@@ -20,7 +20,7 @@ func TestAPassingRunIsReportedPassed(t *testing.T) {
 
 func TestABreachedGateFailsTheRunAndTheReportSaysWhich(t *testing.T) {
 	m := passing()
-	m[MetricRenewP99Millis] = 10.5
+	m[MetricRenewP99Millis] = 50.5
 	r := NewReport(DefaultConfig(), m, t0, t0)
 	if r.Passed {
 		t.Fatal("a run with a breached gate passed")
@@ -31,7 +31,7 @@ func TestABreachedGateFailsTheRunAndTheReportSaysWhich(t *testing.T) {
 			bad = append(bad, c)
 		}
 	}
-	if len(bad) != 1 || bad[0].Metric != MetricRenewP99Millis || bad[0].Value != 10.5 || bad[0].Limit != 10 || !bad[0].Measured {
+	if len(bad) != 1 || bad[0].Metric != MetricRenewP99Millis || bad[0].Value != 50.5 || bad[0].Limit != 50 || !bad[0].Measured {
 		t.Fatalf("failed checks = %+v", bad)
 	}
 }
@@ -47,7 +47,7 @@ func TestAReducedRunSaysSo(t *testing.T) {
 
 func TestPerfJSONHoldsTheMetricsAndTheVerdict(t *testing.T) {
 	m := passing()
-	m[MetricNowP99Millis] = 25
+	m[MetricNowP99Millis] = 116
 	path := filepath.Join(t.TempDir(), "ci-results", "perf.json")
 	if err := NewReport(DefaultConfig(), m, t0, t0.Add(time.Minute)).WriteJSON(path); err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestPerfJSONHoldsTheMetricsAndTheVerdict(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Passed || got.Metrics[MetricNowP99Millis] != 25 || got.Config != DefaultConfig() || len(got.Checks) != len(Gates) {
+	if got.Passed || got.Metrics[MetricNowP99Millis] != 116 || got.Config != DefaultConfig() || len(got.Checks) != len(Gates) {
 		t.Fatalf("perf.json = %+v", got)
 	}
 	if !got.StartedAt.Equal(t0) || !got.FinishedAt.Equal(t0.Add(time.Minute)) {
@@ -83,7 +83,7 @@ func readSuite(t *testing.T, path string) junitSuit {
 
 func TestJUnitHasOneCasePerGateAndFailsABreach(t *testing.T) {
 	m := passing()
-	m[MetricCLINowP95] = 101
+	m[MetricCLINowP95] = 116
 	delete(m, MetricSSEFailed)
 	path := filepath.Join(t.TempDir(), "junit-perf.xml")
 	if err := NewReport(DefaultConfig(), m, t0, t0.Add(90*time.Second)).WriteJUnit(path); err != nil {
