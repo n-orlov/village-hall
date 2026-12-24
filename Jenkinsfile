@@ -276,10 +276,10 @@
 //          ci/mutationgate -diff: a package with no mutant passes, one with
 //          mutants keeps the 80 efficacy floor; Stryker runs only if
 //          web/src/lib changed.
-//   2. Perf (with Stability): the SPEC 14 harness, 30 minutes, after every
-//      other unit of the build, when every lane, shard and gate of Core and
-//      all three Stability units passed (a red mutation gate does not cost the
-//      build its perf numbers). It runs on an arm64 node of 8 GB or more,
+//   2. Perf (EXTENDED=true or the nightly timer): the SPEC 14 harness, 30
+//      minutes, after every other unit of the build, when every lane, shard
+//      and gate of Core and all three Stability units passed (a red mutation
+//      gate does not cost the build its perf numbers). It runs on an arm64 node of 8 GB or more,
 //      never on amd64 (perfLabel(): the arm64 and docker settings). The judge
 //      (ci/perf/judge) decides from every run so far; when it asks for another
 //      run, the whole of Perf runs again on a node none of its earlier tries
@@ -1477,8 +1477,8 @@ int secondRun(String id) {
 }
 
 // The Perf unit (SPEC 14, R14, R12): the harness against the real binary on an
-// arm64 node of 8 GB or more, under a bound of 30 minutes (about 4 minutes on
-// int21h-ws). The unit's exit status is the judge's (ci/perf/judge), which
+// arm64 node of 8 GB or more, under a bound of 30 minutes. The unit's exit
+// status is the judge's (ci/perf/judge), which
 // answers for all the runs so far: green, red, or 4, another run. Another run
 // is the whole unit once more on a node none of its tries used (runUnit's
 // again), 3 tries in all, the infrastructure retries among them.

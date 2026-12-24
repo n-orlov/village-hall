@@ -194,7 +194,8 @@ build of `village-hall/ci`, given its number (the branch is `main` unless named)
 With `JENKINS_USER` and `JENKINS_TOKEN` set the download logs in; the token goes
 to `curl` on stdin. The script keeps the four files it reads (`junit-go.xml`,
 the two `junit-features-*gotestsum.xml` and `junit-playwright.xml`) under
-`ci-results/shardplan/`, and runs `go run ./ci/shardplan` on them in `ci/run.sh`.
+`ci-results/shardplan/`, and runs `go run ./ci/shardplan` on them in `ci/run.sh`
+(which on a workstation needs `board-ci:local`, "Running one shard").
 Take a green build: a test a build did not run has no time there.
 
 The planner plans what the checkout holds: every package `go list ./...` names,
@@ -397,6 +398,28 @@ without it until the damaged outputs are gone.
 against a sound cache, one that cannot be written to, one whose lock is held, one
 with damaged entries throughout and one where only the repository's own packages'
 are damaged.
+
+## Adding a node
+
+The pipeline names, counts and reserves no node, so a node is added on the Jenkins
+site alone, with no change in this repository. The next unit that asks for one of
+its labels may run on it.
+
+- It is a Linux node, amd64 or arm64, with 6 GB of memory or more. Its agent has
+  `git`, a POSIX shell, `curl`, `timeout`, `sha256sum` and a `docker` client, and
+  its user can use the node's own Docker daemon: the CI container bind-mounts the
+  agent's workspace.
+- Its agent carries the pool's labels, `village-hall-test` and `docker`, and its
+  architecture, `amd64` or `arm64`.
+- With 8 GB or more it also carries the label of its memory size (`mem-8g`,
+  `mem-12g`, `mem-16g`, `mem-32g` or `mem-64g`). Then it takes `docker` shards and
+  Two builds, and an arm64 node takes Perf.
+- An amd64 node also takes the units that ask for amd64 ("The node wrapper"),
+  whatever its memory.
+
+A site that sets one of the `BOARD_CI_*_LABEL` settings ("The node wrapper") gives
+the node the labels that setting asks for. The node needs no toolchain: its first
+unit pulls or builds the image ("Toolchain image").
 
 ## The second opinion
 
@@ -1241,9 +1264,9 @@ that the Perf unit's command runs under it into another (`TestPerfUnitSamplesLoa
 
 ### CPU caps on Core units (R6, task 020)
 
-int21h-ws has 12 hardware threads, so a load above 12 is an oversubscribed
-agent, and an uncapped Go build of a cold cache runs 25-30 threads (measured on
-main #304). The lanes and Quality therefore run under a CPU cap, the `cpus:`
+The load ceiling of 12 is the hardware thread count of `int21h-ws`, the pool's
+amd64 node it was set on, and an uncapped Go build of a cold cache runs 25-30
+threads there (measured on main #304). The lanes and Quality therefore run under a CPU cap, the `cpus:`
 field of their entry in the `Jenkinsfile` (Lint 2, Web UI 2, each of the three image
 lanes 1, Allure smoke 1, Quality 4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
 `docker run --cpus` (the kernel throttles the container's threads at that many
@@ -1413,7 +1436,7 @@ How long a build takes depends on how many of the pool's executors are free:
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
-`full`) sets the nightly's mutation mode. The nightly timer (`17 0 * * *`, clear of the deck, ralphd and s3-browser nightlies that share int21h-ws from 02:17; on
+`full`) sets the nightly's mutation mode. The nightly timer (`17 0 * * *`, clear of the deck, ralphd and s3-browser nightlies, which start from 02:17; on
 `main` only; every other branch has no timer) counts as `EXTENDED` plus the
 nightly's mutation, and so does `EXTENDED=true` on `main`.
 
@@ -1981,7 +2004,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   non-test `.go` file under `internal/` or `cmd/` changed since then that no
   unit measures (generated files, marked `Code generated ... DO NOT EDIT.`,
   are left out), exiting 1 if there is one, and a test of the shipped config
-  requires none, so a Phase 2 file left out of the scope fails the Suite.
+  requires none, so a Phase 2 file left out of the scope fails that test.
   `ci/mutationgate -excludes <pkg>`
   prints one `--exclude-files` regexp per other non-test file, and
   `ci/mutation.sh` passes them to gremlins (a scoped file that does not exist
@@ -2316,8 +2339,8 @@ Scripts, each run through `ci/run.sh` unless noted:
 - `ci/release-build.sh <version> <outdir>`: builds the release assets of SPEC 12.5 into
   `<outdir>` (inside the checkout; on the agent, outside `ci/run.sh`) and pushes, uploads and tags
   nothing; see "Release build" below. `ci/release-check.sh [dir]` is its dry run: it reuses the Image
-  build lane's image tars (`BOARD_RELEASE_IMAGE_DIR`, `ci/oci-name.sh`) and builds no image. `ci/imagebuildonce_test.go`
-  (`ci/repocheck`) runs the scripts against stub `docker`, `go`, `trivy` and `ci/run.sh` and counts the
+  build lane's image tars (`BOARD_RELEASE_IMAGE_DIR`, `ci/oci-name.sh`) and builds no image.
+  `ci/repocheck/imagebuildonce_test.go` runs the scripts against stub `docker`, `go`, `trivy` and `ci/run.sh` and counts the
   `ci/image-build.sh` calls: none in the dry run, one in a release.
 - `ci/imagecheck`: the Go tool that reads the OCI layout (both manifests, user,
   entrypoint, title, compressed size, the ELF machine of `/vh`); its `imagedeploy`
@@ -2343,10 +2366,10 @@ ceiling 8 instead of 10, the zero-statement list naming `features/`), except:
 
 - **tmux-only tests.** Village Hall has no TUI: `ci/tmuxguard/`, `ci/tmux-guard.sh`
   and the `tmux.version` assertion in deck's `ci/suitecheck/allure_test.go`
-  are not carried.
+  are not carried: this repository has no such directory or script.
 - **Install tests, rewritten for Village Hall.** deck's `ci/repocheck/installcheck_test.go`
   and `TestInstallScriptCurlIsHTTPSOnlyAndStatesItsChecksumLimit` are not carried as
-  they were: `ci/repocheck/install_test.go` runs `sh install.sh` against an httptest
+  they were (no file of that name is here): `ci/repocheck/install_test.go` runs `sh install.sh` against an httptest
   release server with a fake `uname`, covers SPEC §8.5's immutability check (not
   deck's checksum-only one) and fails any `curl` call without `--proto =https`.
   They run in a `go` shard of the Core phase, like every `ci/repocheck` test.
