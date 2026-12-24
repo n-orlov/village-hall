@@ -49,7 +49,9 @@ finish() {
     while :; do
         ci/cleanup-containers.sh "$id_a" || :
         ci/cleanup-containers.sh "$id_b" || :
-        [ -n "$started" ] && { [ ! -f "$work/a.rc" ] || [ ! -f "$work/b.rc" ]; } && [ "$tries" -lt 30 ] || break
+        if [ -z "$started" ] || [ "$tries" -ge 30 ] || { [ -f "$work/a.rc" ] && [ -f "$work/b.rc" ]; }; then
+            break
+        fi
         tries=$((tries + 1))
         sleep 1
     done
