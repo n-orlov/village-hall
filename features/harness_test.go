@@ -25,6 +25,7 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/n-orlov/village-hall/internal/oidc/oidctest"
+	"github.com/n-orlov/village-hall/internal/testport"
 	_ "modernc.org/sqlite" // the driver the schema-version step writes through
 )
 
@@ -246,7 +247,7 @@ func (h *harness) runArgs(ctx context.Context, args []string, extra ...string) e
 	return nil
 }
 
-// startServer starts `vh serve` on a free port and waits until it accepts.
+// startServer starts `vh serve` on a free port and waits until it listens.
 func (h *harness) startServer(ctx context.Context) (context.Context, error) {
 	return h.startServerWith(ctx)
 }
@@ -272,6 +273,10 @@ func (h *harness) startServerWith(ctx context.Context, extra ...string) (context
 	for i, kv := range extra {
 		extra[i] = strings.ReplaceAll(kv, "{addr}", h.addr)
 	}
+	bound, err := h.listenBound()
+	if err != nil {
+		return ctx, err
+	}
 	h.server = exec.Command(h.binary, "serve")
 	h.server.Env = h.env(append([]string{"BOARD_LISTEN=" + h.addr, "BOARD_DB_URL=" + h.dbURL}, extra...)...)
 	logs := &serverLog{}
@@ -279,14 +284,77 @@ func (h *harness) startServerWith(ctx context.Context, extra ...string) (context
 	if err := h.server.Start(); err != nil {
 		return ctx, err
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if logs.listeningOn(h.addr) {
-			return ctx, nil
+	return ctx, awaitListening(logs, h.addr, endedBy(h.server), bound)
+}
+
+// endedBy gives cmd.Wait's result once the started process has ended and all it
+// wrote is in its output. endServer may still be used to stop the process.
+func endedBy(cmd *exec.Cmd) <-chan error {
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	return ended
+}
+
+// awaitListening waits until the server logged that it listens on addr, for as
+// long as its process lives: a slow or loaded node may take any time to start
+// one. A process that ends first is reported at once with its log; bound only
+// ends the wait for a server that hangs (listenBound).
+func awaitListening(logs *serverLog, addr string, ended <-chan error, bound time.Duration) error {
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	expired := time.NewTimer(bound)
+	defer expired.Stop()
+	for !logs.listeningOn(addr) {
+		select {
+		case err := <-ended:
+			if logs.listeningOn(addr) {
+				return nil
+			}
+			how := "exit status 0"
+			if err != nil {
+				how = err.Error()
+			}
+			return fmt.Errorf("server ended before it listened on %s (%s): %s", addr, how, logs.String())
+		case <-expired.C:
+			return fmt.Errorf("server never listened on %s within %s: %s", addr, bound, logs.String())
+		case <-poll.C:
 		}
-		time.Sleep(25 * time.Millisecond)
 	}
-	return ctx, fmt.Errorf("server never listened on %s: %s", h.addr, logs.String())
+	return nil
+}
+
+// listenBoundMultiple times the measured operation of listenBound is what a
+// server that neither listens nor ends is given.
+const listenBoundMultiple = 600
+
+// listenBounds holds, for a server binary, the function that measures its
+// bound once per test run.
+var listenBounds sync.Map
+
+// listenBound is listenBoundMultiple times what `<binary> admin migrate` of an
+// empty SQLite database takes on this node: the binary's start, its store and
+// every migration, more than `vh serve` does before it listens.
+func (h *harness) listenBound() (time.Duration, error) {
+	once, _ := listenBounds.LoadOrStore(h.binary, sync.OnceValues(h.measureListenBound))
+	return once.(func() (time.Duration, error))()
+}
+
+func (h *harness) measureListenBound() (time.Duration, error) {
+	dir, err := os.MkdirTemp("", "board-godog-bound-")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	// the measurement itself has no measurement to go by
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, h.binary, "admin", "migrate")
+	cmd.Env = h.env("BOARD_DB_URL=sqlite://" + filepath.Join(dir, "bound.db"))
+	started := time.Now()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return 0, fmt.Errorf("measuring how long a server may take to listen: board admin migrate: %w: %s", err, out)
+	}
+	return listenBoundMultiple * time.Since(started), nil
 }
 
 // ephemeralPorts is the kernel's local port range: the ports it hands to
@@ -334,16 +402,22 @@ var listenPorts = struct {
 // build #455, oidc_login.feature:73, 127.0.0.1:33425). So the port is drawn
 // from outside that range, where only a service bound to a fixed port could
 // hold it, and checked free at the moment it is chosen.
+// Nor is it a port a browser refuses to open: the @browser scenarios drive one
+// against the server.
 func reserveListenAddr() (addr string, release func(), err error) {
+	return reserveListenAddrIn(reservablePorts(ephemeralPorts()))
+}
+
+// reserveListenAddrIn draws the port of reserveListenAddr from first-last.
+func reserveListenAddrIn(first, last int) (addr string, release func(), err error) {
 	listenPorts.Lock()
 	defer listenPorts.Unlock()
-	first, last := reservablePorts(ephemeralPorts())
 	if last < first {
 		return "", nil, errors.New("the kernel's ephemeral port range leaves no port to reserve")
 	}
 	for range 256 {
 		port := first + rand.IntN(last-first+1) //nolint:gosec // a port to try, not a secret
-		if listenPorts.held[port] {
+		if listenPorts.held[port] || testport.BrowserRefuses(port) {
 			continue
 		}
 		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))

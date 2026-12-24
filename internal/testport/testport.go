@@ -45,6 +45,18 @@ func ReservablePorts(lo, hi int) (first, last int) {
 	return hi + 1, 65535
 }
 
+// BrowserRefuses reports whether a browser refuses to open a page on port
+// (net::ERR_UNSAFE_PORT): the ports above 1023 on Chromium's restricted list.
+// A server a browser drives must not be given one (branch build #69, 10080).
+func BrowserRefuses(port int) bool {
+	switch port {
+	case 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+		6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080:
+		return true
+	}
+	return false
+}
+
 // held are the loopback ports Reserve has handed out and not yet taken back.
 var held = struct {
 	sync.Mutex
@@ -72,7 +84,7 @@ func reserveIn(first, last int) (addr string, release func(), err error) {
 	}
 	for range 256 {
 		port := first + rand.IntN(last-first+1) //nolint:gosec // a port to try, not a secret
-		if held.ports[port] {
+		if held.ports[port] || BrowserRefuses(port) {
 			continue
 		}
 		ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))

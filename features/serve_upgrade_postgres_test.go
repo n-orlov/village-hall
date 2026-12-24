@@ -48,7 +48,7 @@ func TestTwoServersStartedTogetherOnOnePostgresReopenATaskOnce(t *testing.T) {
 		}
 	})
 	for i, addr := range addrs {
-		waitListening(t, addr, logs[i])
+		waitListening(t, h, servers[i], addr, logs[i])
 	}
 	h.dbURL = url
 	got, err := h.taskReopenedEvents(ctx, "aa-1")
@@ -60,16 +60,15 @@ func TestTwoServersStartedTogetherOnOnePostgresReopenATaskOnce(t *testing.T) {
 	}
 }
 
-func waitListening(t *testing.T, addr string, logs *serverLog) {
+func waitListening(t *testing.T, h *harness, server *exec.Cmd, addr string, logs *serverLog) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if logs.listeningOn(addr) {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+	bound, err := h.listenBound()
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("server never listened on %s: %s", addr, logs.String())
+	if err := awaitListening(logs, addr, endedBy(server), bound); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestTwoServersStartedTogetherOnOnePostgresCreateOneInbox is the two-server
@@ -115,7 +114,7 @@ func TestTwoServersStartedTogetherOnOnePostgresCreateOneInbox(t *testing.T) {
 		}
 	})
 	for i, addr := range addrs {
-		waitListening(t, addr, logs[i])
+		waitListening(t, h, servers[i], addr, logs[i])
 	}
 	if err := checkCreationEvents(ctx, st, "inbox", 1, "operator", "operator", "system:bootstrap"); err != nil {
 		t.Fatalf("%v\nserver logs:\n%s\n%s", err, logs[0], logs[1])

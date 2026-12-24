@@ -109,6 +109,22 @@ func TestReservablePortsLieOutsideTheRangeTheyAreGiven(t *testing.T) {
 	}
 }
 
+// A port Chromium refuses to open is never handed out, not even when it is the
+// only one of the range (branch build #69: net::ERR_UNSAFE_PORT on 10080).
+func TestReserveNeverHandsOutAPortABrowserRefuses(t *testing.T) {
+	held.Lock()
+	defer held.Unlock()
+	if addr, release, err := reserveIn(10080, 10080); err == nil {
+		release()
+		t.Fatalf("%s handed out", addr)
+	}
+	for port, want := range map[int]bool{6000: true, 6666: true, 10080: true, 10079: false, 10081: false, 32767: false} {
+		if got := BrowserRefuses(port); got != want {
+			t.Errorf("BrowserRefuses(%d) = %v, want %v", port, got, want)
+		}
+	}
+}
+
 // The range is the sysctl file's when it holds two sane numbers, else the
 // common Linux default; each bound of "sane" is its own case.
 func TestEphemeralPortsFromTheSysctlFile(t *testing.T) {

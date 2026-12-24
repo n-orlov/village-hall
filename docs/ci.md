@@ -875,6 +875,13 @@ the host daemon, not a child of it:
   port another running server of the test binary holds, and the harness counts
   its server started only when that server logs `listening` on that address: a
   bare connection could reach another scenario's server, whose keys answer 401.
+  It waits for that record for as long as the server process lives, because a
+  slow node can take any time, and a process that ends first fails the step at
+  once with its log. Only a server that hangs is bounded: at 600 times what
+  `vh admin migrate` of an empty SQLite database takes on the node, measured
+  once per test run. The port is never one a browser refuses to open
+  (`testport.BrowserRefuses`, 10080 among them), and neither `Reserve` nor the
+  Playwright `freePort` below hands one out.
   `internal/testport` is the same draw for Go unit tests that start a server: its
   `Reserve` returns a free loopback address outside the kernel's ephemeral
   range: below it (from port 10000) when the range starts at 11000 or higher,

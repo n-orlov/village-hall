@@ -60,6 +60,35 @@ function moves(page: Page): string[] {
   return bodies;
 }
 
+/**
+ * Does `act`, which sends one move, checks the order `shown` and waits for the server's answer. The page draws the new order ahead of
+ * the answer, so whatever is done on seeing it can overtake the request: a reload drops a move still on its way, and two moves out
+ * together can be taken in either order. A slow node lost moves to the reload, so the next step waits for the answer.
+ */
+async function moveAndAnswer(page: Page, slug: string, act: () => Promise<void>, shown: string[]) {
+  const answered = page.waitForResponse((r) => r.url().endsWith('/move'));
+  await act();
+  await expectOrder(page, slug, shown);
+  expect((await answered).status()).toBe(200);
+}
+
+/**
+ * The two cases of a test whose moves must survive a reload: as the server comes, and with each move held this long on its way there,
+ * so the new order shows well before the server has it. A reload made meanwhile drops the move, as it does a request still on its way.
+ */
+const SERVERS = [
+  { server: '', delay: 0 },
+  { server: ' with a server slow to take a move', delay: 1000 },
+];
+
+async function delayMoves(page: Page, delay: number) {
+  if (delay === 0) return;
+  await page.route('**/move', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    await route.continue();
+  });
+}
+
 /** The point at `fx`, `fy` (fractions of its width and height) inside the element. */
 async function inside(target: Locator, fx: number, fy: number): Promise<{ x: number; y: number }> {
   const box = (await target.boundingBox())!;
@@ -132,80 +161,81 @@ for (const vp of layoutViewports) {
   test.describe(`Backlog order at ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
     test.use({ viewport: vp.size, hasTouch: vp.name === 'phone' });
 
-    test('the buttons reorder, each sends one request, the end tiles disable what cannot move, and the order survives a reload', async ({
-      page,
-      playwright,
-      baseURL,
-    }) => {
-      const s = await seed(playwright, baseURL, `${vp.name}-buttons`);
-      const [a, b, c, d] = s.refs as [string, string, string, string];
-      const sent = moves(page);
-      await page.goto('/#/backlog');
-      await expectOrder(page, s.slug, [a, b, c, d]);
-      // The first tile cannot go up or to the top, the last cannot go down or to the bottom.
-      await expect(tile(page, a).getByRole('button', { name: 'To top' })).toBeDisabled();
-      await expect(tile(page, a).getByRole('button', { name: 'Move up' })).toBeDisabled();
-      await expect(tile(page, a).getByRole('button', { name: 'Move down' })).toBeEnabled();
-      await expect(tile(page, a).getByRole('button', { name: 'To bottom' })).toBeEnabled();
-      await expect(tile(page, d).getByRole('button', { name: 'To bottom' })).toBeDisabled();
-      await expect(tile(page, d).getByRole('button', { name: 'Move down' })).toBeDisabled();
-      await expect(tile(page, d).getByRole('button', { name: 'Move up' })).toBeEnabled();
+    for (const { server, delay } of SERVERS) {
+      test(`the buttons reorder, each sends one request, the end tiles disable what cannot move, and the order survives a reload${server}`, async ({
+        page,
+        playwright,
+        baseURL,
+      }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-buttons-${delay}`);
+        const [a, b, c, d] = s.refs as [string, string, string, string];
+        const sent = moves(page);
+        await delayMoves(page, delay);
+        await page.goto('/#/backlog');
+        await expectOrder(page, s.slug, [a, b, c, d]);
+        // The first tile cannot go up or to the top, the last cannot go down or to the bottom.
+        await expect(tile(page, a).getByRole('button', { name: 'To top' })).toBeDisabled();
+        await expect(tile(page, a).getByRole('button', { name: 'Move up' })).toBeDisabled();
+        await expect(tile(page, a).getByRole('button', { name: 'Move down' })).toBeEnabled();
+        await expect(tile(page, a).getByRole('button', { name: 'To bottom' })).toBeEnabled();
+        await expect(tile(page, d).getByRole('button', { name: 'To bottom' })).toBeDisabled();
+        await expect(tile(page, d).getByRole('button', { name: 'Move down' })).toBeDisabled();
+        await expect(tile(page, d).getByRole('button', { name: 'Move up' })).toBeEnabled();
 
-      await tile(page, c).getByRole('button', { name: 'To top' }).click();
-      await expectOrder(page, s.slug, [c, a, b, d]);
-      expect(sent).toEqual(['{"top":true}']);
-      await tile(page, c).getByRole('button', { name: 'To bottom' }).click();
-      await expectOrder(page, s.slug, [a, b, d, c]);
-      expect(sent).toEqual(['{"top":true}', '{"bottom":true}']);
-      await tile(page, d).getByRole('button', { name: 'Move up' }).click();
-      await expectOrder(page, s.slug, [a, d, b, c]);
-      await tile(page, a).getByRole('button', { name: 'Move down' }).click();
-      await expectOrder(page, s.slug, [d, a, b, c]);
-      expect(sent).toHaveLength(4);
-      expect(sent[2]).toBe(JSON.stringify({ before: b }));
-      expect(sent[3]).toBe(JSON.stringify({ before: b }));
+        const press = (ref: string, name: string, shown: string[]) =>
+          moveAndAnswer(page, s.slug, () => tile(page, ref).getByRole('button', { name }).click(), shown);
+        await press(c, 'To top', [c, a, b, d]);
+        expect(sent).toEqual(['{"top":true}']);
+        await press(c, 'To bottom', [a, b, d, c]);
+        expect(sent).toEqual(['{"top":true}', '{"bottom":true}']);
+        await press(d, 'Move up', [a, d, b, c]);
+        await press(a, 'Move down', [d, a, b, c]);
+        expect(sent).toHaveLength(4);
+        expect(sent[2]).toBe(JSON.stringify({ before: b }));
+        expect(sent[3]).toBe(JSON.stringify({ before: b }));
 
-      await page.reload();
-      await expectOrder(page, s.slug, [d, a, b, c]);
-    });
+        await page.reload();
+        await expectOrder(page, s.slug, [d, a, b, c]);
+      });
+    }
 
-    test('ArrowUp, ArrowDown, Home and End on the handle move its task, one request each, and the focus stays', async ({
-      page,
-      playwright,
-      baseURL,
-    }) => {
-      const s = await seed(playwright, baseURL, `${vp.name}-keys`);
-      const [a, b, c, d] = s.refs as [string, string, string, string];
-      const sent = moves(page);
-      await page.goto('/#/backlog');
-      await expectOrder(page, s.slug, [a, b, c, d]);
-      const handle = tile(page, c).getByTestId('backlog-tile-handle');
-      await handle.focus();
-      await page.keyboard.press('ArrowUp');
-      await expectOrder(page, s.slug, [a, c, b, d]);
-      await expect(handle).toBeFocused();
-      await page.keyboard.press('ArrowDown');
-      await expectOrder(page, s.slug, [a, b, c, d]);
-      await expect(handle).toBeFocused();
-      await page.keyboard.press('Home');
-      await expectOrder(page, s.slug, [c, a, b, d]);
-      await expect(handle).toBeFocused();
-      await page.keyboard.press('End');
-      await expectOrder(page, s.slug, [a, b, d, c]);
-      await expect(handle).toBeFocused();
-      expect(sent).toEqual([JSON.stringify({ before: b }), JSON.stringify({ before: d }), '{"top":true}', '{"bottom":true}']);
-      // The last tile's ArrowDown and End, and the first tile's ArrowUp and Home, change nothing and send nothing.
-      await page.keyboard.press('ArrowDown');
-      await page.keyboard.press('End');
-      await tile(page, a).getByTestId('backlog-tile-handle').focus();
-      await page.keyboard.press('ArrowUp');
-      await page.keyboard.press('Home');
-      await expectOrder(page, s.slug, [a, b, d, c]);
-      expect(sent).toHaveLength(4);
+    for (const { server, delay } of SERVERS) {
+      test(`ArrowUp, ArrowDown, Home and End on the handle move its task, one request each, and the focus stays${server}`, async ({
+        page,
+        playwright,
+        baseURL,
+      }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-keys-${delay}`);
+        const [a, b, c, d] = s.refs as [string, string, string, string];
+        const sent = moves(page);
+        await delayMoves(page, delay);
+        await page.goto('/#/backlog');
+        await expectOrder(page, s.slug, [a, b, c, d]);
+        const handle = tile(page, c).getByTestId('backlog-tile-handle');
+        await handle.focus();
+        const key = (name: string, shown: string[]) => moveAndAnswer(page, s.slug, () => page.keyboard.press(name), shown);
+        await key('ArrowUp', [a, c, b, d]);
+        await expect(handle).toBeFocused();
+        await key('ArrowDown', [a, b, c, d]);
+        await expect(handle).toBeFocused();
+        await key('Home', [c, a, b, d]);
+        await expect(handle).toBeFocused();
+        await key('End', [a, b, d, c]);
+        await expect(handle).toBeFocused();
+        expect(sent).toEqual([JSON.stringify({ before: b }), JSON.stringify({ before: d }), '{"top":true}', '{"bottom":true}']);
+        // The last tile's ArrowDown and End, and the first tile's ArrowUp and Home, change nothing and send nothing.
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('End');
+        await tile(page, a).getByTestId('backlog-tile-handle').focus();
+        await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('Home');
+        await expectOrder(page, s.slug, [a, b, d, c]);
+        expect(sent).toHaveLength(4);
 
-      await page.reload();
-      await expectOrder(page, s.slug, [a, b, d, c]);
-    });
+        await page.reload();
+        await expectOrder(page, s.slug, [a, b, d, c]);
+      });
+    }
 
     test('the handle has the focus back as soon as the new order is drawn, while its requests are still out', async ({
       page,
@@ -358,6 +388,9 @@ for (const vp of layoutViewports) {
       await mouseDrag(page, handle, () => inside(page.locator('#backlog-heading'), 0.5, 0.5), false);
       await expect(placeholder(page, s.slug)).toHaveCount(0);
       await page.mouse.up();
+      // A pointer held near the top edge scrolls the page for as long as the drag lasts, so how far the handle has gone down by now,
+      // under the phone's bottom bar for one, depends on the node's speed: the group is brought back into view before the next press.
+      await showGroup(page, s.slug);
       // A press and release with 3 px of movement is not a drag.
       const at = await inside(handle, 0.5, 0.5);
       await page.mouse.move(at.x, at.y);
