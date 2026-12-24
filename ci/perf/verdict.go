@@ -101,18 +101,25 @@ func (t *tally) add(w io.Writer, n int, run *Run) {
 	case CaseUnknown:
 		t.unknown++
 	}
-	clean, measured := c != CaseUnknown, false
-	for i, ck := range run.Report.Checks {
-		t.gates[i].add(n, ck, c)
-		clean = clean && ck.Pass
-		measured = measured || ck.Measured
-	}
-	if clean {
+	clean, measured := t.fold(n, run.Report.Checks, c)
+	if clean && c != CaseUnknown {
 		t.clean++
 	}
 	if !measured {
 		t.empty++
 	}
+}
+
+// fold adds run n's checks to the gate tallies and says whether every gate was
+// within its limit and whether any was measured.
+func (t *tally) fold(n int, checks []ReportCheck, loadCase string) (within, measured bool) {
+	within = true
+	for i, ck := range checks {
+		t.gates[i].add(n, ck, loadCase)
+		within = within && ck.Pass
+		measured = measured || ck.Measured
+	}
+	return within, measured
 }
 
 func loadLineOfRun(w io.Writer, n int, c string, run *Run) {
