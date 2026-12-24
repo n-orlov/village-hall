@@ -1035,9 +1035,9 @@ variables with defaults:
 | setting | default | what it names |
 | --- | --- | --- |
 | `BOARD_CI_POOL_LABEL` | `village-hall-test && docker` | the pool |
-| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the extended lane's units and Perf), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
-| `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish |
-| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Two builds lane: the pool's nodes of 8 GB or more |
+| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the extended lane's Stryker unit), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
+| `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish, and with the docker label Perf |
+| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Two builds lane, and with the arm64 label Perf (`(<arm64 label>) && (<docker label>)`, `perfLabel()`): the pool's nodes of 8 GB or more |
 
 **Bounds.** A unit's bound starts when its node starts it. Time queued for a node
 is not part of it, is not a failure and uses no try; there is no queue cap. By
@@ -1073,6 +1073,14 @@ other node has that log, so the try is not judged elsewhere; it is retried as
 `log not read`. A command that failed keeps its status when a later step of the
 try (the stash) fails too.
 
+**Another run.** A unit entry may name a status (`again`) by which its command
+asks for the whole unit to run once more, on a node none of its tries used. The
+Perf unit does ("Perf" below). Such a try is no failure and is not judged by the
+classifier; it is one of the unit's three tries (outcome `again`), and every
+later try's label excludes the node of each earlier one, whatever is online, so
+the unit waits when no other node is (waiting uses no try; the outer limit ends
+it).
+
 **Aborts in a try's cleanup.** After a try its containers are removed and, when
 it was cut off before its stash, its partial results are kept. An abort by a
 person or a newer build (or the build's outer limit) that lands in one of those
@@ -1102,8 +1110,8 @@ Each command of a unit runs under `ci/unit-step.sh <log> <command file>`, which
 shows its output, keeps it for the classifier and ends with its status. A unit
 ends red with the cause: `test failure`, `timed out on 3 nodes` or
 `infrastructure: <cause> on 3 nodes`. In the timing table a try's outcome is
-`pass`, `fail:<status>`, `fail:timeout` (the bound), `infra:<cause>` or
-`aborted`.
+`pass`, `fail:<status>`, `fail:timeout` (the bound), `infra:<cause>`, `again`
+(another run asked for) or `aborted`.
 
 A leg-divergence list (`ci-results/leg-divergence.txt`) with a line in it fails
 the build: the report runs `ci/flakygate.sh ci-results` over every unit's
@@ -1191,8 +1199,9 @@ bound, and fails for a plain pass-through.
 shard that runs that package (`sample: true` in the `Jenkinsfile`'s `shardUnit`) runs
 its command under `ci/loadsample.sh ci-results/load-samples-suite.txt --
 ci/unitrun.sh ...`, on the node itself, outside the CI container. The Perf unit's body
-calls `sh` directly (not `unitSh`), so it wraps its command itself:
-`ci/loadsample.sh ci-results/load-samples-perf.txt -- ci/run.sh ci/perf.sh ...`.
+calls `sh` directly (not `unitSh`), so it wraps its command itself, run `<n>` into
+a file of its own:
+`ci/loadsample.sh ci-results/load-samples-perf-<n>.txt -- ci/run.sh ci/perf.sh ...`.
 Each has a samples file of its own, because the report unstashes every unit's
 results into one `ci-results/`. The script appends one row per
 interval (60 s by default, `-i`) to the file: a UTC timestamp, `load1=` (the
@@ -1211,7 +1220,7 @@ seconds, none otherwise), one second apart, of every thread that is runnable or 
 uninterruptible sleep (the states the load average counts, from
 `/proc/<pid>/task/<tid>/stat`), and appends one line to
 `ci-results/<file without .txt>-procs.txt`
-(`load-samples-suite-procs.txt`, `load-samples-perf-procs.txt`): the time, `runnable=` (the mean per snapshot),
+(`load-samples-suite-procs.txt`, `load-samples-perf-<n>-procs.txt`): the time, `runnable=` (the mean per snapshot),
 the ten largest process names (`comm`, a node process as `node:<script>`) and the five
 largest cgroups (`cgroup`: a CI container, the agent's service, anything else on the
 host), each as `<name>=<mean threads>`. The wait after a row is shortened by the
@@ -1290,6 +1299,12 @@ with or without merged results:
    that was run again (`ci/attempts-summary.sh`).
 4. `timing`: one row a unit: shard, node (each it ran on), tries, queue and run
    minutes (summed over its tries).
+
+A build that ran Perf has a section `Perf gates` after them, from
+`perf-verdict.txt` (the lines of the last judge call): every gate that breached or
+was not measured in any run, with its limit and what each run read (`FAIL` when it
+failed the build, `advisory` on a green Perf, `unconfirmed` while a run was still
+owed), and the verdict (`ci/cause/perfsummary_test.go`).
 
 The pass/fail/skip/flaky counts, the slowest packages, the coverage, the
 stability runs and the quality gates follow.
@@ -1387,7 +1402,7 @@ How long a build takes depends on how many of the pool's executors are free:
 | Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke, Two builds and every shard of the plan), then Quality ("The map") | every build |
 | Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, in the map | `EXTENDED=true` or the nightly timer |
 | Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), in the map beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
-| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes), after every other unit of the build, when Core's lanes, shards and gates and all three Stability units passed | `EXTENDED=true` or the nightly timer |
+| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes a run, on an arm64 node of 8 GB or more, run again on another one as the judge asks), after every other unit of the build, when Core's lanes, shards and gates and all three Stability units passed | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
@@ -1461,8 +1476,10 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
   fails its unit, which is not rerun; the other two run to their end. No Go
   mutation unit waits for a Stability run, nor a Stability run for one.
   - The **Perf** unit runs the SPEC 14 harness (`ci/perf.sh`, build tag `perf`) after
-    the stability and mutation units, alone on the agent so their load is not part of what it
-    measures, under a 30-minute bound (about 4 minutes on `int21h-ws`). It seeds 1 M
+    the stability and mutation units, with no other unit of the build beside it, so their load is
+    not part of what it measures, under a 30-minute bound a run. It runs on an arm64 node of
+    8 GB or more (`(<arm64 label>) && (<docker label>)`), never on amd64: production runs on the
+    same class of phone, and the amd64 node's load is nearly always over the judge's ceiling. It seeds 1 M
     events, 50 k notes and 200 live leases, starts the real `vh` binary and checks the
     eight targets (idle RSS, cold start, `/now` and `/attention` p99, lease renew p99,
     200 req/s for 60 s, 500 SSE clients, `vh now` and `vh version` p95). The limits CI
@@ -1475,8 +1492,8 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     measures and fails only on a measurement it could not take; the unit's exit status is
     decided by `ci/perf/judge`, a step of its own that runs after `ci/loadsample.sh` has
     exited (the sampler writes its closing row when the sampled command ends, so a judge
-    inside that command would miss it). The judge reads `ci-results/load-samples-perf.txt`
-    and `perf.json` and applies the same three load cases as `ci/pkgtime` (ceiling 12, one
+    inside that command would miss it). The judge reads each run's `perf.json` and load
+    samples and applies the same three load cases as `ci/pkgtime` (ceiling 12, one
     `load:` line naming the case and the maximum load1). The latency gates (cold start,
     the p99s and p95s, the slowest SSE client's wait) and the throughput gates (errors
     under the sustained load, SSE clients that did not get the event) follow the cases:
@@ -1491,23 +1508,36 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     `FAIL missing gate <name>: <why>, so it was not measured` line: its metric absent, null
     or negative, no check for it, or a check saying it was not measured. The judge
     writes `load_case` and `max_load1` (null when unknown) into `perf.json`, marks each
-    advisory check, and sets `passed` to its verdict; `ci-results/perf.json` is archived
-    with the build. `ci/perf/judge_test.go` drives the verdict through
+    advisory check, and sets `passed` to its verdict. `ci/perf/judge_test.go` drives the verdict through
     `ci/loadsample.sh -p <fake procdir>` (load1 12 at the first row, 13 only in the
     closing row), and `ci/repocheck` pins that the Jenkinsfile runs the judge after the
     sampled command. No baseline is committed. A run that breaks a CI limit is cured in the
-    code or petitioned with the `perf.json` numbers; the limit is not raised.
-    - *The verdict over up to three runs.* The unit runs once today and calls the judge as
-      above, on that run alone. The judge also takes the runs of up to three nodes, in order
-      (`ci/perf/judge -run <perf.json>,<samples> [-run ...]`), and answers green, red or that
-      another run on another node is needed. Red needs one gate failing (breached or not
-      measured) in two runs under trusted load; a run over the load ceiling or without load
-      samples is no verdict on any gate, idle RSS included. A run with nothing wrong is
-      green even over the ceiling, as are two runs within it that share no failed gate and
-      three runs that are not red; what failed is then listed as advisory with every run's
-      value. Two runs without load samples are red, and so are three without a `perf.json`,
-      since nothing can be judged from them. SPEC 14 holds the full rule, and
-      `TestVerdictOverUpToThreeRuns` pins it on the fixtures of `ci/perf/testdata/verdict`.
+    code or petitioned with the `perf.json` numbers; the limit is not raised. The cases above
+    are those of one run alone (`-dir`, `-load`).
+    - *The verdict over up to three runs.* The unit calls the judge with every run so far, in
+      order (`ci/perf/judge -harness <status> [-final] -run <perf.json>,<samples> [-run ...]`),
+      and the judge answers green, red or that another run on another node is needed (exit 4).
+      Red needs one gate failing (breached or not measured) in two runs under trusted load; a
+      run over the load ceiling or without load samples is no verdict on any gate, idle RSS
+      included. A run with nothing wrong is green even over the ceiling, as are two runs within
+      it that share no failed gate and three runs that are not red; what failed is then listed
+      as advisory with every run's value. Two runs without load samples are red, and so are
+      three without a `perf.json` or that measured no gate, since nothing can be judged from
+      them. SPEC 14 holds the full rule, and `TestVerdictOverUpToThreeRuns` pins it on the
+      fixtures of `ci/perf/testdata/verdict`.
+    - *Another run.* On the judge's 4 the whole of Perf (harness, sampler, judge) runs again on
+      a node none of its earlier tries used (with no such node online it waits), 3 tries in all,
+      an infrastructure retry being one of them. The third try is judged with `-final`: no run
+      can follow, so what is not red is green, and runs none of which has load samples or
+      measured a gate are red. Run `<n>` keeps `ci-results/perf-run-<n>.json` and
+      `load-samples-perf-<n>.txt`; the earlier runs are stashed as `perf-runs`, so a later try
+      that is cut off loses none. `perf.json` is the last run's report, `perf-verdict.txt` the
+      judge's lines and `perf-harness-rc.txt` the last harness's status. All are archived with
+      the build, and the CI summary's `Perf gates` section shows every run's values. A harness
+      that failed with every gate measured fails the unit (`FAIL harness: ...`), and a harness
+      command ending 125 (`docker run`'s own failure) is no run for the judge: the try is
+      retried as `Docker unavailable`. `ci/repocheck/perfstage_test.go` runs the Perf stage
+      under Groovy over these cases.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
   - *diff* (`MUTATION=true`): only the lines changed since a base
@@ -1738,7 +1768,7 @@ interruption's result: the script sandbox refuses `FlowInterruptedException.getR
 the Jenkinsfile's own functions and its `cleanup` block under Groovy over who stops whom, and when.
 
 `ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Perf, with the
-map's lanes, the Stability and Mutation branches of the map and Quality after it; the Perf unit (30 minutes, after the map, only when its lanes, shards, gates and all three Stability runs passed, `perf.json` archived); the job shape (`agent none`, the three
+map's lanes, the Stability and Mutation branches of the map and Quality after it; the Perf unit (30 minutes a run, after the map, only when its lanes, shards, gates and all three Stability runs passed, on an arm64 node and run again as the judge asks (`perfstage_test.go`), each run's report archived); the job shape (`agent none`, the three
 booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: a Go unit and
@@ -2018,7 +2048,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   trusted overruns alone, 1 for a missing testsuite or an unknown load, and 2 for a usage
   or input error.
 - `ci/perf/judge`: decides the Perf unit's exit status after the unit's sampler has exited,
-  from `perf.json` and `ci-results/load-samples-perf.txt`: the latency and throughput gates
+  from a run's `perf.json` and load samples: the latency and throughput gates
   fail under trusted load, are an advisory line under untrusted load and fail when the load is
   unknown; idle RSS and a gate that was not measured fail in every case. It records the case,
   the maximum load1 and `timing_breach` (failed under trusted load on latency or throughput
@@ -2028,7 +2058,9 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   run, up to three, not beside `-dir` or `-load`) it judges the runs together instead: exit 0
   green, 1 red (3 when red on latency and throughput breaches alone), 4 another run needed; it
   writes each readable `perf.json` back, the last one with the verdict's `passed` and
-  `timing_breach`.
+  `timing_breach`. Beside `-run`, `-final` says no run can follow (the answer is green or red)
+  and `-harness <status>` gives the last harness's exit status (non-zero with every gate
+  measured is 1).
 - `ci/goexec.sh <package> [args]`: `go run` that keeps the program's exit status (it builds
   the package into a temporary directory and runs it); the Jenkinsfile runs `ci/pkgtime` and
   `ci/perf/judge` through it, so their status 3 reaches the unit's outcome.
@@ -2051,7 +2083,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   of a unit attempt, unique per job, build, unit and attempt.
 - `ci/loadsample.sh` (tested by `ci/repocheck/loadsample_test.go`): the per-minute
   load average, CPU busy and iowait samples of the budgeted package's shard and of Perf
-  (`load-samples-suite.txt`, `load-samples-perf.txt`), and the runnable threads by
+  (`load-samples-suite.txt`, `load-samples-perf-<n>.txt`), and the runnable threads by
   process name and cgroup beside them (`*-procs.txt`).
 - `ci/junit2allure`, `ci/junitflaky`, `ci/allureverify`: JUnit to Allure
   conversion, the flaky-test list, and the check that the Allure report keeps

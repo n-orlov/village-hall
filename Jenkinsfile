@@ -8,7 +8,8 @@
 // (default 'village-hall-test && docker') is the pool; BOARD_CI_AMD64_LABEL
 // and BOARD_CI_ARM64_LABEL (default the pool's amd64 and arm64 nodes) are its
 // two architectures; BOARD_CI_DOCKER_LABEL (default the pool's nodes of 8 GB
-// or more) is where a shard of the docker class runs.
+// or more) is where a shard of the docker class runs; Perf asks for a node of
+// both the arm64 and the docker label.
 //
 // Bounds (R5). A unit's bound starts when its node starts it; time queued for
 // a node is not part of it, is not a failure and uses no try. By kind
@@ -34,6 +35,9 @@
 //     interruption is an abort unless every cause it names is a timeout or a
 //     lost agent (interruptionStatus()): the forced termination that follows an
 //     abort names none.
+// A unit whose command asks for another run (runUnit's again: Perf, when its
+// judge wants one) gets one, which is no failure but one of its 3 tries, on a
+// node none of its tries used, whatever is online.
 // Each new try excludes every node the unit has failed on (ci/node-label.sh:
 // (<pool>) && !"<node>"), unless no other node of its pool is online
 // (labelNodes, from the homelab library). The two scripts are read from the
@@ -191,9 +195,9 @@
 // Perf unit (its body wraps its command itself) run under ci/loadsample.sh,
 // for the whole run of their commands: one row per minute of load average
 // (1 minute), CPU busy and iowait in ci-results/load-samples-suite.txt (the
-// shard) and ci-results/load-samples-perf.txt (Perf), and the runnable threads
-// by process name and cgroup beside each (load-samples-suite-procs.txt,
-// load-samples-perf-procs.txt; ci/loadsample.sh header), which the report
+// shard) and ci-results/load-samples-perf-<run>.txt (each Perf run), and the
+// runnable threads by process name and cgroup beside each
+// (load-samples-suite-procs.txt, load-samples-perf-<run>-procs.txt; ci/loadsample.sh header), which the report
 // archives.
 //
 // CPU caps (R6, task 020): a unit's cpus: is exported as BOARD_CI_CPUS, which
@@ -275,7 +279,14 @@
 //   2. Perf (with Stability): the SPEC 14 harness, 30 minutes, after every
 //      other unit of the build, when every lane, shard and gate of Core and
 //      all three Stability units passed (a red mutation gate does not cost the
-//      build its perf numbers).
+//      build its perf numbers). It runs on an arm64 node of 8 GB or more,
+//      never on amd64 (perfLabel(): the arm64 and docker settings). The judge
+//      (ci/perf/judge) decides from every run so far; when it asks for another
+//      run, the whole of Perf runs again on a node none of its earlier tries
+//      used (with no such node online it waits), at most 3 tries in all,
+//      infrastructure retries among them, and the third is judged as final.
+//      Each run's report and load samples are kept as perf-run-<n>.json and
+//      load-samples-perf-<n>.txt; perf.json is the last run's.
 // Nightly with full mutation: about two hours; incremental
 // with internal/server unchanged: about an hour.
 @Library('homelab') _
@@ -286,6 +297,7 @@ import groovy.transform.Field
 @Field def attemptLog = [:]     // unit -> [attempt maps]
 @Field def signals = [:]        // 'Web UI' / 'Image build' -> true once the unit ended (pass or fail)
 @Field def secondUnits = []      // the second opinion units (R6) the map started
+@Field int perfRuns = 0          // the Perf runs the judge has seen and asked another after (R12)
 @Field def stashedUnits = [:]   // unit -> true once an attempt stashed its results
 @Field String commitSha = ''
 @Field String imageVersion = ''
@@ -307,6 +319,9 @@ import groovy.transform.Field
 @Field def waiting = [:]         // unit -> what it waits for while it runs on no node
 @Field boolean limitSeen = false  // the outer limit stopped this build
 @Field String limitText = ''      // what noteOuterLimit() said of it
+// What the earlier Perf runs left for the judge and the report: each run's
+// report and load samples, under its number.
+@Field final String PERF_RUN_FILES = 'ci-results/perf-run-*.json, ci-results/load-samples-perf-*.txt, ci-results/perf-verdict.txt'
 // The package with a test-time budget (ci/pkgtime/budgets.json): the shard
 // that runs it samples the node's load, which the budget is judged by.
 @Field final String BUDGETED_PACKAGE = './internal/server'
@@ -537,6 +552,11 @@ String arm64Label() {
 // The pool's nodes of 8 GB of memory or more, for a shard of the docker class.
 String dockerLabel() {
   return env.BOARD_CI_DOCKER_LABEL ?: '(' + poolLabel() + ') && (mem-8g || mem-12g || mem-16g || mem-32g || mem-64g)'
+}
+
+// Where Perf runs (R12): an arm64 node of 8 GB or more, never an amd64 one.
+String perfLabel() {
+  return '(' + arm64Label() + ') && (' + dockerLabel() + ')'
 }
 
 // The nodes a shard may use: its class's, and of those the amd64 ones when a
@@ -1126,12 +1146,15 @@ String outcomeOf(Map a) {
 // from, amd64Label() when unset), body (closure on the node, returns the
 // command's exit status), needs (stash names to unstash first), prepare
 // (closure that fetches further inputs), extraStash (closure on the node, after
-// a run).
+// a run), again (the status by which its command asks for the whole unit to run
+// once more on a node none of its tries used: no failure, one of its 3 tries).
 def runUnit(Map u) {
   def attempts = []
   attemptLog[u.name] = attempts
   String pool = u.label ?: amd64Label()
+  String home = pool  // pool loses nodes once another run is asked for
   String label = pool
+  boolean asked = false  // the command has asked for another run
   int bound = boundMinutes(u)
   List failed = []  // the nodes the unit failed on
   def a = null
@@ -1154,7 +1177,7 @@ def runUnit(Map u) {
           // The build may have been superseded while the unit was queued.
           if (!isSuperseded()) {
             tryUnit(u, a, bound)
-            if (a.status != '0') {
+            if (a.status != '0' && !asksAgain(u, a)) {
               judge(a, pool, failed + [a.node], true)
             }
           }
@@ -1184,15 +1207,27 @@ def runUnit(Map u) {
     if (a.node) {
       failed << a.node
     }
-    if (!a.verdict) {
-      judgeElsewhere(u, a, pool, failed)
-      stopSuperseded(u, a)
+    if (asksAgain(u, a)) {
+      asked = true
+      a.outcome = 'again'
+      echo "unit ${u.name}: try ${a.n} on ${a.node}: another run on another node is needed"
+    } else {
+      if (!a.verdict) {
+        judgeElsewhere(u, a, pool, failed)
+        stopSuperseded(u, a)
+      }
+      a.outcome = outcomeOf(a)
+      echo "unit ${u.name}: try ${a.n} on ${a.node ?: '(none)'}: ${a.verdict}"
+      if (!a.verdict.startsWith('retry:')) {
+        results[u.name] = 'fail'
+        error("${u.name}: ${a.verdict.substring(a.verdict.indexOf(' ') + 1)} (" + attemptSummary(attempts) + ')')
+      }
     }
-    a.outcome = outcomeOf(a)
-    echo "unit ${u.name}: try ${a.n} on ${a.node ?: '(none)'}: ${a.verdict}"
-    if (!a.verdict.startsWith('retry:')) {
-      results[u.name] = 'fail'
-      error("${u.name}: ${a.verdict.substring(a.verdict.indexOf(' ') + 1)} (" + attemptSummary(attempts) + ')')
+    if (asked) {
+      // Whatever is online: the unit waits for a node no try of it used.
+      pool = withoutNodesOf(home, attempts)
+      label = pool
+      continue
     }
     try {
       label = a.next ?: nextLabel(pool, failed)
@@ -1202,6 +1237,19 @@ def runUnit(Map u) {
       throw e
     }
   }
+}
+
+// Whether a try's command asked for another run (runUnit's again), with a try
+// left for it.
+boolean asksAgain(Map u, Map a) {
+  return u.again != null && a.stage == 'run' && a.status == u.again && a.n < 3
+}
+
+// The label without the nodes the tries ran on.
+@NonCPS
+String withoutNodesOf(String label, List tries) {
+  List used = tries.collect { it.node }.findAll { it }.unique()
+  return '(' + label + ')' + used.collect { ' && !"' + it + '"' }.join('')
 }
 
 // "2 infrastructure failures, 1 timeout: node-a infra:docker-unavailable, ..."
@@ -1426,6 +1474,67 @@ int secondRun(String id) {
   int found = unitStep("ci/run.sh ci/goexec.sh ./ci/shardmerge -dir ci-results -verdict ${id} -node \"\$NODE_NAME\"", 'verdict')
   archiveArtifacts artifacts: "ci-results/second-opinion-${id}.tsv", allowEmptyArchive: true
   return rc != 0 ? rc : found
+}
+
+// The Perf unit (SPEC 14, R14, R12): the harness against the real binary on an
+// arm64 node of 8 GB or more, under a bound of 30 minutes (about 4 minutes on
+// int21h-ws). The unit's exit status is the judge's (ci/perf/judge), which
+// answers for all the runs so far: green, red, or 4, another run. Another run
+// is the whole unit once more on a node none of its tries used (runUnit's
+// again), 3 tries in all, the infrastructure retries among them.
+Map perfUnit() {
+  Map u = [name: 'Perf', minutes: 30, label: perfLabel(), again: '4']
+  // The earlier runs' reports and samples, which the judge reads again.
+  u.prepare = {
+    if (perfRuns > 0) {
+      unstash 'perf-runs'
+    }
+  }
+  u.body = { perfRun(u) }
+  return u
+}
+
+// One Perf run, numbered after the runs the judge has seen. The body calls
+// unitStep, not unitSh, so the harness runs under ci/loadsample.sh itself (as
+// unitSh does for a sampled shard), into a samples file of the run's own, and
+// the judge is a step after it: the sampler writes its closing row when the
+// sampled command ends, so a judge inside that command would miss it. The
+// harness measures and fails only on a measurement it could not take; the judge
+// applies the trusted/untrusted/unknown load cases to every run's gates and
+// writes the case and the maximum load1 into each report. A status 125 of the
+// harness is docker run's own: no run to judge, and the classifier retries it.
+// ci/goexec.sh (go build, then run) keeps the judge's own status, which go run
+// would make 1: 3 is red on the trusted budget verdict alone, written into
+// perf.json first, the unit's fail:3 that ci/cause.sh reports as over its
+// budget (with the harness's recorded status at 0). perf.json is the last
+// judged run's report, perf-verdict.txt the judge's lines (ci/summary.sh).
+int perfRun(Map u) {
+  int run = perfRuns + 1
+  String judged = ''
+  for (int i = 1; i <= run; i++) {
+    judged += ' -run "$BOARD_CI_OUT/perf-run-' + i + '.json,$BOARD_CI_OUT/load-samples-perf-' + i + '.txt"'
+  }
+  String last = attemptLog[u.name].size() >= 3 ? ' -final' : ''
+  int rc = unitStep('run=' + run + '''
+rc=0
+mkdir -p "$BOARD_CI_OUT"
+rm -f "$BOARD_CI_OUT/perf.json" "$BOARD_CI_OUT/perf-run-$run.json"
+ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf-$run.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?
+[ "$rc" -ne 125 ] || exit 125
+echo "$rc" > "$BOARD_CI_OUT/perf-harness-rc.txt"
+[ ! -f "$BOARD_CI_OUT/perf.json" ] || mv "$BOARD_CI_OUT/perf.json" "$BOARD_CI_OUT/perf-run-$run.json"
+j=0
+ci/run.sh ci/goexec.sh ./ci/perf/judge -harness "$rc"''' + last + judged + ''' > "$BOARD_CI_OUT/perf-verdict.txt" 2>&1 || j=$?
+cat "$BOARD_CI_OUT/perf-verdict.txt"
+[ ! -f "$BOARD_CI_OUT/perf-run-$run.json" ] || cp "$BOARD_CI_OUT/perf-run-$run.json" "$BOARD_CI_OUT/perf.json"
+exit $j
+''')
+  if (rc == 4) {
+    // A stash of its own: a later try that is cut off may replace res-perf.
+    stash name: 'perf-runs', includes: PERF_RUN_FILES, allowEmpty: true
+    perfRuns = run
+  }
+  return rc
 }
 
 // The toolchain publish units, one to an architecture with a node online. A
@@ -1933,37 +2042,11 @@ pipeline {
       }
       steps {
         script {
-          // Perf (SPEC 14, R14): the harness against the real binary, 30
-          // minutes (about 4 on int21h-ws). It runs after the stability and
-          // mutation units, alone on the agent: its p99 and RSS gates measure
-          // the product, not suites or mutants running beside it. Its failure
-          // fails the build like any unit's; perf.json is archived with the
-          // rest. The body calls sh directly, not unitSh, so it runs under
-          // ci/loadsample.sh itself (as unitSh does for a sampled shard), into a
-          // samples file of its own: the report unstashes res-perf beside
-          // every other unit's stash into one ci-results/, and a shared name would
-          // be overwritten. The report archives it (ci-results/**/*.txt).
-          // The unit's exit status is the judge's (ci/perf/judge), a step of its
-          // own AFTER ci/loadsample.sh has exited: the sampler writes its closing
-          // row when the sampled command ends, so a judge inside that command
-          // would miss it. The harness measures and fails only on a measurement
-          // it could not take; the judge applies the trusted/untrusted/unknown
-          // load cases to the latency and throughput gates (idle RSS stays hard)
-          // and writes the case and the maximum load1 into perf.json. A failed
-          // harness fails the unit whatever the judge says. ci/goexec.sh (go
-          // build, then run) keeps the judge's own status, which go run would
-          // make 1: 3 is a failure on the trusted budget verdict alone, written
-          // into perf.json first, the unit's fail:3 that ci/cause.sh reports as over
-          // its budget (with the harness's recorded status at 0); any other failure,
-          // perf.json that cannot be written back among them, is 1.
-          def perf = [name: 'Perf', minutes: 30,
-                      body: { unitStep('''
-rc=0
-ci/loadsample.sh "$BOARD_CI_OUT/load-samples-perf.txt" -- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?
-echo "$rc" > "$BOARD_CI_OUT/perf-harness-rc.txt"
-ci/run.sh ci/goexec.sh ./ci/perf/judge -dir "$BOARD_CI_OUT" -load "$BOARD_CI_OUT/load-samples-perf.txt" || { j=$?; [ "$rc" -ne 0 ] || rc=$j; }
-exit $rc
-''') }]
+          // Perf (perfUnit) runs after every other unit of the build, so
+          // nothing of this build runs beside it: its p99 and RSS gates measure
+          // the product, not suites or mutants. Its failure fails the build
+          // like any unit's.
+          def perf = perfUnit()
           withinOuterLimit {
             unitMarkingStage(perf)
           }
@@ -1999,6 +2082,15 @@ exit $rc
                   // report workspace no unit used holds no checkout at all, and one a
                   // unit used may hold another build's.
                   checkout scm
+                  // The Perf runs before the last, in case a try after them was
+                  // cut off; res-perf, unstashed below, holds the newer files.
+                  if (perfRuns > 0) {
+                    try {
+                      unstash 'perf-runs'
+                    } catch (Throwable e) {
+                      echo "the earlier Perf runs are not stashed: ${e}"
+                    }
+                  }
                   // Plain lists: a map's key view is not serializable across steps.
                   for (String name : attemptLog.collect { it.key }) {
                     try {
@@ -2104,7 +2196,7 @@ exit $rc
                   if (commitSha) {
                     writeFile file: 'ci-results/commit.txt', text: commitSha + '\n'
                   }
-                  archiveArtifacts artifacts: 'ci-results/**/*.txt, ci-results/**/*.xml, ci-results/**/*.out, ci-results/*.cdx.json, ci-results/mutation/*.json, ci-results/mutation/stryker/mutation.json, ci-results/stability/**/*.log, ci-results/perf.json, ci-results/distributed/**, ci-summary/**, allure-history/**',
+                  archiveArtifacts artifacts: 'ci-results/**/*.txt, ci-results/**/*.xml, ci-results/**/*.out, ci-results/*.cdx.json, ci-results/mutation/*.json, ci-results/mutation/stryker/mutation.json, ci-results/stability/**/*.log, ci-results/perf.json, ci-results/perf-run-*.json, ci-results/distributed/**, ci-summary/**, allure-history/**',
                                    allowEmptyArchive: true
                   if (currentBuild.currentResult == 'SUCCESS' && env.BRANCH_NAME == 'main') {
                     writeFile file: 'ci-results/release-candidate.json',

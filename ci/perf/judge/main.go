@@ -11,6 +11,10 @@
 // run on another node is needed (4).
 //
 //	go run ./ci/perf/judge -run first/perf.json,first/load.txt -run second/perf.json,second/load.txt
+//
+// -final says no further run can follow, so the answer is green or red, and
+// -harness gives the exit status of the last run's harness: non-zero with every
+// gate of that run measured is a failure of its own (1).
 package main
 
 import (

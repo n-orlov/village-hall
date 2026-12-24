@@ -264,21 +264,19 @@ func TestBudgetedShardSamplesLoad(t *testing.T) {
 	}
 }
 
-// TestPerfUnitSamplesLoad: the Perf unit's body calls sh directly (not unitSh),
+// TestPerfUnitSamplesLoad: the Perf run's command calls sh directly (not unitSh),
 // so the sampler is wrapped explicitly: the command is `ci/loadsample.sh
-// <ci-results file> -- ci/run.sh ci/perf.sh ...`, into a file that is neither
-// the budgeted shard's nor a name a unit had before, and the report archives it.
+// <ci-results file> -- ci/run.sh ci/perf.sh ...`, into a file of the run's own
+// that is neither the budgeted shard's nor a name a unit had before, and the
+// report archives it.
 func TestPerfUnitSamplesLoad(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
-	perf, ok := jenkinsStage(jf, "Perf")
-	if !ok {
-		t.Fatal("no Perf stage in the Jenkinsfile")
-	}
-	m := regexp.MustCompile(`ci/loadsample\.sh "\$BOARD_CI_OUT/([^"/]+\.txt)" -- ci/run\.sh ci/perf\.sh `).FindStringSubmatch(perf)
+	perf := functionBody(jf, perfRunSig)
+	m := regexp.MustCompile(`ci/loadsample\.sh "\$BOARD_CI_OUT/([^"/]+-\$run\.txt)" -- ci/run\.sh ci/perf\.sh `).FindStringSubmatch(perf)
 	if m == nil {
-		t.Fatalf("the Perf unit's command does not run under ci/loadsample.sh into a $BOARD_CI_OUT .txt file:\n%s", perf)
+		t.Fatalf("the Perf run's command does not run under ci/loadsample.sh into a $BOARD_CI_OUT .txt file of the run's own:\n%s", perf)
 	}
-	file := m[1]
+	file := strings.Replace(m[1], "$run", "1", 1)
 	if shard := budgetedShardSamples(jf); shard == "" || shard == file || file == "load-samples.txt" {
 		t.Errorf("the Perf unit's samples file %s is the budgeted shard's %q or a taken name", file, shard)
 	}
@@ -297,37 +295,38 @@ func TestPerfUnitSamplesLoad(t *testing.T) {
 			t.Errorf("ci-results/%s is not matched by the report's archive pattern", f)
 		}
 	}
-	// The perf command is still run once.
+	// One run of the unit runs the perf command once.
 	if strings.Count(perf, "ci/run.sh ci/perf.sh") != 1 {
-		t.Errorf("the Perf unit does not run ci/perf.sh once")
+		t.Errorf("a Perf run does not run ci/perf.sh once")
 	}
 }
+
+const perfRunSig = "int perfRun(Map u) {"
 
 // perfJudgeProblems: the Perf unit's exit status is decided by ci/perf/judge, a
 // step of its own after ci/loadsample.sh has exited (the sampler writes its
 // closing row when the sampled command ends, so a judge inside that command
-// would miss it), reading the samples file the sampler wrote.
+// would miss it), reading every run's report and the samples file its sampler
+// wrote.
 func perfJudgeProblems(jf string) []string {
 	var problems []string
-	perf, ok := jenkinsStage(jf, "Perf")
-	if !ok {
-		return []string{"no Perf stage in the Jenkinsfile"}
-	}
-	sampler := regexp.MustCompile(`(?m)^ci/loadsample\.sh "\$BOARD_CI_OUT/([^"/]+\.txt)" -- (.*)$`).FindStringSubmatch(perf)
+	perf := functionBody(jf, perfRunSig)
+	sampler := regexp.MustCompile(`(?m)^ci/loadsample\.sh "\$BOARD_CI_OUT/([^"/]+-)\$run\.txt" -- (.*)$`).FindStringSubmatch(perf)
 	if sampler == nil {
-		return []string{"the Perf unit's body has no line of its own running ci/loadsample.sh"}
+		return []string{"the Perf run has no line of its own running ci/loadsample.sh"}
 	}
 	if strings.Contains(sampler[2], "judge") {
 		problems = append(problems, "the judge is inside the sampled command")
 	}
-	judge := regexp.MustCompile(`(?m)^ci/run\.sh ci/goexec\.sh \./ci/perf/judge -dir "\$BOARD_CI_OUT" -load "\$BOARD_CI_OUT/([^"/]+\.txt)"`).FindStringSubmatchIndex(perf)
-	if judge == nil {
-		return append(problems, "the Perf unit does not run ci/perf/judge on $BOARD_CI_OUT with -load")
+	judge := strings.Index(perf, "\nci/run.sh ci/goexec.sh ./ci/perf/judge ")
+	if judge < 0 {
+		return append(problems, "the Perf unit does not run ci/perf/judge through ci/goexec.sh")
 	}
-	if got := perf[judge[2]:judge[3]]; got != sampler[1] {
-		problems = append(problems, "the judge reads "+got+", not the sampler's "+sampler[1])
+	runs := `' -run "$BOARD_CI_OUT/perf-run-' + i + '.json,$BOARD_CI_OUT/` + sampler[1] + `' + i + '.txt"'`
+	if !strings.Contains(perf, runs) {
+		problems = append(problems, "the judge does not read each run's report with its sampler's "+sampler[1]+" file")
 	}
-	if at := strings.Index(perf, sampler[0]); at < 0 || judge[0] < at+len(sampler[0]) {
+	if at := strings.Index(perf, sampler[0]); at < 0 || judge < at+len(sampler[0]) {
 		problems = append(problems, "the judge does not run after the sampler's line")
 	}
 	if strings.Count(perf, "ci/goexec.sh ./ci/perf/judge") != 1 {
@@ -341,10 +340,11 @@ func TestPerfUnitJudgesAfterTheSampler(t *testing.T) {
 	expectProblems(t, jf, perfJudgeProblems, map[string]string{
 		"no judge": replaceOnce(t, jf, "ci/run.sh ci/goexec.sh ./ci/perf/judge", "ci/run.sh true"),
 		"the judge inside the sampled command": replaceOnce(t, jf,
-			"-- ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" || rc=$?\necho \"$rc\" > \"$BOARD_CI_OUT/perf-harness-rc.txt\"\nci/run.sh ci/goexec.sh ./ci/perf/judge",
-			"-- sh -c 'ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\" && ci/run.sh ci/goexec.sh ./ci/perf/judge"),
-		"the judge before the sampler":      replaceOnce(t, jf, "rc=0\nci/loadsample.sh", "rc=0\nci/run.sh ci/goexec.sh ./ci/perf/judge -dir \"$BOARD_CI_OUT\" -load \"$BOARD_CI_OUT/load-samples-perf.txt\"\nci/loadsample.sh"),
-		"the judge on another samples file": replaceOnce(t, jf, "-load \"$BOARD_CI_OUT/load-samples-perf.txt\" ||", "-load \"$BOARD_CI_OUT/load-samples.txt\" ||"),
+			`-- ci/run.sh ci/perf.sh "$BOARD_CI_OUT" || rc=$?`,
+			`-- sh -c 'ci/run.sh ci/perf.sh "$BOARD_CI_OUT" && ci/run.sh ci/goexec.sh ./ci/perf/judge' || rc=$?`),
+		"the judge before the sampler": replaceOnce(t, jf, "rc=0\nmkdir -p",
+			"rc=0\nci/run.sh ci/goexec.sh ./ci/perf/judge -dir \"$BOARD_CI_OUT\"\nmkdir -p"),
+		"the judge on another samples file": replaceOnce(t, jf, ".json,$BOARD_CI_OUT/load-samples-perf-' + i", ".json,$BOARD_CI_OUT/load-samples-' + i"),
 		// go run makes the judge's budget status (3) a 1, so ci/cause.sh
 		// would never see the unit's fail:3.
 		"the judge through go run": replaceOnce(t, jf, "ci/run.sh ci/goexec.sh ./ci/perf/judge", "ci/run.sh go run ./ci/perf/judge"),

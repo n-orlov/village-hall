@@ -1155,10 +1155,11 @@ func TestBadgeLinkProbeCatchesAnUnlinkedOrMisdirectedBadge(t *testing.T) {
 func perfUnitProblems(jf string) []string {
 	var problems []string
 	perf, _ := jenkinsStage(jf, "Perf")
-	if !strings.Contains(perf, "def perf = [name: 'Perf', minutes: 30,") {
+	unit := functionBody(jf, "Map perfUnit() {")
+	if !strings.Contains(perf, "def perf = perfUnit()") || !strings.Contains(unit, "[name: 'Perf', minutes: 30,") {
 		problems = append(problems, "there is no Perf unit with a 30-minute bound")
 	}
-	if strings.Count(perf, "ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\"") != 1 {
+	if strings.Count(jf, "ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\"") != 1 || !strings.Contains(functionBody(jf, "int perfRun(Map u) {"), "ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\"") {
 		problems = append(problems, "the Perf unit does not run ci/perf.sh once into $BOARD_CI_OUT")
 	}
 	if !strings.Contains(perf, "unitMarkingStage(perf)") {
@@ -1194,9 +1195,9 @@ func perfUnitProblems(jf string) []string {
 func TestJenkinsfileStabilityRunsThePerfUnit(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, perfUnitProblems, map[string]string{
-		"no Perf unit":                  replaceOnce(t, jf, "def perf = [name: 'Perf', minutes: 30,", "def perf = [name: 'Speed', minutes: 30,"),
-		"a Perf bound of 60":            replaceOnce(t, jf, "def perf = [name: 'Perf', minutes: 30,", "def perf = [name: 'Perf', minutes: 60,"),
-		"a Perf bound of 20":            replaceOnce(t, jf, "def perf = [name: 'Perf', minutes: 30,", "def perf = [name: 'Perf', minutes: 20,"),
+		"no Perf unit":                  replaceOnce(t, jf, "[name: 'Perf', minutes: 30,", "[name: 'Speed', minutes: 30,"),
+		"a Perf bound of 60":            replaceOnce(t, jf, "[name: 'Perf', minutes: 30,", "[name: 'Perf', minutes: 60,"),
+		"a Perf bound of 20":            replaceOnce(t, jf, "[name: 'Perf', minutes: 30,", "[name: 'Perf', minutes: 20,"),
 		"Perf not running the harness":  replaceOnce(t, jf, "ci/run.sh ci/perf.sh \"$BOARD_CI_OUT\"", "ci/run.sh true"),
 		"Perf outside unitMarkingStage": replaceOnce(t, jf, "unitMarkingStage(perf)", "runUnit(perf)"),
 		"Perf after failed stability":   replaceOnce(t, jf, "env.CI_NIGHTLY == 'true' && env.STABILITY_RESULT == 'passing'", "env.CI_NIGHTLY == 'true'"),

@@ -70,6 +70,9 @@ func TestVerdictOverUpToThreeRuns(t *testing.T) {
 		exit int
 		out  []string // lines or parts of lines the output holds
 		not  []string // and ones it does not
+		// the judge's -final and -harness
+		final   bool
+		harness string
 	}{
 		{name: "within limits", runs: []verdictRun{quiet("within.json")}, exit: green,
 			out: []string{"perf: green (1 of 3 runs)"}, not: []string{"advisory", "FAIL"}},
@@ -130,10 +133,44 @@ func TestVerdictOverUpToThreeRuns(t *testing.T) {
 		{name: "no perf.json twice over the ceiling", runs: []verdictRun{busy("absent.json"), busy("absent.json")}, exit: again},
 		{name: "no perf.json over the ceiling three times", runs: []verdictRun{busy("absent.json"), busy("absent.json"), busy("absent.json")}, exit: red,
 			out: []string{"FAIL: perf report: none in 3 runs"}},
+		{name: "no gate measured over the ceiling twice", runs: []verdictRun{busy("nothing.json"), busy("nothing.json")}, exit: again, not: []string{"FAIL"}},
+		{name: "no gate measured over the ceiling three times", runs: []verdictRun{busy("nothing.json"), busy("absent.json"), busy("nothing.json")}, exit: red,
+			out: []string{"FAIL: measurements: no gate was measured in 3 runs"}},
+
+		// -final: the unit's tries are used up, so fewer than three runs answer.
+		{name: "a breach and no try left", runs: []verdictRun{quiet("now-first.json")}, final: true, exit: green,
+			out: []string{"advisory: " + now + " (limit 115 ms): run 1 141.7 ms, breached", "perf: green (1 of 3 runs)"}},
+		{name: "a breach over the ceiling and no try left", runs: []verdictRun{busy("now-first.json")}, final: true, exit: green,
+			out: []string{"advisory: " + now}},
+		{name: "breached on both and no try left", runs: []verdictRun{quiet("now-first.json"), quiet("now-second.json")}, final: true, exit: redBudget},
+		{name: "no load samples and no try left", runs: []verdictRun{blind("within.json")}, final: true, exit: red,
+			out: []string{"FAIL: load samples: unknown in 1 runs"}},
+		{name: "no perf.json and no try left", runs: []verdictRun{quiet("absent.json")}, final: true, exit: red,
+			out: []string{"FAIL: perf report: none in 1 runs"}},
+		{name: "no gate measured and no try left", runs: []verdictRun{busy("nothing.json"), busy("absent.json")}, final: true, exit: red,
+			out: []string{"FAIL: measurements: no gate was measured in 2 runs"}},
+		{name: "one run without samples beside a breach and no try left", runs: []verdictRun{blind("within.json"), quiet("now-first.json")}, final: true, exit: green,
+			out: []string{"advisory: " + now}},
+
+		// -harness: the last run's harness failed. A gate it left unmeasured says
+		// so itself; with every gate measured it is a failure of its own.
+		{name: "a failed harness with every gate measured", runs: []verdictRun{quiet("within.json")}, harness: "1", exit: red,
+			out: []string{"FAIL harness: exit status 1 although every gate was measured"}},
+		{name: "a failed harness beside an unmeasured gate", runs: []verdictRun{quiet("unmeasured.json")}, harness: "1", exit: again,
+			not: []string{"FAIL"}},
+		{name: "a failed harness without a report", runs: []verdictRun{quiet("absent.json")}, harness: "1", exit: again,
+			not: []string{"FAIL"}},
+		{name: "a harness that ran", runs: []verdictRun{quiet("within.json")}, harness: "0", exit: green},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			args, _ := verdictFiles(t, row.runs)
+			if row.final {
+				args = append(args, "-final")
+			}
+			if row.harness != "" {
+				args = append(args, "-harness", row.harness)
+			}
 			var stdout, stderr bytes.Buffer
 			if got := RunJudge(args, &stdout, &stderr); got != row.exit {
 				t.Errorf("exit %d, want %d\n%s%s", got, row.exit, &stdout, &stderr)
@@ -185,6 +222,9 @@ func TestVerdictRefusesWhatItCannotRead(t *testing.T) {
 		"a run without samples":  {"-run", "perf.json"},
 		"a run without a report": {"-run", ",load.txt"},
 		"-run beside -dir":       {"-run", "a,b", "-dir", "x"},
+		"-run beside -load":      {"-run", "a,b", "-load", "x"},
+		"-final without -run":    {"-final"},
+		"-harness without -run":  {"-harness", "1", "-dir", "x"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if got := RunJudge(args, &stdout, &stderr); got != 2 {
