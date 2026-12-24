@@ -1497,6 +1497,17 @@ nightly's mutation, and so does `EXTENDED=true` on `main`.
     closing row), and `ci/repocheck` pins that the Jenkinsfile runs the judge after the
     sampled command. No baseline is committed. A run that breaks a CI limit is cured in the
     code or petitioned with the `perf.json` numbers; the limit is not raised.
+    - *The verdict over up to three runs.* The unit runs once today and calls the judge as
+      above, on that run alone. The judge also takes the runs of up to three nodes, in order
+      (`ci/perf/judge -run <perf.json>,<samples> [-run ...]`), and answers green, red or that
+      another run on another node is needed. Red needs one gate failing in two runs; a
+      latency or throughput breach in a run over the load ceiling does not count, while an
+      unmeasured gate and idle RSS count from any run. A run with nothing wrong is green even
+      over the ceiling, as are two runs within it that share no failed gate and three runs
+      that are not red; what failed is then listed as advisory with every run's value. A run
+      without load samples counts its breaches, and two such runs are red. SPEC 14 holds the
+      full rule, and `TestVerdictOverUpToThreeRuns` pins it on the fixtures of
+      `ci/perf/testdata/verdict`.
 - **Mutation** is gated on `MUTATION`, `MUTATION_FULL` or the nightly of `main`
   and on nothing else: `EXTENDED=true` on another branch runs no mutation.
   - *diff* (`MUTATION=true`): only the lines changed since a base
@@ -2013,7 +2024,11 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
   the maximum load1 and `timing_breach` (failed under trusted load on latency or throughput
   breaches alone) in `perf.json`, and exits 3 for that failure alone once `perf.json` is
   written back, 1 for any other failure (a `perf.json` it cannot read or write back among
-  them) and 2 for a usage error (a flag it does not know, an argument).
+  them) and 2 for a usage error (a flag it does not know, an argument). With `-run` (once per
+  run, up to three, not beside `-dir` or `-load`) it judges the runs together instead: exit 0
+  green, 1 red (3 when red on latency and throughput breaches alone), 4 another run needed; it
+  writes each readable `perf.json` back, the last one with the verdict's `passed` and
+  `timing_breach`.
 - `ci/goexec.sh <package> [args]`: `go run` that keeps the program's exit status (it builds
   the package into a temporary directory and runs it); the Jenkinsfile runs `ci/pkgtime` and
   `ci/perf/judge` through it, so their status 3 reaches the unit's outcome.

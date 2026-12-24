@@ -4472,7 +4472,29 @@ gates: the latency gates (cold start, the p99s and p95s, the slowest SSE client'
 throughput gates (errors under the sustained load, SSE clients that missed the event) fail under
 trusted load, are an advisory line naming the maximum `load1` under untrusted load, and fail when
 the load is unknown; idle RSS stays hard in every case, and so does a gate that was not measured.
-`perf.json` records the case (`load_case`) and the maximum `load1` (`max_load1`).
+`perf.json` records the case (`load_case`) and the maximum `load1` (`max_load1`). That is how the
+judge answers for one run alone (`-dir`, `-load`), and how the Jenkins Perf unit calls it today:
+the unit runs once.
+
+**The verdict over up to three runs.** Given the runs themselves, in order
+(`ci/perf/judge -run <perf.json>,<samples> [-run ...]`, one to three), the judge confirms a failure
+before calling it one. Each run is a whole Perf run on another node. It answers *green*, *red* or
+*another run on another node is needed*:
+
+- **Red** needs one gate that fails in two runs. A breached latency or throughput gate counts only
+  from a run whose load was not over the ceiling (a run over it is no verdict). A gate that was not
+  measured, a breached idle RSS and a breach in a run without load samples count from every run,
+  and two runs without samples are red by themselves.
+- **Green**, when it is not red, needs one of: a run with nothing wrong (every gate measured and
+  within its limit, the load known, over the ceiling or not); two runs within the ceiling, so that
+  no gate failed in both; or three runs. So a breach on one node that the next does not repeat is
+  green, two different gates breaching once each are green, and three runs over the ceiling that
+  all breach are green. What did fail is listed as `advisory`, with what every run read.
+- **Otherwise another run is needed**: a single run with a breach or an unmeasured gate, or breaches
+  with fewer than two runs within the ceiling and fewer than three runs.
+
+Every gate that failed in any run gets one line with its limit and each run's value: `FAIL` when it
+failed in two runs that count, else `advisory` (on green) or `unconfirmed`.
 
 **The product's targets:**
 

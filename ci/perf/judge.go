@@ -317,7 +317,9 @@ func judgeCheck(w io.Writer, ck *ReportCheck, c string, load Load) checkVerdict 
 // over its budget.
 const ExitBudget = 3
 
-// RunJudge is the command ci/perf/judge: it reads <dir>/perf.json (the harness's
+// RunJudge is the command ci/perf/judge. With -run, given once per run in the
+// order they ran, it judges one to MaxRuns runs together (judgeRuns, Verdict).
+// Without it, it judges one run alone: it reads <dir>/perf.json (the harness's
 // measurements), judges them against the load -load names, writes the case, the
 // maximum load1 and the verdict back into perf.json and returns the exit status:
 // 0 the Perf unit passed, 3 it failed on the trusted budget verdict alone (the
@@ -334,9 +336,14 @@ func RunJudge(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", "ci-results", "the directory holding the harness's perf.json")
 	load := fs.String("load", "", "the Perf unit's load samples file (ci/loadsample.sh rows); without rows the load is unknown and the unit fails")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		_, _ = fmt.Fprintln(stderr, "usage: judge -dir <results dir> -load <load-samples-perf.txt>")
+	var runs runList
+	fs.Var(&runs, "run", "<perf.json>,<load samples file> of one run; give it once per run, up to three, in order")
+	if err := fs.Parse(args); err != nil || misused(fs, runs) {
+		_, _ = fmt.Fprintln(stderr, "usage: judge -dir <results dir> -load <load-samples-perf.txt>\n       judge -run <perf.json>,<load samples file> [-run ... [-run ...]]")
 		return 2
+	}
+	if len(runs) > 0 {
+		return judgeRuns(stdout, runs)
 	}
 	path := filepath.Join(*dir, "perf.json")
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the results directory is the tool's own command-line argument
@@ -356,6 +363,12 @@ func RunJudge(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return verdictStatus(stdout, &r, ok)
+}
+
+// misused says whether the parsed command line holds an argument that is no
+// flag, or -run beside -dir or -load.
+func misused(fs *flag.FlagSet, runs runList) bool {
+	return fs.NArg() != 0 || (len(runs) > 0 && fs.NFlag() > 1)
 }
 
 // verdictStatus writes the verdict line and returns the judge's exit status for it.

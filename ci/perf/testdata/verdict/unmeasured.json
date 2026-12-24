@@ -1,0 +1,154 @@
+{
+  "started_at": "2026-11-16T10:00:00Z",
+  "finished_at": "2026-11-16T10:00:00Z",
+  "config": {
+    "events": 1000000,
+    "notes": 50000,
+    "leases": 200,
+    "idle_seconds": 10,
+    "requests": 2000,
+    "load_seconds": 60,
+    "load_rate": 200,
+    "sse_clients": 500,
+    "cli_runs": 50
+  },
+  "reduced": false,
+  "metrics": {
+    "attention_p99_ms": 96.3,
+    "cold_start_empty_ms": 212.4,
+    "cold_start_seeded_ms": 884.1,
+    "idle_rss_bytes": 31490048,
+    "lease_renew_p99_ms": 31.8,
+    "load_errors": 204,
+    "now_p99_ms": 72.6,
+    "sse_failed_clients": 0,
+    "vh_now_p95_ms": 70.2,
+    "vh_version_p95_ms": 17.9
+  },
+  "checks": [
+    {
+      "target": "idle-rss",
+      "name": "idle RSS after the idle wait",
+      "metric": "idle_rss_bytes",
+      "unit": "bytes",
+      "limit": 40000000,
+      "measured": true,
+      "value": 31490048,
+      "pass": true,
+      "detail": "31490048 bytes, limit 40000000"
+    },
+    {
+      "target": "cold-start",
+      "name": "cold start to /healthz 200, empty store",
+      "metric": "cold_start_empty_ms",
+      "unit": "ms",
+      "limit": 1000,
+      "measured": true,
+      "value": 212.4,
+      "pass": true,
+      "detail": "212.4 ms, limit 1000"
+    },
+    {
+      "target": "cold-start",
+      "name": "cold start to /healthz 200, seeded store",
+      "metric": "cold_start_seeded_ms",
+      "unit": "ms",
+      "limit": 3000,
+      "measured": true,
+      "value": 884.1,
+      "pass": true,
+      "detail": "884.1 ms, limit 3000"
+    },
+    {
+      "target": "read-p99",
+      "name": "GET /api/v1/now p99",
+      "metric": "now_p99_ms",
+      "unit": "ms",
+      "limit": 115,
+      "measured": true,
+      "value": 72.6,
+      "pass": true,
+      "detail": "72.6 ms, limit 115"
+    },
+    {
+      "target": "read-p99",
+      "name": "GET /api/v1/attention p99",
+      "metric": "attention_p99_ms",
+      "unit": "ms",
+      "limit": 150,
+      "measured": true,
+      "value": 96.3,
+      "pass": true,
+      "detail": "96.3 ms, limit 150"
+    },
+    {
+      "target": "lease-renew-p99",
+      "name": "lease renew p99",
+      "metric": "lease_renew_p99_ms",
+      "unit": "ms",
+      "limit": 50,
+      "measured": true,
+      "value": 31.8,
+      "pass": true,
+      "detail": "31.8 ms, limit 50"
+    },
+    {
+      "target": "sustained-load",
+      "name": "errors under the sustained mixed load",
+      "metric": "load_errors",
+      "unit": "requests",
+      "limit": 450,
+      "measured": true,
+      "value": 204,
+      "pass": true,
+      "detail": "204 requests, limit 450"
+    },
+    {
+      "target": "sse-clients",
+      "name": "SSE clients that did not receive the published event",
+      "metric": "sse_failed_clients",
+      "unit": "clients",
+      "limit": 0,
+      "measured": true,
+      "value": 0,
+      "pass": true,
+      "detail": "0 clients, limit 0"
+    },
+    {
+      "target": "sse-clients",
+      "name": "slowest SSE client's wait for the published event",
+      "metric": "sse_max_ms",
+      "unit": "ms",
+      "limit": 5000,
+      "measured": false,
+      "value": 0,
+      "pass": false,
+      "detail": "sse_max_ms was not measured"
+    },
+    {
+      "target": "cli-now-p95",
+      "name": "vh now p95",
+      "metric": "vh_now_p95_ms",
+      "unit": "ms",
+      "limit": 115,
+      "measured": true,
+      "value": 70.2,
+      "pass": true,
+      "detail": "70.2 ms, limit 115"
+    },
+    {
+      "target": "cli-version-p95",
+      "name": "vh version p95",
+      "metric": "vh_version_p95_ms",
+      "unit": "ms",
+      "limit": 30,
+      "measured": true,
+      "value": 17.9,
+      "pass": true,
+      "detail": "17.9 ms, limit 30"
+    }
+  ],
+  "passed": false,
+  "max_load1": null,
+  "timing_breach": false
+}

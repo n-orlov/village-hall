@@ -5,6 +5,12 @@
 // and the maximum load1 in perf.json.
 //
 //	go run ./ci/perf/judge -dir ci-results -load ci-results/load-samples-perf.txt
+//
+// Given the runs of up to three nodes it answers for them together: green
+// (exit 0), red (1, or 3 on latency and throughput breaches alone) or another
+// run on another node is needed (4).
+//
+//	go run ./ci/perf/judge -run first/perf.json,first/load.txt -run second/perf.json,second/load.txt
 package main
 
 import (
