@@ -209,6 +209,7 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 }
 
 func TestJenkinsfileStartsEveryShardOfThePlanOnce(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	text := readRepoFile(t, "ci", "shards.json")
 	var plan mapPlan
@@ -306,6 +307,7 @@ func coreOrderProblems(jf string) []string {
 }
 
 func TestJenkinsfilePublishesTheToolchainImageBeforeTheMap(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, coreOrderProblems, map[string]string{
 		"no publish":                      replaceOnce(t, jf, "def before = publishBranches()", "def before = [:]"),

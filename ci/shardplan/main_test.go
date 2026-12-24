@@ -179,6 +179,23 @@ func TestPlanCutsToTheTarget(t *testing.T) {
 	}
 }
 
+// A package of aloneMembers shares its shard with nothing, however little it
+// records and in whichever order it is packed.
+func TestPlanKeepsALongPackageAlone(t *testing.T) {
+	long := aloneMembers[0]
+	for _, seconds := range []float64{1, 120, 500} {
+		got := pack([]member{{name: "./a", seconds: 200}, {name: long, seconds: seconds}, {name: "./b", seconds: 1}})
+		var rows []string
+		for _, b := range got {
+			rows = append(rows, strings.Join(b.members, ","))
+		}
+		slices.Sort(rows)
+		if want := []string{"./a,./b", long}; !slices.Equal(rows, want) {
+			t.Errorf("%s with %v recorded seconds: shards %q, want %q", long, seconds, rows, want)
+		}
+	}
+}
+
 // The isolation spec is alone with two workers, the lists specs are apart from
 // the others, and every other shard has one worker.
 func TestPlanKeepsThePlaywrightProjectsApart(t *testing.T) {

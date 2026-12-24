@@ -79,9 +79,10 @@
       "id": "go-04",
       "kind": "go",
       "class": "docker",
-      "seconds": 229.1,
+      "seconds": 239.4,
       "members": [
-        "./ci/repocheck",
+        "./features",
+        "./internal/feed",
         "./internal/store"
       ]
     },
@@ -89,13 +90,20 @@
       "id": "go-05",
       "kind": "go",
       "class": "docker",
-      "seconds": 163.5,
+      "seconds": 113.8,
       "members": [
-        "./features",
-        "./internal/feed",
         "./internal/leases",
         "./internal/server",
         "./internal/tasks"
+      ]
+    },
+    {
+      "id": "go-06",
+      "kind": "go",
+      "class": "docker",
+      "seconds": 39.4,
+      "members": [
+        "./ci/repocheck"
       ]
     },
     {

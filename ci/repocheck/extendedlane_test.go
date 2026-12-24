@@ -87,6 +87,7 @@ func extendedProblems(run mapRun, pool string) []string {
 }
 
 func TestJenkinsfileRunsEachStabilityRunAsAUnitOfItsOwn(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	runs := runMaps(t, jf, []mapScenario{
 		{Name: "extended", Extended: true},
@@ -125,6 +126,7 @@ func TestJenkinsfileRunsEachStabilityRunAsAUnitOfItsOwn(t *testing.T) {
 // under a memory cap that fits an 8 GB node, Stryker is a unit of its own on
 // amd64, and diff mode holds both, and its gate, to the lines since the base.
 func TestMutationUnitsRunOnThePoolAndStrykerOnAmd64(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	runs := runMaps(t, jf, []mapScenario{
 		{Name: "full", Extended: true, Env: map[string]string{"BOARD_CI_POOL_LABEL": "p"}},
@@ -178,6 +180,7 @@ func TestMutationUnitsRunOnThePoolAndStrykerOnAmd64(t *testing.T) {
 // directory of the run's own (ci/cause.sh reads them there), run 3 alone at
 // -parallel 1, and a failed run fails the unit.
 func TestStabilityUnitCommandRunsTheScript(t *testing.T) {
+	t.Parallel()
 	run := runMaps(t, readRepoFile(t, "Jenkinsfile"), []mapScenario{{Name: "extended", Extended: true}})["extended"]
 	if len(run.Started) < 3 {
 		t.Fatal("no stability units")

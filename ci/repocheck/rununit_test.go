@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,9 +64,37 @@ type unitRun struct {
 	OtherOutcomes []string `json:"otherOutcomes"`
 }
 
+// groovyAtOnce is how many Groovy containers run at a time. A test that runs
+// one is parallel (TestGroovyTestsRunInParallel): one after another, the
+// containers took most of this package's time on a phone.
+const groovyAtOnce = 2
+
+var groovySlots = make(chan struct{}, groovyAtOnce)
+
+// startGroovy is groovyContainer, but for the test of runGroovy.
+var startGroovy = groovyContainer
+
 // runGroovy runs one script of the files in a throwaway Groovy container, with
-// the directory holding them as its argument, and returns what it printed.
+// the directory holding them as its argument, and returns what it printed. It
+// waits while groovyAtOnce containers run.
 func runGroovy(t *testing.T, script string, contents map[string]string) string {
+	t.Helper()
+	groovySlots <- struct{}{}
+	defer func() { <-groovySlots }()
+	return startGroovy(t, script, contents)
+}
+
+// testcontainersSettings are the same for every container, so they are set once
+// and not by t.Setenv, which a parallel test cannot call.
+var testcontainersSettings = sync.OnceValue(func() error {
+	err := os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
+	if host := strings.TrimSpace(os.Getenv("BOARD_CI_DOCKER_HOST")); host != "" {
+		err = errors.Join(err, os.Setenv("TESTCONTAINERS_HOST_OVERRIDE", host))
+	}
+	return err
+})
+
+func groovyContainer(t *testing.T, script string, contents map[string]string) string {
 	t.Helper()
 	var files []testcontainers.ContainerFile
 	for name, content := range contents {
@@ -72,9 +102,8 @@ func runGroovy(t *testing.T, script string, contents map[string]string) string {
 			Reader: strings.NewReader(content), ContainerFilePath: "/tmp/" + name, FileMode: 0o644,
 		})
 	}
-	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
-	if host := strings.TrimSpace(os.Getenv("BOARD_CI_DOCKER_HOST")); host != "" {
-		t.Setenv("TESTCONTAINERS_HOST_OVERRIDE", host)
+	if err := testcontainersSettings(); err != nil {
+		t.Fatal(err)
 	}
 	labels := map[string]string{"ralphd.role": "sibling", "board.ci": "groovy"}
 	if id := strings.TrimSpace(os.Getenv("BOARD_CI_RUN_ID")); id != "" {
@@ -154,6 +183,7 @@ func runUnits(t *testing.T, scenarios []unitScenario) map[string]unitRun {
 // cleanup step's own timeout, or a lost agent, costs only that step, and the
 // retries go on away from the failed node.
 func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
+	t.Parallel()
 	type kase struct {
 		unitScenario
 		// aborts: the abort leaves runUnit. retried: a second try runs on a
@@ -317,6 +347,7 @@ func TestRunUnitAbortsFromATrysCleanup(t *testing.T) {
 // report is skipped. Without a newer build an infrastructure failure is still
 // retried away from the failed node.
 func TestRunUnitRemembersANewerBuildWhoseLinkIsLost(t *testing.T) {
+	t.Parallel()
 	var lost, control []unitScenario
 	nodes := map[string]int{}
 	add := func(name, body string, cleanup map[string]string, asked int) {
@@ -390,6 +421,7 @@ func TestRunUnitRemembersANewerBuildWhoseLinkIsLost(t *testing.T) {
 // ABORTED with its report skipped. When the other unit's cleanup only fails, the
 // first is retried away from its failed node.
 func TestRunUnitAsksForNoNodeAfterAnotherUnitSawTheStop(t *testing.T) {
+	t.Parallel()
 	points := []struct {
 		at, body string
 		cleanup  map[string]string

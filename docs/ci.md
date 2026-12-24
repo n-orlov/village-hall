@@ -161,6 +161,9 @@ every `features/*.feature` once for each database leg, and every
 `e2e/*.spec.ts`. A member the build has no time for gets 60 seconds and is in a
 shard all the same. Shards are cut to 240 recorded seconds, longest member first;
 a member above that is a shard alone, except a spec file, which is split (below).
+`./ci/repocheck` is a shard alone whatever it records (`aloneMembers` in
+`ci/shardplan`): its tests start containers and whole shard runs, and a phone
+takes many times the recorded seconds for it.
 A feature file's time on a leg is the sum
 over its scenarios of the mean time of the scenario's name there. Packages of the
 two classes are not mixed, and neither are specs of different Playwright projects

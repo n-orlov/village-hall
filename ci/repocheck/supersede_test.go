@@ -336,6 +336,7 @@ func supersedeRunProblems(runs map[string]supersedeRun) []string {
 // TestANewerPushBuildStopsAPushBuildOnly: who stops whom, on the committed
 // Jenkinsfile and on copies where the wrong build stops it.
 func TestANewerPushBuildStopsAPushBuildOnly(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	doctored := map[string]string{
 		"timer-supersedes":        replaceOnce(t, jf, "    if (startedByPush(b)) {", "    if (b != null) {"),

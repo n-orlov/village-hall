@@ -58,9 +58,19 @@ type Shard struct {
 	Rest  bool     `json:"rest,omitempty"`
 }
 
+// aloneMembers share their shard with no other member, whatever they record:
+// their time on a slow node is far above what the plan records for them, so a
+// neighbour would take them near the shard's bound.
+var aloneMembers = []string{
+	// Its tests start containers and whole shard runs.
+	"./ci/repocheck",
+}
+
 type bin struct {
 	seconds float64
 	members []string
+	// alone takes no further member.
+	alone bool
 	// Of a part of a split spec.
 	tests []string
 	rest  bool
@@ -85,7 +95,7 @@ func bins(list []member) []bin {
 
 // pack puts the members, longest first, each into the first bin it fits in
 // without passing the target. A member above the target fits in none, so it is
-// alone.
+// alone, and so is one of aloneMembers.
 func pack(list []member) []bin {
 	list = slices.Clone(list)
 	slices.SortFunc(list, func(a, b member) int {
@@ -93,10 +103,11 @@ func pack(list []member) []bin {
 	})
 	var bins []bin
 	for _, m := range list {
-		i := slices.IndexFunc(bins, func(b bin) bool { return b.seconds+m.seconds <= targetSeconds })
+		alone := slices.Contains(aloneMembers, m.name)
+		i := slices.IndexFunc(bins, func(b bin) bool { return !alone && !b.alone && b.seconds+m.seconds <= targetSeconds })
 		if i < 0 {
 			i = len(bins)
-			bins = append(bins, bin{})
+			bins = append(bins, bin{alone: alone})
 		}
 		bins[i].seconds += m.seconds
 		bins[i].members = append(bins[i].members, m.name)

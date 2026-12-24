@@ -165,6 +165,7 @@ func waitProblems(scenarios []waitScenario, runs map[string]waitRun, shards []st
 }
 
 func TestQualityAndTheReportStartAfterTheWholeMapHasEnded(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	var plan mapPlan
 	if err := json.Unmarshal([]byte(readRepoFile(t, "ci", "shards.json")), &plan); err != nil {
@@ -239,6 +240,7 @@ func TestQualityAndTheReportStartAfterTheWholeMapHasEnded(t *testing.T) {
 // A Web UI unit that left nothing does not keep Quality's gates from their
 // verdicts: Quality does not ask for the stash that is not there.
 func TestQualityRunsWithoutTheWebBuildALostUnitDidNotLeave(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	scenarios := []waitScenario{{Name: "built"}, {Name: "lost", Failed: []string{"Web UI"}, Lost: []string{"Web UI"}}}
 	runs := runWaits(t, jf, scenarios)

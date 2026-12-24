@@ -185,6 +185,7 @@ func secondProblems(cases []secondWant, runs map[string]secondRunResult) []strin
 }
 
 func TestJenkinsfileRunsAFailedShardsTestsOnASecondNode(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	cases := secondCasesOfR6()
 	scenarios := make([]secondScenario, len(cases))

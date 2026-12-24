@@ -141,6 +141,7 @@ func limitProblems(runs map[string]limitRun) []string {
 }
 
 func TestABuildAtItsOuterLimitIsRedAndSaysTimeout(t *testing.T) {
+	t.Parallel()
 	jf := readRepoFile(t, "Jenkinsfile")
 	doctored := map[string]string{
 		"interruption-leaves-a-unit": replaceOnce(t, jf, "    error(\"stopped, the build's outer limit was reached\")\n", ""),
