@@ -82,3 +82,12 @@ func TestReservablePortsLieOutsideTheRangeTheyAreGiven(t *testing.T) {
 		}
 	}
 }
+
+// The browser of the @browser scenarios opens the server's address, so it is
+// never one Chromium refuses (branch build #69: ui_keys on 10080).
+func TestReservedListenAddrIsOneABrowserOpens(t *testing.T) {
+	if addr, release, err := reserveListenAddrIn(10080, 10080); err == nil {
+		release()
+		t.Fatalf("%s handed out", addr)
+	}
+}

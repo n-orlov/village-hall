@@ -17,3 +17,8 @@ test("freePort draws a free port outside the kernel's ephemeral range", async ()
     seen.add(port);
   }
 });
+
+// A port Chromium refuses to open (net::ERR_UNSAFE_PORT) is never drawn: the specs' pages are served from it.
+test('freePort never draws a port the browser refuses', async () => {
+  await expect(freePort([10080, 10080])).rejects.toThrow('no free loopback port');
+});

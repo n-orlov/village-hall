@@ -31,6 +31,11 @@ function reservablePorts({ lo, hi }: { lo: number; hi: number }): [number, numbe
   return lo - floor >= 1000 ? [floor, lo - 1] : [hi + 1, 65535];
 }
 
+// The ports above 1023 that Chromium refuses to open a page on (net::ERR_UNSAFE_PORT).
+const browserRefuses = new Set([
+  1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
 function isFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = createServer();
@@ -40,20 +45,20 @@ function isFree(port: number): Promise<boolean> {
 }
 
 /**
- * A free loopback port for the board server that serve.sh binds later. A port taken from `listen(0)` is free only
+ * A free loopback port, one the browser will open, for the board server that serve.sh binds later. A port taken from `listen(0)` is free only
  * until that probe closes, and the kernel gives its ephemeral range to the source side of any outgoing connection on
  * the shared node, so another process can hold it before the server binds it (main build #455). So the port is drawn
  * from outside that range and checked free when it is chosen. The workers are separate processes: each port is also
  * claimed with a directory made under the run's directory (`mkdir` fails when it exists), so two workers never draw
  * the same one. The claims go with the run's directory when the run ends.
  */
-export async function freePort(): Promise<number> {
-  const [first, last] = reservablePorts(ephemeralPorts());
+export async function freePort([first, last] = reservablePorts(ephemeralPorts())): Promise<number> {
   if (last < first) throw new Error("the kernel's ephemeral port range leaves no port to reserve");
   const claims = join(runDir(), 'ports');
   mkdirSync(claims, { recursive: true });
   for (let attempt = 0; attempt < 256; attempt++) {
     const port = first + Math.floor(Math.random() * (last - first + 1));
+    if (browserRefuses.has(port)) continue;
     try {
       mkdirSync(join(claims, String(port)));
     } catch {
