@@ -49,6 +49,7 @@
 // can no longer read is retried as "log not read", since a full disk is one
 // reason for that.
 // The colour (R7): the build is SUCCESS when every lane and shard ended green,
+// and so did Quality and each Stability, Mutation and Perf unit the build ran,
 // whatever was retried, and FAILURE otherwise, one stopped at its outer limit
 // too (withinOuterLimit(), cause: timeout); it is never UNSTABLE (a superseded
 // or aborted build ends ABORTED). A leg-divergence list
@@ -277,9 +278,9 @@
 //          mutants keeps the 80 efficacy floor; Stryker runs only if
 //          web/src/lib changed.
 //   2. Perf (EXTENDED=true or the nightly timer): the SPEC 14 harness, 30
-//      minutes, after every other unit of the build, when every lane, shard
-//      and gate of Core and all three Stability units passed (a red mutation
-//      gate does not cost the build its perf numbers). It runs on an arm64 node of 8 GB or more,
+//      minutes, after every other unit of the build, when every lane and
+//      shard, Quality and all three Stability units passed (a failed Mutation
+//      unit or Mutation gate does not cost the build its perf numbers). It runs on an arm64 node of 8 GB or more,
 //      never on amd64 (perfLabel(): the arm64 and docker settings). The judge
 //      (ci/perf/judge) decides from every run so far; when it asks for another
 //      run, the whole of Perf runs again on a node none of its earlier tries
@@ -2026,7 +2027,8 @@ pipeline {
                            gates != 0 ? gates : budgets != 0 ? budgets : same
                          }])
                 env.QUALITY_RESULT = results['Quality'] == 'fail' ? 'failing' : 'passing'
-                // Perf's condition: every lane, shard and gate passed.
+                // Perf's condition, with STABILITY_RESULT: every lane and shard and
+                // Quality passed. Mutation is no part of it.
                 env.CORE_RESULT = results['Quality'] == 'pass' && mapped.every { results[it] == 'pass' } ? 'passing' : 'failing'
               }
             }

@@ -1301,9 +1301,11 @@ absence of a flag.
 
 ### The colour, the summary and the cause line
 
-**Colour.** A build is `SUCCESS` when every lane and shard ended green, whatever
+**Colour.** A build is `SUCCESS` when every lane and shard ended green, and so
+did Quality and each Stability, Mutation and Perf unit the build ran, whatever
 was retried: an infrastructure retry, a second opinion and Playwright's one retry
-all leave it green. It is `FAILURE` otherwise, also when it was stopped at its
+all leave it green. The toolchain publish units and Mutation plan fail no build.
+It is `FAILURE` otherwise, also when it was stopped at its
 outer limit (`ci/repocheck/outerlimit_test.go`). It is never `UNSTABLE`: a
 superseded or aborted build ends `ABORTED`, a flaky list fails nothing, a report
 that cannot be made is logged and changes no colour, and the `junit` step is told
@@ -1422,8 +1424,8 @@ complete file exists; the merge takes the partial one in its place.
 test are named.
 
 The pipeline runs Core, whose map holds the Stability units and mutation too,
-then Perf, which needs every lane, shard and gate of Core and the three Stability
-units to have passed (a red mutation gate does not stop it). Neither Stability
+then Perf, which needs every lane and shard, Quality and the three Stability
+units to have passed (a failed Mutation unit or Mutation gate does not stop it). Neither Stability
 nor Mutation waits for the other, or for a lane or shard.
 How long a build takes depends on how many of the pool's executors are free:
 
@@ -1432,7 +1434,7 @@ How long a build takes depends on how many of the pool's executors are free:
 | Core | the toolchain publish units and Web UI (`ci/run.sh ci/web-build.sh`: `npm ci` and the one web build of the whole CI build, stashed as `web-dist`), then the map (Lint, Vitest, Image build, Deployed check, Release dry run, Allure smoke, Two builds and every shard of the plan), then Quality ("The map") | every build |
 | Stability | three units, `Stability 1` to `3`, each running `ci/stability.sh 1` on any node of the pool, in the map | `EXTENDED=true` or the nightly timer |
 | Mutation | two units and a gate (diff), a unit per lane and one for Stryker and a gate (full), or a plan, the units it gives work and a gate (incremental), in the map beside Stability (below) | `MUTATION=true` or `MUTATION_FULL=true` or the nightly of `main` |
-| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes a run, on an arm64 node of 8 GB or more, run again on another one as the judge asks), after every other unit of the build, when Core's lanes, shards and gates and all three Stability units passed | `EXTENDED=true` or the nightly timer |
+| Perf | the Perf unit (`ci/run.sh ci/perf.sh ci-results`, 30 minutes a run, on an arm64 node of 8 GB or more, run again on another one as the judge asks), after every other unit of the build, when every lane and shard, Quality and all three Stability units passed, whatever Mutation ended as | `EXTENDED=true` or the nightly timer |
 
 Three booleanParams select what runs: `EXTENDED`, `MUTATION` and
 `MUTATION_FULL`; the choice `MUTATION_MODE` (`incremental`, the default, or
@@ -1800,7 +1802,7 @@ interruption's result: the script sandbox refuses `FlowInterruptedException.getR
 the Jenkinsfile's own functions and its `cleanup` block under Groovy over who stops whom, and when.
 
 `ci/repocheck/jenkinsfile_test.go` pins all of it: Core, then Perf, with the
-map's lanes, the Stability and Mutation branches of the map and Quality after it; the Perf unit (30 minutes a run, after the map, only when its lanes, shards, gates and all three Stability runs passed, on an arm64 node and run again as the judge asks (`perfstage_test.go`), each run's report archived); the job shape (`agent none`, the three
+map's lanes, the Stability and Mutation branches of the map and Quality after it; the Perf unit (30 minutes a run, after the map, only when its lanes and shards, Quality and all three Stability runs passed, whatever Mutation ended as, on an arm64 node and run again as the judge asks (`perfstage_test.go`), each run's report archived); the job shape (`agent none`, the three
 booleanParams, the branch's turn, the outer limit, the
 per-attempt container cleanup by exact ID); the nightly lane (cron `17 0 * * *`
 on `main` only); the Quality unit; the three Mutation modes (diff: a Go unit and
