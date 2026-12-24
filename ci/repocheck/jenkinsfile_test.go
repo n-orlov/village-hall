@@ -135,8 +135,8 @@ func phaseProblems(jf string) []string {
 	}
 	core, _ := jenkinsStage(jf, "Core")
 	lanes := lanesBody(jf)
-	if got := strings.Join(coreUnits(lanes), ","); got != "Lint,Vitest,Image build,Deployed check,Release dry run,Allure smoke" {
-		problems = append(problems, "the map's lanes are "+got+", want Lint,Vitest,Image build,Deployed check,Release dry run,Allure smoke")
+	if got := strings.Join(coreUnits(lanes), ","); got != "Lint,Vitest,Image build,Deployed check,Release dry run,Allure smoke,Two builds" {
+		problems = append(problems, "the map's lanes are "+got+", want Lint,Vitest,Image build,Deployed check,Release dry run,Allure smoke,Two builds")
 	}
 	if _, ok := webUnitDecl(jf); !ok {
 		problems = append(problems, "Core has no Web UI unit before the map")
@@ -153,6 +153,7 @@ func phaseProblems(jf string) []string {
 		`ci/release-check.sh "$BOARD_CI_OUT"`,
 		"-run '^TestAllureFormatterWritesResultsForAFixtureRun$' ./features/",
 		"ci/allure-smoke.sh allure-smoke/fixture allure-smoke/report",
+		"unitStep('ci/two-builds-check.sh')",
 	} {
 		if !strings.Contains(lanes, want) {
 			problems = append(problems, "the map's lanes lack the command "+want)
@@ -196,6 +197,7 @@ func TestJenkinsfileStagesRunInOrder(t *testing.T) {
 		"no Image build lane":           replaceOnce(t, jf, "units << [name: 'Image build'", "units << [name: 'Picture'"),
 		"no Deployed check lane":        replaceOnce(t, jf, "units << [name: 'Deployed check'", "units << [name: 'Picture'"),
 		"no Release dry run lane":       replaceOnce(t, jf, "units << [name: 'Release dry run'", "units << [name: 'Picture'"),
+		"no Two builds lane":            replaceOnce(t, jf, "units << [name: 'Two builds'", "units << [name: 'One build'"),
 		"no Web UI unit":                replaceOnce(t, jf, "def webUI = [name: 'Web UI',", "def webUI = [name: 'UI',"),
 		"Quality beside the map":        replaceOnce(t, jf, "            stage('Quality') {", "            stage('Gates') {"),
 		"Vitest not run":                replaceOnce(t, jf, "ci/shard.sh vitest", "true"),
@@ -259,8 +261,8 @@ func shapeProblems(jf string) []string {
 		// ci/attempt-id.sh (tested by attemptid_test.go) computes it from the job, build, unit and attempt.
 		`a.runId = sh(returnStdout: true, script: "ci/attempt-id.sh '${env.JOB_NAME}' '${env.BUILD_NUMBER}' '${u.name}' '${a.n}'").trim()`,
 		`withEnv(["RALPHD_RUN_ID=${a.runId}"`,
-		`ids=\$(docker ps -aq --filter label=ralphd.run=${a.runId})`,
-		`docker rm -f \$ids`,
+		// ci/cleanup-containers.sh (tested by twobuilds_test.go) removes by that label alone.
+		`sh(returnStatus: true, script: "ci/cleanup-containers.sh '${a.runId}'")`,
 	} {
 		if !anyLineContains(lines, want) {
 			problems = append(problems, "lacks "+want)
@@ -282,7 +284,7 @@ func shapeProblems(jf string) []string {
 	if nonCPSWipeRE.MatchString(jf) {
 		problems = append(problems, "wipeWorkspace() is @NonCPS, so its cleanWs and deleteDir steps do not run as CPS steps")
 	}
-	if !strings.Contains(jf, "} finally {\n          cleanUpTry(u, a, bound)") || !strings.Contains(functionBody(jf, "def cleanUpTry(Map u, Map a, int bound) {"), "docker rm -f") {
+	if !strings.Contains(jf, "} finally {\n          cleanUpTry(u, a, bound)") || !strings.Contains(functionBody(jf, "def cleanUpTry(Map u, Map a, int bound) {"), "ci/cleanup-containers.sh") {
 		problems = append(problems, "the container cleanup does not run in a finally")
 	}
 	return problems
@@ -302,8 +304,8 @@ func TestJenkinsfileDeclaresTheJobShape(t *testing.T) {
 		"no MUTATION_FULL parameter":   replaceOnce(t, jf, "booleanParam(name: 'MUTATION_FULL'", "booleanParam(name: 'MUTATE_ALL'"),
 		"a fourth parameter":           replaceOnce(t, jf, "  parameters {", "  parameters {\n    booleanParam(name: 'MORE', defaultValue: false, description: 'x')"),
 		"an attempt id nobody reads":   replaceOnce(t, jf, `withEnv(["RALPHD_RUN_ID=${a.runId}"`, `withEnv(["RALPHD_RUN=${a.runId}"`),
-		"cleanup of every container":   replaceOnce(t, jf, "docker ps -aq --filter label=ralphd.run=${a.runId}", "docker ps -aq"),
-		"cleanup that removes nothing": replaceOnce(t, jf, `docker rm -f \$ids`, `echo \$ids`),
+		"cleanup of every container":   replaceOnce(t, jf, "ci/cleanup-containers.sh '${a.runId}'", "ci/cleanup-containers.sh every"),
+		"cleanup that removes nothing": replaceOnce(t, jf, `"ci/cleanup-containers.sh '`, `"echo ci/cleanup-containers.sh '`),
 		"cleanup outside the finally":  replaceOnce(t, jf, "} finally {\n          cleanUpTry(u, a, bound)", "} catch (Throwable never) {\n          cleanUpTry(u, a, bound)"),
 		"a @NonCPS workspace wipe":     replaceOnce(t, jf, "\ndef wipeWorkspace() {", "\n@NonCPS\ndef wipeWorkspace() {"),
 	})

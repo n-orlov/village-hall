@@ -25,7 +25,7 @@ var (
 )
 
 // cpuCappedUnits are the units of the Core phase whose cap the Jenkinsfile
-// sets; a shard and Vitest are capped by ci/shard.sh (shardsh_test.go).
+// sets; a shard, Vitest and Two builds are capped by ci/shard.sh (shardsh_test.go).
 var cpuCappedUnits = []string{"Lint", "Web UI", "Image build", "Deployed check", "Release dry run", "Allure smoke"}
 
 const (

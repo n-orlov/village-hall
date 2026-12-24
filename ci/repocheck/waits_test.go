@@ -116,7 +116,7 @@ func secondKinds(sc waitScenario) []string {
 
 // waitedFor are the units a scenario's Quality and report wait for.
 func waitedFor(sc waitScenario, shards []string) []string {
-	want := append([]string{"Lint", "Vitest", "Allure smoke", "Image build"}, shards...)
+	want := append([]string{"Lint", "Vitest", "Allure smoke", "Two builds", "Image build"}, shards...)
 	// The two checks do not run without an image to check.
 	if !slices.Contains(sc.Failed, "Image build") {
 		want = append(want, "Deployed check", "Release dry run")
