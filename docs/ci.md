@@ -14,8 +14,10 @@ the toolchain image and how every command runs in it.
 - gotestsum, golangci-lint, govulncheck, gremlins, shellcheck and trivy.
 
 Every `FROM` and every `COPY --from` image is pinned by `@sha256:` digest, and
-the tool versions are pinned in the file. `ci/repocheck/dockerfiledigest_test.go`
-fails on an unpinned one. Build it once by hand:
+the tool versions are pinned in the file. The stage that builds the Go tools
+names the same Go image, tag and digest, as the final stage.
+`ci/repocheck/dockerfiledigest_test.go` fails on an unpinned image and on two Go
+stages that differ. Build it once by hand:
 
     docker build -t board-ci:local -f ci/Dockerfile ci
 

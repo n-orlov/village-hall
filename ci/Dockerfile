@@ -3,8 +3,8 @@
 # is pinned by digest (a tag can be re-pushed); the tag stays in the comment
 # above the line, so a bump changes both. Bump a version here and nowhere else.
 
-# golang:1.26.4-trixie
-FROM golang:1.26.4-trixie@sha256:68b7145ec43d1820b9a56704554b53d1520aa2a15cb5233e374188a31b2a1bce AS tools
+# golang:1.26.12-trixie, the same image as the final stage
+FROM golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 AS tools
 # The LAN dependency mirror, when the Jenkins folder sets it (ci/jenkins-image.sh passes these by name).
 ARG GOPROXY
 RUN GOBIN=/out go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 \

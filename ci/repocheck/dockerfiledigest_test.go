@@ -1,6 +1,8 @@
 // dockerfiledigest_test.go: every external image in ci/Dockerfile (each FROM
 // and each COPY --from naming an image) is pinned by sha256 digest, so a
-// re-pushed tag can never change what the CI image is built from.
+// re-pushed tag can never change what the CI image is built from. Its two
+// golang stages (the tools build and the final image) name the same image,
+// so the gate tools are built by the Go that runs them.
 package repocheck
 
 import (
@@ -67,6 +69,70 @@ func undigestedCopyFroms(dockerfile string) []string {
 		}
 	}
 	return bad
+}
+
+// golangFroms returns the image of each FROM line of a Dockerfile that is a
+// golang image, tag and digest included.
+func golangFroms(dockerfile string) []string {
+	var images []string
+	for _, line := range strings.Split(dockerfile, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "FROM") {
+			continue
+		}
+		args := fields[1:]
+		for len(args) > 1 && strings.HasPrefix(args[0], "--") {
+			args = args[1:] // --platform=...
+		}
+		if strings.HasPrefix(args[0], "golang:") || strings.HasPrefix(args[0], "golang@") {
+			images = append(images, args[0])
+		}
+	}
+	return images
+}
+
+// sameGolangStages reports whether a Dockerfile has exactly two golang stages
+// and both name the same tag and digest.
+func sameGolangStages(dockerfile string) bool {
+	images := golangFroms(dockerfile)
+	return len(images) == 2 && images[0] == images[1]
+}
+
+func TestSameGolangStagesFlagsStagesThatDiffer(t *testing.T) {
+	a, b := "@sha256:"+strings.Repeat("a", 64), "@sha256:"+strings.Repeat("b", 64)
+	planted := func(tools, final string) string {
+		return "# golang\nFROM " + tools + " AS tools\nRUN true\nFROM node:24" + b + " AS node\nFROM " + final + "\n"
+	}
+	cases := []struct {
+		name, dockerfile string
+		want             bool
+	}{
+		{"same tag and digest", planted("golang:1.26.12-trixie"+a, "golang:1.26.12-trixie"+a), true},
+		{"tag differs", planted("golang:1.26.4-trixie"+a, "golang:1.26.12-trixie"+a), false},
+		{"digest differs", planted("golang:1.26.12-trixie"+b, "golang:1.26.12-trixie"+a), false},
+		{"tag and digest differ", planted("golang:1.26.4-trixie"+b, "golang:1.26.12-trixie"+a), false},
+		{"platform flag does not hide a stage", planted("--platform=linux/amd64 golang:1.26.4-trixie"+a, "golang:1.26.12-trixie"+a), false},
+		{"one golang stage only", "FROM golang:1.26.12-trixie" + a + "\n", false},
+	}
+	for _, tc := range cases {
+		if got := sameGolangStages(tc.dockerfile); got != tc.want {
+			t.Errorf("%s: sameGolangStages = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCIDockerfileGolangStagesNameTheSameImage(t *testing.T) {
+	root, err := repositoryRoot()
+	if err != nil {
+		t.Fatalf("repositoryRoot: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "ci", "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read ci/Dockerfile: %v", err)
+	}
+	if !sameGolangStages(string(raw)) {
+		t.Errorf("ci/Dockerfile golang stages must be two with one tag and digest, got %q", golangFroms(string(raw)))
+	}
 }
 
 func TestUndigestedFromsFlagsAFromWithoutADigest(t *testing.T) {
