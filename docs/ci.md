@@ -2076,7 +2076,7 @@ The Go tools under `ci/` have their own tests, and `ci/run.sh go test -count=1
     equal `ci/quality.json`'s. The report is copied to
     `ci-results/mutation/stryker/mutation.json`, which `ci/quality.sh` judges.
     `web/scripts/mutation/vitestFileRunner.mjs` (from s3-browser) narrows a mutant
-    run to the covering test files because Vitest 5 matches `-t` differently.
+    run to the covering test files, not to the covering test names.
 - `ci/covgate`: coverage floors from `ci/quality.json` (total, per package,
   fixture) over the merged profile. A package with no statements is named by
   exact path in `zeroStatementPackages`; a stale or missing entry fails.

@@ -1,8 +1,8 @@
-// Stryker test-runner plugin `vitest-file`: @stryker-mutator/vitest-runner 10 narrows a mutant run to the covering tests with a
-// `-t` name regex built from space-joined names ("describe test"), but Vitest 5 matches `-t` against `fullTestName`, which joins
-// the names with " > ". The regex then matches nothing, every test is skipped and every mutant "survives" with 0 tests run.
-// This wrapper narrows a mutant run to the covering test FILES instead (the test id with its name part emptied matches every test
-// in the file) and otherwise delegates to the vitest runner unchanged. Remove it when the vitest runner builds Vitest 5 patterns.
+// Stryker test-runner plugin `vitest-file`: it narrows a mutant run to the covering test FILES instead of the covering test
+// names (the test id with its name part emptied matches every test in the file) and otherwise delegates to the vitest runner
+// unchanged. It was written for @stryker-mutator/vitest-runner 10.1, whose space-joined `-t` names matched nothing under
+// Vitest 5 (names joined with " > "), so every mutant "survived" with 0 tests run. Later 10.x releases build Vitest 5
+// patterns, so dropping the wrapper is possible; it would change which tests each mutant runs.
 import { PluginKind, commonTokens, declareFactoryPlugin, tokens } from '@stryker-mutator/api/plugin';
 import { strykerPlugins as vitestPlugins } from '@stryker-mutator/vitest-runner';
 
