@@ -344,6 +344,26 @@ func TestAnswerRefusesPicksTheAskDoesNotAllow(t *testing.T) {
 	}
 }
 
+// A new label may hold a NUL: the ask and its picks keep it, a pick needs it, and
+// only the text form, in answer and the event's summary, reads U+FFFD for it.
+func TestALabelOfANewAskKeepsItsNUL(t *testing.T) {
+	e := newEnv(t)
+	k := e.raise(t, New{Question: "q", Choices: domain.LabelChoices([]string{"a\x00b"})})
+	if !reflect.DeepEqual(k.Options, []string{"a\x00b"}) {
+		t.Errorf("options = %q", k.Options)
+	}
+	if _, err := e.S.Answer(ctx, op, "p", k.Ref, Reply{Picks: []string{"a\uFFFDb"}}); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("the displayed label as a pick: %v, want ErrNotAllowed", err)
+	}
+	got, err := e.S.Answer(ctx, op, "p", k.Ref, Reply{Picks: []string{"a\x00b"}})
+	if err != nil || !reflect.DeepEqual(got.Picks, []string{"a\x00b"}) || got.Answer != "Picked: a\uFFFDb." {
+		t.Errorf("picks %q answer %q, %v", got.Picks, got.Answer, err)
+	}
+	if _, _, summary := e.lastEvent(t); summary != "ask "+k.Ref+" answered: Picked: a\uFFFDb." {
+		t.Errorf("summary %q", summary)
+	}
+}
+
 func TestGetReadsByRefAndUlidInEitherCase(t *testing.T) {
 	e := newEnv(t)
 	k := e.raise(t, New{Question: "q"})

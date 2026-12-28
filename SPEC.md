@@ -594,10 +594,11 @@ stored in the order of the options. A pick that is not an option, and two picks 
 allowed by the ask (`ErrNotAllowed`, told apart from an invalid request). An ask that is not open is a conflict before
 its picks are judged, and a refused answer changes no ask, actor or event.
 
-The **text form** of an answer is what `answer` holds and what the summary of `ask_answered` shows: `Picked: A, B.`
-for picks alone, `Picked: A, B. <note>` for picks and a note, and the note alone without picks. It may be longer than
-20000 characters. `picks` is authoritative: the text form is for reading, not for parsing. A NUL in a picked label (only
-an older option can hold one) reads U+FFFD in the text form, since Postgres text holds no NUL; `picks` keeps it.
+The **text form** of an answer is what `answer` holds and what the summary of `ask_answered` shows (there on one line,
+with each run of whitespace as one space): `Picked: A, B.` for picks alone, `Picked: A, B. <note>` for picks and a note,
+and the note alone without picks. It may be longer than 20000 characters. `picks` is authoritative: the text form is for
+reading, not for parsing. A label, new or older, may hold a NUL: `options`, `choices` and `picks` keep it, and a pick
+must hold it too. In the text form it reads U+FFFD, since Postgres text holds no NUL.
 
 An ask rebuilt as open for a deadline (`Ask.AsOf`, §7.2) has no picks and no note, like the other fields of its end.
 

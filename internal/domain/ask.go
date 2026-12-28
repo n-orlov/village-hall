@@ -195,8 +195,8 @@ func PickedLabels(choices []Choice, multi bool, picks []string) ([]string, error
 
 // AnswerText is the text form of an answer, what an answered ask's answer
 // holds: "Picked: A, B. <note>", "Picked: A, B." without a note, and the note
-// alone without picks. It may be longer than MaxAnswer. A NUL in a label (an
-// old option may hold one) reads U+FFFD here, since Postgres text holds no NUL.
+// alone without picks. It may be longer than MaxAnswer. A NUL in a label,
+// which the picks keep, reads U+FFFD here, since Postgres text holds no NUL.
 func AnswerText(picks []string, note string) string {
 	if len(picks) == 0 {
 		return note
