@@ -14,7 +14,7 @@ import (
 )
 
 // AskUsage is the single stderr line for a malformed `vh ask` command line.
-const AskUsage = "usage: vh ask <task> \"<question>\" [--details file|-] [--option a]... [--poll D | --stop] [--blocking] [--json] | show <A…> [--json] | ls [--state open|answered|withdrawn|all] [--mine] [--task ref] [--limit N|--all] [--json] | withdraw <A…> [\"<reason>\"] [--json]"
+const AskUsage = "usage: vh ask <task> \"<question>\" [--details file|-] [--option a [--desc text|@file|-]]... [--recommend a]... [--multi] [--poll D | --stop] [--blocking] [--json] | show <A…> [--json] | ls [--state open|answered|withdrawn|all] [--mine] [--task ref] [--limit N|--all] [--json] | withdraw <A…> [\"<reason>\"] [--json]"
 
 // AnswerUsage is the single stderr line for a malformed `vh answer` command line.
 const AnswerUsage = "usage: vh answer <A…> \"<answer>\" [--relay] [--for <handle>] [--json]"
@@ -73,7 +73,11 @@ func askRaise(args []string, stdout, stderr io.Writer, env Env) int {
 	if !ok {
 		return usageLine(stderr, AskUsage)
 	}
-	body, err := raiseBody(p)
+	options, ok := raiseOptions(p)
+	if !ok {
+		return usageLine(stderr, AskUsage)
+	}
+	body, err := raiseBody(p, options)
 	if err != nil {
 		return report(stderr, err)
 	}
@@ -85,22 +89,12 @@ func askRaise(args []string, stdout, stderr io.Writer, env Env) int {
 }
 
 // raiseBody builds the POST body of a new ask.
-func raiseBody(p parsedArgs) (map[string]any, error) {
+func raiseBody(p parsedArgs, options []askOption) (map[string]any, error) {
 	body := map[string]any{"task": p.pos[0], "question": p.pos[1], "mode": "stop"}
-	if src := last(p.values["--details"]); src != "" {
-		text, err := readTextSource(src, "details")
-		if err != nil {
-			return nil, err
-		}
-		body["details"] = text
-	}
-	if opts := p.values["--option"]; len(opts) > 0 {
-		body["options"] = opts
-	}
 	if p.has("--blocking") {
 		body["blocking"] = true
 	}
-	return body, nil
+	return body, addAskTexts(body, p, options)
 }
 
 // askWrite sends one ask write and prints `ok ask A<n> <verb>`, or the ask with --json.

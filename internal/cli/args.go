@@ -54,7 +54,7 @@ var (
 		{"--state", true}, {"--mine", false}, {"--task", true}, {"--res", true},
 		{"--notice", false}, {"--limit", true}, {"--all", false}, {"--json", false},
 	}
-	askFlags      = []flagSpec{{"--details", true}, {"--option", true}, {"--poll", true}, {"--stop", false}, {"--blocking", false}, {"--json", false}}
+	askFlags      = withOptionFlags(flagSpec{"--details", true}, flagSpec{"--poll", true}, flagSpec{"--stop", false}, flagSpec{"--blocking", false}, flagSpec{"--json", false})
 	askShowFlags  = []flagSpec{{"--json", false}}
 	askLsFlags    = []flagSpec{{"--state", true}, {"--mine", false}, {"--task", true}, {"--limit", true}, {"--all", false}, {"--json", false}}
 	askDropFlags  = []flagSpec{{"--json", false}}
@@ -77,7 +77,13 @@ type parsedArgs struct {
 	values map[string][]string
 	set    map[string]bool
 	times  map[string]int
+	// given is the value flags in the order of the line, for the flags whose
+	// meaning depends on the flag before them.
+	given []givenFlag
 }
+
+// givenFlag is one value flag as the line gave it.
+type givenFlag struct{ name, value string }
 
 func (p parsedArgs) has(name string) bool { return p.set[name] }
 
@@ -108,7 +114,7 @@ func parseArgs(args []string, specs []flagSpec) (parsedArgs, bool) {
 }
 
 // flag reads the flag at args[i] and returns the index of its last argument.
-func (p parsedArgs) flag(args []string, i int, specs []flagSpec) (int, bool) {
+func (p *parsedArgs) flag(args []string, i int, specs []flagSpec) (int, bool) {
 	name, val, hasVal := strings.Cut(args[i], "=")
 	spec, found := lookupFlag(specs, name)
 	if !found || (hasVal && !spec.Value) {
@@ -127,6 +133,7 @@ func (p parsedArgs) flag(args []string, i int, specs []flagSpec) (int, bool) {
 		val = args[i]
 	}
 	p.values[name] = append(p.values[name], val)
+	p.given = append(p.given, givenFlag{name, val})
 	return i, true
 }
 

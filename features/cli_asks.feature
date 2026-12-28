@@ -63,6 +63,34 @@ Feature: Asks and answers from the command line
     When I run the client 'vh task show aa-1' as actor "claude@laptop"
     Then stdout line 1 matches "\(blocked\)"
 
+  Scenario: --desc, --recommend and --multi raise an ask with choices
+    Given the standard input holds "Already runs here."
+    And a text file holds "Nothing to run."
+    When I run the client 'vh ask aa-1 "Which database?" --recommend SQLite --option Postgres --desc - --option SQLite --desc @<file> --option MySQL --option MariaDB --desc "Not installed" --recommend Postgres --multi' as actor "claude@laptop"
+    Then stdout is exactly "ok ask A1 raised"
+    And stderr is empty
+    When I run the client 'vh ask show A1 --json' as actor "claude@laptop"
+    Then stdout JSON path "multi" is "true"
+    And stdout JSON path "options" has 4 items
+    And stdout JSON path "choices" has 4 items
+    And stdout JSON path "choices.0.label" is "Postgres"
+    And stdout JSON path "choices.0.description" is "Already runs here."
+    And stdout JSON path "choices.0.recommended" is "true"
+    And stdout JSON path "choices.1.label" is "SQLite"
+    And stdout JSON path "choices.1.description" is "Nothing to run."
+    And stdout JSON path "choices.1.recommended" is "true"
+    And stdout JSON path "choices.2.label" is "MySQL"
+    And stdout JSON path "choices.2.description" is ""
+    And stdout JSON path "choices.2.recommended" is "false"
+    And stdout JSON path "choices.3.description" is "Not installed"
+    And stdout JSON path "choices.3.recommended" is "false"
+
+  Scenario: a recommendation that names no option is a usage error and raises nothing
+    When I run the client 'vh ask aa-1 "Which database?" --option Postgres --recommend SQLite' as actor "claude@laptop"
+    Then the exit code is 2
+    And stderr has 1 line
+    And there are 0 asks in the database
+
   Scenario: ask show prints the line, the facts, the options and the details
     Given the standard input holds "needed for the proxy"
     And I run the client 'vh ask aa-2 "Which port?" --option 8080 --option 9090 --blocking --details -' as actor "claude@laptop"

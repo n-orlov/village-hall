@@ -2557,13 +2557,27 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   printed either way, and `--json` prints the server's answer as it came (all items, no cap) and exits 7 the same. A resource list
   the server refuses (an empty entry, over 20 resources) exits 1 with its message; extra arguments or an unknown flag exit 2 with
   `usage: vh now [--resources r1,r2] [--json]`.
-- `vh ask <task> "<question>" [--details file|-] [--option a]... [--stop] [--blocking] [--json]` calls `POST /api/v1/asks` (the task
-  as a ref in either letter case, `--details` the text of a file or, with `-`, of standard input, `--option` repeatable) and prints
+- `vh ask <task> "<question>" [--details file|-] [--option a [--desc text|@file|-]]... [--recommend a]... [--multi] [--stop]
+  [--blocking] [--json]` calls `POST /api/v1/asks` (the task as a ref in either letter case, `--details` the text of a file or, with
+  `-`, of standard input, `--option` repeatable, with the option flags below) and prints
   `ok ask A<n> raised` (`--json`: the ask). The ask is a `stop` ask: `--stop`, the default, is accepted for clarity, and the ask is
   `blocking` only with `--blocking` (its task is then `blocked` while the ask is open). A `--details` file that cannot be read exits 1
   with `cannot read the details file <path>`, before any request. An unknown task exits 4 with `→ vh task ls`, a closed task exits
   6 with `<detail> → vh task show <task>`, a question or option the server refuses exits 1 with its message. A first word of
   `show`, `ls` or `withdraw` is the subcommand and any other starts a new ask; flags may precede the task.
+  The option flags of a new ask:
+  - `--option "Label"`, repeatable, one option each, in the order given;
+  - `--desc TEXT`, the Markdown description of the `--option` before it: `--desc -` reads standard input (so does `@-`) and
+    `--desc @FILE` reads a file (a file that cannot be read exits 1 with `cannot read the description file <path>`, before any
+    request);
+  - `--recommend "Label"`, repeatable, at any position on the line: marks the option of that label, both compared trimmed;
+  - `--multi`: the answer may pick several options.
+
+  An option with neither a description nor the mark is sent as a plain string, any other as `{label, description, recommended}`
+  (§6.6), and `multi` only with `--multi`. It is a usage error (exit 2 with the usage line, no request sent) to give `--desc`
+  before any `--option` or twice for one option, a `--recommend` that names no option of the command, two different
+  `--recommend` without `--multi`, `--multi` with no `--option`, or more than one reader of standard input among `--details -`
+  and the `--desc -` flags.
 - `vh ask <task> "<question>" … --poll D [--json]` (`D` a whole number and a unit `s`, `m`, `h` or `d`; `--poll` with `--stop`, or a
   bad `D`, is exit 2 with the usage line) raises the ask as a `poll` ask, prints nothing yet, then waits for its end with repeated
   `GET /api/v1/asks/<ref>?wait=N&until=<deadline>` calls (§7.2) until the deadline: exactly `D` after the raise, to the
@@ -2687,7 +2701,7 @@ vh task done <ref> ["outcome"] [--force] | reopen <ref> | close <ref> [<ref>…]
 vh lease start <task> "<intent>" [--ttl 2h] [--res host:x --res repo:y]
 vh lease renew [<L…>|<task>] [--ttl 4h] [--intent …]      # no argument: all my live leases
 vh lease end   [<L…>|<task>] ["<outcome>"]
-vh ask <task> "<question>" [--details file|-] [--option a --option b] [--poll 10m | --stop] [--blocking]
+vh ask <task> "<question>" [--details file|-] [--option a [--desc text|@file|-]]... [--recommend a]... [--multi] [--poll 10m | --stop] [--blocking]
 vh answer <A…> "<answer>" [--relay] [--for <handle>]
 vh ask show <A…> | ls [--state open|answered|withdrawn|all] [--mine] [--task <ref>] | withdraw <A…> ["<reason>"]
 vh note "<summary>" [--body file|-] [--task <ref>] [--init <slug>] [--res r] [--mention h]...
