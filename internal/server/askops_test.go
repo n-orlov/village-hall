@@ -32,7 +32,7 @@ func TestAskWritesWithoutAPrincipalAre401(t *testing.T) {
 	o := askOps{asks: &asks.Store{}}
 	ctx := context.Background()
 	raise, _ := o.RaiseAsk(ctx, RaiseAskRequestObject{Body: &AskRaise{Question: "x"}})
-	answer, _ := o.AnswerAsk(ctx, AnswerAskRequestObject{Ref: "A1", Body: &AskAnswer{Answer: new(string)}})
+	answer, _ := o.AnswerAsk(ctx, AnswerAskRequestObject{Ref: "A1", Body: &AskAnswer{Answer: new("x")}})
 	withdraw, _ := o.WithdrawAsk(ctx, WithdrawAskRequestObject{Ref: "A1"})
 	for name, got := range map[string]any{"raise": raise, "answer": answer, "withdraw": withdraw} {
 		if p, ok := got.(problemResponse); !ok || p.status != http.StatusUnauthorized {
