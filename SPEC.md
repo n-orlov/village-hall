@@ -2578,6 +2578,9 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   before any `--option` or twice for one option, a `--recommend` that names no option of the command, two different
   `--recommend` without `--multi`, `--multi` with no `--option`, or more than one reader of standard input among `--details -`
   and the `--desc -` flags.
+
+  `vh block` (§8.4) takes `--details` and these four flags too, with the same meaning, the same usage errors (under its own
+  usage line) and the same unreadable-file errors.
 - `vh ask <task> "<question>" … --poll D [--json]` (`D` a whole number and a unit `s`, `m`, `h` or `d`; `--poll` with `--stop`, or a
   bad `D`, is exit 2 with the usage line) raises the ask as a `poll` ask, prints nothing yet, then waits for its end with repeated
   `GET /api/v1/asks/<ref>?wait=N&until=<deadline>` calls (§7.2) until the deadline: exactly `D` after the raise, to the
@@ -2755,7 +2758,7 @@ calls, the server has a composite endpoint doing it in **one round trip and one 
 | `vh finish [<task>] "<outcome>" [--done]` | end my lease on the task (my only live lease if omitted), write the outcome as a note on the task, optionally mark done | `lease end` + `note --task` + `task done` | `POST /api/v1/finish` |
 | `vh new <initiative> "<title>" --start "<intent>" [--tag t]… [--res r]…` | create a task and start a lease on it | `task add` + `start` | `POST /api/v1/start` with `new_task` |
 | `vh ping ["<progress>"]` | renew all my live leases; with text, also a milestone on each leased task | `lease renew` (all) + `milestone` | `POST /api/v1/ping` |
-| `vh block <task> "<question>" [--poll D \| --stop]` | raise an ask on the task; `--poll` keeps the lease and waits (renewing it while waiting); `--stop` ends the lease with outcome "blocked on A…" | `ask` + `lease end` (stop) | `POST /api/v1/asks` with `lease_action` |
+| `vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]… [--recommend a]… [--multi] [--poll D \| --stop]` | raise an ask on the task; `--poll` keeps the lease and waits (renewing it while waiting); `--stop` ends the lease with outcome "blocked on A…" | `ask` + `lease end` (stop) | `POST /api/v1/asks` with `lease_action` |
 | `vh catchup [--all]` | notes that concern me (`--all`: every note) since my cursor (acknowledged, the `vh now` rule), plus answers to my asks since then | `notes --since last --ack` + `asks --mine --answered-since` | `POST /api/v1/catchup` (a POST: it moves the notes cursor) |
 
 Shortcuts print the same `ok …` lines as the primitives they replace (one per effect, so
@@ -2796,8 +2799,11 @@ server's `next` as the `→` line, nothing written); **2** for more than one arg
 `usage: vh ping ["<progress>"] [--json]` line on stderr, nothing sent). `ping` is in `cli.Commands()` with its flag table
 (`--json`).
 
-**Built: `vh block`.** `vh block <task> "<question>" [--poll D | --stop] [--json]` sends one `POST /api/v1/asks` (§6.6) and
-prints one line per effect, the lines of the commands it replaces. The default, `--stop`, sends `mode` stop with
+**Built: `vh block`.** `vh block <task> "<question>" [--details file|-] [--option a [--desc text|@file|-]]...
+[--recommend a]... [--multi] [--poll D | --stop] [--json]` sends one `POST /api/v1/asks` (§6.6) and
+prints one line per effect, the lines of the commands it replaces. `--details`, `--option`, `--desc`, `--recommend` and
+`--multi` are those of `vh ask` (§8.3): they are read and checked the same way and give the raise the same `details`,
+`options` and `multi`, with `--stop` and with `--poll`. The default, `--stop`, sends `mode` stop with
 `lease_action` stop: it prints the `vh ask` line `ok ask A<n> raised` and, when the caller held a live lease on the task
 and it ended, the `vh lease end` line `ok lease L<n> ended` (only the first line without a lease). `--poll D` sends `mode`
 poll with `lease_action` keep, prints `ok ask A<n> raised`, then waits as `vh ask --poll D` does, renewing the lease it kept
@@ -2805,9 +2811,11 @@ poll with `lease_action` keep, prints `ok ask A<n> raised`, then waits as `vh as
 exit code of `ask --poll`: **0** with `ok A<n> answered by <actor>: <answer>`, **6** when the ask was withdrawn, **3**
 when D passed with the ask still open. `--json` prints the response of the raise (with `--stop`), or the ask the wait
 ended on (with `--poll`), as it came. The other exit codes are **4** for an unknown task (`→ vh task ls`), **6** for a
-closed task or initiative, and **2** for `--poll` together with `--stop`, a bad duration, a missing argument or a flag the
-command does not have (one `usage: vh block <task> "<question>" [--poll D | --stop] [--json]` line on stderr, nothing
-sent). `block` is in `cli.Commands()` with its flag table (`--poll --stop --json`).
+closed task or initiative, **1** for a `--details` or `--desc` file that cannot be read (before any request), and **2** for
+`--poll` together with `--stop`, a bad duration, a missing argument, a flag the command does not have or an option flag used
+as `vh ask` refuses it (one `usage: vh block <task> "<question>" [--details file|-] [--option a [--desc text|@file|-]]...
+[--recommend a]... [--multi] [--poll D | --stop] [--json]` line on stderr, nothing sent). `block` is in `cli.Commands()` with
+its flag table (`--desc --details --json --multi --option --poll --recommend --stop`).
 
 **Built: `vh catchup`.** `vh catchup [--all] [--json]` sends one `POST /api/v1/catchup` (§6.5) and prints one line per effect, the lines of
 the commands it replaces: the `vh notes` line (§8.2, `N<n>  <age>  <author>  <task|initiative|broadcast>  [<resource>]

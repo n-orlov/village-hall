@@ -127,6 +127,50 @@ Feature: Raising an ask and stopping or waiting from the command line, vh block
       """
     And there are 0 leases in the database
 
+  Scenario: --details, --desc, --recommend and --multi raise a stop ask with choices
+    Given I run the client 'vh start aa-1 "working"' as actor "claude@laptop"
+    And the standard input holds "The service needs one."
+    And a text file holds "Nothing to run."
+    When I run the client 'vh block aa-1 "Which database?" --details - --option Postgres --desc "Already runs here." --option SQLite --desc @<file> --option MySQL --recommend Postgres --recommend SQLite --multi' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is:
+      """
+      ok ask A1 raised
+      ok lease L1 ended
+      """
+    And stderr is empty
+    When I run the client 'vh ask show A1 --json' as actor "claude@laptop"
+    Then stdout JSON path "details" is "The service needs one."
+    And stdout JSON path "mode" is "stop"
+    And stdout JSON path "multi" is "true"
+    And stdout JSON path "options" has 3 items
+    And stdout JSON path "choices" has 3 items
+    And stdout JSON path "choices.0.label" is "Postgres"
+    And stdout JSON path "choices.0.description" is "Already runs here."
+    And stdout JSON path "choices.0.recommended" is "true"
+    And stdout JSON path "choices.1.label" is "SQLite"
+    And stdout JSON path "choices.1.description" is "Nothing to run."
+    And stdout JSON path "choices.1.recommended" is "true"
+    And stdout JSON path "choices.2.label" is "MySQL"
+    And stdout JSON path "choices.2.description" is ""
+    And stdout JSON path "choices.2.recommended" is "false"
+
+  Scenario: --poll prints the text form of an answer with picks and a note
+    Given I run the client 'vh start aa-1 "working"' as actor "claude@laptop"
+    When I start the client 'vh block aa-1 "Which database?" --option Postgres --option SQLite --option MySQL --multi --poll 30s' as actor "claude@laptop" in the background
+    And within 10 seconds the poll of the ask "A1" is seen in the database
+    And I answer the ask "A1" with body "{'picks':['SQLite','Postgres'],'note':'Start with SQLite'}" as actor "nik@phone"
+    Then the response status is 200
+    When the background client ends within 10 seconds
+    Then the exit code is 0
+    And stdout is:
+      """
+      ok ask A1 raised
+      ok A1 answered by nik@phone: Picked: Postgres, SQLite. Start with SQLite
+      """
+    And stderr is empty
+    And the lease "L1" is "live" in the database
+
   Scenario Outline: an unknown or closed task exits 4 or 6 and writes nothing
     Given I run the client 'vh start aa-1 "working"' as actor "claude@laptop"
     And I run the client 'vh task close aa-2' as actor "claude@laptop"
@@ -156,9 +200,9 @@ Feature: Raising an ask and stopping or waiting from the command line, vh block
 
     Examples:
       | command                                   | line                                                              |
-      | vh block aa-1 "q" --poll 5m --stop        | usage: vh block <task> "<question>" [--poll D \| --stop] [--json] |
-      | vh block aa-1 "q" --poll soon             | usage: vh block <task> "<question>" [--poll D \| --stop] [--json] |
-      | vh block aa-1                             | usage: vh block <task> "<question>" [--poll D \| --stop] [--json] |
-      | vh block                                  | usage: vh block <task> "<question>" [--poll D \| --stop] [--json] |
-      | vh block aa-1 "q" extra                   | usage: vh block <task> "<question>" [--poll D \| --stop] [--json] |
-      | vh block aa-1 "q" --no-such               | usage: vh block <task> "<question>" [--poll D \| --stop] [--json] |
+      | vh block aa-1 "q" --poll 5m --stop        | usage: vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]... [--recommend a]... [--multi] [--poll D \| --stop] [--json] |
+      | vh block aa-1 "q" --poll soon             | usage: vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]... [--recommend a]... [--multi] [--poll D \| --stop] [--json] |
+      | vh block aa-1                             | usage: vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]... [--recommend a]... [--multi] [--poll D \| --stop] [--json] |
+      | vh block                                  | usage: vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]... [--recommend a]... [--multi] [--poll D \| --stop] [--json] |
+      | vh block aa-1 "q" extra                   | usage: vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]... [--recommend a]... [--multi] [--poll D \| --stop] [--json] |
+      | vh block aa-1 "q" --no-such               | usage: vh block <task> "<question>" [--details file\|-] [--option a [--desc text\|@file\|-]]... [--recommend a]... [--multi] [--poll D \| --stop] [--json] |

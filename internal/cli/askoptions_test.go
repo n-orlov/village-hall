@@ -17,6 +17,7 @@ var raisers = []struct {
 	usage string
 }{
 	{"ask", []string{"ask", "aa-1", "q"}, AskUsage},
+	{"block", []string{"block", "aa-1", "q"}, BlockUsage},
 }
 
 // pipe makes text what standard input holds for the length of the test.
@@ -89,6 +90,12 @@ func TestRaisePairsEachDescriptionAndRecommendationWithItsOption(t *testing.T) {
 				[]any{map[string]any{"label": "a", "description": "from a *file*\n"}},
 				nil, "piped",
 			},
+			{
+				"--details from a file",
+				[]string{"--details", file, "--option", "a"},
+				[]any{"a"},
+				nil, "from a *file*\n",
+			},
 		} {
 			t.Run(r.name+": "+c.name, func(t *testing.T) {
 				pipe(t, "piped")
@@ -141,25 +148,47 @@ func TestRaiseOptionUsageErrorsSendNothing(t *testing.T) {
 	}
 }
 
-func TestRaiseWithADescriptionFileThatCannotBeReadSendsNothing(t *testing.T) {
+func TestRaiseWithAFileThatCannotBeReadSendsNothing(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.md")
 	for _, r := range raisers {
-		f := answering(201, askAnswer)
-		srv := httptest.NewServer(f)
-		code, out, errs := runEnv(f.env(srv), append(append([]string{}, r.args...), "--option", "a", "--desc", "@"+missing)...)
-		srv.Close()
-		want := "cannot read the description file " + missing + "\n"
-		if code != ExitError || out != "" || errs != want || len(f.requests) != 0 {
-			t.Errorf("%s: got %d %q %q with %d requests", r.name, code, out, errs, len(f.requests))
+		for _, c := range []struct {
+			what  string
+			flags []string
+		}{
+			{"description", []string{"--option", "a", "--desc", "@" + missing}},
+			{"details", []string{"--details", missing}},
+		} {
+			f := answering(201, askAnswer)
+			srv := httptest.NewServer(f)
+			code, out, errs := runEnv(f.env(srv), append(append([]string{}, r.args...), c.flags...)...)
+			srv.Close()
+			want := "cannot read the " + c.what + " file " + missing + "\n"
+			if code != ExitError || out != "" || errs != want || len(f.requests) != 0 {
+				t.Errorf("%s: got %d %q %q with %d requests", r.name, code, out, errs, len(f.requests))
+			}
 		}
 	}
 }
 
-func TestRaiseWithPollSendsTheOptions(t *testing.T) {
+func TestRaiseSendsTheOptionsWithStopAndWithPoll(t *testing.T) {
 	answered := strings.Replace(askAnswer, `"state":"open"`, `"state":"answered"`, 1)
-	_, _, body := sentBody(t, answering(201, answered), "ask", "aa-1", "q", "--poll", "1m", "--option", "a", "--desc", "d", "--multi")
-	want := []any{map[string]any{"label": "a", "description": "d"}}
-	if body["mode"] != "poll" || body["multi"] != true || !reflect.DeepEqual(body["options"], want) {
-		t.Errorf("body %v", body)
+	for _, r := range raisers {
+		for _, c := range []struct {
+			flags []string
+			mode  string
+		}{
+			{[]string{"--stop"}, "stop"},
+			{[]string{"--poll", "1m"}, "poll"},
+		} {
+			t.Run(r.name+": "+c.mode, func(t *testing.T) {
+				pipe(t, "piped")
+				flags := append([]string{"--details", "-", "--option", "a", "--desc", "d", "--multi"}, c.flags...)
+				code, _, body := sentBody(t, answering(201, answered), append(append([]string{}, r.args...), flags...)...)
+				want := []any{map[string]any{"label": "a", "description": "d"}}
+				if code != ExitOK || body["mode"] != c.mode || body["multi"] != true || body["details"] != "piped" || !reflect.DeepEqual(body["options"], want) {
+					t.Errorf("exit %d body %v", code, body)
+				}
+			})
+		}
 	}
 }

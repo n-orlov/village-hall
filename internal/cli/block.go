@@ -10,9 +10,9 @@ import (
 )
 
 // BlockUsage is the single stderr line for a malformed `vh block`.
-const BlockUsage = "usage: vh block <task> \"<question>\" [--poll D | --stop] [--json]"
+const BlockUsage = "usage: vh block <task> \"<question>\" [--details file|-] [--option a [--desc text|@file|-]]... [--recommend a]... [--multi] [--poll D | --stop] [--json]"
 
-var blockFlags = []flagSpec{{"--poll", true}, {"--stop", false}, {"--json", false}}
+var blockFlags = withOptionFlags(flagSpec{"--details", true}, flagSpec{"--poll", true}, flagSpec{"--stop", false}, flagSpec{"--json", false})
 
 // blockView is what POST /api/v1/asks answers: the ask, with the caller's lease
 // on its task when a lease_action found one.
@@ -22,14 +22,19 @@ type blockView struct {
 }
 
 // blockCmd runs `vh block <task> "<question>" [--poll D | --stop]`: an ask on
-// the task with its lease action, in one request. The default (--stop) ends my
+// the task, with the details and option flags of `vh ask`, and its lease
+// action, in one request. The default (--stop) ends my
 // lease on the task and prints the `ask` line and the `lease end` line. --poll
 // keeps the lease, renews it while it waits for the answer and ends as
 // `ask --poll` does.
 func blockCmd(args []string, stdout, stderr io.Writer, env Env) int {
-	p, wait, ok := parseBlock(args)
+	p, wait, options, ok := parseBlock(args)
 	if !ok {
 		return usageLine(stderr, BlockUsage)
+	}
+	body, err := blockBody(p, options, wait)
+	if err != nil {
+		return report(stderr, err)
 	}
 	c, err := newClient(env)
 	if err != nil {
@@ -37,7 +42,7 @@ func blockCmd(args []string, stdout, stderr io.Writer, env Env) int {
 	}
 	ctx, stop := clientContext()
 	defer stop()
-	v, raw, err := raiseBlock(ctx, c, p, wait)
+	v, raw, err := raiseBlock(ctx, c, body)
 	if err != nil {
 		return report(stderr, raiseFailure(p.pos[0])(err))
 	}
@@ -50,25 +55,34 @@ func blockCmd(args []string, stdout, stderr io.Writer, env Env) int {
 	return blockWait(ctx, c, p, v, raw, pollDeadline(nowFn(), wait, pollSecond(env)), stdout, stderr)
 }
 
-// parseBlock reads the command line and the seconds of --poll (0 without it).
-// It is not ok for a missing or extra argument, a bad duration or --poll
-// together with --stop.
-func parseBlock(args []string) (parsedArgs, int64, bool) {
+// parseBlock reads the command line, the seconds of --poll (0 without it) and
+// the options of the ask. It is not ok for a missing or extra argument, a bad
+// duration, --poll together with --stop or options raiseOptions refuses.
+func parseBlock(args []string) (parsedArgs, int64, []askOption, bool) {
 	p, ok := parseArgs(args, blockFlags)
 	if !ok || len(p.pos) != 2 {
-		return p, 0, false
+		return p, 0, nil, false
 	}
 	wait, ok := pollSeconds(p)
-	return p, wait, ok
+	if !ok {
+		return p, 0, nil, false
+	}
+	options, ok := raiseOptions(p)
+	return p, wait, options, ok
 }
 
-// raiseBlock sends the ask: a stop ask that ends the lease, or with a wait a
-// poll ask that keeps it. It returns the answer and its raw body.
-func raiseBlock(ctx context.Context, c *client, p parsedArgs, wait int64) (blockView, json.RawMessage, error) {
+// blockBody builds the POST body of a block: a stop ask that ends the lease, or
+// with a wait a poll ask that keeps it.
+func blockBody(p parsedArgs, options []askOption, wait int64) (map[string]any, error) {
 	body := map[string]any{"task": p.pos[0], "question": p.pos[1], "mode": "stop", "lease_action": "stop"}
 	if wait > 0 {
 		body["mode"], body["lease_action"] = "poll", "keep"
 	}
+	return body, addAskTexts(body, p, options)
+}
+
+// raiseBlock sends the ask. It returns the answer and its raw body.
+func raiseBlock(ctx context.Context, c *client, body map[string]any) (blockView, json.RawMessage, error) {
 	var raw json.RawMessage
 	var v blockView
 	if err := c.do(ctx, "POST", "/api/v1/asks", nil, body, &raw); err != nil {
