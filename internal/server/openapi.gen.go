@@ -1145,7 +1145,10 @@ type Ask struct {
 	Blocking bool `json:"blocking"`
 
 	// Channel How the answer reached the board. Absent until it is answered.
-	Channel   *AskChannel `json:"channel,omitempty"`
+	Channel *AskChannel `json:"channel,omitempty"`
+
+	// Choices The suggested answers in full, one for each of `options` and in the same order.
+	Choices   []AskChoice `json:"choices"`
 	CreatedAt time.Time   `json:"created_at"`
 
 	// Details At most 20000 characters. Empty when none was given.
@@ -1161,10 +1164,13 @@ type Ask struct {
 	Initiative *string `json:"initiative,omitempty"`
 	Mode       AskMode `json:"mode"`
 
+	// Multi An answer may pick several options.
+	Multi bool `json:"multi"`
+
 	// OnBehalfOf The handle of the person a relayed answer came from.
 	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 
-	// Options The suggested answers, at most 10 of 1 to 80 characters.
+	// Options The labels of the suggested answers, at most 10 of 1 to 80 characters, in the asker's order. An ask raised before descriptions existed may hold a label outside those limits.
 	Options []string `json:"options"`
 
 	// Question One line, 1 to 200 characters.
@@ -1204,12 +1210,34 @@ type AskAnswer struct {
 // AskAnswerChannel Default ui for a browser session and api for a key.
 type AskAnswerChannel string
 
+// AskChoice One option of an ask.
+type AskChoice struct {
+	// Description Markdown. Empty when none was given.
+	Description string `json:"description"`
+	Label       string `json:"label"`
+
+	// Recommended The asker recommends it.
+	Recommended bool `json:"recommended"`
+}
+
 // AskList A page of asks.
 type AskList struct {
 	Items []Ask `json:"items"`
 
 	// NextAfter The `after` value that fetches the following page. Absent on the last page.
 	NextAfter *string `json:"next_after,omitempty"`
+}
+
+// AskOption An option of an ask to raise.
+type AskOption struct {
+	// Description Markdown, at most 2000 characters. Default empty.
+	Description *string `json:"description,omitempty"`
+
+	// Label 1 to 80 characters on one line, trimmed.
+	Label string `json:"label"`
+
+	// Recommended Default false. At most one option is recommended unless `multi` is true.
+	Recommended *bool `json:"recommended,omitempty"`
 }
 
 // AskRaise The ask to raise.
@@ -1229,8 +1257,11 @@ type AskRaise struct {
 	// Mode Default stop.
 	Mode *AskRaiseMode `json:"mode,omitempty"`
 
-	// Options At most 10 strings of 1 to 80 characters.
-	Options *[]string `json:"options,omitempty"`
+	// Multi Default false. An answer may pick several options and several options may be recommended. It needs options.
+	Multi *bool `json:"multi,omitempty"`
+
+	// Options At most 10 suggested answers, in the order they are to be listed. A string is an option with that label, no description and no recommendation. Labels are trimmed and must differ.
+	Options *[]AskOptionInput `json:"options,omitempty"`
 
 	// Question One line, 1 to 200 characters.
 	Question string `json:"question"`
@@ -1264,8 +1295,11 @@ type AskRaised struct {
 	Blocking bool `json:"blocking"`
 
 	// Channel How the answer reached the board. Absent until it is answered.
-	Channel   *AskRaisedChannel `json:"channel,omitempty"`
-	CreatedAt time.Time         `json:"created_at"`
+	Channel *AskRaisedChannel `json:"channel,omitempty"`
+
+	// Choices The suggested answers in full, one for each of `options` and in the same order.
+	Choices   []AskChoice `json:"choices"`
+	CreatedAt time.Time   `json:"created_at"`
 
 	// Details At most 20000 characters. Empty when none was given.
 	Details string `json:"details"`
@@ -1283,10 +1317,13 @@ type AskRaised struct {
 	Lease *Lease        `json:"lease,omitempty"`
 	Mode  AskRaisedMode `json:"mode"`
 
+	// Multi An answer may pick several options.
+	Multi bool `json:"multi"`
+
 	// OnBehalfOf The handle of the person a relayed answer came from.
 	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 
-	// Options The suggested answers, at most 10 of 1 to 80 characters.
+	// Options The labels of the suggested answers, at most 10 of 1 to 80 characters, in the asker's order. An ask raised before descriptions existed may hold a label outside those limits.
 	Options []string `json:"options"`
 
 	// Question One line, 1 to 200 characters.

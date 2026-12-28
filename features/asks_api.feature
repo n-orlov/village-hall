@@ -47,6 +47,56 @@ Feature: Asks over HTTP
     And the response path "mode" is "poll"
     And the response path "blocking" is "true"
 
+  Scenario: string options are choices with no description and no recommendation
+    When I raise an ask with body "{'question':'Which?','options':['red',' green ']}" as actor "claude@laptop"
+    Then the response status is 201
+    And the response path "options" has 2 items
+    And the response path "options.0" is "red"
+    And the response path "options.1" is "green"
+    And the response path "choices" has 2 items
+    And the response path "choices.0.label" is "red"
+    And the response path "choices.1.label" is "green"
+    And the response path "choices.1.description" is ""
+    And the response path "choices.1.recommended" is "false"
+    And the response path "multi" is "false"
+    And the response path "picks" is absent
+    And the response path "note" is absent
+
+  Scenario: object options keep their descriptions and recommendations, in the asker's order
+    When I raise an ask with body "{'question':'Which?','multi':true,'options':[{'label':'sqlite','description':'One **file**.'},{'label':'postgres','recommended':true},{'label':'both','description':'','recommended':true}]}" as actor "claude@laptop"
+    Then the response status is 201
+    And the response path "multi" is "true"
+    And the response path "options.0" is "sqlite"
+    And the response path "options.1" is "postgres"
+    And the response path "options.2" is "both"
+    And the response path "choices.0.label" is "sqlite"
+    And the response path "choices.0.description" is "One **file**."
+    And the response path "choices.0.recommended" is "false"
+    And the response path "choices.1.description" is ""
+    And the response path "choices.1.recommended" is "true"
+    And the response path "choices.2.recommended" is "true"
+    When I request the ask "A1" as actor "reader@laptop"
+    Then the response path "multi" is "true"
+    And the response path "choices.0.description" is "One **file**."
+    And the response path "choices.1.recommended" is "true"
+    When I list the asks with "" as actor "reader@laptop"
+    Then the response path "items.0.multi" is "true"
+    And the response path "items.0.options.1" is "postgres"
+    And the response path "items.0.choices.0.description" is "One **file**."
+
+  Scenario: options may mix strings and objects
+    When I raise an ask with body "{'question':'Which?','options':['keep',{'label':'drop','description':'Loses the data.','recommended':true},'ask later']}" as actor "claude@laptop"
+    Then the response status is 201
+    And the response path "options" has 3 items
+    And the response path "options.0" is "keep"
+    And the response path "options.1" is "drop"
+    And the response path "options.2" is "ask later"
+    And the response path "choices.0.recommended" is "false"
+    And the response path "choices.1.description" is "Loses the data."
+    And the response path "choices.1.recommended" is "true"
+    And the response path "choices.2.label" is "ask later"
+    And the response path "multi" is "false"
+
   Scenario: raising an ask on an initiative has no task
     When I raise an ask with body "{'initiative':'aa','question':'Ship it?'}" as actor "claude@laptop"
     Then the response status is 201
@@ -95,6 +145,12 @@ Feature: Asks over HTTP
       | {'question':'ok','options':['']}                              |
       | {'question':'ok','options':['<<o*81>>']}                      |
       | {'question':'ok','mode':'shout'}                              |
+      | {'question':'ok','options':['pg',' pg ']}                     |
+      | {'question':'ok','options':[{'label':'a','recommended':true},{'label':'b','recommended':true}]} |
+      | {'question':'ok','multi':true}                                |
+      | {'question':'ok','options':['pg',null]}                       |
+      | {'question':'ok','options':['pg'],'choices':[{'label':'pg','description':'','recommended':false}]} |
+      | {'question':'ok','options':['pg'],'choices':null}             |
 
   Scenario: a question on two lines is 400 and writes nothing
     Given I note the counts of asks, events and actors

@@ -92,7 +92,8 @@ func askResult[R any](err error) (R, error) {
 func (o askOps) apiAsk(k asks.Ask) Ask {
 	out := Ask{
 		Id: k.ID, Ref: k.Ref, Task: optionalText(k.Task), Initiative: optionalText(k.Initiative), Asker: k.Actor,
-		Question: k.Question, Details: k.Details, Options: k.Options, Mode: AskMode(k.Mode), Blocking: k.Blocking,
+		Question: k.Question, Details: k.Details, Options: k.Options, Choices: askChoices(k.Choices), Multi: k.Multi,
+		Mode: AskMode(k.Mode), Blocking: k.Blocking,
 		State: AskState(k.State), Answer: optionalText(k.Answer), AnsweredBy: optionalText(k.AnsweredBy),
 		OnBehalfOf: optionalText(k.OnBehalfOf), CreatedAt: k.CreatedAt, AnsweredAt: k.AnsweredAt, WithdrawnAt: k.WithdrawnAt,
 		WithdrawReason: optionalText(k.WithdrawReason), EndedAt: k.EndedAt, AskerWaiting: o.asks.Waiting(k),
@@ -110,7 +111,10 @@ func (o askOps) apiAsk(k asks.Ask) Ask {
 func askRequest(b *AskRaise) asks.New {
 	in := asks.New{Task: text(b.Task), Initiative: text(b.Initiative), Question: b.Question, Details: text(b.Details)}
 	if b.Options != nil {
-		in.Choices = domain.LabelChoices(*b.Options)
+		in.Choices = newChoices(*b.Options)
+	}
+	if b.Multi != nil {
+		in.Multi = *b.Multi
 	}
 	if b.Mode != nil {
 		in.Mode = string(*b.Mode)

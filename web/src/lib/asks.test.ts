@@ -21,6 +21,8 @@ function ask(over: Partial<Ask>): Ask {
     question: 'Which database?',
     details: '',
     options: [],
+    choices: [],
+    multi: false,
     mode: 'stop',
     blocking: false,
     state: 'open',

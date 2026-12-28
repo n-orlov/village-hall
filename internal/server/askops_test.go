@@ -69,14 +69,15 @@ func TestAskFailureMapsEachErrorToItsStatus(t *testing.T) {
 
 func TestAskRequestCarriesEveryFieldAndDefaultsTheRest(t *testing.T) {
 	t.Parallel()
-	mode, blocking, options, details := AskRaiseMode("poll"), true, []string{"a", "b"}, "d"
+	mode, blocking, options, details := AskRaiseMode("poll"), true, []AskOptionInput{{Label: "a"}, {Label: "b", Description: "**B**", Recommended: true}}, "d"
+	multi := true
 	task, ini := "aa-1", "aa"
-	got := askRequest(&AskRaise{Task: &task, Initiative: &ini, Question: "q", Details: &details, Options: &options, Mode: &mode, Blocking: &blocking})
-	want := asks.New{Task: "aa-1", Initiative: "aa", Question: "q", Details: "d", Choices: []domain.Choice{{Label: "a"}, {Label: "b"}}, Mode: "poll", Blocking: true}
+	got := askRequest(&AskRaise{Task: &task, Initiative: &ini, Question: "q", Details: &details, Options: &options, Multi: &multi, Mode: &mode, Blocking: &blocking})
+	want := asks.New{Task: "aa-1", Initiative: "aa", Question: "q", Details: "d", Choices: []domain.Choice{{Label: "a"}, {Label: "b", Description: "**B**", Recommended: true}}, Multi: true, Mode: "poll", Blocking: true}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}
-	if bare := askRequest(&AskRaise{Question: "q"}); bare.Mode != "" || bare.Blocking || bare.Choices != nil {
+	if bare := askRequest(&AskRaise{Question: "q"}); bare.Mode != "" || bare.Blocking || bare.Multi || bare.Choices != nil {
 		t.Errorf("bare request = %+v, want the defaults left to the store", bare)
 	}
 }
@@ -88,6 +89,9 @@ func TestAnAskDocumentOmitsWhatIsUnsetAndListsNoOptionsAsEmpty(t *testing.T) {
 	open := o.apiAsk(asks.Ask{ID: "I", Ref: "A1", Actor: "claude@host", Question: "q", State: "open", Mode: "poll", CreatedAt: at, PollSeenAt: &at})
 	if open.Options == nil || len(open.Options) != 0 {
 		t.Errorf("options = %#v, want an empty list", open.Options)
+	}
+	if open.Choices == nil || len(open.Choices) != 0 || open.Multi {
+		t.Errorf("choices = %#v, multi = %v; want an empty list and false", open.Choices, open.Multi)
 	}
 	if open.Task != nil || open.Initiative != nil || open.Answer != nil || open.Channel != nil || open.WithdrawReason != nil {
 		t.Errorf("unset fields are present: %+v", open)

@@ -733,7 +733,7 @@ export interface paths {
         put?: never;
         /**
          * Raise an ask
-         * @description Raises an open ask by the caller. `question` is 1 to 200 characters on one line; `details` is at most 20000 characters; `options` is at most 10 suggested answers of 1 to 80 characters each; `mode` is `stop` (default) or `poll`; `blocking` (default false) marks an ask that blocks its task. `task` is a task ref or ULID and `initiative` a slug or ULID; both may be left out for a board-wide ask. The initiative of an ask on a task is the task's: sending both is 400 unless the task belongs to that initiative. An unknown task or initiative is 404, and a closed task or a closed initiative is 409. `lease_action` is what the raise does to the caller's live lease on the task: `none` (default) leaves it as it is, `keep` leaves it live, and `stop` ends it with the outcome `blocked on A<n>` (a `lease_ended` event) in the same transaction as the ask. A `keep` or `stop` with no live lease on the task, or with no task, still raises the ask and acts on nothing. Any other value is 400. The answer is 201 with the ask and the event `ask_raised`, and the caller's `lease` on the task when `keep` or `stop` found one (ended for `stop`, still live for `keep`). A refused request writes no ask, event, lease end or actor.
+         * @description Raises an open ask by the caller. `question` is 1 to 200 characters on one line; `details` is at most 20000 characters; `options` is at most 10 suggested answers, each a label of 1 to 80 characters or an object with a label, a description and a recommendation, their labels different once trimmed, at most one of them recommended unless `multi` is true; `multi` (default false) lets an answer pick several options and needs options. A `null` option and the key `choices`, which only the response has, are 400. `mode` is `stop` (default) or `poll`; `blocking` (default false) marks an ask that blocks its task. `task` is a task ref or ULID and `initiative` a slug or ULID; both may be left out for a board-wide ask. The initiative of an ask on a task is the task's: sending both is 400 unless the task belongs to that initiative. An unknown task or initiative is 404, and a closed task or a closed initiative is 409. `lease_action` is what the raise does to the caller's live lease on the task: `none` (default) leaves it as it is, `keep` leaves it live, and `stop` ends it with the outcome `blocked on A<n>` (a `lease_ended` event) in the same transaction as the ask. A `keep` or `stop` with no live lease on the task, or with no task, still raises the ask and acts on nothing. Any other value is 400. The answer is 201 with the ask and the event `ask_raised`, and the caller's `lease` on the task when `keep` or `stop` found one (ended for `stop`, still live for `keep`). A refused request writes no ask, event, lease end or actor.
          */
         post: operations["raiseAsk"];
         delete?: never;
@@ -2057,8 +2057,12 @@ export interface components {
             question: string;
             /** @description At most 20000 characters. Empty when none was given. */
             details: string;
-            /** @description The suggested answers, at most 10 of 1 to 80 characters. */
+            /** @description The labels of the suggested answers, at most 10 of 1 to 80 characters, in the asker's order. An ask raised before descriptions existed may hold a label outside those limits. */
             options: string[];
+            /** @description The suggested answers in full, one for each of `options` and in the same order. */
+            choices: components["schemas"]["AskChoice"][];
+            /** @description An answer may pick several options. */
+            multi: boolean;
             /** @enum {string} */
             mode: "stop" | "poll";
             /** @description It blocks its task while it is open. */
@@ -2101,8 +2105,10 @@ export interface components {
             question: string;
             /** @description At most 20000 characters. */
             details?: string;
-            /** @description At most 10 strings of 1 to 80 characters. */
-            options?: string[];
+            /** @description At most 10 suggested answers, in the order they are to be listed. A string is an option with that label, no description and no recommendation. Labels are trimmed and must differ. */
+            options?: (string | components["schemas"]["AskOption"])[];
+            /** @description Default false. An answer may pick several options and several options may be recommended. It needs options. */
+            multi?: boolean;
             /**
              * @description Default stop.
              * @enum {string}
@@ -2115,6 +2121,23 @@ export interface components {
              * @enum {string}
              */
             lease_action?: "none" | "keep" | "stop";
+        };
+        /** @description An option of an ask to raise. */
+        AskOption: {
+            /** @description 1 to 80 characters on one line, trimmed. */
+            label: string;
+            /** @description Markdown, at most 2000 characters. Default empty. */
+            description?: string;
+            /** @description Default false. At most one option is recommended unless `multi` is true. */
+            recommended?: boolean;
+        };
+        /** @description One option of an ask. */
+        AskChoice: {
+            label: string;
+            /** @description Markdown. Empty when none was given. */
+            description: string;
+            /** @description The asker recommends it. */
+            recommended: boolean;
         };
         /** @description A raised ask, with the caller's lease on its task when `lease_action` was `keep` or `stop` and one was live. */
         AskRaised: components["schemas"]["Ask"] & {

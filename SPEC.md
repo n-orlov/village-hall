@@ -580,8 +580,8 @@ its `answer` as its `note`; `answer` does not change. A label is carried over ex
 holding a NUL byte; of exactly equal labels in one ask only the first stays, and the order is kept. Down puts the
 remaining labels back as a string list and drops descriptions, recommendations, `multi`, `picks` and `note`.
 
-An ask read from the store carries its `Choices`, their labels as `Options`, `Multi`, `Picks` and `Note`. The API
-documents and requests carry the labels only (§6.6).
+An ask read from the store carries its `Choices`, their labels as `Options`, `Multi`, `Picks` and `Note`. An API
+raise takes labels or choices, and an ask document carries both the labels and the choices (§6.6).
 
 **Rules of options and answers** (the pure parts in `internal/domain`). On a raise, an option's label is trimmed and is
 then 1 to 80 characters on one line, and its description is at most 2000 characters, empty by default. There are at
@@ -1730,10 +1730,14 @@ ask is **404** (`there is no ask A9`). Any authenticated principal may use them.
 documents when it runs without a store. The rules are those of `internal/asks` (§4.5). Long-polling an ask (`?wait=`)
 is §7.2.
 
-- **`POST /api/v1/asks`**, body `{task?, initiative?, question, details?, options?, mode?, blocking?}`. `task` is a task
+- **`POST /api/v1/asks`**, body `{task?, initiative?, question, details?, options?, multi?, mode?, blocking?}`. `task` is a task
   ref or ULID and `initiative` a slug or ULID; both may be left out (a board-wide ask). `question` is 1 to 200
-  characters on one line, `details` at most 20000 characters, `options` at most 10 strings, each trimmed, 1 to 80 characters on one line and unlike
-  the others (§4.5),
+  characters on one line, `details` at most 20000 characters. `options` is at most 10 items, each a string (the label
+  alone) or `{label, description?, recommended?}`, the two forms mixed freely; a label is trimmed, 1 to 80 characters on
+  one line and unlike the others, a description at most 2000 characters (default empty) and `recommended` false by
+  default (§4.5). `multi` (default false) lets an answer pick several options. Two labels equal once trimmed, two
+  recommended options without `multi`, `multi` true with no options, a `null` or otherwise unreadable item of `options`,
+  and the key `choices` (a field of the response, whatever its value and its case) are **400** with a `next`.
   `mode` `stop` (the default) or `poll`, and `blocking` defaults to false. A missing body, a bad field, or a `task` and
   an `initiative` that disagree (the task does not belong to that initiative; the initiative of an ask on a task is
   the task's) is **400** with a `next`; an unknown task or initiative is **404**; a **closed** task or a closed
@@ -1766,9 +1770,13 @@ is §7.2.
   `limit` is 1 to 1000 (default 100; 0 is **400**). `after` is an `A<n>` ref or an ULID: the page starts after
   that ask; any other text is **400**. `next_after`, the ULID of the last item, is present exactly when more asks
   follow.
-- **The ask document** (`Ask`): `{id, ref, task?, initiative?, asker, question, details, options, mode, blocking, state,
-  answer?, answered_by?, on_behalf_of?, channel?, created_at, answered_at?, withdrawn_at?, withdraw_reason?, ended_at?,
-  asker_waiting}`. `ended_at` (§4.5) is present once the ask is answered or withdrawn and bounds when the end took effect
+- **The ask document** (`Ask`): `{id, ref, task?, initiative?, asker, question, details, options, choices, multi, mode,
+  blocking, state, answer?, answered_by?, on_behalf_of?, channel?, created_at, answered_at?, withdrawn_at?, withdraw_reason?, ended_at?,
+  asker_waiting}`. `options` is the list of labels, as strings, and `choices` the same options in full,
+  `{label, description, recommended}` each, both in the asker's order and `[]` for an ask with none; `multi` is a
+  boolean. An installed client that reads `options` as strings keeps working. The `AskRaised` of a raise and every
+  document that nests an `Ask` have the three fields; the attention and actor summaries of an ask (`AttentionAsk`,
+  `ActorAsk`) do not, and a replayed `Idempotency-Key` response is the stored one. `ended_at` (§4.5) is present once the ask is answered or withdrawn and bounds when the end took effect
   from above. `task` is the task's ref, `initiative` its slug, `asker` the handle of the actor that raised
   it, `state` `open`, `answered` or `withdrawn`, and absent optional fields are omitted. `asker_waiting` is derived: true
   when the ask is open, its mode is `poll` and a long poll on it (`poll_seen_at`, §4.5) was seen within the last 60

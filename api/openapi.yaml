@@ -1972,7 +1972,10 @@ paths:
       summary: Raise an ask
       description: >-
         Raises an open ask by the caller. `question` is 1 to 200 characters on one line; `details` is at most 20000
-        characters; `options` is at most 10 suggested answers of 1 to 80 characters each; `mode` is `stop` (default) or
+        characters; `options` is at most 10 suggested answers, each a label of 1 to 80 characters or an object with a
+        label, a description and a recommendation, their labels different once trimmed, at most one of them recommended
+        unless `multi` is true; `multi` (default false) lets an answer pick several options and needs options. A `null`
+        option and the key `choices`, which only the response has, are 400. `mode` is `stop` (default) or
         `poll`; `blocking` (default false) marks an ask that blocks its task. `task` is a task ref or ULID and
         `initiative` a slug or ULID; both may be left out for a board-wide ask. The initiative of an ask on a task is
         the task's: sending both is 400 unless the task belongs to that initiative. An unknown task or initiative is
@@ -4667,7 +4670,7 @@ components:
     Ask:
       type: object
       description: An ask. `asker_waiting` is derived.
-      required: [id, ref, asker, question, details, options, mode, blocking, state, created_at, asker_waiting]
+      required: [id, ref, asker, question, details, options, choices, multi, mode, blocking, state, created_at, asker_waiting]
       properties:
         id:
           type: string
@@ -4692,9 +4695,19 @@ components:
           description: At most 20000 characters. Empty when none was given.
         options:
           type: array
-          description: The suggested answers, at most 10 of 1 to 80 characters.
+          description: >-
+            The labels of the suggested answers, at most 10 of 1 to 80 characters, in the asker's order. An ask raised
+            before descriptions existed may hold a label outside those limits.
           items:
             type: string
+        choices:
+          type: array
+          description: The suggested answers in full, one for each of `options` and in the same order.
+          items:
+            $ref: "#/components/schemas/AskChoice"
+        multi:
+          type: boolean
+          description: An answer may pick several options.
         mode:
           type: string
           enum: [stop, poll]
@@ -4757,9 +4770,18 @@ components:
           description: At most 20000 characters.
         options:
           type: array
-          description: At most 10 strings of 1 to 80 characters.
+          description: >-
+            At most 10 suggested answers, in the order they are to be listed. A string is an option with that label, no
+            description and no recommendation. Labels are trimmed and must differ.
           items:
-            type: string
+            oneOf:
+              - type: string
+              - $ref: "#/components/schemas/AskOption"
+            x-go-type: AskOptionInput
+        multi:
+          type: boolean
+          description: >-
+            Default false. An answer may pick several options and several options may be recommended. It needs options.
         mode:
           type: string
           enum: [stop, poll]
@@ -4773,6 +4795,33 @@ components:
           description: >-
             What the raise does to the caller's live lease on the task. `none` (default) leaves it, `keep` leaves it live
             and `stop` ends it with the outcome `blocked on A<n>`.
+    AskOption:
+      type: object
+      description: An option of an ask to raise.
+      required: [label]
+      properties:
+        label:
+          type: string
+          description: 1 to 80 characters on one line, trimmed.
+        description:
+          type: string
+          description: Markdown, at most 2000 characters. Default empty.
+        recommended:
+          type: boolean
+          description: Default false. At most one option is recommended unless `multi` is true.
+    AskChoice:
+      type: object
+      description: One option of an ask.
+      required: [label, description, recommended]
+      properties:
+        label:
+          type: string
+        description:
+          type: string
+          description: Markdown. Empty when none was given.
+        recommended:
+          type: boolean
+          description: The asker recommends it.
     AskRaised:
       description: A raised ask, with the caller's lease on its task when `lease_action` was `keep` or `stop` and one was live.
       allOf:

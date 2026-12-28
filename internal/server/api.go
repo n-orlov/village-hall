@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/n-orlov/village-hall/api"
+	"github.com/n-orlov/village-hall/internal/asks"
 	"github.com/n-orlov/village-hall/internal/idempotency"
 	"github.com/n-orlov/village-hall/internal/swaggerui"
 )
@@ -28,7 +29,14 @@ func strictOperations(ssi StrictServerInterface, middlewares ...StrictMiddleware
 	})
 }
 
-func requestUnreadable(w http.ResponseWriter, _ *http.Request, _ error) {
+// requestUnreadable answers a body the generated code could not decode. A field
+// that a hand-written decoder refused says what is wrong and what to send.
+func requestUnreadable(w http.ResponseWriter, _ *http.Request, err error) {
+	var bad asks.InvalidError
+	if errors.As(err, &bad) {
+		writeProblemNext(w, http.StatusBadRequest, bad.Msg, bad.Next)
+		return
+	}
 	writeProblem(w, http.StatusBadRequest, "the request could not be read")
 }
 
