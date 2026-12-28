@@ -242,3 +242,21 @@ func TestWithNextReplacesOnlyTheMatchingStatus(t *testing.T) {
 		t.Fatalf("a plain error changed: %v", got)
 	}
 }
+
+// A catch-up batch holds up to 1000 answers, and each carries a note of up to
+// 20000 characters twice, as answer and as note: the whole of it is read.
+func TestCatchupReadsAFullBatchOfLongAnswers(t *testing.T) {
+	const answers = 1000
+	text := strings.Repeat("a", 20000)
+	one := `{"ref":"A1","state":"answered","answered_by":"nik@phone","picks":[],"answer":"` + text + `","note":"` + text + `"}`
+	f := answering(200, `{"notes":[],"notes_more":0,"answers":[`+strings.Repeat(one+",", answers-1)+one+`]}`)
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	code, out, errs := runEnv(f.env(srv), "catchup")
+	if code != ExitOK || errs != "" {
+		t.Fatalf("got %d %q", code, errs)
+	}
+	if want := strings.Repeat("ok A1 answered by nik@phone: "+text+"\n", answers); out != want {
+		t.Errorf("stdout has %d bytes, want %d", len(out), len(want))
+	}
+}

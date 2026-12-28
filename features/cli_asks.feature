@@ -345,6 +345,53 @@ Feature: Asks and answers from the command line
     And stdout JSON path "state" is "answered"
     And stdout JSON path "answer" is "8080"
 
+  Scenario: ask show prints each option with its description, and the boxes once the ask is answered
+    When I run the client 'vh ask aa-1 "Which database?" --option Postgres --desc "Already runs here; one more database to back up." --option SQLite --option MySQL --desc "Not installed." --recommend Postgres --multi' as actor "claude@laptop"
+    And I run the client 'vh ask show A1' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout is:
+      """
+      A1  open  aa-1  claude@laptop  "Which database?"  asked just now
+      initiative: aa
+      multi: yes
+      option: Postgres [recommended]
+        Already runs here; one more database to back up.
+      option: SQLite
+      option: MySQL
+        Not installed.
+      """
+    When I answer the ask "A1" with body "{'picks':['MySQL','Postgres'],'note':'Start with Postgres'}" as actor "nik@phone"
+    Then the response status is 200
+    When I run the client 'vh ask show A1' as actor "claude@laptop"
+    Then stdout is:
+      """
+      A1  answered  aa-1  claude@laptop  "Which database?"  answered by nik@phone just now
+      initiative: aa
+      multi: yes
+      option: [x] Postgres [recommended]
+        Already runs here; one more database to back up.
+      option: [ ] SQLite
+      option: [x] MySQL
+        Not installed.
+      answer (api): Picked: Postgres, MySQL. Start with Postgres
+      """
+    When I run the client 'vh ask show A1 --json' as actor "claude@laptop"
+    Then stdout JSON path "picks" has 2 items
+    And stdout JSON path "picks.0" is "Postgres"
+    And stdout JSON path "picks.1" is "MySQL"
+    And stdout JSON path "note" is "Start with Postgres"
+    And stdout JSON path "choices" has 3 items
+
+  Scenario: ask --poll prints the text form of an answer with picks and a note
+    When I start the client 'vh ask aa-1 "Which database?" --option Postgres --option SQLite --multi --poll 30s' as actor "claude@laptop" in the background
+    And within 10 seconds the poll of the ask "A1" is seen in the database
+    And I answer the ask "A1" with body "{'picks':['SQLite','Postgres'],'note':'Start with SQLite'}" as actor "nik@phone"
+    Then the response status is 200
+    When the background client ends within 10 seconds
+    Then the exit code is 0
+    And stdout is exactly "ok A1 answered by nik@phone: Picked: Postgres, SQLite. Start with SQLite"
+    And stderr is empty
+
   Scenario: ask --poll prints the withdrawal and exits 6
     When I start the client 'vh ask aa-1 "Which port?" --poll 30s' as actor "claude@laptop" in the background
     And within 10 seconds the poll of the ask "A1" is seen in the database

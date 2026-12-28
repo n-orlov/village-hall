@@ -22,27 +22,39 @@ const AnswerUsage = "usage: vh answer <A…> \"<answer>\" [--relay] [--for <hand
 // askStates are the values of --state of ask ls.
 var askStates = []string{"open", "answered", "withdrawn", "all"}
 
-// askView is the part of an ask the text output shows.
+// choiceView is one option of an ask as the server answers it.
+type choiceView struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Recommended bool   `json:"recommended"`
+}
+
+// askView is the part of an ask the text output shows. A server from before
+// structured asks sends no choices, multi or picks; Answer is the answer's text
+// form, which holds the picks and the note.
 type askView struct {
-	Ref            string   `json:"ref"`
-	Task           string   `json:"task"`
-	Initiative     string   `json:"initiative"`
-	Asker          string   `json:"asker"`
-	Question       string   `json:"question"`
-	Details        string   `json:"details"`
-	Options        []string `json:"options"`
-	Mode           string   `json:"mode"`
-	Blocking       bool     `json:"blocking"`
-	State          string   `json:"state"`
-	Answer         string   `json:"answer"`
-	AnsweredBy     string   `json:"answered_by"`
-	OnBehalfOf     string   `json:"on_behalf_of"`
-	Channel        string   `json:"channel"`
-	CreatedAt      string   `json:"created_at"`
-	AnsweredAt     string   `json:"answered_at"`
-	WithdrawnAt    string   `json:"withdrawn_at"`
-	WithdrawReason string   `json:"withdraw_reason"`
-	EndedAt        string   `json:"ended_at"`
+	Ref            string       `json:"ref"`
+	Task           string       `json:"task"`
+	Initiative     string       `json:"initiative"`
+	Asker          string       `json:"asker"`
+	Question       string       `json:"question"`
+	Details        string       `json:"details"`
+	Options        []string     `json:"options"`
+	Choices        []choiceView `json:"choices"`
+	Multi          bool         `json:"multi"`
+	Mode           string       `json:"mode"`
+	Blocking       bool         `json:"blocking"`
+	State          string       `json:"state"`
+	Answer         string       `json:"answer"`
+	Picks          []string     `json:"picks"`
+	AnsweredBy     string       `json:"answered_by"`
+	OnBehalfOf     string       `json:"on_behalf_of"`
+	Channel        string       `json:"channel"`
+	CreatedAt      string       `json:"created_at"`
+	AnsweredAt     string       `json:"answered_at"`
+	WithdrawnAt    string       `json:"withdrawn_at"`
+	WithdrawReason string       `json:"withdraw_reason"`
+	EndedAt        string       `json:"ended_at"`
 }
 
 // askSubcommands are the words after `vh ask` and what runs each; any
@@ -357,14 +369,66 @@ func askDetail(a askView, now time.Time) string {
 	if a.Initiative != "" {
 		b.WriteString("initiative: " + a.Initiative + "\n")
 	}
-	for _, o := range a.Options {
-		b.WriteString("option: " + o + "\n")
-	}
+	b.WriteString(askOptions(a))
 	if a.Details != "" {
 		b.WriteString(a.Details + "\n")
 	}
 	b.WriteString(askOutcome(a))
 	return b.String()
+}
+
+// askOptions is `multi: yes` for a multi ask, then for each option the line
+// `option: <label>`, with ` [recommended]` after a recommended one and its
+// description indented under it. On an answered ask the label has a box in
+// front, `[x]` for a picked option and `[ ]` for any other.
+func askOptions(a askView) string {
+	var b strings.Builder
+	if a.Multi {
+		b.WriteString("multi: yes\n")
+	}
+	for _, c := range askChoices(a) {
+		b.WriteString("option: " + pickBox(a, c.Label) + c.Label)
+		if c.Recommended {
+			b.WriteString(" [recommended]")
+		}
+		b.WriteString("\n" + indented(c.Description))
+	}
+	return b.String()
+}
+
+// askChoices is the options of an ask: its choices, or, from a server that
+// sends none, the labels in options.
+func askChoices(a askView) []choiceView {
+	if len(a.Choices) > 0 {
+		return a.Choices
+	}
+	choices := make([]choiceView, len(a.Options))
+	for i, label := range a.Options {
+		choices[i] = choiceView{Label: label}
+	}
+	return choices
+}
+
+// pickBox is the box in front of the label of an option of an answered ask,
+// and nothing on any other ask.
+func pickBox(a askView, label string) string {
+	switch {
+	case a.State != "answered":
+		return ""
+	case slices.Contains(a.Picks, label):
+		return "[x] "
+	}
+	return "[ ] "
+}
+
+// indented is text with two spaces in front of each line, ending in a newline,
+// and nothing for an empty text.
+func indented(text string) string {
+	text = strings.TrimRight(text, "\r\n")
+	if text == "" {
+		return ""
+	}
+	return "  " + strings.ReplaceAll(text, "\n", "\n  ") + "\n"
 }
 
 // askOutcome is the answer, with the person it was relayed for, or the withdrawal reason.

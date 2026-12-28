@@ -24,6 +24,11 @@ const ExitAuth = 5
 // requestTimeout bounds one request to the server.
 const requestTimeout = 30 * time.Second
 
+// maxResponse is how much of an answer of the server is read. An answered ask
+// carries its text twice (answer and note), so a full catch-up batch of 1000
+// answers of 20000 characters is some 40 MB.
+const maxResponse = 64 << 20
+
 // Host facts the fallback identity reads. Tests replace them.
 var (
 	hostnameFn = os.Hostname
@@ -300,7 +305,7 @@ func (c *client) finish(req *http.Request, out any) (int, error) {
 // decodeAnswer reads an answer that came: a problem for a status outside 2xx
 // (marked for a resend on a 502, 503 or 504), else the JSON body into out.
 func decodeAnswer(resp *http.Response, out any) error {
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
 		return fmt.Errorf("reading the server's answer: %w", err)
 	}

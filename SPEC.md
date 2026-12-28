@@ -2293,6 +2293,9 @@ The CLI is written for agents first: every line costs context.
   `vh catchup` has no such cap: it acknowledges every note it returns, so it prints every one of
   them (the notes that concern me, at most 100 a call, then `+K more → vh catchup`). Plain list commands (`vh task ls`, …) cap
   at 20 by the same rule.
+- **Response size**: the CLI reads at most 64 MiB of one response. An answered ask carries its text twice (`answer` and
+  `note`), and this holds a full catch-up batch of 1000 answers of 20000 ASCII characters. A longer response is cut there and
+  so is not the expected JSON (exit 1).
 
 Exit codes:
 
@@ -2622,9 +2625,24 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   last wait, §7.2). Refusals of the raise are those of the stop-mode ask (4 for an unknown task, 6 for a closed one).
 - `vh ask show <A…> [--json]` calls `GET /api/v1/asks/<ref>` and prints the one-line form `A<n>  <state>  <task>  <asker>
   "<question>"  (blocking, poll)  <when>` (`-` for an ask on no task; the marks only when they apply; `asked 3m ago`, `answered by
-  <handle> 3m ago` or `withdrawn 3m ago`), then `initiative: <slug>` when it has one, one `option: <text>` line per option, the
+  <handle> 3m ago` or `withdrawn 3m ago`), then `initiative: <slug>` when it has one, the option lines, the
   details, and `answer (<channel>): <text>` (`answer (relay for <handle>): …` for a relayed one) or `reason: <text>` for a
-  withdrawal that gave one. An unknown ask exits 4 with `→ vh ask ls`.
+  withdrawal that gave one. An unknown ask exits 4 with `→ vh ask ls`. The option lines are `multi: yes` for a `multi` ask,
+  then one line per option in the asker's order, its description indented two spaces under it (every line of it):
+
+  ```
+  option: [x] Postgres [recommended]
+    Already runs here; one more database to back up.
+  option: [ ] SQLite
+  ```
+
+  ` [recommended]` follows a recommended option. The box is there only on an answered ask: `[x]` for an option in `picks`,
+  `[ ]` for any other (so all are `[ ]` for a plain answer). From a server that sends no `choices`, one older than structured
+  asks, the lines are those of `options`, with no description or mark.
+
+  `<text>` above is the response's `answer`, which for an answer with picks is the text form of §4.5
+  (`Picked: A, B. <note>`). The `--poll` line above, the `ANSWERED` line of the check-in and the answer lines of `vh catchup`
+  print the same `answer`. `--json` prints the response as it came, so with its `choices`, `multi`, `picks` and `note`.
 - `vh ask ls [--state open|answered|withdrawn|all] [--mine] [--task ref] [--limit N|--all] [--json]` calls `GET /api/v1/asks`
   and prints one line per ask in raising order, in the one-line form of `ask show`. The state is `open` by default, `--mine` keeps
   the asks I raised, `--task` those on one task; the cap is 20 as for the other lists with a `+K more → vh ask ls … --all` line.
