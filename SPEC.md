@@ -3387,7 +3387,18 @@ counts without the skeleton.
 
 **Initiative view libraries** (R9). `web/src/lib/markdown.ts` renders
 a description as safe HTML: every character is escaped first, so raw HTML shows as text; paragraphs, headings (two
-levels down), lists, quotes, fenced code, inline code, bold, italic and links are the only markup; a link whose
+levels down), tables, lists, task items, quotes, fenced code, inline code, bold, italic and links are the only
+markup.
+A table is a header row, a delimiter row (`---`, `:--`, `:-:`, `--:`: left, centre, right) with the header's number of
+cells and a `|`, and body rows up to a blank line or another block; the outer pipes are optional, `\|` is a pipe inside
+a cell, cells take inline markup, a short row is padded and a long one cut to the header's width. Without such a
+delimiter row the lines stay a paragraph, as does a table of more than 5000 cells after padding (header included). A
+table sits in its own box that scrolls sideways, takes keyboard focus and is named "Table".
+Lists mix bullets and numbers: an item indented two or more spaces beyond its parent's marker is its child (a tab
+counts as four), to five levels, deeper items being drawn at the fifth. A blank line ends a list, except before such a
+child. An indented line with no marker continues its item, on a new line. A numbered list keeps its start number. A list
+item that starts `[ ]`, `[x]` or `[X]` is a task item, drawn as a read-only checkbox named "Task not done" or "Task
+done"; `[ ]` anywhere else is text. A link whose
 scheme is not http, https or mailto (after whitespace and control characters are ignored, as a browser does) is
 dropped to its text, and a kept link carries `rel="noopener noreferrer"`. `web/src/lib/initiativeFilters.ts` holds the
 list's status filter (open, closed, all; open by default; sent as the `status` query) and the initiative page's task

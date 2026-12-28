@@ -155,6 +155,37 @@ summary:focus-visible,
 .description ol {
   list-style: decimal;
 }
+.description li.md-task {
+  list-style: none;
+}
+.description li.md-task > input {
+  margin-right: var(--space-2);
+}
+/* A wide table scrolls in its own box: its cells do not take the page's `wrap-anywhere`, which would crush them. */
+.description .md-table {
+  overflow-x: auto;
+}
+.description table {
+  border-collapse: collapse;
+}
+.description th,
+.description td {
+  border: 1px solid var(--border);
+  padding: var(--space-1) var(--space-2);
+  overflow-wrap: normal;
+  text-align: left;
+  vertical-align: top;
+}
+.description th {
+  background: var(--surface-raised);
+  font-weight: 700;
+}
+.description .md-center {
+  text-align: center;
+}
+.description .md-right {
+  text-align: right;
+}
 .description blockquote {
   border-left: 3px solid var(--border);
   padding-left: var(--space-3);
