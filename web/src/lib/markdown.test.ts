@@ -278,3 +278,115 @@ describe('large inputs', () => {
     expect(html).not.toContain('<table');
   });
 });
+
+/** A link as an explicit one is written. */
+const linked = (url: string, text = url): string => `<a href="${url}" rel="noopener noreferrer">${text}</a>`;
+
+describe('strikethrough', () => {
+  it('renders ~~x~~, with inline markup inside', () => {
+    expect(renderInline('~~x~~')).toBe('<del>x</del>');
+    expect(renderInline('a ~~**b** `c`~~ d ~~e f~~')).toBe('a <del><strong>b</strong> <code>c</code></del> d <del>e f</del>');
+    expect(renderInline('**~~x~~**')).toBe('<strong><del>x</del></strong>');
+  });
+  it('shows an unclosed ~~ and a run of tildes as text', () => {
+    for (const source of ['~~x', 'x~~', 'a ~~ b ~~ c', '~~x ~~', '~~~~', '~~~~~', '~x~']) {
+      expect(renderInline(source)).toBe(source);
+    }
+  });
+});
+
+describe('bare URLs', () => {
+  it('link http and https with the attributes of an explicit link', () => {
+    expect(renderInline('see http://e.com/a now')).toBe(`see ${linked('http://e.com/a')} now`);
+    expect(renderInline('https://e.com/a?b=1&c=2#d')).toBe(linked('https://e.com/a?b=1&amp;c=2#d'));
+    expect(renderInline('https://e.com')).toBe(renderInline('[https://e.com](https://e.com)'));
+    expect(renderInline('HTTPS://E.com')).toBe(linked('HTTPS://E.com'));
+  });
+  it('link inside emphasis, strikethrough, lists, quotes, tables and headings', () => {
+    const a = linked('http://e.com');
+    expect(renderInline('**http://e.com** *http://e.com* ~~http://e.com~~')).toBe(`<strong>${a}</strong> <em>${a}</em> <del>${a}</del>`);
+    expect(renderMarkdown('# http://e.com\n- http://e.com\n> http://e.com')).toBe(`<h3>${a}</h3><ul><li>${a}</li></ul><blockquote><p>${a}</p></blockquote>`);
+    expect(renderMarkdown('|http://e.com|\n|-|')).toContain(`<th>${a}</th>`);
+    expect(renderInline('<http://e.com>')).toBe(`&lt;${a}&gt;`);
+  });
+  it('leave a scheme with nothing after it, another scheme and a scheme inside a word as text', () => {
+    for (const source of ['http://', 'https://.', 'ftp://e.com', 'xhttp://e.com', 'e.com', 'www.e.com']) {
+      expect(renderInline(source)).toBe(source);
+    }
+  });
+  it('are not linked again in code or in an explicit link', () => {
+    expect(renderInline('`http://e.com`')).toBe('<code>http://e.com</code>');
+    expect(renderMarkdown('```\nhttp://e.com\n```')).toBe('<pre><code>http://e.com</code></pre>');
+    expect(renderInline('[http://a.com](http://b.com)')).toBe(linked('http://b.com', 'http://a.com'));
+    expect(renderInline('[see **~~*http://a.com*~~**](/x)')).toBe(linked('/x', 'see <strong><del><em>http://a.com</em></del></strong>'));
+    expect(renderInline('[http://a.com](javascript:x)')).toBe('http://a.com');
+    expect(renderInline('http://e.com`c`')).toBe(`${linked('http://e.com')}<code>c</code>`);
+  });
+  it('leave trailing punctuation, a quote and an unbalanced ) outside the link', () => {
+    const a = linked('http://e.com/a');
+    for (const tail of ['.', ',', ';', ':', '!', '?', ')', '...', '?!', ').', '),']) {
+      expect(renderInline(`http://e.com/a${tail} z`)).toBe(`${a}${tail} z`);
+    }
+    expect(renderInline('"http://e.com/a"')).toBe(`&quot;${a}&quot;`);
+    expect(renderInline("'http://e.com/a'")).toBe(`&#39;${a}&#39;`);
+    expect(renderInline('“http://e.com/a” ‘http://e.com/a’')).toBe(`“${a}” ‘${a}’`);
+    expect(renderInline('(see http://e.com/a)')).toBe(`(see ${a})`);
+    expect(renderInline('http://e.com/a.b,c')).toBe(linked('http://e.com/a.b,c'));
+  });
+  it('keep a balanced ) inside the link', () => {
+    const url = 'https://e.com/wiki/A_(b)';
+    expect(renderInline(url)).toBe(linked(url));
+    expect(renderInline(`(${url}).`)).toBe(`(${linked(url)}).`);
+    expect(renderInline(`${url}))`)).toBe(`${linked(url)}))`);
+    expect(renderInline('http://e.com/(a)(b)')).toBe(linked('http://e.com/(a)(b)'));
+  });
+});
+
+describe('hard line breaks', () => {
+  it.each([
+    ['two trailing spaces', '  '],
+    ['a trailing backslash', '\\'],
+  ])('%s break the line and are not shown in a paragraph, a list item and a quote', (_, mark) => {
+    expect(renderMarkdown(`a${mark}\nb${mark}`)).toBe('<p>a<br>b</p>');
+    expect(renderMarkdown(`- a${mark}\n  b${mark}\n  c\n- [x] d${mark}\n  e`)).toBe(
+      `<ul><li>a<br>b<br>c</li><li class="md-task">${TICKED}d<br>e</li></ul>`,
+    );
+    expect(renderMarkdown(`> a${mark}\n> b${mark}`)).toBe('<blockquote><p>a<br>b</p></blockquote>');
+  });
+  it('leave a backslash inside a line or in code as it is', () => {
+    expect(renderMarkdown('a\\b `c\\`')).toBe('<p>a\\b <code>c\\</code></p>');
+    expect(renderMarkdown('a\\\\')).toBe('<p>a\\</p>');
+    expect(renderMarkdown('```\na\\\nb  \n```')).toBe('<pre><code>a\\\nb  </code></pre>');
+  });
+  it('are not needed for a single newline in a paragraph to break it', () => {
+    expect(renderMarkdown('a\nb')).toBe('<p>a<br>b</p>');
+  });
+});
+
+describe('hostile content around strikethrough and bare URLs', () => {
+  const hostile = '<script>alert(1)</script> <img src=x onerror=alert(1)> [go](javascript:alert)';
+  const inert = '&lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(1)&gt; go';
+  it('is inert inside strikethrough', () => {
+    expect(renderMarkdown(`~~${hostile}~~`)).toBe(`<p><del>${inert}</del></p>`);
+    expect(renderInline('~~javascript:alert(1)~~')).toBe('<del>javascript:alert(1)</del>');
+  });
+  it('is inert next to a bare URL', () => {
+    const a = linked('http://e.com');
+    expect(renderMarkdown(`http://e.com ${hostile} http://e.com`)).toBe(`<p>${a} ${inert} ${a}</p>`);
+    expect(renderInline('http://e.com<script>')).toBe(`${a}&lt;script&gt;`);
+    expect(renderInline('javascript:alert(1) http://e.com')).toBe(`javascript:alert(1) ${a}`);
+  });
+  it('cannot break out of the href of a bare URL', () => {
+    const html = renderInline('http://e.com/"onmouseover="alert(1)');
+    expect(html).toBe(linked('http://e.com/&quot;onmouseover=&quot;alert(1)'));
+  });
+});
+
+describe('large runs of inline marks', () => {
+  it('renders 20000 tildes', () => {
+    expect(renderMarkdown('~'.repeat(20000))).toBe(`<p>${'~'.repeat(20000)}</p>`);
+  });
+  it('renders 20000 opening brackets', () => {
+    expect(renderMarkdown('['.repeat(20000))).toBe(`<p>${'['.repeat(20000)}</p>`);
+  });
+});

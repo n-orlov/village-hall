@@ -1,8 +1,9 @@
 // A small, safe Markdown renderer for initiative descriptions (PRD R9). The source is never trusted: every
 // character that reaches the output is escaped first, so raw HTML shows as text, and the only markup produced
 // is what this module writes itself. Supported: paragraphs, headings, tables, nested bullet and numbered lists, task
-// items, block quotes, fenced code, inline code, bold, italic and links. A link whose scheme is not http, https or mailto is dropped
-// to its text, and a kept link carries `rel="noopener noreferrer"`.
+// items, block quotes, fenced code, inline code, bold, italic, strikethrough, links, bare http and https URLs and
+// hard line breaks. A link whose scheme is not http, https or mailto is dropped to its text, and a kept link carries
+// `rel="noopener noreferrer"`.
 
 const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -28,31 +29,72 @@ export function isSafeUrl(url: string): boolean {
   return scheme === null || SAFE_SCHEMES.has(scheme[1].toLowerCase());
 }
 
-function link(label: string, url: string): string {
-  const text = renderInline(label);
-  if (!isSafeUrl(url)) return text;
+function anchor(url: string, text: string): string {
   return `<a href="${escapeHtml(url)}" rel="noopener noreferrer">${text}</a>`;
 }
 
-// One alternative per inline construct; the capture groups tell which one matched.
-const INLINE = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|\*(.+?)\*/g;
+/** An explicit link; its label gets no link of its own. */
+function link(label: string, url: string): string {
+  const text = inline(label, true);
+  return isSafeUrl(url) ? anchor(url, text) : text;
+}
 
-function inlineToken(m: RegExpExecArray): string {
+// What ends the sentence around a bare URL rather than the URL.
+const TRAILING = new Set(['.', ',', ';', ':', '!', '?', '"', "'", '”', '’', '»']);
+const SCHEME_ONLY = /^https?:\/\/$/i;
+
+/** The length of the URL at the start of `match`: a trailing `)` belongs to it only when it closes one of its own. */
+function urlLength(match: string): number {
+  let unopened = match.split(')').length - match.split('(').length;
+  let end = match.length;
+  for (; end > 0; end--) {
+    if (match[end - 1] === ')' && unopened > 0) unopened--;
+    else if (!TRAILING.has(match[end - 1])) break;
+  }
+  return end;
+}
+
+function bareUrl(match: string, inLink: boolean): string {
+  const url = match.slice(0, urlLength(match));
+  if (inLink || SCHEME_ONLY.test(url)) return escapeHtml(match);
+  return anchor(url, escapeHtml(url)) + escapeHtml(match.slice(url.length));
+}
+
+// One alternative per inline construct; the capture groups tell which one matched. Strikethrough marks touch their
+// text, so a run of tildes is text.
+const INLINE =
+  /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|\*(.+?)\*|~~(?![~\s])(.+?)(?<![~\s])~~|(?<![a-z0-9])(https?:\/\/[^\s<>`]+)/gi;
+
+function inlineToken(m: RegExpExecArray, inLink: boolean): string {
   if (m[1] !== undefined) return `<code>${escapeHtml(m[1])}</code>`;
   if (m[2] !== undefined) return link(m[2], m[3]);
-  if (m[4] !== undefined) return `<strong>${renderInline(m[4])}</strong>`;
-  return `<em>${renderInline(m[5])}</em>`;
+  if (m[4] !== undefined) return `<strong>${inline(m[4], inLink)}</strong>`;
+  if (m[5] !== undefined) return `<em>${inline(m[5], inLink)}</em>`;
+  if (m[6] !== undefined) return `<del>${inline(m[6], inLink)}</del>`;
+  return bareUrl(m[7], inLink);
+}
+
+function inline(text: string, inLink: boolean): string {
+  let out = '';
+  let last = 0;
+  for (const m of text.matchAll(INLINE)) {
+    out += escapeHtml(text.slice(last, m.index)) + inlineToken(m as RegExpExecArray, inLink);
+    last = m.index + m[0].length;
+  }
+  return out + escapeHtml(text.slice(last));
 }
 
 /** One line of text as inline HTML. */
 export function renderInline(text: string): string {
-  let out = '';
-  let last = 0;
-  for (const m of text.matchAll(INLINE)) {
-    out += escapeHtml(text.slice(last, m.index)) + inlineToken(m as RegExpExecArray);
-    last = m.index + m[0].length;
-  }
-  return out + escapeHtml(text.slice(last));
+  return inline(text, false);
+}
+
+/**
+ * A line of a paragraph, list item or quote. Two trailing spaces or a trailing backslash ask for a line break, which
+ * the lines of these blocks already get, so the mark is only left out.
+ */
+function renderLine(line: string): string {
+  return renderInline(line.trimEnd().replace(/\\$/, '').trimEnd());
 }
 
 const FENCE = /^```/;
@@ -94,7 +136,7 @@ function fenced(lines: string[], from: number): [string, number] {
 
 function quote(lines: string[], from: number): [string, number] {
   const end = runEnd(lines, from, (l) => QUOTE.test(l));
-  const texts = lines.slice(from, end).map((l) => renderInline((QUOTE.exec(l) as RegExpExecArray)[1]));
+  const texts = lines.slice(from, end).map((l) => renderLine((QUOTE.exec(l) as RegExpExecArray)[1]));
   return [`<blockquote><p>${texts.join('<br>')}</p></blockquote>`, end];
 }
 
@@ -169,7 +211,7 @@ function partsHtml(parts: (string | List)[]): string {
   return parts
     .map((part, i) => {
       if (typeof part !== 'string') return listHtml(part);
-      return (typeof parts[i - 1] === 'string' ? '<br>' : '') + renderInline(part);
+      return (typeof parts[i - 1] === 'string' ? '<br>' : '') + renderLine(part);
     })
     .join('');
 }
@@ -236,7 +278,7 @@ function row(tag: 'th' | 'td', columns: string[], line: string): string {
 
 /** Lines as one paragraph, a single newline breaking the line. */
 function asParagraph(lines: string[]): string {
-  return `<p>${lines.map((l) => renderInline(l.trim())).join('<br>')}</p>`;
+  return `<p>${lines.map((l) => renderLine(l.trimStart())).join('<br>')}</p>`;
 }
 
 /** The table at line `from`; one of too many cells is a paragraph, so a short source cannot make a huge page. */

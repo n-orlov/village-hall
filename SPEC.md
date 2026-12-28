@@ -3387,8 +3387,12 @@ counts without the skeleton.
 
 **Initiative view libraries** (R9). `web/src/lib/markdown.ts` renders
 a description as safe HTML: every character is escaped first, so raw HTML shows as text; paragraphs, headings (two
-levels down), tables, lists, task items, quotes, fenced code, inline code, bold, italic and links are the only
-markup.
+levels down), tables, lists, task items, quotes, fenced code, inline code, bold, italic, strikethrough, links and line
+breaks are the only markup.
+`~~x~~` is struck through when the marks touch their text; an unclosed `~~` and a run of tildes are text. A bare
+`http://` or `https://` URL is a link like an explicit one, except in code and in an explicit link's label; a trailing
+`.`, `,`, `;`, `:`, `!`, `?`, quote or `)` that closes no `(` of the URL stays outside it. A newline inside a paragraph,
+list item or quote breaks the line; two trailing spaces or a trailing backslash on such a line are not shown.
 A table is a header row, a delimiter row (`---`, `:--`, `:-:`, `--:`: left, centre, right) with the header's number of
 cells and a `|`, and body rows up to a blank line or another block; the outer pipes are optional, `\|` is a pipe inside
 a cell, cells take inline markup, a short row is padded and a long one cut to the header's width. Without such a
