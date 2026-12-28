@@ -1136,7 +1136,8 @@ ref without being one, so they carry no tags of their own; `task_marks` covers t
     the key's `last_used_at`, as for any request that succeeds. A refusal below 500 (a 404, a 409) is the original answer
     too and is replayed the same way.
   - The same key with a different request (another method, path, query, actor or body) is 422 with a `next`, and
-    nothing is written.
+    nothing is written. `POST /api/v1/asks/{ref}/answer` also answers 422 with a `next` for an answer the ask does not
+    allow (§6.6); that one is an ordinary refusal of a request, stored and replayed like any other below 500.
   - A duplicate that arrives while the first request with the key is still running is 409 with a `next` (send the
     same request again shortly), and sees nothing the running request has written. The server holds a response back
     until its answer is stored, so a retry sent on receiving it finds the answer, never a running request.
@@ -1752,13 +1753,20 @@ is §7.2.
   `stop` where the caller holds no live lease on the task, or the ask has no task, still raises the ask, ends nothing
   and carries no `lease`. Another actor's lease is never touched. The cases: `stop` with a live lease, `stop` without
   one, `keep`, and an unknown value.
-- **`POST /api/v1/asks/{ref}/answer`**, body `{answer, channel?, on_behalf_of?}`. `answer` is 1 to 20000
-  characters, `channel` `ui`, `api` or `relay` (left out it is `ui` for a browser session and `api` for a key) and
-  `on_behalf_of` the handle of the person a relayed answer came from, allowed with `relay` only (**400** otherwise).
-  An open ask becomes `answered` with `answer`, `answered_by` (the caller), `on_behalf_of`, `channel` and
-  `answered_at`, and `ask_answered` is appended (principal and actor those of the caller, `on_behalf_of` that
-  person). Answers **200** with the ask. An ask that is not open is **409** naming its state (`cannot answer ask A1: it
-  is answered`).
+- **`POST /api/v1/asks/{ref}/answer`**, body `{answer, channel?, on_behalf_of?}` or `{picks?, note?, channel?,
+  on_behalf_of?}`. A plain `answer` is stored as the note with no picks, even when its text equals a label. `picks` is
+  a list of the ask's labels, matched exactly (§4.5), and `note` a text; both texts are trimmed, then measured (at most
+  20000 characters each) and stored, so a blank note is an empty one. The key `answer` beside the key `picks` or `note`
+  (in any letter case and whatever the values, `null` too), neither a pick nor a text, a `null` item in `picks` and a
+  text that is too long are **400** with a `next`. `channel` is `ui`, `api` or `relay` (left out it is `ui` for a
+  browser session and `api` for a key) and `on_behalf_of` the handle of the person a relayed answer came from, allowed
+  with `relay` only (**400** otherwise). An open ask becomes `answered` with `picks` (in the order of the options),
+  `note`, `answer` (the text form, §4.5), `answered_by` (the caller), `on_behalf_of`, `channel` and `answered_at`, and
+  `ask_answered` is appended (principal and actor those of the caller, `on_behalf_of` that person). Answers **200**
+  with the ask. An ask that is not open is **409** naming its state (`cannot answer ask A1: it is answered`), before
+  its picks are judged. A pick that is not an option, and two picks on an ask that is not `multi`, are **422** with a
+  `next`. A refused answer changes no ask, actor or event; with an `Idempotency-Key` the refusal is still stored, and a
+  replay is the same response (§6.1).
 - **`POST /api/v1/asks/{ref}/withdraw`**, body (optional) `{reason?}` of at most 200 characters (**400** otherwise).
   An open ask becomes `withdrawn` with `withdrawn_at` and `withdraw_reason`, and `ask_withdrawn` is appended. Answers
   **200** with the ask. An ask that is not open is **409** naming its state (`cannot withdraw ask A1: it is answered`).
@@ -1771,8 +1779,9 @@ is §7.2.
   that ask; any other text is **400**. `next_after`, the ULID of the last item, is present exactly when more asks
   follow.
 - **The ask document** (`Ask`): `{id, ref, task?, initiative?, asker, question, details, options, choices, multi, mode,
-  blocking, state, answer?, answered_by?, on_behalf_of?, channel?, created_at, answered_at?, withdrawn_at?, withdraw_reason?, ended_at?,
-  asker_waiting}`. `options` is the list of labels, as strings, and `choices` the same options in full,
+  blocking, state, answer?, picks?, note?, answered_by?, on_behalf_of?, channel?, created_at, answered_at?, withdrawn_at?, withdraw_reason?, ended_at?,
+  asker_waiting}`. An answered ask has `answer`, `picks` and `note`, the last two also when empty (`[]`, `""`); an ask
+  that is not answered has none of the three, nor has one rebuilt as open for a deadline (§7.2). `options` is the list of labels, as strings, and `choices` the same options in full,
   `{label, description, recommended}` each, both in the asker's order and `[]` for an ask with none; `multi` is a
   boolean. An installed client that reads `options` as strings keeps working. The `AskRaised` of a raise and every
   document that nests an `Ask` have the three fields; the attention and actor summaries of an ask (`AttentionAsk`,
@@ -2083,7 +2092,8 @@ state) or N seconds pass (200 with the still-open ask). A `wait` outside the ran
 
 `&until=<instant>` (RFC 3339, allowed with `wait` only: `until` alone is 400 with a `next`) is a deadline for the hold, by
 the server's clock, taken at its full precision (fractional seconds to the nanosecond, never rounded to the millisecond): when it comes before the N seconds run out (it may also be already past, or a fraction of a second
-away), the hold ends at `until` instead, and the response is the ask as it stood at `until` (`Ask.AsOf`, §4.5): an answer
+away), the hold ends at `until` instead, and the response is the ask as it stood at `until` (`Ask.AsOf`, §4.5; rebuilt as
+open it has no `answer`, `picks` or `note`): an answer
 or withdrawal is in it only when the server has evidence that its transaction's COMMIT returned by `until`, never by when the
 server first reads the ask after `until` or by a clock read inside the end's transaction.
 Two kinds of evidence are sufficient, and either one counts the end: (a) a read of the ask that came back at or before `until`

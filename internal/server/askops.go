@@ -65,9 +65,12 @@ const (
 func askFailure(err error) (problemResponse, bool) {
 	var bad asks.InvalidError
 	var conflict asks.ConflictError
+	var refused asks.NotAllowedError
 	switch {
 	case errors.As(err, &bad):
 		return failure(http.StatusBadRequest, bad.Msg).withNext(bad.Next), true
+	case errors.As(err, &refused):
+		return failure(http.StatusUnprocessableEntity, refused.Msg).withNext(refused.Next), true
 	case errors.As(err, &conflict):
 		return failure(http.StatusConflict, conflict.Msg).withNext(conflict.Next), true
 	case errors.Is(err, asks.ErrNotFound):
@@ -105,7 +108,23 @@ func (o askOps) apiAsk(k asks.Ask) Ask {
 	if out.Options == nil {
 		out.Options = []string{}
 	}
+	if k.State == domain.AskAnswered {
+		picks, note := append([]string{}, k.Picks...), k.Note
+		out.Picks, out.Note = &picks, &note
+	}
 	return out
+}
+
+// askReply is the answer of a request as the store takes it.
+func askReply(b *AskAnswer) asks.Reply {
+	in := asks.Reply{Answer: text(b.Answer), Note: text(b.Note), OnBehalfOf: text(b.OnBehalfOf)}
+	if b.Picks != nil {
+		in.Picks = *b.Picks
+	}
+	if b.Channel != nil {
+		in.Channel = string(*b.Channel)
+	}
+	return in
 }
 
 func askRequest(b *AskRaise) asks.New {
@@ -226,14 +245,9 @@ func (o askOps) AnswerAsk(ctx context.Context, req AnswerAskRequestObject) (Answ
 		return *bad, nil
 	}
 	if req.Body == nil {
-		return failure(http.StatusBadRequest, "the request needs a JSON body with an answer").
-			withNext("Send a JSON body such as {\"answer\": \"the first option\"}."), nil
+		return failure(http.StatusBadRequest, "the request needs a JSON body with an answer or picks").withNext(nextAskAnswer), nil
 	}
-	in := asks.Reply{Answer: req.Body.Answer, OnBehalfOf: text(req.Body.OnBehalfOf)}
-	if req.Body.Channel != nil {
-		in.Channel = string(*req.Body.Channel)
-	}
-	k, err := o.asks.Answer(ctx, who.AuditActor(), who.Principal, req.Ref, in)
+	k, err := o.asks.Answer(ctx, who.AuditActor(), who.Principal, req.Ref, askReply(req.Body))
 	if err != nil {
 		return askResult[AnswerAskResponseObject](err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestAWaitWhoseUntilHasPassedAnswersWithTheAskAsItStoodAtUntil(t *testing.T)
 			{false, true, "open"}, {true, true, "open"},
 			{false, false, "answered"}, {true, false, "withdrawn"},
 		} {
-			ref := r.raiseAsk()
+			ref := raisePickAsk(t, r)
 			until := time.Now()
 			ender := &asks.Store{Store: st, Now: func() time.Time { return until.Add(-time.Second) }}
 			if !c.afterUntil {
@@ -43,7 +44,7 @@ func TestAWaitWhoseUntilHasPassedAnswersWithTheAskAsItStoodAtUntil(t *testing.T)
 			if c.withdraw {
 				_, err = ender.Withdraw(context.Background(), audit.Actor{Handle: "claude@host"}, "key:x", ref, "moved on")
 			} else {
-				_, err = ender.Answer(context.Background(), audit.Actor{Handle: "nik@host", Operator: true}, "key:x", ref, asks.Reply{Answer: "late"})
+				_, err = ender.Answer(context.Background(), audit.Actor{Handle: "nik@host", Operator: true}, "key:x", ref, asks.Reply{Picks: []string{"pg"}, Note: "late"})
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -60,12 +61,29 @@ func TestAWaitWhoseUntilHasPassedAnswersWithTheAskAsItStoodAtUntil(t *testing.T)
 			_, answered := doc["answered_at"]
 			_, withdrawn := doc["withdrawn_at"]
 			_, answer := doc["answer"]
+			_, picks := doc["picks"]
+			_, note := doc["note"]
 			if resp.StatusCode != http.StatusOK || doc["state"] != c.want || time.Since(started) > 2*time.Second {
 				t.Errorf("%+v: got %d %v after %s, want 200 %q at once", c, resp.StatusCode, doc["state"], time.Since(started), c.want)
 			}
-			if c.want == "open" && (answered || withdrawn || answer) {
+			if c.want == "open" && (answered || withdrawn || answer || picks || note) {
 				t.Errorf("%+v: the open ask carries its later end: %s", c, b)
+			}
+			if c.want == "answered" && (doc["answer"] != "Picked: pg. late" || doc["note"] != "late" || !reflect.DeepEqual(doc["picks"], []any{"pg"})) {
+				t.Errorf("%+v: the ask answered in time lacks its answer, picks or note: %s", c, b)
 			}
 		}
 	})
+}
+
+// raisePickAsk raises a poll ask with options and returns its ref.
+func raisePickAsk(t *testing.T, r *rig) string {
+	t.Helper()
+	resp := r.do(http.MethodPost, "/api/v1/asks", `{"question":"Which one?","mode":"poll","options":["pg","sqlite"]}`, r.token)
+	defer func() { _ = resp.Body.Close() }()
+	var doc struct{ Ref string }
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("raise = %d, %v", resp.StatusCode, err)
+	}
+	return doc.Ref
 }

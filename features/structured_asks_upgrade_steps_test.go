@@ -14,7 +14,8 @@ import (
 // seedAsksAtVersion19 migrates the scenario's empty database to schema version
 // 19, where an ask's options are a JSON list of strings, and writes the asks A1
 // (open, two options), A2 (open, with a repeated, a padded and a multi-line
-// option) and A3 (answered).
+// option), A3 (answered) and A4 (open, a padded option whose unpadded text is no
+// option).
 func (h *harness) seedAsksAtVersion19(ctx context.Context) error {
 	if err := h.emptyDatabase(); err != nil {
 		return err
@@ -41,6 +42,7 @@ func (h *harness) seedAsksAtVersion19(ctx context.Context) error {
 		{"01K0000000000000000000000A", `["sqlite","postgres"]`, "open"},
 		{"01K0000000000000000000000B", `["yes","  no, not yet  ","yes","first line\nsecond line","no, not yet"]`, "open"},
 		{"01K0000000000000000000000C", `["yes","no"]`, "answered"},
+		{"01K0000000000000000000000D", `["  maybe later  ","no"]`, "open"},
 	} {
 		if err := exec(`INSERT INTO asks (id, actor_id, question, options, state, created_at) VALUES (?, '01SEEDACTOR', 'Which?', ?, ?, 1)`,
 			k.id, k.options, k.state); err != nil {
@@ -86,7 +88,7 @@ func (h *harness) migratedAsk(ref, state, options, answer string) error {
 }
 
 func registerStructuredAsksUpgradeSteps(sc *godog.ScenarioContext, h *harness) {
-	sc.Step(`^a database at schema version 19 holding an open ask with string options, an open ask with a duplicate, a padded and a multi-line option, and an answered ask$`,
+	sc.Step(`^a database at schema version 19 holding an open ask with string options, an open ask with a duplicate, a padded and a multi-line option, an answered ask and an open ask with only a padded option$`,
 		h.seedAsksAtVersion19)
 	sc.Step(`^the migrated ask "([^"]*)" is "([^"]*)" with the options '([^']*)' and no answer$`,
 		func(ref, state, options string) error { return h.migratedAsk(ref, state, options, "") })

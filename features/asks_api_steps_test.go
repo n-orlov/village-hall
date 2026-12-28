@@ -2,6 +2,7 @@ package features
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -124,6 +125,71 @@ func (h *harness) askCountsUnchanged(ctx context.Context) error {
 	return nil
 }
 
+// askRows is every column of every ask, actor and event, one row per line.
+func (h *harness) askRows(ctx context.Context) (string, error) {
+	db, err := h.openDB()
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	var out strings.Builder
+	for _, q := range []string{`SELECT * FROM asks ORDER BY id`, `SELECT * FROM actors ORDER BY id`, `SELECT * FROM events ORDER BY n`} {
+		if err := appendRows(ctx, &out, db, q); err != nil {
+			return "", fmt.Errorf("%s: %w", q, err)
+		}
+	}
+	return out.String(), nil
+}
+
+func appendRows(ctx context.Context, out *strings.Builder, db *sql.DB, query string) error {
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+	values := make([]any, len(columns))
+	for i := range values {
+		values[i] = new(any)
+	}
+	for rows.Next() {
+		if err := rows.Scan(values...); err != nil {
+			return err
+		}
+		for i, v := range values {
+			fmt.Fprintf(out, "%s=%v ", columns[i], *v.(*any))
+		}
+		out.WriteByte('\n')
+	}
+	return rows.Err()
+}
+
+func (h *harness) noteAskRows(ctx context.Context) error {
+	got, err := h.askRows(ctx)
+	h.api.askRows = got
+	return err
+}
+
+func (h *harness) askRowsUnchanged(ctx context.Context) error {
+	got, err := h.askRows(ctx)
+	if err != nil {
+		return err
+	}
+	if h.api.askRows == "" || got != h.api.askRows {
+		return fmt.Errorf("the asks, actors and events are\n%s\nwere\n%s", got, h.api.askRows)
+	}
+	return nil
+}
+
+// pathIsRepeated requires the response path to be prefix followed by n copies
+// of unit.
+func (h *harness) pathIsRepeated(path, prefix string, n int, unit string) error {
+	return h.pathIs(path, prefix+strings.Repeat(unit, n))
+}
+
 func (h *harness) askCount(ctx context.Context, want int) error {
 	got, err := h.scalar(ctx, `SELECT count(*) FROM asks`)
 	if err != nil {
@@ -230,6 +296,9 @@ func registerAskSteps(sc *godog.ScenarioContext, h *harness) {
 	sc.Step(`^I note the counts of asks, events and actors$`, h.noteAskCounts)
 	sc.Step(`^the counts of asks, events and actors are unchanged$`, h.askCountsUnchanged)
 	sc.Step(`^there are (\d+) asks in the database$`, h.askCount)
+	sc.Step(`^I note the rows of the asks, actors and events$`, h.noteAskRows)
+	sc.Step(`^the rows of the asks, actors and events are unchanged$`, h.askRowsUnchanged)
+	sc.Step(`^the response path "([^"]*)" is "([^"]*)" followed by (\d+) times "([^"]*)"$`, h.pathIsRepeated)
 	sc.Step(`^the ask "([^"]*)" is "([^"]*)" in the database$`, h.askStateIs)
 	sc.Step(`^exactly (\d+) (ask_[a-z]+) events? exists? for the ask "([^"]*)"$`, h.askEventCount)
 	sc.Step(`^the latest (ask_[a-z]+) event of the ask "([^"]*)" is on the task "([^"]*)" and the initiative "([^"]*)"$`, h.askEventScope)

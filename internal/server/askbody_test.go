@@ -52,6 +52,49 @@ func TestARaiseBodyRefusesWhatItCannotTake(t *testing.T) {
 	}
 }
 
+func TestAnAnswerBodyReadsPicksAndANote(t *testing.T) {
+	t.Parallel()
+	for body, want := range map[string]asks.Reply{
+		`{"picks":["b","a"],"note":"n","channel":"ui"}`: {Picks: []string{"b", "a"}, Note: "n", Channel: "ui"},
+		`{"answer":"x","on_behalf_of":"a@b"}`:           {Answer: "x", OnBehalfOf: "a@b"},
+		`{"picks":null,"note":"n"}`:                     {Note: "n"},
+		`{}`:                                            {},
+	} {
+		var got AskAnswer
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if reply := askReply(&got); !reflect.DeepEqual(reply, want) {
+			t.Errorf("%s = %+v, want %+v", body, reply, want)
+		}
+	}
+}
+
+func TestAnAnswerBodyRefusesWhatPlainDecodingWouldHide(t *testing.T) {
+	t.Parallel()
+	for body, say := range map[string]string{
+		`{"answer":"x","picks":["a"]}`: "either answer",
+		`{"answer":null,"picks":[]}`:   "either answer",
+		`{"answer":"","note":null}`:    "either answer",
+		`{"Answer":"x","NOTE":"y"}`:    "either answer",
+		`{"picks":["a",null]}`:         "must not be null",
+	} {
+		var got AskAnswer
+		err := json.Unmarshal([]byte(body), &got)
+		var bad asks.InvalidError
+		if !errors.As(err, &bad) || !strings.Contains(bad.Msg, say) || bad.Next == "" {
+			t.Errorf("%s = %v, want an invalid error saying %q with a next", body, err, say)
+		}
+	}
+	for _, body := range []string{`{"picks":"a"}`, `{"picks":[4]}`, `{"note":4}`, `[]`} {
+		var got AskAnswer
+		var bad asks.InvalidError
+		if err := json.Unmarshal([]byte(body), &got); err == nil || errors.As(err, &bad) {
+			t.Errorf("%s = %v, want a plain decoding error", body, err)
+		}
+	}
+}
+
 // An installed older client reads options as a list of strings (PRD R1).
 func TestARaisedAskDecodesWithStringOptions(t *testing.T) {
 	t.Parallel()

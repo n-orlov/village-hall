@@ -1128,7 +1128,7 @@ type ActorViewKind string
 
 // Ask An ask. `asker_waiting` is derived.
 type Ask struct {
-	// Answer Absent until it is answered.
+	// Answer Absent until it is answered. The text form of the answer: `Picked: A, B. <note>`, `Picked: A, B.` without a note, and the note alone without picks. It may be longer than 20000 characters.
 	Answer     *string    `json:"answer,omitempty"`
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 
@@ -1167,11 +1167,17 @@ type Ask struct {
 	// Multi An answer may pick several options.
 	Multi bool `json:"multi"`
 
+	// Note Absent until it is answered, then always present: what the answer wrote beside its picks, or its plain `answer`; empty when it has none.
+	Note *string `json:"note,omitempty"`
+
 	// OnBehalfOf The handle of the person a relayed answer came from.
 	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 
 	// Options The labels of the suggested answers, at most 10 of 1 to 80 characters, in the asker's order. An ask raised before descriptions existed may hold a label outside those limits.
 	Options []string `json:"options"`
+
+	// Picks Absent until it is answered, then always present: the labels picked, in the order of the options, `[]` when none.
+	Picks *[]string `json:"picks,omitempty"`
 
 	// Question One line, 1 to 200 characters.
 	Question string `json:"question"`
@@ -1195,16 +1201,22 @@ type AskMode string
 // AskState defines model for Ask.State.
 type AskState string
 
-// AskAnswer The answer to an open ask.
+// AskAnswer The answer to an open ask: either `answer`, or `picks` and/or `note`. It needs a pick or a text that is not blank.
 type AskAnswer struct {
-	// Answer 1 to 20000 characters.
-	Answer string `json:"answer"`
+	// Answer A plain answer of at most 20000 characters, once trimmed. Not beside `picks` or `note`.
+	Answer *string `json:"answer,omitempty"`
 
 	// Channel Default ui for a browser session and api for a key.
 	Channel *AskAnswerChannel `json:"channel,omitempty"`
 
+	// Note At most 20000 characters, once trimmed.
+	Note *string `json:"note,omitempty"`
+
 	// OnBehalfOf The handle of the person a relayed answer came from. Channel relay only.
 	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
+
+	// Picks Labels of the ask's options, matched exactly. Two only on a `multi` ask.
+	Picks *[]string `json:"picks,omitempty"`
 }
 
 // AskAnswerChannel Default ui for a browser session and api for a key.
@@ -1278,7 +1290,7 @@ type AskRaiseMode string
 
 // AskRaised A raised ask, with the caller's lease on its task when `lease_action` was `keep` or `stop` and one was live.
 type AskRaised struct {
-	// Answer Absent until it is answered.
+	// Answer Absent until it is answered. The text form of the answer: `Picked: A, B. <note>`, `Picked: A, B.` without a note, and the note alone without picks. It may be longer than 20000 characters.
 	Answer     *string    `json:"answer,omitempty"`
 	AnsweredAt *time.Time `json:"answered_at,omitempty"`
 
@@ -1320,11 +1332,17 @@ type AskRaised struct {
 	// Multi An answer may pick several options.
 	Multi bool `json:"multi"`
 
+	// Note Absent until it is answered, then always present: what the answer wrote beside its picks, or its plain `answer`; empty when it has none.
+	Note *string `json:"note,omitempty"`
+
 	// OnBehalfOf The handle of the person a relayed answer came from.
 	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 
 	// Options The labels of the suggested answers, at most 10 of 1 to 80 characters, in the asker's order. An ask raised before descriptions existed may hold a label outside those limits.
 	Options []string `json:"options"`
+
+	// Picks Absent until it is answered, then always present: the labels picked, in the order of the options, `[]` when none.
+	Picks *[]string `json:"picks,omitempty"`
 
 	// Question One line, 1 to 200 characters.
 	Question string `json:"question"`
@@ -7443,9 +7461,7 @@ func (response AnswerAsk409ApplicationProblemPlusJSONResponse) VisitAnswerAskRes
 	return err
 }
 
-type AnswerAsk422ApplicationProblemPlusJSONResponse struct {
-	UnprocessableApplicationProblemPlusJSONResponse
-}
+type AnswerAsk422ApplicationProblemPlusJSONResponse Problem
 
 func (response AnswerAsk422ApplicationProblemPlusJSONResponse) VisitAnswerAskResponse(w http.ResponseWriter) error {
 

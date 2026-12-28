@@ -24,7 +24,7 @@ func TestAskRaisedCarriesEveryFieldOfTheAsk(t *testing.T) {
 		Answer: s("8080"), AnsweredAt: &at, AnsweredBy: s("nik"), Asker: "claude", AskerWaiting: true, Blocking: true,
 		Channel: &ch, CreatedAt: at, Details: "d", EndedAt: &at, Id: "01X", Initiative: s("aa"), Mode: AskModePoll,
 		OnBehalfOf: s("bo"), Options: []string{"b", "a"}, Choices: choices, Multi: true, Question: "q?", Ref: "A1", State: AskStateAnswered, Task: s("aa-1"),
-		WithdrawReason: s("r"), WithdrawnAt: &at,
+		WithdrawReason: s("r"), WithdrawnAt: &at, Picks: &[]string{"b"}, Note: s("n"),
 	}
 	lease := &Lease{Ref: "L1"}
 	got := askRaised(a, lease)
@@ -32,7 +32,7 @@ func TestAskRaisedCarriesEveryFieldOfTheAsk(t *testing.T) {
 		Answer: a.Answer, AnsweredAt: a.AnsweredAt, AnsweredBy: a.AnsweredBy, Asker: "claude", AskerWaiting: true, Blocking: true,
 		CreatedAt: at, Details: "d", EndedAt: a.EndedAt, Id: "01X", Initiative: a.Initiative, Lease: lease, Mode: AskRaisedModePoll,
 		OnBehalfOf: a.OnBehalfOf, Options: []string{"b", "a"}, Choices: choices, Multi: true, Question: "q?", Ref: "A1", State: AskRaisedStateAnswered, Task: a.Task,
-		WithdrawReason: a.WithdrawReason, WithdrawnAt: a.WithdrawnAt,
+		WithdrawReason: a.WithdrawReason, WithdrawnAt: a.WithdrawnAt, Picks: a.Picks, Note: a.Note,
 	}
 	relay := AskRaisedChannelRelay
 	want.Channel = &relay
@@ -44,7 +44,8 @@ func TestAskRaisedCarriesEveryFieldOfTheAsk(t *testing.T) {
 		got.Task != want.Task || got.Initiative != want.Initiative || got.Asker != want.Asker || got.Question != want.Question ||
 		got.Details != want.Details || !got.AskerWaiting || !got.Blocking || got.Id != want.Id || got.OnBehalfOf != want.OnBehalfOf ||
 		got.AnsweredBy != want.AnsweredBy || got.AnsweredAt != want.AnsweredAt || got.EndedAt != want.EndedAt ||
-		got.WithdrawReason != want.WithdrawReason || got.WithdrawnAt != want.WithdrawnAt || !got.CreatedAt.Equal(at) || !reflect.DeepEqual(got.Options, want.Options) || !reflect.DeepEqual(got.Choices, choices) || !got.Multi {
+		got.WithdrawReason != want.WithdrawReason || got.WithdrawnAt != want.WithdrawnAt || !got.CreatedAt.Equal(at) || !reflect.DeepEqual(got.Options, want.Options) || !reflect.DeepEqual(got.Choices, choices) || !got.Multi ||
+		got.Picks != want.Picks || got.Note != want.Note {
 		t.Errorf("askRaised = %+v, want %+v", got, want)
 	}
 	if out := askRaised(Ask{}, nil); out.Channel != nil || out.Lease != nil {

@@ -12,7 +12,7 @@ import (
 // it, with the lease a lease_action of keep or stop acted on.
 func askRaised(a Ask, lease *Lease) AskRaised {
 	out := AskRaised{
-		Answer: a.Answer, AnsweredAt: a.AnsweredAt, AnsweredBy: a.AnsweredBy, Asker: a.Asker, AskerWaiting: a.AskerWaiting,
+		Answer: a.Answer, Picks: a.Picks, Note: a.Note, AnsweredAt: a.AnsweredAt, AnsweredBy: a.AnsweredBy, Asker: a.Asker, AskerWaiting: a.AskerWaiting,
 		Blocking: a.Blocking, CreatedAt: a.CreatedAt, Details: a.Details, EndedAt: a.EndedAt, Id: a.Id, Initiative: a.Initiative,
 		Lease: lease, Mode: AskRaisedMode(a.Mode), OnBehalfOf: a.OnBehalfOf, Options: a.Options, Choices: a.Choices, Multi: a.Multi, Question: a.Question,
 		Ref: a.Ref, State: AskRaisedState(a.State), Task: a.Task, WithdrawReason: a.WithdrawReason, WithdrawnAt: a.WithdrawnAt,

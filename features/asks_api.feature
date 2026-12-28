@@ -371,6 +371,134 @@ Feature: Asks over HTTP
       | {'answer':'x','on_behalf_of':'nik@phone'}         |
       | {'answer':'x','channel':'api','on_behalf_of':'n'} |
 
+  Scenario: picks posted in another order come back in the order of the options
+    Given I raise an ask with body "{'task':'aa-1','question':'Which?','multi':true,'options':['red','green','blue']}" as actor "claude@laptop"
+    When I answer the ask "A1" with body "{'picks':['blue','red','blue']}" as actor "operator@laptop"
+    Then the response status is 200
+    And the response path "state" is "answered"
+    And the response path "picks" has 2 items
+    And the response path "picks.0" is "red"
+    And the response path "picks.1" is "blue"
+    And the response path "note" is ""
+    And the response path "answer" is "Picked: red, blue."
+    When I request the ask "A1" as actor "reader@laptop"
+    Then the response path "picks.0" is "red"
+    And the response path "picks.1" is "blue"
+    And the response path "note" is ""
+    And the response path "answer" is "Picked: red, blue."
+
+  Scenario: a plain answer is a note with no picks, even when it equals a label
+    Given I raise an ask with body "{'question':'Which?','options':['pg','sqlite']}" as actor "claude@laptop"
+    When I answer the ask "A1" with body "{'answer':'pg'}" as actor "operator@laptop"
+    Then the response status is 200
+    And the response path "picks" has 0 items
+    And the response path "note" is "pg"
+    And the response path "answer" is "pg"
+    When I request the ask "A1" as actor "reader@laptop"
+    Then the response path "picks" has 0 items
+    And the response path "note" is "pg"
+
+  Scenario: a note without picks is the answer
+    Given I raise an ask with body "{'question':'Which?','options':['pg','sqlite']}" as actor "claude@laptop"
+    When I answer the ask "A1" with body "{'picks':[],'note':'neither'}" as actor "operator@laptop"
+    Then the response status is 200
+    And the response path "picks" has 0 items
+    And the response path "note" is "neither"
+    And the response path "answer" is "neither"
+
+  Scenario: a note of 20000 characters is accepted beside picks, and the text form is longer
+    Given I raise an ask with body "{'question':'Which?','options':['pg']}" as actor "claude@laptop"
+    When I answer the ask "A1" with body "{'picks':['pg'],'note':'<<n*20000>>'}" as actor "operator@laptop"
+    Then the response status is 200
+    And the response path "picks.0" is "pg"
+    And the response path "note" is "" followed by 20000 times "n"
+    And the response path "answer" is "Picked: pg. " followed by 20000 times "n"
+
+  Scenario Outline: the note beside picks is trimmed
+    Given I raise an ask with body "{'question':'Which?','options':['pg']}" as actor "claude@laptop"
+    When I answer the ask "A1" with body "{'picks':['pg'],'note':'<note>'}" as actor "operator@laptop"
+    Then the response status is 200
+    And the response path "picks.0" is "pg"
+    And the response path "note" is "<stored>"
+    And the response path "answer" is "<answer>"
+
+    Examples:
+      | note          | stored | answer            |
+      | \\n  later \\t  | later  | Picked: pg. later |
+      | \\n \\t         |        | Picked: pg.       |
+
+  Scenario Outline: picks or a note beside a plain answer, or neither of them, is 400 and writes nothing
+    Given I raise an ask with body "{'question':'Which?','options':['pg','sqlite']}" as actor "claude@laptop"
+    And I note the rows of the asks, actors and events
+    When I answer the ask "A1" with body "<body>" as actor "refused@laptop"
+    Then the response status is 400
+    And the response path "next" is present
+    And the ask "A1" is "open" in the database
+    And the rows of the asks, actors and events are unchanged
+
+    Examples:
+      | body                                  |
+      | {'answer':'x','picks':['pg']}         |
+      | {'answer':'x','note':'y'}             |
+      | {'answer':null,'picks':['pg']}        |
+      | {'answer':'x','picks':null}           |
+      | {'answer':'','note':''}               |
+      | {'Answer':'x','Picks':[]}             |
+      | {}                                    |
+      | {'picks':[]}                          |
+      | {'picks':[],'note':'  '}              |
+      | {'note':'<<n*20001>>','picks':['pg']} |
+      | {'picks':['pg',null]}                 |
+
+  Scenario Outline: a pick the ask does not allow is 422 and changes nothing
+    Given I raise an ask with body "{'task':'aa-1','question':'Which?','options':['pg','sqlite']}" as actor "claude@laptop"
+    And I note the rows of the asks, actors and events
+    When I answer the ask "A1" with body "<body>" as actor "refused@laptop"
+    Then the response status is 422
+    And the problem detail contains "<detail>"
+    And the response path "next" is present
+    And the ask "A1" is "open" in the database
+    And the rows of the asks, actors and events are unchanged
+    And the actor "refused@laptop" has no row in actors
+    When I request the ask "A1" as actor "reader@laptop"
+    Then the response path "state" is "open"
+    And the response path "picks" is absent
+    And the response path "note" is absent
+    And the response path "answer" is absent
+
+    Examples:
+      | body                                      | detail        |
+      | {'picks':['mysql']}                       | not an option |
+      | {'picks':['pg','mysql'],'note':'or both'} | not an option |
+      | {'picks':['pg','sqlite']}                 | one pick      |
+
+  Scenario: an unknown pick for an answered ask is 409, before the pick is judged
+    Given I raise an ask with body "{'question':'Which?','options':['pg']}" as actor "claude@laptop"
+    And I answer the ask "A1" with body "{'picks':['pg']}" as actor "operator@laptop"
+    And I note the rows of the asks, actors and events
+    When I answer the ask "A1" with body "{'picks':['mysql']}" as actor "refused@laptop"
+    Then the response status is 409
+    And the response path "detail" is "cannot answer ask A1: it is answered"
+    And the response path "next" is present
+    And the rows of the asks, actors and events are unchanged
+
+  Scenario: a 422 sent with an Idempotency-Key is replayed as the same 422
+    Given I raise an ask with body "{'question':'Which?','options':['pg']}" as actor "claude@laptop"
+    When I send POST "/api/v1/asks/A1/answer" with body "{'picks':['mysql']}" as actor "operator@laptop" with the idempotency key "pick-1"
+    Then the response status is 422
+    And the response has no header "Idempotent-Replayed"
+    And the response path "next" is present
+    And I remember the response path "detail" as "detail"
+    And I remember the response path "next" as "next"
+    # Run again, the same request would now be a 409: only the stored answer is still a 422.
+    When I answer the ask "A1" with body "{'picks':['pg']}" as actor "operator@laptop"
+    Then the response status is 200
+    When I send POST "/api/v1/asks/A1/answer" with body "{'picks':['mysql']}" as actor "operator@laptop" with the idempotency key "pick-1"
+    Then the response status is 422
+    And the response header "Idempotent-Replayed" is "true"
+    And the response path "detail" is the remembered "detail"
+    And the response path "next" is the remembered "next"
+
   Scenario: an answer of 20000 characters is accepted
     Given I raise an ask with body "{'question':'Which?'}" as actor "claude@laptop"
     When I answer the ask "A1" with body "{'answer':'<<a*20000>>'}" as actor "operator@laptop"
@@ -390,6 +518,8 @@ Feature: Asks over HTTP
     And the response path "withdraw_reason" is "solved it myself"
     And the response path "withdrawn_at" is present
     And the response path "answer" is absent
+    And the response path "picks" is absent
+    And the response path "note" is absent
     And the ask "A1" is "withdrawn" in the database
     And exactly 1 ask_withdrawn event exists for the ask "A1"
     And the latest ask_withdrawn event of the ask "A1" is on the task "aa-1" and the initiative "aa"

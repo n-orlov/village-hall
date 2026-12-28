@@ -773,7 +773,7 @@ export interface paths {
         put?: never;
         /**
          * Answer an ask
-         * @description Moves an open ask to `answered` with the `answer` (1 to 20000 characters) and appends `ask_answered`. `channel` is `ui`, `api` or `relay`; left out it is `ui` for a browser session and `api` for a key. `on_behalf_of` is the handle of the person a relayed answer came from, allowed with channel `relay` only. An ask that is not open is 409 and the problem names its state. A refused request writes nothing.
+         * @description Moves an open ask to `answered` and appends `ask_answered`. The request holds either `answer`, or `picks` and/or `note`: a plain `answer` is stored as the note with no picks. The answer and the note are trimmed, then measured (at most 20000 characters each) and stored; a request with neither a pick nor a note is 400, as is the key `answer` sent beside the key `picks` or `note`, whatever their values. A pick matches a label of the ask exactly, a repeated label counts once and `picks` are kept in the order of the options. The answered ask holds `picks`, `note` and `answer`, its text form. `channel` is `ui`, `api` or `relay`; left out it is `ui` for a browser session and `api` for a key. `on_behalf_of` is the handle of the person a relayed answer came from, allowed with channel `relay` only. An ask that is not open is 409 and the problem names its state, before its picks are judged. A pick that is not an option, and two picks on an ask that is not `multi`, are 422. A refused request changes no ask, actor or event.
          */
         post: operations["answerAsk"];
         delete?: never;
@@ -2069,8 +2069,12 @@ export interface components {
             blocking: boolean;
             /** @enum {string} */
             state: "open" | "answered" | "withdrawn";
-            /** @description Absent until it is answered. */
+            /** @description Absent until it is answered. The text form of the answer: `Picked: A, B. <note>`, `Picked: A, B.` without a note, and the note alone without picks. It may be longer than 20000 characters. */
             answer?: string;
+            /** @description Absent until it is answered, then always present: the labels picked, in the order of the options, `[]` when none. */
+            picks?: string[];
+            /** @description Absent until it is answered, then always present: what the answer wrote beside its picks, or its plain `answer`; empty when it has none. */
+            note?: string;
             /** @description The handle of the actor that answered it. */
             answered_by?: string;
             /** @description The handle of the person a relayed answer came from. */
@@ -2143,10 +2147,14 @@ export interface components {
         AskRaised: components["schemas"]["Ask"] & {
             lease?: components["schemas"]["Lease"];
         };
-        /** @description The answer to an open ask. */
+        /** @description The answer to an open ask: either `answer`, or `picks` and/or `note`. It needs a pick or a text that is not blank. */
         AskAnswer: {
-            /** @description 1 to 20000 characters. */
-            answer: string;
+            /** @description A plain answer of at most 20000 characters, once trimmed. Not beside `picks` or `note`. */
+            answer?: string;
+            /** @description Labels of the ask's options, matched exactly. Two only on a `multi` ask. */
+            picks?: string[];
+            /** @description At most 20000 characters, once trimmed. */
+            note?: string;
             /**
              * @description Default ui for a browser session and api for a key.
              * @enum {string}
@@ -4112,7 +4120,15 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
-            422: components["responses"]["Unprocessable"];
+            /** @description One of two things, each with a `next`. The answer is not one the ask allows: a pick that is not an option, or two picks on an ask that is not `multi`; the ask stays open, and with an `Idempotency-Key` the refusal is stored and replayed. Or the `Idempotency-Key` was first used with a different request (a different method, path, query, actor or body): send a new key for a different request. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             503: components["responses"]["Unavailable"];
         };
     };

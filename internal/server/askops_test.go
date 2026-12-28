@@ -32,7 +32,7 @@ func TestAskWritesWithoutAPrincipalAre401(t *testing.T) {
 	o := askOps{asks: &asks.Store{}}
 	ctx := context.Background()
 	raise, _ := o.RaiseAsk(ctx, RaiseAskRequestObject{Body: &AskRaise{Question: "x"}})
-	answer, _ := o.AnswerAsk(ctx, AnswerAskRequestObject{Ref: "A1", Body: &AskAnswer{Answer: "x"}})
+	answer, _ := o.AnswerAsk(ctx, AnswerAskRequestObject{Ref: "A1", Body: &AskAnswer{Answer: new(string)}})
 	withdraw, _ := o.WithdrawAsk(ctx, WithdrawAskRequestObject{Ref: "A1"})
 	for name, got := range map[string]any{"raise": raise, "answer": answer, "withdraw": withdraw} {
 		if p, ok := got.(problemResponse); !ok || p.status != http.StatusUnauthorized {
@@ -50,6 +50,7 @@ func TestAskFailureMapsEachErrorToItsStatus(t *testing.T) {
 		"invalid":  {asks.InvalidError{Msg: "bad", Next: "fix it"}, http.StatusBadRequest},
 		"conflict": {asks.ConflictError{Msg: "no", Next: "later"}, http.StatusConflict},
 		"missing":  {errors.Join(asks.ErrNotFound), http.StatusNotFound},
+		"refused":  {asks.NotAllowedError{Msg: "no such option", Next: "pick one"}, http.StatusUnprocessableEntity},
 	} {
 		p, ok := askFailure(tc.err)
 		if !ok || p.status != tc.status {
