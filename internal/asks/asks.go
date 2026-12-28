@@ -22,9 +22,10 @@ const (
 
 // Errors a caller tells apart.
 var (
-	ErrInvalid  = errors.New("invalid ask")
-	ErrNotFound = errors.New("ask not found")
-	ErrConflict = errors.New("ask state conflict")
+	ErrInvalid    = errors.New("invalid ask")
+	ErrNotFound   = errors.New("ask not found")
+	ErrConflict   = errors.New("ask state conflict")
+	ErrNotAllowed = errors.New("answer not allowed by the ask")
 )
 
 // InvalidError is a field the request got wrong. It satisfies errors.Is(err,
@@ -47,6 +48,16 @@ func (e ConflictError) Error() string { return e.Msg }
 
 // Is makes errors.Is(err, ErrConflict) true for every ConflictError.
 func (e ConflictError) Is(target error) bool { return target == ErrConflict }
+
+// NotAllowedError is a well-formed answer the stored ask does not allow. It
+// satisfies errors.Is(err, ErrNotAllowed) and not ErrInvalid.
+type NotAllowedError struct{ Msg, Next string }
+
+// Error is the sentence to show the caller.
+func (e NotAllowedError) Error() string { return e.Msg }
+
+// Is makes errors.Is(err, ErrNotAllowed) true for every NotAllowedError.
+func (e NotAllowedError) Is(target error) bool { return target == ErrNotAllowed }
 
 func invalid(err error, next string) error {
 	if err == nil {

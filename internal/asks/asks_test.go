@@ -209,6 +209,11 @@ func TestRaiseRefusalsWriteNothing(t *testing.T) {
 		"eleven options":     {New{Question: "q", Choices: domain.LabelChoices(many)}, ErrInvalid},
 		"empty option":       {New{Question: "q", Choices: one("")}, ErrInvalid},
 		"long option":        {New{Question: "q", Choices: one(strings.Repeat("x", 81))}, ErrInvalid},
+		"two line option":    {New{Question: "q", Choices: one("a\nb")}, ErrInvalid},
+		"long description":   {New{Question: "q", Choices: []domain.Choice{{Label: "a", Description: strings.Repeat("x", 2001)}}}, ErrInvalid},
+		"same label trimmed": {New{Question: "q", Choices: domain.LabelChoices([]string{"a", " a "})}, ErrInvalid},
+		"two recommended":    {New{Question: "q", Choices: []domain.Choice{{Label: "a", Recommended: true}, {Label: "b", Recommended: true}}}, ErrInvalid},
+		"multi no options":   {New{Question: "q", Multi: true}, ErrInvalid},
 		"bad mode":           {New{Question: "q", Mode: "shout"}, ErrInvalid},
 		"bad lease action":   {New{Question: "q", LeaseAction: "pause"}, ErrInvalid},
 		"task and other ini": {New{Question: "q", Task: "aa-1", Initiative: "bb"}, ErrInvalid},
@@ -231,6 +236,111 @@ func TestRaiseRefusalsWriteNothing(t *testing.T) {
 		if (errors.As(err, &inv) && inv.Next == "") || (errors.As(err, &con) && con.Next == "") {
 			t.Errorf("%s: no next step in %v", name, err)
 		}
+	}
+}
+
+func TestRaiseStoresTrimmedLabelsAndSeveralRecommendedWithMulti(t *testing.T) {
+	e := newEnv(t)
+	k := e.raise(t, New{Question: "q", Multi: true,
+		Choices: []domain.Choice{{Label: " pg ", Recommended: true}, {Label: "sqlite\n", Recommended: true}}})
+	want := []domain.Choice{{Label: "pg", Recommended: true}, {Label: "sqlite", Recommended: true}}
+	if got, err := e.S.Get(ctx, k.Ref); err != nil || !reflect.DeepEqual(got.Choices, want) {
+		t.Errorf("choices = %+v, %v", got.Choices, err)
+	}
+}
+
+// An answer stores its picks in option order and its trimmed note, and answer
+// and the event's summary hold the text form.
+func TestAnswerStoresPicksNoteAndTextForm(t *testing.T) {
+	e := newEnv(t)
+	long := strings.Repeat("x", domain.MaxAnswer)
+	for name, c := range map[string]struct {
+		reply Reply
+		picks []string
+		note  string
+		text  string
+	}{
+		"plain":          {Reply{Answer: " pg \n"}, []string{}, "pg", "pg"},
+		"picks":          {Reply{Picks: []string{"sqlite", "pg", "sqlite"}}, []string{"pg", "sqlite"}, "", "Picked: pg, sqlite."},
+		"picks and note": {Reply{Picks: []string{"sqlite", "pg"}, Note: "  later  "}, []string{"pg", "sqlite"}, "later", "Picked: pg, sqlite. later"},
+		"blank note":     {Reply{Picks: []string{"pg"}, Note: " \n "}, []string{"pg"}, "", "Picked: pg."},
+		"note alone":     {Reply{Note: " neither "}, []string{}, "neither", "neither"},
+		"long note":      {Reply{Picks: []string{"pg"}, Note: long}, []string{"pg"}, long, "Picked: pg. " + long},
+	} {
+		k := e.raise(t, New{Question: "q", Choices: domain.LabelChoices([]string{"pg", "sqlite"}), Multi: true})
+		got, err := e.S.Answer(ctx, op, "key:x", k.Ref, c.reply)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		read, err := e.S.Get(ctx, k.Ref)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, k := range []Ask{got, read} {
+			if !reflect.DeepEqual(k.Picks, c.picks) || k.Note != c.note || k.Answer != c.text {
+				t.Errorf("%s: picks %q note %.40q answer %.60q", name, k.Picks, k.Note, k.Answer)
+			}
+		}
+		if typ, _, summary := e.lastEvent(t); typ != EventAnswered || summary != "ask "+k.Ref+" answered: "+c.text {
+			t.Errorf("%s: event %s %.60q", name, typ, summary)
+		}
+	}
+}
+
+// A pick that is no option and two picks on a single-choice ask are not allowed,
+// which is not an invalid request, and change nothing; a label is matched
+// exactly, padding included; an ask that is not open is a conflict first.
+func TestAnswerRefusesPicksTheAskDoesNotAllow(t *testing.T) {
+	e := newEnv(t)
+	open := e.raise(t, New{Question: "q", Choices: domain.LabelChoices([]string{"pg", "sqlite"})})
+	bare := e.raise(t, New{Question: "q"})
+	padded := e.raise(t, New{Question: "q", Choices: domain.LabelChoices([]string{"x"})})
+	// A label with spaces around it, as migration 00020 keeps one.
+	if _, err := e.S.Store.Writer().ExecContext(ctx,
+		`UPDATE asks SET options = '[{"label":" x ","description":"","recommended":false}]' WHERE n = 3`); err != nil {
+		t.Fatal(err)
+	}
+	done := e.raise(t, New{Question: "q"})
+	if _, err := e.S.Answer(ctx, op, "p", done.Ref, Reply{Answer: "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	stranger := audit.Actor{Handle: "new@host"}
+	for name, c := range map[string]struct {
+		ref   string
+		reply Reply
+		want  error
+		text  string
+	}{
+		"unknown pick":       {open.Ref, Reply{Picks: []string{"mysql"}}, ErrNotAllowed, "not an option"},
+		"unknown beside one": {open.Ref, Reply{Picks: []string{"pg", "mysql"}, Note: "n"}, ErrNotAllowed, "not an option"},
+		"two picks":          {open.Ref, Reply{Picks: []string{"pg", "sqlite"}}, ErrNotAllowed, "one pick"},
+		"no options":         {bare.Ref, Reply{Picks: []string{"pg"}}, ErrNotAllowed, "not an option"},
+		"unpadded":           {padded.Ref, Reply{Picks: []string{"x"}, Channel: "relay", OnBehalfOf: "sam@phone"}, ErrNotAllowed, "not an option"},
+		"answered first":     {done.Ref, Reply{Picks: []string{"mysql"}}, ErrConflict, "it is answered"},
+	} {
+		was, err := e.S.Get(ctx, c.ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := e.counts(t)
+		_, err = e.S.Answer(ctx, stranger, "key:y", c.ref, c.reply)
+		if !errors.Is(err, c.want) || errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), c.text) {
+			t.Errorf("%s: err = %v, want %v naming %q", name, err, c.want, c.text)
+		}
+		var no NotAllowedError
+		if errors.As(err, &no) && no.Next == "" {
+			t.Errorf("%s: no next step in %v", name, err)
+		}
+		if got := e.counts(t); got != before {
+			t.Errorf("%s: counts %v -> %v: a refusal wrote a row, event or actor", name, before, got)
+		}
+		if now, err := e.S.Get(ctx, c.ref); err != nil || !reflect.DeepEqual(now, was) {
+			t.Errorf("%s: the ask changed: %+v, %v", name, now, err)
+		}
+	}
+	got, err := e.S.Answer(ctx, op, "p", padded.Ref, Reply{Picks: []string{" x "}})
+	if err != nil || !reflect.DeepEqual(got.Picks, []string{" x "}) || got.Answer != "Picked:  x ." {
+		t.Errorf("the exact stored label: %q %q, %v", got.Picks, got.Answer, err)
 	}
 }
 
@@ -388,6 +498,11 @@ func TestAnswerRefusalsWriteNothing(t *testing.T) {
 		"unknown":         {"A99", Reply{Answer: "x"}, ErrNotFound, "A99"},
 		"empty":           {open.Ref, Reply{Answer: " "}, ErrInvalid, "answer"},
 		"long":            {open.Ref, Reply{Answer: strings.Repeat("x", 20001)}, ErrInvalid, "answer"},
+		"long note":       {open.Ref, Reply{Note: strings.Repeat("x", 20001)}, ErrInvalid, "note"},
+		"blank note":      {open.Ref, Reply{Note: " ", Picks: []string{}}, ErrInvalid, "pick"},
+		"answer and pick": {open.Ref, Reply{Answer: "x", Picks: []string{"x"}}, ErrInvalid, "either"},
+		"answer and note": {open.Ref, Reply{Answer: "x", Note: "x"}, ErrInvalid, "either"},
+		"invalid first":   {done.Ref, Reply{}, ErrInvalid, "pick"},
 		"bad channel":     {open.Ref, Reply{Answer: "x", Channel: "sms"}, ErrInvalid, "channel"},
 		"behalf no relay": {open.Ref, Reply{Answer: "x", Channel: "api", OnBehalfOf: "a@b"}, ErrInvalid, "on_behalf_of"},
 		"behalf default":  {open.Ref, Reply{Answer: "x", OnBehalfOf: "a@b"}, ErrInvalid, "on_behalf_of"},

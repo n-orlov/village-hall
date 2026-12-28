@@ -583,11 +583,29 @@ remaining labels back as a string list and drops descriptions, recommendations, 
 An ask read from the store carries its `Choices`, their labels as `Options`, `Multi`, `Picks` and `Note`. The API
 documents and requests carry the labels only (§6.6).
 
+**Rules of options and answers** (the pure parts in `internal/domain`). On a raise, an option's label is trimmed and is
+then 1 to 80 characters on one line, and its description is at most 2000 characters, empty by default. There are at
+most 10 options. Two labels equal once trimmed, two recommended options without `multi`, and `multi` with no options
+are invalid. These rules apply to new asks only; a label kept by `00020` stays as stored. An answer holds either a
+plain `answer`, or `picks` and/or a `note`. The plain answer and the note are trimmed, then measured (at most 20000
+characters) and stored; a plain answer is stored as the note with no picks, and an answer with neither a pick nor a
+note is invalid. A pick matches a stored label exactly and is not trimmed; a repeated label counts once; `picks` are
+stored in the order of the options. A pick that is not an option, and two picks on an ask that is not `multi`, are not
+allowed by the ask (`ErrNotAllowed`, told apart from an invalid request). An ask that is not open is a conflict before
+its picks are judged, and a refused answer changes no ask, actor or event.
+
+The **text form** of an answer is what `answer` holds and what the summary of `ask_answered` shows: `Picked: A, B.`
+for picks alone, `Picked: A, B. <note>` for picks and a note, and the note alone without picks. It may be longer than
+20000 characters. `picks` is authoritative: the text form is for reading, not for parsing. A NUL in a picked label (only
+an older option can hold one) reads U+FFFD in the text form, since Postgres text holds no NUL; `picks` keeps it.
+
+An ask rebuilt as open for a deadline (`Ask.AsOf`, §7.2) has no picks and no note, like the other fields of its end.
+
 **Store** (`internal/asks`). `Raise` takes a `task` (ref or ULID), an `initiative` (slug or ULID) or neither; the
 initiative of an ask on a task is the task's, and a task with a different initiative is invalid. A closed task or a
 closed initiative is a conflict; an unknown one is not found. The question is 1 to 200 characters on one line, the
-details at most 20000, the options at most 10 of 1 to 80, the mode `stop` (default) or `poll`. `Answer` takes an answer
-of 1 to 20000 characters and a channel, defaulting to `ui` for a session and `api` for a key; `on_behalf_of` (a handle)
+details at most 20000, the options by the rules above, the mode `stop` (default) or `poll`. `Answer` takes an answer
+(by the rules above) and a channel, defaulting to `ui` for a session and `api` for a key; `on_behalf_of` (a handle)
 is allowed with `relay` only. `Withdraw` takes an optional reason. Answering or withdrawing an ask that is not `open` is
 a conflict naming its state and changes no row, event or actor. `List` filters by `state` (`open` by default, `answered`,
 `withdrawn` or `all`), asker, task and initiative, ordered by `id`, with `limit` and an `after` cursor (`A<n>` or ULID).
@@ -1713,7 +1731,8 @@ is §7.2.
 
 - **`POST /api/v1/asks`**, body `{task?, initiative?, question, details?, options?, mode?, blocking?}`. `task` is a task
   ref or ULID and `initiative` a slug or ULID; both may be left out (a board-wide ask). `question` is 1 to 200
-  characters on one line, `details` at most 20000 characters, `options` at most 10 strings of 1 to 80 characters,
+  characters on one line, `details` at most 20000 characters, `options` at most 10 strings, each trimmed, 1 to 80 characters on one line and unlike
+  the others (§4.5),
   `mode` `stop` (the default) or `poll`, and `blocking` defaults to false. A missing body, a bad field, or a `task` and
   an `initiative` that disagree (the task does not belong to that initiative; the initiative of an ask on a task is
   the task's) is **400** with a `next`; an unknown task or initiative is **404**; a **closed** task or a closed

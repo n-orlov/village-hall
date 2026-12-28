@@ -35,7 +35,7 @@ type New struct {
 }
 
 // Normalize checks every field and returns the request with the mode defaulted,
-// the question trimmed and the choices non-nil.
+// the question and the choices' labels trimmed and the choices non-nil.
 func (n New) Normalize() (New, error) {
 	if n.Mode == "" {
 		n.Mode = domain.AskModeStop
@@ -43,13 +43,15 @@ func (n New) Normalize() (New, error) {
 	if n.LeaseAction == "" {
 		n.LeaseAction = domain.LeaseActionNone
 	}
+	choices, badChoices := domain.NormalizeChoices(n.Choices, n.Multi)
 	for _, c := range []struct {
 		err  error
 		next string
 	}{
 		{domain.ValidateQuestion(n.Question), "Send a question of 1 to 200 characters on one line, and put the rest in details."},
 		{domain.ValidateDescription(n.Details), "Shorten the details to at most 20000 characters."},
-		{domain.ValidateOptions(domain.ChoiceLabels(n.Choices)), "Send at most 10 options, each of 1 to 80 characters."},
+		{badChoices, "Send at most 10 options with different labels of 1 to 80 characters on one line and descriptions of at most 2000, " +
+			"one of them recommended at most unless multi is true, and multi only with options."},
 		{domain.ValidateAskMode(n.Mode), "Send mode stop or poll, or leave it out for stop."},
 		{domain.ValidateLeaseAction(n.LeaseAction), "Send lease_action none, keep or stop, or leave it out for none."},
 	} {
@@ -58,9 +60,7 @@ func (n New) Normalize() (New, error) {
 		}
 	}
 	n.Question = strings.TrimSpace(n.Question)
-	if n.Choices == nil {
-		n.Choices = []domain.Choice{}
-	}
+	n.Choices = choices
 	return n, nil
 }
 

@@ -3,6 +3,7 @@ package asks
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -11,17 +12,21 @@ import (
 	"github.com/n-orlov/village-hall/internal/store"
 )
 
-// Reply is the request to answer an ask. Channel "" is ui for a session (an
-// operator actor) and api for a key. OnBehalfOf is the handle of the person a
-// relayed answer came from, allowed with the relay channel only.
+// Reply is the request to answer an ask: a plain Answer, or Picks and a Note.
+// Channel "" is ui for a session (an operator actor) and api for a key.
+// OnBehalfOf is the handle of the person a relayed answer came from, allowed
+// with the relay channel only.
 type Reply struct {
 	Answer     string
+	Picks      []string
+	Note       string
 	Channel    string
 	OnBehalfOf string
 }
 
 // Normalize checks the reply against the actor answering and returns it with the
-// answer trimmed and the channel defaulted.
+// channel defaulted and its text trimmed in Note, a plain Answer included, which
+// is left empty. The picks are judged against the ask by Answer.
 func (r Reply) Normalize(actor audit.Actor) (Reply, error) {
 	if r.Channel == "" {
 		r.Channel = domain.ChannelAPI
@@ -30,24 +35,27 @@ func (r Reply) Normalize(actor audit.Actor) (Reply, error) {
 		}
 	}
 	r.OnBehalfOf = strings.TrimSpace(r.OnBehalfOf)
+	note, badText := domain.AnswerNote(r.Answer, r.Picks, r.Note)
 	switch {
-	case domain.ValidateAnswer(r.Answer) != nil:
-		return Reply{}, invalid(domain.ValidateAnswer(r.Answer), "Send an answer of 1 to 20000 characters.")
+	case badText != nil:
+		return Reply{}, invalid(badText, "Send either answer, or picks and/or note, with a text of at most 20000 characters.")
 	case domain.ValidateChannel(r.Channel) != nil:
 		return Reply{}, invalid(domain.ValidateChannel(r.Channel), "Send channel ui, api or relay, or leave it out.")
 	case r.OnBehalfOf != "" && r.Channel != domain.ChannelRelay:
 		return Reply{}, InvalidError{Msg: "on_behalf_of is allowed with channel relay only",
 			Next: "Send channel relay with on_behalf_of, or leave on_behalf_of out."}
 	}
-	r.Answer = strings.TrimSpace(r.Answer)
+	r.Answer, r.Note = "", note
 	return r, nil
 }
 
-// Answer moves the open ask ref names to answered, recording the answer, the
+// Answer moves the open ask ref names to answered, recording the picks, the
+// note, the answer's text form (domain.AnswerText), the
 // channel and who answered (and for whom, on a relay), and appends an
 // ask_answered event, in one transaction. It returns ErrInvalid for a reply
-// that is wrong, ErrNotFound for an unknown ask and ErrConflict, naming its
-// state, for an ask that is not open, and writes no row, event or actor then.
+// that is wrong, ErrNotFound for an unknown ask, ErrConflict, naming its
+// state, for an ask that is not open and then ErrNotAllowed for picks the ask
+// does not allow, and writes no row, event or actor then.
 func (s Store) Answer(ctx context.Context, actor audit.Actor, principal, ref string, in Reply) (Ask, error) {
 	in, err := in.Normalize(actor)
 	if err != nil {
@@ -67,16 +75,19 @@ func (s Store) answer(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	if err != nil {
 		return Ask{}, err
 	}
+	picks, text, err := in.judge(cur)
+	if err != nil {
+		return Ask{}, err
+	}
 	now := s.now()
 	d := s.Store.Dialect()
 	actorID, onBehalf, err := audit.UpsertActorAndBehalf(ctx, tx, d, actor, in.OnBehalfOf, now)
 	if err != nil {
 		return Ask{}, err
 	}
-	// A plain answer is a note with no picks (SPEC 4.5).
 	res, err := tx.ExecContext(ctx, d.Rebind(`UPDATE asks SET state = 'answered', answer = ?, picks = ?, note = ?, answered_by = ?,
 		on_behalf_of = ?, channel = ?, answered_at = ? WHERE id = ? AND state = 'open'`),
-		in.Answer, "[]", in.Answer, actorID, nullable(onBehalf), in.Channel, store.EncodeTime(now), cur.ID)
+		text, picks, in.Note, actorID, nullable(onBehalf), in.Channel, store.EncodeTime(now), cur.ID)
 	if err != nil {
 		return Ask{}, fmt.Errorf("answer ask: %w", err)
 	}
@@ -85,12 +96,28 @@ func (s Store) answer(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	}
 	err = audit.AppendAs(ctx, tx, d, actorID, now, audit.Event{
 		Principal: principal, OnBehalfOfID: onBehalf, Type: EventAnswered, InitiativeID: cur.InitiativeID, TaskID: cur.TaskID, RefID: cur.ID,
-		Summary: eventSummary(cur, "answered", in.Answer), Data: answeredData(cur, in),
+		Summary: eventSummary(cur, "answered", text), Data: answeredData(cur, in),
 	})
 	if err != nil {
 		return Ask{}, err
 	}
 	return s.find(ctx, tx, cur.ID)
+}
+
+// judge holds the reply to what the open ask cur offers, and returns what the
+// answer stores: the picks as a JSON list of labels in option order and the text
+// form. It returns a NotAllowedError for picks cur does not allow.
+func (r Reply) judge(cur Ask) (picks, text string, err error) {
+	labels, err := domain.PickedLabels(cur.Choices, cur.Multi, r.Picks)
+	if err != nil {
+		return "", "", NotAllowedError{Msg: "cannot answer ask " + cur.Ref + ": " + err.Error(),
+			Next: "Pick labels of the ask's options, copied exactly and one only unless multi is true, or send a note without picks."}
+	}
+	stored, err := json.Marshal(labels)
+	if err != nil {
+		return "", "", fmt.Errorf("encode picks: %w", err)
+	}
+	return string(stored), domain.AnswerText(labels, r.Note), nil
 }
 
 // Withdraw moves the open ask ref names to withdrawn, with an optional reason of
