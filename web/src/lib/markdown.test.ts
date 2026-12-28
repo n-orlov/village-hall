@@ -322,6 +322,40 @@ describe('bare URLs', () => {
     expect(renderInline('[http://a.com](javascript:x)')).toBe('http://a.com');
     expect(renderInline('http://e.com`c`')).toBe(`${linked('http://e.com')}<code>c</code>`);
   });
+  it.each(['*', '**', '~~', '[', '[x](', '`` ', '``` ', '', ''])('stay code in a code span after a stray %s', (mark) => {
+    const code = '<code>a * ** ~~ ](/x) http://e.com</code>';
+    const span = '`a * ** ~~ ](/x) http://e.com`';
+    expect(renderInline(`${mark}a ${span}`)).toBe(`${mark}a ${code}`);
+    expect(renderInline(`${mark}${span} b`)).toBe(`${mark}${code} b`);
+  });
+  it('stay code in a code span inside other markup that the code holds the marks of', () => {
+    const code = '<code>* ** ~~ ] ) http://e.com</code>';
+    const span = '`* ** ~~ ] ) http://e.com`';
+    expect(renderInline(`*a ${span} b*`)).toBe(`<em>a ${code} b</em>`);
+    expect(renderInline(`**${span}**`)).toBe(`<strong>${code}</strong>`);
+    expect(renderInline(`~~${span}~~`)).toBe(`<del>${code}</del>`);
+    expect(renderInline(`[a ${span}](/x)`)).toBe(linked('/x', `a ${code}`));
+    expect(renderInline('[a](`http://e.com`)')).toBe('[a](<code>http://e.com</code>)');
+    expect(renderInline('[a](/x`http://e.com`)')).toBe('[a](/x<code>http://e.com</code>)');
+    expect(renderInline('http://a.com`http://e.com`')).toBe(`${linked('http://a.com')}<code>http://e.com</code>`);
+  });
+  it.each(['*', '**', '~~'])('stay the text or target of an explicit link that holds %s after a stray one', (mark) => {
+    const url = `http://b.com/${mark}c`;
+    expect(renderInline(`${mark}a [b ${mark} http://a.com](${url})`)).toBe(`${mark}a ${linked(url, `b ${mark} http://a.com`)}`);
+    expect(renderInline(`${mark}a [http://a.com](${url})${mark}`)).toContain(`a ${linked(url, 'http://a.com')}</`);
+  });
+  it('stay code between longer runs of backticks, which hold shorter ones', () => {
+    expect(renderInline('``http://e.com``')).toBe('<code>http://e.com</code>');
+    expect(renderInline('``a ` http://e.com``')).toBe('<code>a ` http://e.com</code>');
+    expect(renderInline('*a ```b `` * http://e.com``` c')).toBe('*a <code>b `` * http://e.com</code> c');
+    expect(renderInline('`a `` http://e.com`')).toBe('<code>a `` http://e.com</code>');
+  });
+  it('link after backticks that never close', () => {
+    expect(renderInline('`` a ` http://e.com')).toBe(`\`\` a \` ${linked('http://e.com')}`);
+  });
+  it('end where an explicit link starts', () => {
+    expect(renderInline('http://a.com[b](/c)')).toBe(`${linked('http://a.com')}${linked('/c', 'b')}`);
+  });
   it('leave trailing punctuation, a quote and an unbalanced ) outside the link', () => {
     const a = linked('http://e.com/a');
     for (const tail of ['.', ',', ';', ':', '!', '?', ')', '...', '?!', ').', '),']) {
@@ -388,5 +422,10 @@ describe('large runs of inline marks', () => {
   });
   it('renders 20000 opening brackets', () => {
     expect(renderMarkdown('['.repeat(20000))).toBe(`<p>${'['.repeat(20000)}</p>`);
+  });  it('renders 20000 characters of backtick runs that never close, and of code spans', () => {
+    // 199 runs, each of its own length.
+    const runs = Array.from({ length: 199 }, (_, i) => '`'.repeat(i + 1)).join('a');
+    expect(renderInline(runs)).toBe(runs);
+    expect(count(renderInline('`a` '.repeat(5000)), '<code>')).toBe(5000);
   });
 });

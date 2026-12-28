@@ -3391,7 +3391,11 @@ levels down), tables, lists, task items, quotes, fenced code, inline code, bold,
 breaks are the only markup.
 `~~x~~` is struck through when the marks touch their text; an unclosed `~~` and a run of tildes are text. A bare
 `http://` or `https://` URL is a link like an explicit one, except in code and in an explicit link's label; a trailing
-`.`, `,`, `;`, `:`, `!`, `?`, quote or `)` that closes no `(` of the URL stays outside it. A newline inside a paragraph,
+`.`, `,`, `;`, `:`, `!`, `?`, quote or `)` that closes no `(` of the URL stays outside it.
+Inline code runs from a run of backticks to the next run of the same length on its line; a run that never closes is text.
+Code binds first and explicit links second, so a `*`, `~~` or bracket around or inside inline code never splits it, nor
+does a `*` or `~~` split a link, and their URLs are never linked apart from them.
+A newline inside a paragraph,
 list item or quote breaks the line; two trailing spaces or a trailing backslash on such a line are not shown.
 A table is a header row, a delimiter row (`---`, `:--`, `:-:`, `--:`: left, centre, right) with the header's number of
 cells and a `|`, and body rows up to a blank line or another block; the outer pipes are optional, `\|` is a pipe inside

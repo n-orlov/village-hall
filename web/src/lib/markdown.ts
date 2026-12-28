@@ -60,26 +60,52 @@ function bareUrl(match: string, inLink: boolean): string {
   return anchor(url, escapeHtml(url)) + escapeHtml(match.slice(url.length));
 }
 
-// One alternative per inline construct; the capture groups tell which one matched. Strikethrough marks touch their
+// Code spans bind first and explicit links second, so a `*` or `~~` around or inside one never splits it, and a URL
+// inside one never becomes a link of its own. Both are found before the other constructs and hidden from them: in the
+// line's shape, a string of the same length, a code span is CODE_MARK and fill, and a link is LINK_MARK and fill.
+// A run of backticks closes at the next run of the same length; one that never closes is text.
+const CODE = /(?<!`)(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g;
+const TICKS = /^`+|`+$/g;
+const LINK = /\[[^\]]+\]\([^)\s-]+\)/g;
+const CODE_MARK = '';
+const LINK_MARK = '';
+const FILL = '';
+const RESERVED = /[-]/g;
+
+const hidden = (mark: string) => (m: string) => mark + FILL.repeat(m.length - 1);
+
+// One alternative per construct of a shape; the capture groups tell which one matched. Strikethrough marks touch their
 // text, so a run of tildes is text.
 const INLINE =
-  /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|\*(.+?)\*|~~(?![~\s])(.+?)(?<![~\s])~~|(?<![a-z0-9])(https?:\/\/[^\s<>`]+)/gi;
+  /(+)|(+)|(\*\*).+?\*\*|(\*).+?\*|(~~)(?![~\s]).+?(?<![~\s])~~|(?<![a-z0-9])https?:\/\/[^\s<>`-]+/gi;
 
-function inlineToken(m: RegExpExecArray, inLink: boolean): string {
-  if (m[1] !== undefined) return `<code>${escapeHtml(m[1])}</code>`;
-  if (m[2] !== undefined) return link(m[2], m[3]);
-  if (m[4] !== undefined) return `<strong>${inline(m[4], inLink)}</strong>`;
-  if (m[5] !== undefined) return `<em>${inline(m[5], inLink)}</em>`;
-  if (m[6] !== undefined) return `<del>${inline(m[6], inLink)}</del>`;
-  return bareUrl(m[7], inLink);
+function linkToken(source: string, withoutCode: string): string {
+  // The label holds no `]` but in code, so the first one outside code ends it.
+  const close = withoutCode.indexOf(']');
+  return link(source.slice(1, close), source.slice(close + 2, -1));
+}
+
+/** The HTML of one match in a shape: `source` is the text that it stands for, `withoutCode` that with its code hidden. */
+function inlineToken(m: RegExpExecArray, source: string, withoutCode: string, inLink: boolean): string {
+  if (m[1] !== undefined) return `<code>${escapeHtml(source.replace(TICKS, ''))}</code>`;
+  if (m[2] !== undefined) return linkToken(source, withoutCode);
+  if (m[3] !== undefined) return `<strong>${inline(source.slice(2, -2), inLink)}</strong>`;
+  if (m[4] !== undefined) return `<em>${inline(source.slice(1, -1), inLink)}</em>`;
+  if (m[5] !== undefined) return `<del>${inline(source.slice(2, -2), inLink)}</del>`;
+  return bareUrl(source, inLink);
 }
 
 function inline(text: string, inLink: boolean): string {
+  // The shape only says where things are; what is shown is always cut from `text` itself.
+  const withoutCode = text.replace(RESERVED, '�').replace(CODE, hidden(CODE_MARK));
+  const shape = withoutCode.replace(LINK, hidden(LINK_MARK));
   let out = '';
   let last = 0;
-  for (const m of text.matchAll(INLINE)) {
-    out += escapeHtml(text.slice(last, m.index)) + inlineToken(m as RegExpExecArray, inLink);
-    last = m.index + m[0].length;
+  for (const m of shape.matchAll(INLINE)) {
+    const end = m.index + m[0].length;
+    const token = inlineToken(m as RegExpExecArray, text.slice(m.index, end), withoutCode.slice(m.index, end), inLink);
+    out += escapeHtml(text.slice(last, m.index)) + token;
+    last = end;
   }
   return out + escapeHtml(text.slice(last));
 }
