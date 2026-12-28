@@ -553,11 +553,14 @@ is `L<n>`, `data.task` the task's ref). The rules, with the pure parts in `inter
 | actor_id | fk | asker |
 | question | text | one line |
 | details | text | Markdown, optional |
-| options | json text | optional list of suggested answers |
+| options | json text | optional suggested answers: a list of choices `{label, description, recommended}` in the asker's order (migration `00020_structured_asks`); the description is Markdown, empty by default |
+| multi | bool | whether an answer may pick several options; false by default (`00020_structured_asks`) |
 | mode | `stop` \| `poll` | |
 | blocking | bool | |
 | state | `open` \| `answered` \| `withdrawn` | |
 | answer | text | |
+| picks | json text | the labels an answer picked, `[]` when none (`00020_structured_asks`) |
+| note | text, nullable | what an answer wrote beside its picks; a plain `answer` is stored here too, with no picks (`00020_structured_asks`); null while the ask is not answered |
 | answered_by, on_behalf_of | fk actor | |
 | channel | `ui` \| `api` \| `relay` | relay = recorded by the agent from a direct reply |
 | created_at, answered_at | | |
@@ -568,8 +571,17 @@ is `L<n>`, `data.task` the task's ref). The rules, with the pure parts in `inter
 
 An ask's short ref is `A<n>`: `n` is the table's auto-incrementing key (`domain.FormatAskRef`; read back by
 `domain.ParseAskRef` with `A` in either case and a positive `n`). Every read takes `A<n>` or the ULID, in either letter
-case. Timestamps are UTC milliseconds (`BIGINT`), `options` is a JSON text list (`[]` when none) and `blocking` is a
-boolean (`BOOLEAN` on Postgres, 0 or 1 on SQLite). Indexes: `asks(state, created_at)`, `asks(task_id)`, `asks(actor_id)`.
+case. Timestamps are UTC milliseconds (`BIGINT`), `options` and `picks` are JSON text lists (`[]` when none) and `blocking` and
+`multi` are booleans (`BOOLEAN` on Postgres, 0 or 1 on SQLite). Indexes: `asks(state, created_at)`, `asks(task_id)`, `asks(actor_id)`.
+
+**Migration `00020_structured_asks`** (one file per dialect). Up turns each string of `options` into a choice with that
+label, an empty description and no recommendation, sets `multi` false, and gives an already answered ask no picks and
+its `answer` as its `note`; `answer` does not change. A label is carried over exactly as stored, padded, multi-line or
+holding a NUL byte; of exactly equal labels in one ask only the first stays, and the order is kept. Down puts the
+remaining labels back as a string list and drops descriptions, recommendations, `multi`, `picks` and `note`.
+
+An ask read from the store carries its `Choices`, their labels as `Options`, `Multi`, `Picks` and `Note`. The API
+documents and requests carry the labels only (§6.6).
 
 **Store** (`internal/asks`). `Raise` takes a `task` (ref or ULID), an `initiative` (slug or ULID) or neither; the
 initiative of an ask on a task is the task's, and a task with a different initiative is invalid. A closed task or a
@@ -760,7 +772,7 @@ and is indexed on `expires_at` for that sweep.
 Phase 0 creates `actors`, `initiatives`, `initiative_tags`, `events`, `api_keys` and `sessions`; Phase 1 adds
 `tasks` and `task_deps` (migration `00003_tasks`, which also adds `initiatives.next_task_seq`) and `leases` and
 `lease_resources` (migration `00004_leases`, §4.4); Phase 2 adds `asks` (`00005_asks`, §4.5) and `notes` and
-`cursors` (`00006_notes`, §4.7, §4.8), `00007_ask_ended_at` adds `asks.ended_at` and `00008_ask_end_commit` adds `asks.end_commit_ns`; Phase 3 adds `notifications` (`00009_notifications`, §4.11); Phase 4 adds `idempotency_keys` (`00010_idempotency`, §4.12) and `00011_notes_concern_indexes` (indexes only, §4.10); Phase 5 drops the one-operator index (`00012_many_operators`, §4.1) and adds key owner and origin (`00013_key_owner_and_origin`, above) and a task's own tags (`00014_task_tags`, §4.3), an index of a task's leases by state (`00015_lease_task_state_index`, §4.4), and the indexes the hot reads need (`00016_hot_read_indexes`, §4.10), and the notice flag of a lease (`00017_lease_notice`, §4.4), and the index of the notes by creation time (`00018_notes_created_at_index`, §4.10), and the backlog rank of a task with its index (`00019_task_backlog_rank`, §4.3). The other tables of this section arrive with the phases that use them. Migrations are additive and forward-only, and rows written before
+`cursors` (`00006_notes`, §4.7, §4.8), `00007_ask_ended_at` adds `asks.ended_at` and `00008_ask_end_commit` adds `asks.end_commit_ns`; Phase 3 adds `notifications` (`00009_notifications`, §4.11); Phase 4 adds `idempotency_keys` (`00010_idempotency`, §4.12) and `00011_notes_concern_indexes` (indexes only, §4.10); Phase 5 drops the one-operator index (`00012_many_operators`, §4.1) and adds key owner and origin (`00013_key_owner_and_origin`, above) and a task's own tags (`00014_task_tags`, §4.3), an index of a task's leases by state (`00015_lease_task_state_index`, §4.4), and the indexes the hot reads need (`00016_hot_read_indexes`, §4.10), and the notice flag of a lease (`00017_lease_notice`, §4.4), and the index of the notes by creation time (`00018_notes_created_at_index`, §4.10), and the backlog rank of a task with its index (`00019_task_backlog_rank`, §4.3), and the choices, `multi`, picks and note of an ask (`00020_structured_asks`, §4.5). The other tables of this section arrive with the phases that use them. Migrations are additive and forward-only, except that `00020_structured_asks` rewrites `asks.options` into choices (§4.5), and rows written before
 an upgrade survive it. `events.task_id` is a plain nullable column with no foreign key. The indexes `events(task_id, id)` and `events(initiative_id, id)` exist, as does
 `initiative_tags(tag)`.
 
@@ -4601,6 +4613,8 @@ In the pipeline each `e2e` shard's Playwright worker count is the plan's (`ci/sh
 Each Playwright worker starts a board server of its own before its first test (`e2e/fixtures.ts`, worker-scoped fixtures over `e2e/worker-server.ts`): its own port (`freePort` draws it from outside the kernel's ephemeral range, never a port Chromium refuses to open, checks it free and claims it so no other worker draws it, because a `listen(0)` port is free only until its probe closes and an outgoing connection can take it before `e2e/serve.sh` binds it; `e2e/worker-port.spec.ts` asserts the drawn port lies outside `/proc/sys/net/ipv4/ip_local_port_range`), work directory, SQLite store and API key, so what one worker's specs seed is never seen by another's, and `e2e/store.ts` writes to the calling worker's store. Every `e2e/*.spec.ts` takes `test` from `fixtures.ts`, never from `@playwright/test` (`ci/suitecheck` fails otherwise), and `e2e/worker-isolation.spec.ts`, in a project of its own that every other project depends on, asserts that a task seeded through one worker's API is absent from the other's.
 
 `features/task_backlog_rank_upgrade.feature` starts from a database written at schema version 18 holding aa-1, aa-2 and aa-3, runs `vh admin migrate`, serves it, and requires `GET /api/v1/tasks` to answer `backlog_rank` 1024, 2048 and 3072 (`@empty-database`, both legs).
+
+`features/structured_asks_upgrade.feature` starts from a database written at schema version 19 holding asks with string options (one with a repeated, a padded and a multi-line option, one answered), runs `vh admin migrate`, serves it, and requires `GET /api/v1/asks?state=all` to answer each ask's labels exactly, the first of equal ones only, and the answer unchanged (`@empty-database`, both legs). `TestMigration00020StructuredAsks` (`internal/store`) runs `00020` up and down on both databases (§4.5).
 
 `e2e/backlog.spec.ts` covers the Backlog view (§11, The Backlog view): the grouping in rank order with the slug links and counts, the tasks that are not drawn, the live refresh within 5 s with no skeleton, the card layout at phone (390x844) and desktop (1440x900), the Show not ready and Show watch toggles with their chips, the filter saved across a nav round trip, the tile (title button, hint, own tags, age), the dialog's history entry and Back, Copy vh start, and the empty state.
 

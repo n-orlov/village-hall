@@ -73,9 +73,10 @@ func (s Store) answer(ctx context.Context, tx *sql.Tx, actor audit.Actor, princi
 	if err != nil {
 		return Ask{}, err
 	}
-	res, err := tx.ExecContext(ctx, d.Rebind(`UPDATE asks SET state = 'answered', answer = ?, answered_by = ?, on_behalf_of = ?,
-		channel = ?, answered_at = ? WHERE id = ? AND state = 'open'`),
-		in.Answer, actorID, nullable(onBehalf), in.Channel, store.EncodeTime(now), cur.ID)
+	// A plain answer is a note with no picks (SPEC 4.5).
+	res, err := tx.ExecContext(ctx, d.Rebind(`UPDATE asks SET state = 'answered', answer = ?, picks = ?, note = ?, answered_by = ?,
+		on_behalf_of = ?, channel = ?, answered_at = ? WHERE id = ? AND state = 'open'`),
+		in.Answer, "[]", in.Answer, actorID, nullable(onBehalf), in.Channel, store.EncodeTime(now), cur.ID)
 	if err != nil {
 		return Ask{}, fmt.Errorf("answer ask: %w", err)
 	}

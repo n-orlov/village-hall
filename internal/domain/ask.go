@@ -82,6 +82,34 @@ func ValidateOptions(options []string) error {
 	return nil
 }
 
+// Choice is one option of an ask (SPEC 4.5): a short label, an optional
+// Markdown description and whether the asker recommends it. The field order is
+// the stored form: migration 00020's Down expects the label first.
+type Choice struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Recommended bool   `json:"recommended"`
+}
+
+// LabelChoices is the choices of plain string options: each label with no
+// description and no recommendation, never nil.
+func LabelChoices(labels []string) []Choice {
+	out := make([]Choice, len(labels))
+	for i, l := range labels {
+		out[i] = Choice{Label: l}
+	}
+	return out
+}
+
+// ChoiceLabels is the labels of choices in their order, never nil.
+func ChoiceLabels(choices []Choice) []string {
+	out := make([]string, len(choices))
+	for i, c := range choices {
+		out[i] = c.Label
+	}
+	return out
+}
+
 // ValidateAskMode returns nil for stop or poll.
 func ValidateAskMode(mode string) error {
 	if mode != AskModeStop && mode != AskModePoll {

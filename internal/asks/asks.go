@@ -59,7 +59,10 @@ func invalid(err error, next string) error {
 // initiative's slug, both empty when the ask has none; the people are actor
 // handles, empty when unset. Answer, AnsweredBy, OnBehalfOf and Channel are set
 // once the ask is answered, WithdrawnAt and WithdrawReason once it is
-// withdrawn. PollSeenAt is when a long poll on the ask last held or returned.
+// withdrawn. Choices are the options with their descriptions and
+// recommendations, Options their labels in the same order and Multi whether
+// several may be picked. Picks and Note are what an answer picked and wrote,
+// empty while the ask is not answered. PollSeenAt is when a long poll on the ask last held or returned.
 // EndedAt is the clock read just after the transaction that answered or
 // withdrew the ask committed (stampEnd): nil while it is open, and for an end
 // whose stamp was never written. EndCommitAt is the real clock read after that
@@ -80,6 +83,10 @@ type Ask struct {
 	Question       string
 	Details        string
 	Options        []string
+	Choices        []domain.Choice
+	Multi          bool
+	Picks          []string
+	Note           string
 	Mode           string
 	Blocking       bool
 	State          string
@@ -123,7 +130,8 @@ func (s Store) now() time.Time {
 
 const selectAsk = `SELECT k.n, k.id, k.task_id, ti.slug, t.seq, k.initiative_id, i.slug, a.handle, k.actor_id,
 	k.question, k.details, k.options, k.mode, k.blocking, k.state, k.answer, ab.handle, ob.handle, k.channel,
-	k.created_at, k.answered_at, k.withdrawn_at, k.withdraw_reason, k.poll_seen_at, k.ended_at, k.end_commit_ns
+	k.created_at, k.answered_at, k.withdrawn_at, k.withdraw_reason, k.poll_seen_at, k.ended_at, k.end_commit_ns,
+	k.multi, k.picks, k.note
 	FROM asks k JOIN actors a ON a.id = k.actor_id
 	LEFT JOIN tasks t ON t.id = k.task_id LEFT JOIN initiatives ti ON ti.id = t.initiative_id
 	LEFT JOIN initiatives i ON i.id = k.initiative_id
@@ -142,14 +150,15 @@ func scan(r rowScanner) (Ask, error) {
 		k                                          Ask
 		taskID, taskSlug, iniID, iniSlug           sql.NullString
 		seq                                        sql.NullInt64
-		options                                    string
+		options, picks                             string
 		answer, answeredBy, onBehalf, channel, why sql.NullString
+		note                                       sql.NullString
 		created                                    int64
 		answered, withdrawn, polled, ended, commit sql.NullInt64
 	)
 	err := r.Scan(&k.N, &k.ID, &taskID, &taskSlug, &seq, &iniID, &iniSlug, &k.Actor, &k.ActorID,
 		&k.Question, &k.Details, &options, &k.Mode, &k.Blocking, &k.State, &answer, &answeredBy, &onBehalf, &channel,
-		&created, &answered, &withdrawn, &why, &polled, &ended, &commit)
+		&created, &answered, &withdrawn, &why, &polled, &ended, &commit, &k.Multi, &picks, &note)
 	if err != nil {
 		return Ask{}, err
 	}
@@ -158,10 +167,10 @@ func scan(r rowScanner) (Ask, error) {
 	if taskID.Valid {
 		k.Task = domain.FormatTaskRef(taskSlug.String, int(seq.Int64))
 	}
-	k.Options = []string{}
-	if err := json.Unmarshal([]byte(options), &k.Options); err != nil {
-		return Ask{}, fmt.Errorf("read options: %w", err)
+	if err := k.readLists(options, picks); err != nil {
+		return Ask{}, err
 	}
+	k.Note = note.String
 	k.Answer, k.AnsweredBy, k.OnBehalfOf, k.Channel, k.WithdrawReason = answer.String, answeredBy.String, onBehalf.String, channel.String, why.String
 	k.CreatedAt = store.DecodeTime(created)
 	k.AnsweredAt, k.WithdrawnAt, k.PollSeenAt, k.EndedAt = timePtr(answered), timePtr(withdrawn), timePtr(polled), timePtr(ended)
@@ -170,6 +179,20 @@ func scan(r rowScanner) (Ask, error) {
 		k.EndCommitAt = &at
 	}
 	return k, nil
+}
+
+// readLists decodes the stored choices and picks into k, both never nil, and
+// takes k's Options from the choices' labels.
+func (k *Ask) readLists(options, picks string) error {
+	k.Choices, k.Picks = []domain.Choice{}, []string{}
+	if err := json.Unmarshal([]byte(options), &k.Choices); err != nil {
+		return fmt.Errorf("read options: %w", err)
+	}
+	if err := json.Unmarshal([]byte(picks), &k.Picks); err != nil {
+		return fmt.Errorf("read picks: %w", err)
+	}
+	k.Options = domain.ChoiceLabels(k.Choices)
+	return nil
 }
 
 func timePtr(n sql.NullInt64) *time.Time {

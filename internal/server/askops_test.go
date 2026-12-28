@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/n-orlov/village-hall/internal/asks"
+	"github.com/n-orlov/village-hall/internal/domain"
 )
 
 func TestAskOperationsAnswer503WithoutAStore(t *testing.T) {
@@ -70,27 +72,13 @@ func TestAskRequestCarriesEveryFieldAndDefaultsTheRest(t *testing.T) {
 	mode, blocking, options, details := AskRaiseMode("poll"), true, []string{"a", "b"}, "d"
 	task, ini := "aa-1", "aa"
 	got := askRequest(&AskRaise{Task: &task, Initiative: &ini, Question: "q", Details: &details, Options: &options, Mode: &mode, Blocking: &blocking})
-	want := asks.New{Task: "aa-1", Initiative: "aa", Question: "q", Details: "d", Options: []string{"a", "b"}, Mode: "poll", Blocking: true}
-	if !equalNew(got, want) {
+	want := asks.New{Task: "aa-1", Initiative: "aa", Question: "q", Details: "d", Choices: []domain.Choice{{Label: "a"}, {Label: "b"}}, Mode: "poll", Blocking: true}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}
-	if bare := askRequest(&AskRaise{Question: "q"}); bare.Mode != "" || bare.Blocking || bare.Options != nil {
+	if bare := askRequest(&AskRaise{Question: "q"}); bare.Mode != "" || bare.Blocking || bare.Choices != nil {
 		t.Errorf("bare request = %+v, want the defaults left to the store", bare)
 	}
-}
-
-func equalNew(a, b asks.New) bool {
-	if len(a.Options) != len(b.Options) {
-		return false
-	}
-	for i := range a.Options {
-		if a.Options[i] != b.Options[i] {
-			return false
-		}
-	}
-	a.Options, b.Options = nil, nil
-	return a.Task == b.Task && a.Initiative == b.Initiative && a.Question == b.Question && a.Details == b.Details &&
-		a.Mode == b.Mode && a.Blocking == b.Blocking
 }
 
 func TestAnAskDocumentOmitsWhatIsUnsetAndListsNoOptionsAsEmpty(t *testing.T) {

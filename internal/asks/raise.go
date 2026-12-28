@@ -24,16 +24,18 @@ type New struct {
 	Initiative string
 	Question   string
 	Details    string
-	Options    []string
-	Mode       string
-	Blocking   bool
+	// Choices are the options and Multi lets an answer pick several of them.
+	Choices  []domain.Choice
+	Multi    bool
+	Mode     string
+	Blocking bool
 	// LeaseAction is what the raise does to the asker's live lease on the task:
 	// none (the default), keep or stop. Only checkin.Store.Block acts on stop.
 	LeaseAction string
 }
 
 // Normalize checks every field and returns the request with the mode defaulted,
-// the question trimmed and the options non-nil.
+// the question trimmed and the choices non-nil.
 func (n New) Normalize() (New, error) {
 	if n.Mode == "" {
 		n.Mode = domain.AskModeStop
@@ -47,7 +49,7 @@ func (n New) Normalize() (New, error) {
 	}{
 		{domain.ValidateQuestion(n.Question), "Send a question of 1 to 200 characters on one line, and put the rest in details."},
 		{domain.ValidateDescription(n.Details), "Shorten the details to at most 20000 characters."},
-		{domain.ValidateOptions(n.Options), "Send at most 10 options, each of 1 to 80 characters."},
+		{domain.ValidateOptions(domain.ChoiceLabels(n.Choices)), "Send at most 10 options, each of 1 to 80 characters."},
 		{domain.ValidateAskMode(n.Mode), "Send mode stop or poll, or leave it out for stop."},
 		{domain.ValidateLeaseAction(n.LeaseAction), "Send lease_action none, keep or stop, or leave it out for none."},
 	} {
@@ -56,8 +58,8 @@ func (n New) Normalize() (New, error) {
 		}
 	}
 	n.Question = strings.TrimSpace(n.Question)
-	if n.Options == nil {
-		n.Options = []string{}
+	if n.Choices == nil {
+		n.Choices = []domain.Choice{}
 	}
 	return n, nil
 }
@@ -112,13 +114,13 @@ func (s Store) raise(ctx context.Context, tx *sql.Tx, actor audit.Actor, princip
 	if err != nil {
 		return Ask{}, err
 	}
-	opts, err := json.Marshal(in.Options)
+	opts, err := json.Marshal(in.Choices)
 	if err != nil {
 		return Ask{}, fmt.Errorf("encode options: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, d.Rebind(d.Insert("asks", []string{"id", "task_id", "initiative_id", "actor_id", "question",
-		"details", "options", "mode", "blocking", "created_at"})),
-		id, nullable(sc.taskID), nullable(sc.initiativeID), actorID, in.Question, in.Details, string(opts), in.Mode,
+		"details", "options", "multi", "mode", "blocking", "created_at"})),
+		id, nullable(sc.taskID), nullable(sc.initiativeID), actorID, in.Question, in.Details, string(opts), d.EncodeBool(in.Multi), in.Mode,
 		d.EncodeBool(in.Blocking), store.EncodeTime(now))
 	if err != nil {
 		return Ask{}, fmt.Errorf("raise ask: %w", err)

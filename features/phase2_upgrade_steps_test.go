@@ -24,6 +24,9 @@ type seedTable struct {
 	defaults []string
 	key      string
 	bools    []string // boolean columns: vals hold a Go bool, bound per dialect
+	// rewritten holds, for a text column a later migration rewrites on purpose,
+	// the text it must read back as instead of the seeded one.
+	rewritten map[string]string
 }
 
 // bound is vals as the dialect binds them: a boolean column of vals holds a
@@ -77,7 +80,9 @@ const phase2Head = 8
 var phase2Extra = []seedTable{
 	{name: "asks", key: "id",
 		cols: []string{"id", "task_id", "initiative_id", "actor_id", "question", "details", "options", "mode", "blocking", "state", "answer", "answered_by", "on_behalf_of", "channel", "created_at", "answered_at", "withdrawn_at", "withdraw_reason", "poll_seen_at", "ended_at", "end_commit_ns"},
-		vals: []any{"ASK1", "TASK1", "INIT1", "ACTOR1", "Ship it?", "context", `["yes","no"]`, "poll", true, "answered", "yes", "ACTOR1", "ACTOR1", "relay", 9400, 9500, 9600, "changed mind", 9700, 9800, 9900000000}, defaults: []string{"n"}, bools: []string{"blocking"}},
+		vals: []any{"ASK1", "TASK1", "INIT1", "ACTOR1", "Ship it?", "context", `["yes","no"]`, "poll", true, "answered", "yes", "ACTOR1", "ACTOR1", "relay", 9400, 9500, 9600, "changed mind", 9700, 9800, 9900000000}, defaults: []string{"n"}, bools: []string{"blocking"},
+		// Migration 00020 turns string options into choices.
+		rewritten: map[string]string{"options": `[{"label":"yes","description":"","recommended":false},{"label":"no","description":"","recommended":false}]`}},
 	{name: "notes", key: "id",
 		cols: []string{"id", "actor_id", "summary", "body", "task_id", "initiative_id", "resource", "mentions", "created_at"},
 		vals: []any{"NOTE1", "ACTOR1", "a note", "the body", "TASK1", "INIT1", "repo:board", `["op@host"]`, 10000}, defaults: []string{"n"}},
@@ -184,7 +189,8 @@ func (h *harness) migratedPast(ctx context.Context, version int) error {
 }
 
 // seededRowsRead requires, for each seeded table, the same single row as before
-// the migration, and in it every seeded column holding the seeded value.
+// the migration, and in it every seeded column holding the seeded value. A
+// column in the table's rewritten map must hold the text named there instead.
 func (h *harness) seededRowsRead(ctx context.Context, up *upgradeState, seed []seedTable) error {
 	if up.before == nil {
 		return errors.New("no Phase 1 database was seeded")
@@ -205,21 +211,34 @@ func (h *harness) seededRowsRead(ctx context.Context, up *upgradeState, seed []s
 			problems = append(problems, fmt.Sprintf("%s holds %d rows, want 1", t.name, len(after)))
 			continue
 		}
-		for i, col := range t.allColumns() {
-			if after[0][i] != up.before[t.name][0][i] {
-				problems = append(problems, fmt.Sprintf("%s.%s = %s, was %s before the migration", t.name, col, after[0][i], up.before[t.name][0][i]))
-			}
-		}
-		for i, col := range t.cols {
-			if got := after[0][i][strings.Index(after[0][i], ":")+1:]; got != fmt.Sprint(t.bound(d)[i]) {
-				problems = append(problems, fmt.Sprintf("%s.%s = %s, seeded %v", t.name, col, got, t.vals[i]))
-			}
-		}
+		problems = append(problems, t.differences(d, up.before[t.name][0], after[0])...)
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// differences names each column of the row after that does not read as it
+// should: as before the migration and as seeded, or as rewritten says.
+func (t seedTable) differences(d store.Dialect, before, after []string) []string {
+	var out []string
+	for i, col := range t.allColumns() {
+		got := after[i][strings.Index(after[i], ":")+1:]
+		if want, ok := t.rewritten[col]; ok {
+			if got != want {
+				out = append(out, fmt.Sprintf("%s.%s = %s, want it rewritten to %s", t.name, col, got, want))
+			}
+			continue
+		}
+		if after[i] != before[i] {
+			out = append(out, fmt.Sprintf("%s.%s = %s, was %s before the migration", t.name, col, after[i], before[i]))
+		}
+		if i < len(t.cols) && got != fmt.Sprint(t.bound(d)[i]) {
+			out = append(out, fmt.Sprintf("%s.%s = %s, seeded %v", t.name, col, got, t.vals[i]))
+		}
+	}
+	return out
 }
 
 // tableExists requires the migrated database to hold the named table.

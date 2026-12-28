@@ -133,7 +133,7 @@ func TestAsOfReopensAnAskWhoseEndHadNoMarkByTheInstant(t *testing.T) {
 	stamp := at.Add(-time.Second)
 	mark := func(d time.Duration) *time.Time { m := at.Add(d); return &m }
 	answered := Ask{Ref: "A1", State: "answered", Answer: "8080", AnsweredBy: "nik@host", OnBehalfOf: "sam", Channel: "relay",
-		AnsweredAt: &stamp, EndedAt: &stamp, PollSeenAt: &stamp}
+		Picks: []string{"8080"}, Note: "open it", AnsweredAt: &stamp, EndedAt: &stamp, PollSeenAt: &stamp}
 	withdrawn := Ask{Ref: "A1", State: "withdrawn", WithdrawReason: "moved on", WithdrawnAt: &stamp, EndedAt: &stamp, PollSeenAt: &stamp}
 	for _, c := range []struct {
 		name   string
@@ -159,7 +159,7 @@ func TestAsOfReopensAnAskWhoseEndHadNoMarkByTheInstant(t *testing.T) {
 			t.Errorf("%s: got %+v, want it kept", c.name, got)
 		case c.reopen && (got.State != "open" || got.Answer != "" || got.AnsweredBy != "" || got.OnBehalfOf != "" ||
 			got.Channel != "" || got.WithdrawReason != "" || got.AnsweredAt != nil || got.WithdrawnAt != nil ||
-			got.EndedAt != nil || got.EndCommitAt != nil || got.PollSeenAt != &stamp || got.Ref != "A1"):
+			got.EndedAt != nil || got.EndCommitAt != nil || len(got.Picks) != 0 || got.Note != "" || got.PollSeenAt != &stamp || got.Ref != "A1"):
 			t.Errorf("%s: got %+v, want it open as it was", c.name, got)
 		}
 	}

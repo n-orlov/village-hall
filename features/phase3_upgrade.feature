@@ -1,8 +1,9 @@
 Feature: Upgrading a populated Phase 2 database
   A database written by the launch commit (schema version 8) and holding data
-  migrates to the current schema without losing or rewriting a row: every
-  column of the seeded rows reads back with the value it was written with, and
-  the migrations after version 8 (the notifications outbox) are applied.
+  migrates to the current schema without losing a row: every column of the
+  seeded rows reads back with the value it was written with, except the ask's
+  options, which migration 00020 rewrites from strings into choices, and the
+  migrations after version 8 (the notifications outbox) are applied.
   Each scenario runs on the leg BOARD_DB_LEG names.
 
   Scenario: a Phase 2 database with rows in nine tables keeps every row through the Phase 3 migrations

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/n-orlov/village-hall/internal/audit"
+	"github.com/n-orlov/village-hall/internal/domain"
 	"github.com/n-orlov/village-hall/internal/initiatives"
 	"github.com/n-orlov/village-hall/internal/store"
 	"github.com/n-orlov/village-hall/internal/tasks"
@@ -103,7 +104,7 @@ func (e env) lastEvent(t *testing.T) (typ, principal, summary string) {
 func TestRaiseOnATaskDerivesItsInitiativeAndAppendsOneEvent(t *testing.T) {
 	e := newEnv(t)
 	before := e.counts(t)
-	k := e.raise(t, New{Task: "AA-1", Question: " Which db? ", Details: "## why", Options: []string{"sqlite", "pg"}, Mode: "poll", Blocking: true})
+	k := e.raise(t, New{Task: "AA-1", Question: " Which db? ", Details: "## why", Choices: domain.LabelChoices([]string{"sqlite", "pg"}), Mode: "poll", Blocking: true})
 	if k.Ref != "A1" || k.Task != "aa-1" || k.Initiative != "aa" || k.Actor != me.Handle || k.Question != "Which db?" ||
 		k.State != "open" || k.Mode != "poll" || !k.Blocking || !reflect.DeepEqual(k.Options, []string{"sqlite", "pg"}) ||
 		k.Details != "## why" || k.PollSeenAt != nil || k.AnsweredAt != nil || k.Answer != "" {
@@ -148,6 +149,47 @@ func TestRaiseOnAnInitiativeAndGlobalAndDefaults(t *testing.T) {
 	}
 }
 
+// An ask keeps its choices and multi as raised, lists their labels as its
+// options, and reads what was picked and written: a plain answer is a note with
+// no picks.
+func TestAnAskStoresAndReadsChoicesMultiPicksAndNote(t *testing.T) {
+	e := newEnv(t)
+	choices := []domain.Choice{{Label: "pg", Description: "**runs** here", Recommended: true}, {Label: "sqlite"}}
+	k := e.raise(t, New{Question: "Which db?", Choices: choices, Multi: true})
+	if !reflect.DeepEqual(k.Choices, choices) || !reflect.DeepEqual(k.Options, []string{"pg", "sqlite"}) || !k.Multi ||
+		!reflect.DeepEqual(k.Picks, []string{}) || k.Note != "" {
+		t.Fatalf("open ask = %+v", k)
+	}
+	bare := e.raise(t, New{Question: "q"})
+	if bare.Multi || !reflect.DeepEqual(bare.Choices, []domain.Choice{}) || !reflect.DeepEqual(bare.Options, []string{}) {
+		t.Errorf("ask without options = %+v", bare)
+	}
+	got, err := e.S.Answer(ctx, op, "key:x", k.Ref, Reply{Answer: "  pg  "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Answer != "pg" || got.Note != "pg" || !reflect.DeepEqual(got.Picks, []string{}) || !reflect.DeepEqual(got.Choices, choices) || !got.Multi {
+		t.Errorf("answered ask = %+v", got)
+	}
+	if _, err := e.S.Store.Writer().ExecContext(ctx, `UPDATE asks SET picks = '["pg","sqlite"]', note = 'both' WHERE n = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = e.S.Get(ctx, k.Ref); err != nil || !reflect.DeepEqual(got.Picks, []string{"pg", "sqlite"}) || got.Note != "both" {
+		t.Errorf("stored picks and note read back as %q %q, %v", got.Picks, got.Note, err)
+	}
+	for _, column := range []string{"options", "picks"} {
+		if _, err := e.S.Store.Writer().ExecContext(ctx, `UPDATE asks SET `+column+` = 'x' WHERE n = 2`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.S.Get(ctx, bare.Ref); err == nil || !strings.Contains(err.Error(), "read "+column) {
+			t.Errorf("an unreadable %s column = %v", column, err)
+		}
+		if _, err := e.S.Store.Writer().ExecContext(ctx, `UPDATE asks SET `+column+` = '[]' WHERE n = 2`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRaiseRefusalsWriteNothing(t *testing.T) {
 	e := newEnv(t)
 	long := strings.Repeat("x", 201)
@@ -155,6 +197,7 @@ func TestRaiseRefusalsWriteNothing(t *testing.T) {
 	for i := range many {
 		many[i] = "o"
 	}
+	one := func(label string) []domain.Choice { return []domain.Choice{{Label: label}} }
 	for name, c := range map[string]struct {
 		in   New
 		want error
@@ -163,9 +206,9 @@ func TestRaiseRefusalsWriteNothing(t *testing.T) {
 		"long question":      {New{Question: long}, ErrInvalid},
 		"two lines":          {New{Question: "a\nb"}, ErrInvalid},
 		"long details":       {New{Question: "q", Details: strings.Repeat("x", 20001)}, ErrInvalid},
-		"eleven options":     {New{Question: "q", Options: many}, ErrInvalid},
-		"empty option":       {New{Question: "q", Options: []string{""}}, ErrInvalid},
-		"long option":        {New{Question: "q", Options: []string{strings.Repeat("x", 81)}}, ErrInvalid},
+		"eleven options":     {New{Question: "q", Choices: domain.LabelChoices(many)}, ErrInvalid},
+		"empty option":       {New{Question: "q", Choices: one("")}, ErrInvalid},
+		"long option":        {New{Question: "q", Choices: one(strings.Repeat("x", 81))}, ErrInvalid},
 		"bad mode":           {New{Question: "q", Mode: "shout"}, ErrInvalid},
 		"bad lease action":   {New{Question: "q", LeaseAction: "pause"}, ErrInvalid},
 		"task and other ini": {New{Question: "q", Task: "aa-1", Initiative: "bb"}, ErrInvalid},

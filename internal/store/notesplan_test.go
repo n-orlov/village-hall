@@ -151,8 +151,8 @@ func TestMigration00018NotesCreatedAtIndex(t *testing.T) {
 		if got := cols(); got != "created_at,id" {
 			t.Errorf("after Up again the index has columns %q, want created_at,id", got)
 		}
-		if v, err := s.SchemaVersion(ctx); err != nil || v != 19 {
-			t.Errorf("latest version = %d, %v; want 19", v, err)
+		if v, err := s.SchemaVersion(ctx); err != nil || v != 20 {
+			t.Errorf("latest version = %d, %v; want 20", v, err)
 		}
 	})
 }

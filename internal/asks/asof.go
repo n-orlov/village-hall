@@ -19,6 +19,7 @@ func (k Ask) AsOf(at time.Time) Ask {
 	}
 	k.State = domain.AskOpen
 	k.Answer, k.AnsweredBy, k.OnBehalfOf, k.Channel, k.WithdrawReason = "", "", "", "", ""
+	k.Picks, k.Note = []string{}, ""
 	k.AnsweredAt, k.WithdrawnAt, k.EndedAt, k.EndCommitAt = nil, nil, nil, nil
 	return k
 }

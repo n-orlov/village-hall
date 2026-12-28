@@ -110,7 +110,7 @@ func (o askOps) apiAsk(k asks.Ask) Ask {
 func askRequest(b *AskRaise) asks.New {
 	in := asks.New{Task: text(b.Task), Initiative: text(b.Initiative), Question: b.Question, Details: text(b.Details)}
 	if b.Options != nil {
-		in.Options = *b.Options
+		in.Choices = domain.LabelChoices(*b.Options)
 	}
 	if b.Mode != nil {
 		in.Mode = string(*b.Mode)

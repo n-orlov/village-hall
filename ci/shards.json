@@ -169,7 +169,7 @@
       "id": "features-sqlite-03",
       "kind": "features-sqlite",
       "class": "light",
-      "seconds": 132,
+      "seconds": 192,
       "members": [
         "features/actor_tags.feature",
         "features/actors_api.feature",
@@ -213,6 +213,7 @@
         "features/ping_api.feature",
         "features/serve_upgrade.feature",
         "features/store.feature",
+        "features/structured_asks_upgrade.feature",
         "features/task_attention_filter.feature",
         "features/task_backlog_rank_upgrade.feature",
         "features/task_deps.feature",
@@ -337,7 +338,7 @@
       "id": "features-postgres-05",
       "kind": "features-postgres",
       "class": "docker",
-      "seconds": 41,
+      "seconds": 101,
       "members": [
         "features/actor_tags.feature",
         "features/admin_keys.feature",
@@ -358,6 +359,7 @@
         "features/phase3_upgrade.feature",
         "features/serve_upgrade.feature",
         "features/store.feature",
+        "features/structured_asks_upgrade.feature",
         "features/task_backlog_rank_upgrade.feature",
         "features/unauthenticated.feature"
       ]
