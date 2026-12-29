@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import AnswerOptions from './AnswerOptions.svelte';
   import { noteLabel, orderChoices, recommendedPicks, togglePick, type AskReply } from './lib/asks';
   import { initiativeHref } from './lib/attentionActions';
@@ -27,6 +28,35 @@
   const input = 'mt-1 block min-h-11 w-full rounded-md border border-border bg-surface px-3 py-2 text-base text-text';
   const button = 'min-h-11 rounded-md border px-4 text-sm font-medium disabled:opacity-60';
 
+  let middle: HTMLElement;
+  let placed = false;
+  // Set while the first focus is put in place, which is not a move to scroll after.
+  let placing = false;
+
+  // Once the ask is there: the top of the dialog, with the focus on the first picked card, else the first card, else the
+  // note, and no scroll to it. It waits for the Dialog's own focus on mount.
+  $effect(() => {
+    if (ask === undefined || placed) return;
+    placed = true;
+    void tick().then(() => {
+      const first = ['input[name=pick]:checked', 'input[name=pick]', 'textarea[name=answer]']
+        .map((selector) => middle.querySelector<HTMLElement>(selector))
+        .find((element) => element !== null);
+      placing = true;
+      first?.focus({ preventScroll: true });
+      placing = false;
+      middle.scrollTop = 0;
+    });
+  });
+
+  // A card focused from the keyboard is scrolled into view, all of it; one taller than the middle from its top.
+  function reveal(event: FocusEvent) {
+    const input = event.target as Element;
+    if (placing || !input.matches('input[name=pick]:focus-visible')) return;
+    const card = input.closest<HTMLElement>('.answer-card')!;
+    card.scrollIntoView({ block: card.offsetHeight > middle.clientHeight ? 'start' : 'nearest' });
+  }
+
   async function submit(event: Event) {
     event.preventDefault();
     busy = true;
@@ -43,7 +73,7 @@
 <form onsubmit={submit} class="flex min-h-0 flex-auto flex-col" data-testid="answer-form">
   <h2 class="max-h-[max(3.8125rem,calc(var(--visible-height,100dvh)-14rem))] shrink-0 overflow-hidden border-b border-border p-4 text-lg font-bold wrap-anywhere" data-testid="answer-question">{ask === undefined ? 'Answer the ask' : `${ask.ref}: ${ask.question}`}</h2>
 
-  <div class="min-h-0 flex-auto space-y-4 overflow-y-auto overscroll-contain p-4" data-dialog-scroll data-testid="answer-scroll" use:linksInNewTab>
+  <div class="min-h-0 flex-auto space-y-4 overflow-y-auto overscroll-contain p-4" data-dialog-scroll data-testid="answer-scroll" bind:this={middle} onfocusin={reveal} use:linksInNewTab>
     {#if ask !== undefined}
       {#if ask.details !== ''}
         <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->

@@ -3663,6 +3663,15 @@ note nothing is sent and the refusal is shown; a refusal of the API keeps the pi
 `e2e/answer-dialog.spec.ts` covers the cards, their looks and the sending at the phone and the desktop viewport,
 `e2e/touch.spec.ts` holds each card and its control to 44 px, and axe runs on the cards in both themes.
 
+**The Answer dialog's keyboard and first focus** (`web/src/AnswerForm.svelte`, `web/src/AnswerOptions.svelte`,
+`arrowTarget` in `web/src/lib/asks.ts`). Once the ask has loaded, the dialog is scrolled to its top and the focus is on
+the first selected card, else the first card, else the text field, and nothing is scrolled to reach it, also when long
+details put it out of sight. The arrow keys move between the cards of either kind, going round at both ends: on a single
+choice the card moved to is selected, on a `multi` ask only the focus moves. Space toggles the focused card, a selected
+radio included. Tab goes through the cards one by one, then to the text field and the buttons. A card focused from the
+keyboard has a focus ring round the whole card, and a later move by keyboard scrolls the focused card into view, one
+taller than the middle from its top. `e2e/answer-dialog.spec.ts` covers this at the phone and the desktop viewport.
+
 **The Answer dialog's layout** (`web/src/AnswerForm.svelte` in `Dialog` with `pinned`; Now, the task page and the
 initiative page). The question stays at the top. The refusal (`dialog-error`), **Send answer** and **Cancel** stay at
 the bottom. Only what is between them (`answer-scroll`: the details, the option cards, the answer field and the

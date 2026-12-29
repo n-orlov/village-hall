@@ -511,3 +511,184 @@ for (const vp of layoutViewports) {
     });
   });
 }
+
+// Opens the dialog from Now by the keyboard alone.
+async function openByKeyboard(page: Page, slug: string, ref: string) {
+  await page.goto(`/#/now?initiative=${slug}`);
+  await showAllBands(page);
+  await page.getByRole('button', { name: `Answer ${ref}` }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('answer-question')).toContainText(ref);
+}
+
+async function tabTo(page: Page, target: Locator) {
+  for (let i = 0; i < 20; i++) {
+    if (await target.evaluate((el) => el === document.activeElement)) break;
+    await page.keyboard.press('Tab');
+  }
+  await expect(target).toBeFocused();
+}
+
+const ring = (option: Locator) =>
+  option.evaluate((el) => {
+    const { outlineStyle, outlineWidth, outlineColor, boxShadow } = getComputedStyle(el);
+    return { outline: outlineStyle === 'none' ? 'none' : `${outlineStyle} ${outlineWidth} ${outlineColor}`, shadow: boxShadow };
+  });
+
+// Which of the named controls has the focus, and which are checked.
+async function expectCards(page: Page, role: 'radio' | 'checkbox', labels: string[], focused: string, checked: string[]) {
+  for (const label of labels) {
+    const control = page.getByRole(role, { name: label });
+    await expect(control).toBeChecked({ checked: checked.includes(label) });
+    if (label === focused) await expect(control).toBeFocused();
+  }
+}
+
+for (const vp of layoutViewports) {
+  test.describe(`Answer dialog by keyboard, ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
+    test.use({ viewport: vp.size });
+
+    test('a single choice: the arrows select, Space toggles, the focused card has a ring', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-keys-single-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const options = [described('Postgres'), { ...described('SQLite'), recommended: true }, described('Files')];
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which store?', options })).ref;
+      await openByKeyboard(page, slug, ask);
+      // SQLite is recommended, so it is listed first, picked and focused.
+      const labels = ['SQLite', 'Postgres', 'Files'];
+      await expectCards(page, 'radio', labels, 'SQLite', ['SQLite']);
+
+      const unfocused = await ring(card(page, 'Postgres'));
+      expect(unfocused.outline).toBe('none');
+      await page.keyboard.press('ArrowDown');
+      await expectCards(page, 'radio', labels, 'Postgres', ['Postgres']);
+      const focused = await ring(card(page, 'Postgres'));
+      expect(focused).not.toEqual(unfocused);
+      expect(focused.outline).toBe(`solid 2px ${await tokenColour(page, '--accent')}`);
+      expect((await ring(card(page, 'SQLite'))).outline).toBe('none');
+
+      for (const [key, label] of [['ArrowRight', 'Files'], ['ArrowDown', 'SQLite'], ['ArrowUp', 'Files'], ['ArrowLeft', 'Postgres']]) {
+        await page.keyboard.press(key);
+        await expectCards(page, 'radio', labels, label, [label]);
+      }
+      // Space clears the selected radio and selects it again.
+      await page.keyboard.press('Space');
+      await expectCards(page, 'radio', labels, 'Postgres', []);
+      await page.keyboard.press('Space');
+      await expectCards(page, 'radio', labels, 'Postgres', ['Postgres']);
+
+      await tabTo(page, page.getByRole('textbox', { name: 'Note (optional)' }));
+      await page.keyboard.type('By keys');
+      await tabTo(page, page.getByRole('button', { name: 'Send answer' }));
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('toast')).toHaveText(`Answered ${ask}`);
+      expect(await answered(api, ask)).toMatchObject({ state: 'answered', picks: ['Postgres'], note: 'By keys' });
+    });
+
+    test('a multi choice: the arrows only move the focus and Space toggles', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-keys-multi-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const options = [described('Lint'), described('Tests'), described('Docs')];
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which gates?', multi: true, options })).ref;
+      await openByKeyboard(page, slug, ask);
+      const labels = ['Lint', 'Tests', 'Docs'];
+      await expectCards(page, 'checkbox', labels, 'Lint', []);
+      expect((await ring(card(page, 'Lint'))).outline).not.toBe('none');
+
+      for (const [key, label] of [['ArrowDown', 'Tests'], ['ArrowRight', 'Docs'], ['ArrowDown', 'Lint'], ['ArrowUp', 'Docs'], ['ArrowLeft', 'Tests']]) {
+        await page.keyboard.press(key);
+        await expectCards(page, 'checkbox', labels, label, []);
+      }
+      await page.keyboard.press('Space');
+      await expectCards(page, 'checkbox', labels, 'Tests', ['Tests']);
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Space');
+      await expectCards(page, 'checkbox', labels, 'Docs', ['Tests', 'Docs']);
+      await page.keyboard.press('Space');
+      await expectCards(page, 'checkbox', labels, 'Docs', ['Tests']);
+      await page.keyboard.press('Space');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Space');
+      await expectCards(page, 'checkbox', labels, 'Lint', ['Lint', 'Tests', 'Docs']);
+      await page.keyboard.press('Space');
+      await expect(page.getByTestId('answer-selected')).toHaveText('2 selected');
+
+      await tabTo(page, page.getByRole('button', { name: 'Send answer' }));
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('toast')).toHaveText(`Answered ${ask}`);
+      expect(await answered(api, ask)).toMatchObject({ state: 'answered', picks: ['Tests', 'Docs'], note: '' });
+    });
+
+    test('an ask that loads late opens at its top, with the focus placed below long details', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-late-${vp.name}`;
+      const { post } = await apiFor(playwright, baseURL, slug);
+      const task = (await post('/api/v1/tasks', { initiative: slug, title: 'Late' })).ref;
+      const options = [described('Left'), { ...described('Right'), recommended: true }];
+      const withOptions = (await post('/api/v1/asks', { task, question: 'Which way?', details: LONG, options })).ref;
+      const without = (await post('/api/v1/asks', { task, question: 'What now?', details: LONG })).ref;
+      const middle = page.getByTestId('answer-scroll');
+      const first = (ref: string) => (ref === withOptions ? page.getByRole('radio', { name: 'Right' }) : page.getByRole('textbox', { name: 'Answer' }));
+      const atTop = async (ref: string) => {
+        await expect(page.getByTestId('answer-details')).toContainText('Paragraph 40');
+        await expect(first(ref)).toBeFocused();
+        expect(await middle.evaluate((el) => el.scrollTop)).toBe(0);
+        await expect(first(ref)).not.toBeInViewport();
+        await page.getByRole('button', { name: 'Cancel' }).click();
+      };
+
+      for (const ref of [withOptions, without]) {
+        let release = () => {};
+        const held = new Promise<void>((done) => (release = done));
+        await page.route(`**/api/v1/asks/${ref}`, async (route) => {
+          await held;
+          await route.continue();
+        });
+        await page.goto(`/#/now?initiative=${slug}`);
+        await showAllBands(page);
+        await page.getByRole('button', { name: `Answer ${ref}` }).click();
+        await expect(page.getByTestId('answer-question')).toHaveText('Answer the ask');
+        await expect(page.getByTestId('answer-details')).toHaveCount(0);
+        release();
+        await atTop(ref);
+        await page.unroute(`**/api/v1/asks/${ref}`);
+      }
+
+      // The task page has the ask when the dialog opens.
+      await page.goto(`/#/t/${task}`);
+      for (const ref of [withOptions, without]) {
+        await page.getByRole('button', { name: `Answer ${ref}` }).click();
+        await atTop(ref);
+      }
+    });
+
+    test('a move by keyboard scrolls the focused card into view', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-reveal-${vp.name}`;
+      const { post } = await apiFor(playwright, baseURL, slug);
+      const labels = ['One', 'Two', 'Three', 'Four', 'Five', 'Tall'];
+      const options = labels.map((label) => ({ label, description: paragraphs(label === 'Tall' ? 30 : 4) }));
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which one?', details: LONG, options })).ref;
+      await openByKeyboard(page, slug, ask);
+      const middle = page.getByTestId('answer-scroll');
+      await expect(page.getByRole('radio', { name: 'One' })).toBeFocused();
+      await expect(card(page, 'One')).not.toBeInViewport();
+
+      // By the arrows, then by Tab both ways: the whole card comes into view, not its control alone.
+      for (const [key, label] of [['ArrowDown', 'Two'], ['ArrowDown', 'Three'], ['ArrowDown', 'Four'], ['ArrowUp', 'Three'], ['Tab', 'Four'], ['Tab', 'Five'], ['Shift+Tab', 'Four']]) {
+        await page.keyboard.press(key);
+        await expect(page.getByRole('radio', { name: label })).toBeFocused();
+        await expect(card(page, label)).toBeInViewport({ ratio: 0.99 });
+      }
+
+      // A card taller than the middle is shown from its top, from either side.
+      for (const [from, key] of [['Five', 'ArrowDown'], ['One', 'ArrowUp']]) {
+        await page.getByRole('radio', { name: from }).focus();
+        await middle.evaluate((el, end) => el.scrollTo(0, end ? el.scrollHeight : 0), from === 'One');
+        await page.keyboard.press(key);
+        await expect(page.getByRole('radio', { name: 'Tall' })).toBeFocused();
+        expect((await settledBox(page, card(page, 'Tall'))).height).toBeGreaterThan((await settledBox(page, middle)).height);
+        await expect(page.getByRole('radio', { name: 'Tall' })).toBeInViewport({ ratio: 1 });
+        await expect.poll(async () => (await settledBox(page, card(page, 'Tall'))).y - (await settledBox(page, middle)).y).toBeLessThanOrEqual(9);
+      }
+    });
+  });
+}

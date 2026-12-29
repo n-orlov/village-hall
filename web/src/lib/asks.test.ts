@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  arrowTarget,
   ANSWER_LIMIT,
   answerProblem,
   answeredLine,
@@ -163,6 +164,24 @@ describe('the options of the Answer dialog', () => {
     expect(togglePick(['a'], 'b', true)).toEqual(['a', 'b']);
     expect(togglePick(['a', 'b'], 'a', true)).toEqual(['b']);
     expect(togglePick(['b'], 'b', true)).toEqual([]);
+  });
+});
+
+describe('the arrow keys on the option cards', () => {
+  it('move to the card before or after, going round at both ends', () => {
+    for (const key of ['ArrowDown', 'ArrowRight']) {
+      expect(arrowTarget(key, 0, 3)).toBe(1);
+      expect(arrowTarget(key, 2, 3)).toBe(0);
+    }
+    for (const key of ['ArrowUp', 'ArrowLeft']) {
+      expect(arrowTarget(key, 2, 3)).toBe(1);
+      expect(arrowTarget(key, 0, 3)).toBe(2);
+    }
+    expect(arrowTarget('ArrowDown', 0, 1)).toBe(0);
+  });
+
+  it('leave every other key alone', () => {
+    for (const key of [' ', 'Tab', 'Enter', 'Home', 'a']) expect(arrowTarget(key, 0, 3)).toBeUndefined();
   });
 });
 

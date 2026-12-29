@@ -113,6 +113,14 @@ export function togglePick(picks: readonly string[], label: string, multi: boole
   return multi ? [...picks, label] : [label];
 }
 
+const ARROW_STEPS: Partial<Record<string, number>> = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 };
+
+/** The card an arrow key moves to from card `index` of `count`, going round at both ends. Undefined for another key. */
+export function arrowTarget(key: string, index: number, count: number): number | undefined {
+  const step = ARROW_STEPS[key];
+  return step === undefined ? undefined : (index + step + count) % count;
+}
+
 /** What the text field is: a note beside a pick, else the answer itself. */
 export function noteLabel(picks: readonly string[]): string {
   return picks.length > 0 ? 'Note (optional)' : 'Answer';
