@@ -2952,7 +2952,7 @@ download release assets anonymously over HTTPS, with no token.
 
 The rules an agent follows live **in the binary**, not in a skill file each operator copies and
 lets drift. `vh help agent` prints a cheat sheet of about 50 lines, headed
-`vh protocol vN`, that is the whole working protocol (v7 is about 55 lines). Its output rules are the
+`vh protocol vN`, that is the whole working protocol (v8, the current one, is at most 65 lines). Its output rules are the
 single-item ones of §8.1 (a write on one item prints one line starting `ok`, an error on one item is one line
 on stderr, ending with the next action after an arrow only when there is one), qualified for `vh task close <ref> <ref>`, which prints
 per-ref lines and, only when a ref failed, the failure summary:
@@ -2972,6 +2972,7 @@ per-ref lines and, only when a ref failed, the failure summary:
   through a conflict on a destructive action;
 - **block**: `vh block <task> "<question>" --stop | --poll D`; record answers given in
   conversation with `vh answer <A…> "<answer>" --relay`;
+- **asking well**: a decision is raised as options the person can pick (protocol v8 below);
 - **finish**: `vh finish "<outcome>" [--done]`;
 - **catchup**: `vh catchup` at check-in and after long waits; open note bodies only when
   the summary concerns you;
@@ -3072,7 +3073,7 @@ elsewhere, so the 45-line budget of 100 columns held. Because v6 is higher than 
 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those actors until they run
 `vh help agent` again, and not for an actor at 6.
 
-**Protocol v7** is the current text, headed `vh protocol v7`. It keeps everything v6 covers, reworded where needed, and
+**Protocol v7** was the text before v8, headed `vh protocol v7`. It keeps everything v6 covers, reworded where needed, and
 tells an agent *when* to check in, not only how. It adds six points, each something an agent would otherwise do wrong:
 
 1. **every turn that will change something**: `vh now` before the first change, and start the task again if its lease
@@ -3100,16 +3101,34 @@ limited to one item (on one item, a write prints one line starting `ok` and an e
 says "do the next action after its arrow, if it has one", since an answer with no next action ends without an arrow, §8.1), and that a note records what happened. `internal/cli/helpagent_test.go` holds the
 qualified wording, both aliases and the budget.
 
-The line budget of the text goes from 45 to 55 lines; the 100-column limit stays. Because v7 is higher than the `6` an
-actor which read v6 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those
-actors until they run `vh help agent` again, and not for an actor at 7.
+The line budget of the text went from 45 to 55 lines; the 100-column limit stayed. An actor which had read v6 was told
+to read v7 by the "Staleness hint" below.
 
-`features/help_agent.feature` asserts the version line `vh protocol v7`, the version number 7, each of the commands and
-the tagging request in the printed text, the notices section, a scenario for the two backlog commands (`vh task move <ref> --top`, `vh task ls --ready`, each checked against the command tree), and a scenario for the six points by their command spans
-(each checked against the command tree); `internal/cli/helpagent_test.go` holds the same version, the six spans
+**Protocol v8** is the current text, headed `vh protocol v8`. It keeps everything v7 covers and adds the `ASKING WELL`
+section, which says how to raise an ask with `vh block` or `vh ask` (§8.3), because an agent now has structured options
+to give and picks to read:
+
+1. for a decision, 2 to 4 `--option`s, each with a one-line `--desc` naming its trade-off, and no "Other" option, because
+   the person can always write a note;
+2. `--recommend` the preferred one, with the reason in its description; one only, unless `--multi`;
+3. `--multi` when the options do not exclude each other;
+4. the question is one sentence, and long context goes in `--details` as Markdown;
+5. read the picks and the note of the answer: a note can qualify or override the picks.
+
+The section ends with a two-line `vh block` example with two described options and one `--recommend`.
+
+The line budget of the text goes from 55 to 65 lines; the 100-column limit stays. Because v8 is higher than the `7` an
+actor which read v7 has recorded, `vh start` and `vh new` print the read-again hint of "Staleness hint" below for those
+actors until they run `vh help agent` again, and not for an actor at 8.
+
+`features/help_agent.feature` asserts the version line `vh protocol v8`, the version number 8, each of the commands and
+the tagging request in the printed text, the notices section, a scenario for the two backlog commands (`vh task move <ref> --top`, `vh task ls --ready`, each checked against the command tree), a scenario for the six points of v7 by their command spans
+(each checked against the command tree) and a scenario for the lines that hold the five points of v8;
+`internal/cli/helpagent_test.go` holds the same version, the six spans
 (`vh now`, `vh task ls --q `, `vh lease renew ` with `--ttl`, `vh block `, `paused:`, `--notice`, `vh catchup --all`),
-the 55-line budget, the golden file and the v6 output and note rules kept in v7, and `internal/cli/start_test.go` the hint across the v6 to v7 bump (an actor at 6
-is told to re-read, an actor at 7 is not).
+the five points, the example (run as written, it raises the ask it shows), the 65-line budget, the golden file and the v6
+output and note rules, and `internal/cli/start_test.go` the hint across the v7 to v8 bump (an actor at 7 is told to
+re-read, an actor at 8 is not).
 
 **Server side.** `GET /meta` answers `{version, revision, protocol, principal, actor}`: the server binary's
 version (as `vh version` prints it first), the commit it was built from (`revision`, omitted when the
@@ -3148,7 +3167,7 @@ three cases: a stub server newer than the binary, a `protocol_seen` older than t
   `protocol_seen` and that the text prints with the server unreachable; `features/meta.feature`
   covers `GET /meta`. The text
   never mentions a command that does not exist in that build.
-- Line budget: the test fails above 55 lines or 100 columns.
+- Line budget: the test fails above 65 lines or 100 columns.
 
 ---
 
@@ -4632,7 +4651,7 @@ name appears only where a user sees it:
 |---|---|
 | HTTP headers `Board-Actor`, `Board-Actor-Way-Back`, `Board-Actor-Meta`, `Board-On-Behalf-Of` (no `VH-*` aliases) | binary `vh`; image entrypoint `/vh` |
 | every path under `/api/v1`, every event type and SSE event name, every response field | `usage: vh …`, `→ vh …` hints, `vh version` |
-| database schema, table and column names; the default database file `/data/board.db` | protocol header `vh protocol v7` |
+| database schema, table and column names; the default database file `/data/board.db` | protocol header `vh protocol vN` (v7 at the rename) |
 | cookies `board_session`, `board_login`; API key prefix `brd_` | OpenAPI `info.title` "Village Hall API" |
 | notification payload field `board_url` | page title "Village Hall", manifest `name` "Village Hall", `short_name` "Hall" |
 | CI-internal names: `BOARD_CI_*`, `BOARD_GODOG_*`, `BOARD_DB_LEG`, `BOARD_MUTATION_*`, `BOARD_IMAGE_*`, `BOARD_ALLURE_*`, `BOARD_FEATURES_*`; `board-ci:local`, `board:ci`, `board-image*.tar`; Jenkins labels `board`, `board-test`; job paths; credential IDs | Go module `github.com/n-orlov/village-hall`; `cmd/vh` |

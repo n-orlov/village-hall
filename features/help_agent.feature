@@ -14,17 +14,17 @@ Feature: The agent protocol, vh help agent
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
     And stderr is empty
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And the stdout text names at least 5 commands
     And every board command and flag the stdout text names exists in the command tree
     When I run the client 'vh help agent --version' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout is exactly "7"
+    And stdout is exactly "8"
 
-  Scenario: protocol v7 is written around the shortcuts, keeps the v3 rules and asks for task tags
+  Scenario: protocol v8 is written around the shortcuts, keeps the v3 rules and asks for task tags
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And the stdout text names the command 'vh start <task> "<intent>" --res host-a --ttl 2h'
     And the stdout text names the command 'vh new <slug> "<title>" --start "<intent>"'
     And the stdout text names the command 'vh ping "<progress>"'
@@ -39,10 +39,10 @@ Feature: The agent protocol, vh help agent
     And the stdout text names the command 'vh task add'
     And stdout has the line "  Tag each task you create by topic (`--tag t` on `vh new`, `vh task add`); skip initiative tags."
 
-  Scenario: protocol v7 describes notices: post, renew, end with an outcome, read notices at check-in
+  Scenario: protocol v8 describes notices: post, renew, end with an outcome, read notices at check-in
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And the stdout text names the command 'vh start <task> "<what, until>" --notice'
     And the stdout text names the command 'vh ping'
     And the stdout text names the command 'vh finish <task> "<outcome>"'
@@ -50,10 +50,10 @@ Feature: The agent protocol, vh help agent
     And stdout has the line "NOTICES: a broadcast that every agent and view sees until it ends or expires"
     And every board command and flag the stdout text names exists in the command tree
 
-  Scenario: protocol v7 names the six check-in points by their commands
+  Scenario: protocol v8 names the six check-in points by their commands
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And the stdout text names the command 'vh now'
     And the stdout text names the command 'vh task ls --q "<keywords>"'
     And the stdout text names the command 'vh lease renew <task> --ttl 30m --intent "waiting on <what>"'
@@ -78,13 +78,13 @@ Feature: The agent protocol, vh help agent
     Then there is no actor row for "claude@laptop"
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And the protocol_seen of the actor "claude@laptop" is 7
-    When I record protocol version 8 as read as actor "claude@laptop" through the API
+    And the protocol_seen of the actor "claude@laptop" is 8
+    When I record protocol version 9 as read as actor "claude@laptop" through the API
     Then the response status is 200
     And the response field "actor" is "claude@laptop"
-    And the response field "protocol_seen" is "8"
+    And the response field "protocol_seen" is "9"
     When I run the client 'vh help agent' as actor "claude@laptop"
-    Then the protocol_seen of the actor "claude@laptop" is 8
+    Then the protocol_seen of the actor "claude@laptop" is 9
     When I record protocol version -1 as read as actor "claude@laptop" through the API
     Then the response status is 400
     And the problem has a next field containing "version"
@@ -93,21 +93,33 @@ Feature: The agent protocol, vh help agent
     When I run the client 'vh help agent' as actor "claude@laptop" against the address "http://127.0.0.1:1"
     Then the exit code is 0
     And stderr is empty
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And every board command and flag the stdout text names exists in the command tree
 
-  Scenario: protocol v7 names closing several tasks in one call
+  Scenario: protocol v8 names closing several tasks in one call
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And the stdout text names the command 'vh task close <ref> <ref> --for operator'
     And the stdout text names the command 'vh task close <ref> --for operator'
     And every board command and flag the stdout text names exists in the command tree
 
-  Scenario: protocol v7 names listing notes with vh note ls
+  Scenario: protocol v8 names listing notes with vh note ls
     When I run the client 'vh help agent' as actor "claude@laptop"
     Then the exit code is 0
-    And stdout line 1 matches "^vh protocol v7$"
+    And stdout line 1 matches "^vh protocol v8$"
     And the stdout text names the command 'vh note ls'
     And the stdout text names the command 'vh note show N7'
+    And every board command and flag the stdout text names exists in the command tree
+
+  Scenario: protocol v8 teaches an agent to ask with options a person can pick
+    When I run the client 'vh help agent' as actor "claude@laptop"
+    Then the exit code is 0
+    And stdout line 1 matches "^vh protocol v8$"
+    And stdout has the line "ASKING WELL, with `vh block` or `vh ask`"
+    And stdout has the line "  For a decision give 2 to 4 `--option`s, each with a one-line `--desc` naming its trade-off, and no"
+    And stdout has the line '  "Other": the person can always write a note. `--recommend` the one you prefer, with the reason in'
+    And stdout has the line "  its description; one only, unless `--multi`. `--multi` when options do not exclude each other."
+    And stdout has the line "  The question is one sentence; long context goes in `--details` as Markdown (a file, or -)."
+    And stdout has the line "  Read the picks and the note in the answer: a note can qualify or override the picks."
     And every board command and flag the stdout text names exists in the command tree

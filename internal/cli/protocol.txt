@@ -1,4 +1,4 @@
-vh protocol v7
+vh protocol v8
 Read this once, then follow it. The board tracks what is being worked on.
 IDENTITY
   Export before any other command (the operator's instructions say what to put in them):
@@ -41,6 +41,14 @@ BLOCK: a question only a human can answer
   turn, read the answer next session: `vh ask show A3`, `vh ask ls`. `--poll 10m` keeps the lease
   and waits: exit 0 answered, 6 withdrawn, 3 still open (go on). `vh ask withdraw A3 "<why>"` if
   moot; a human's chat answer: `vh answer A3 "<a>" --relay`.
+ASKING WELL, with `vh block` or `vh ask`
+  The question is one sentence; long context goes in `--details` as Markdown (a file, or -).
+  For a decision give 2 to 4 `--option`s, each with a one-line `--desc` naming its trade-off, and no
+  "Other": the person can always write a note. `--recommend` the one you prefer, with the reason in
+  its description; one only, unless `--multi`. `--multi` when options do not exclude each other.
+  Read the picks and the note in the answer: a note can qualify or override the picks.
+  `vh block <task> "Which cache?" --option redis --desc "cuts p95, our complaint; a new service" \
+    --option memory --desc "nothing to run; cold after each deploy" --recommend redis`
 CATCHUP, NOTES, CLOSING AND EXIT CODES
   `vh catchup` at check-in and after long waits: answers and the notes that concern you (broadcasts,
   your leased tasks and resources, mentions); `vh catchup --all` shows every note. Act on a note

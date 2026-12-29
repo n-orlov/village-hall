@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -18,8 +19,8 @@ func TestHelpAgentPrintsTheEmbeddedProtocolAndMatchesTheGolden(t *testing.T) {
 	if code != ExitOK || errs != "" {
 		t.Fatalf("got %d %q", code, errs)
 	}
-	if !strings.HasPrefix(out, "vh protocol v7\n") {
-		t.Fatalf("the text is not headed vh protocol v7: %q", firstLine(out))
+	if !strings.HasPrefix(out, "vh protocol v8\n") {
+		t.Fatalf("the text is not headed vh protocol v8: %q", firstLine(out))
 	}
 	if *update {
 		if err := os.WriteFile(goldenPath, []byte(out), 0o600); err != nil {
@@ -39,8 +40,8 @@ func firstLine(s string) string { l, _, _ := strings.Cut(s, "\n"); return l }
 
 func TestHelpAgentTextFitsTheLineBudget(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(ProtocolText(), "\n"), "\n")
-	if len(lines) > 55 {
-		t.Errorf("the text has %d lines, the budget is 55", len(lines))
+	if len(lines) > 65 {
+		t.Errorf("the text has %d lines, the budget is 65", len(lines))
 	}
 	for i, l := range lines {
 		if n := len([]rune(l)); n > 100 {
@@ -121,7 +122,7 @@ func TestCommandsListsTheFlagsOfEachCommand(t *testing.T) {
 }
 
 func TestProtocolVersionIsTheNumberInTheHeader(t *testing.T) {
-	if v := ProtocolVersion(); v != 7 {
+	if v := ProtocolVersion(); v != 8 {
 		t.Fatalf("version %d", v)
 	}
 	defer func(old string) { protocolText = old }(protocolText)
@@ -138,7 +139,7 @@ func TestHelpAgentVersionPrintsJustTheNumberAndRecordsNothing(t *testing.T) {
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	code, out, errs := runEnv(f.env(srv), "help", "agent", "--version")
-	if code != ExitOK || out != "7\n" || errs != "" || len(f.requests) != 0 {
+	if code != ExitOK || out != "8\n" || errs != "" || len(f.requests) != 0 {
 		t.Fatalf("got %d %q %q with %d requests", code, out, errs, len(f.requests))
 	}
 }
@@ -157,7 +158,7 @@ func TestHelpAgentRecordsTheVersionAsRead(t *testing.T) {
 		t.Fatalf("%d requests, want 1", len(f.requests))
 	}
 	r := f.requests[0]
-	if r.Method != http.MethodPut || r.URL.Path != "/api/v1/actors/me/protocol-seen" || f.bodies[0] != `{"version":7}` {
+	if r.Method != http.MethodPut || r.URL.Path != "/api/v1/actors/me/protocol-seen" || f.bodies[0] != `{"version":8}` {
 		t.Fatalf("request %s %s %q", r.Method, r.URL.Path, f.bodies[0])
 	}
 	if r.Header.Get("Board-Actor") != "claude:test" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer brd_") {
@@ -205,7 +206,7 @@ func TestHelpAgentTextCoversAsksNotesAndAttention(t *testing.T) {
 // v7 keeps everything v6 covers (SPEC §8.6): the output rule that a write
 // confirms itself on one "ok" line, beside the error rule, and that a note
 // records what happened (the notice-or-note point), survive every rewording
-// made to fit the 55-line budget. Both output rules are the single-item rules
+// made to fit the line budget. Both output rules are the single-item rules
 // (§8.1), so the sentence holding them says it is about one item, and the arrow
 // with the next action is there only when the error has a next action.
 func TestHelpAgentTextKeepsTheV6OutputAndNoteRules(t *testing.T) {
@@ -235,7 +236,7 @@ func helpSentences() []string {
 // an error with no next action, and the several-ref close says what
 // it prints instead, with the summary line only when a ref failed and a repeated
 // ref counted once. Both note aliases and the posting-path refusal of a one-word
-// summary are named, all inside the 55-line, 100-column budget of v7.
+// summary are named, all inside the 65-line, 100-column budget.
 func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAliases(t *testing.T) {
 	text := strings.Join(strings.Fields(ProtocolText()), " ")
 	for _, want := range []string{
@@ -264,11 +265,11 @@ func TestHelpAgentTextQualifiesTheOutputRulesForSeveralRefsAndNamesBothNoteAlias
 	if p := UnknownReferences(ProtocolText(), Commands()); len(p) != 0 {
 		t.Errorf("the text names what does not exist: %v", p)
 	}
-	if n := strings.Count(ProtocolText(), "\n"); n > 55 {
-		t.Errorf("%d lines, the budget is 55", n)
+	if n := strings.Count(ProtocolText(), "\n"); n > 65 {
+		t.Errorf("%d lines, the budget is 65", n)
 	}
-	if !strings.HasPrefix(ProtocolText(), "vh protocol v7\n") {
-		t.Error("the text is not headed v7")
+	if !strings.HasPrefix(ProtocolText(), "vh protocol v8\n") {
+		t.Error("the text is not headed v8")
 	}
 }
 
@@ -375,12 +376,12 @@ func TestHelpAgentTextHasTheSixCheckInPoints(t *testing.T) {
 	}
 }
 
-func TestHelpAgentIsHeadedV7AndItsVersionIs7(t *testing.T) {
-	if got := firstLine(ProtocolText()); got != "vh protocol v7" {
+func TestHelpAgentIsHeadedV8AndItsVersionIs8(t *testing.T) {
+	if got := firstLine(ProtocolText()); got != "vh protocol v8" {
 		t.Fatalf("header %q", got)
 	}
 	_, out, _ := runEnv(envWith(nil), "help", "agent", "--version")
-	if out != "7\n" {
+	if out != "8\n" {
 		t.Fatalf("--version printed %q", out)
 	}
 }
@@ -418,12 +419,74 @@ func TestHelpAgentWaitingGuidanceMakesLeaseExpiryTheOperatorsCueToNudge(t *testi
 // operator's cue was added.
 func TestHelpAgentWaitingSectionStaysInsideTheBudgets(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(ProtocolText(), "\n"), "\n")
-	if len(lines) > 55 {
-		t.Errorf("%d lines, budget 55", len(lines))
+	if len(lines) > 65 {
+		t.Errorf("%d lines, budget 65", len(lines))
 	}
 	for i, l := range lines {
 		if strings.Contains(l, "nudge") && len([]rune(l)) > 100 {
 			t.Errorf("line %d is %d columns", i+1, len([]rune(l)))
+		}
+	}
+}
+
+// askingSection is the ASKING WELL section of the protocol text.
+func askingSection(t *testing.T) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(ProtocolText(), "ASKING WELL, with `vh block` or `vh ask`\n")
+	if !ok {
+		t.Fatal("the text has no ASKING WELL section")
+	}
+	section, _, _ := strings.Cut(rest, "CATCHUP, NOTES")
+	return section
+}
+
+func TestHelpAgentTextTeachesTheFivePointsOfAskingWell(t *testing.T) {
+	text := strings.Join(strings.Fields(askingSection(t)), " ")
+	for _, want := range []string{
+		"For a decision give 2 to 4 `--option`s, each with a one-line `--desc` naming its trade-off, and no \"Other\": the person can always write a note.",
+		"`--recommend` the one you prefer, with the reason in its description; one only, unless `--multi`.",
+		"`--multi` when options do not exclude each other.",
+		"The question is one sentence; long context goes in `--details` as Markdown",
+		"Read the picks and the note in the answer: a note can qualify or override the picks.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the section does not say %q:\n%s", want, text)
+		}
+	}
+}
+
+// The example is a command an agent can copy: run as it stands (the task put in
+// for <task>), it raises one stop ask with both options described and one
+// recommended.
+func TestHelpAgentAskExampleRaisesTheAskItShows(t *testing.T) {
+	_, rest, ok := strings.Cut(askingSection(t), "  `vh block <task> ")
+	if !ok {
+		t.Fatal("the section has no example")
+	}
+	example, _, ok := strings.Cut(rest, "`\n")
+	if !ok {
+		t.Fatal("the example is not closed")
+	}
+	if n := strings.Count(example, "\n"); n > 1 {
+		t.Fatalf("the example is %d lines, at most two", n+1)
+	}
+	args := []string{"block", "aa-1"}
+	for _, w := range regexp.MustCompile(`"[^"]*"|[^\s]+`).FindAllString(strings.ReplaceAll(example, "\\\n", " "), -1) {
+		args = append(args, strings.Trim(w, `"`))
+	}
+	f := answering(201, `{"ref":"A1","task":"aa-1","state":"open"}`)
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	if code, _, errs := runEnv(f.env(srv), args...); code != ExitOK || len(f.bodies) != 1 {
+		t.Fatalf("%q: got %d %q with %d requests", args, code, errs, len(f.bodies))
+	}
+	for _, want := range []string{
+		`"question":"Which cache?"`,
+		`{"label":"redis","description":"cuts p95, our complaint; a new service","recommended":true}`,
+		`{"label":"memory","description":"nothing to run; cold after each deploy"}`,
+	} {
+		if !strings.Contains(f.bodies[0], want) {
+			t.Errorf("the request lacks %s: %s", want, f.bodies[0])
 		}
 	}
 }
