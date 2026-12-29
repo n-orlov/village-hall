@@ -98,7 +98,7 @@
   {/if}
   <div class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
     <div class="min-w-0">
-      <TaskBody view={shown} headingId="preview-heading" testid="task-preview" onexpand={(noteRef) => void store.loadBody(noteRef)} />
+      <TaskBody view={shown} headingId="preview-heading" testid="task-preview" collapse onexpand={(noteRef) => void store.loadBody(noteRef)} />
     </div>
     {#if view.task !== undefined}
       {#key view.task.ref}

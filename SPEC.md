@@ -3423,6 +3423,17 @@ and scrolls sideways in its own box, as a wide table does; long words and URLs w
 Links keep a 44 px target. Text meets WCAG AA contrast in both themes. `e2e/description.spec.ts` asserts this on a task
 page at the phone and the desktop viewport, with axe in the light and the dark theme.
 
+**Long descriptions** (`web/src/LongDescription.svelte`; `web/src/lib/collapse.ts`). A rendered description taller than
+12 lines of its body text shows its first 12 lines, fading out at the end, and a **Show more** button with
+`aria-expanded`; expanded, the button reads **Show less**. One that fits has no button and no fade. The height is measured
+as drawn, and again when the width or the text changes (a `ResizeObserver`, no timer). Keyboard focus moving to a link or
+another focusable element in the hidden part expands the description; an expanded one stays expanded when live data
+refreshes it. It collapses in the task dialog that the Backlog and the Timeline open, and so do the details of each ask in
+an asks list, wherever that list is drawn (that dialog, the task page, the initiative page). The task's own description on
+the task page, the initiative's on the initiative page, note bodies and the details in the Answer dialog are always shown
+in full. `e2e/description.spec.ts` asserts this at the phone and the desktop viewport, with axe on a collapsed and an
+expanded one in both themes.
+
 **Tasks view** (`#/tasks`, `web/src/Tasks.svelte`, R10). The route table holds it as the entry `tasks` after
 Initiatives, so the tablet rail and the desktop sidebar show it and the phone lists it under More (it is not a phone tab), `aria-current`
 on its link. The router matches the fragment without its query (`hashPath` in `web/src/lib/routes.ts`): `#/tasks?status=done`

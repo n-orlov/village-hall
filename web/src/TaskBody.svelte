@@ -24,6 +24,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import AskList from './AskList.svelte';
+  import LongDescription from './LongDescription.svelte';
   import NoteList from './NoteList.svelte';
   import TagChips from './TagChips.svelte';
   import type { TagEditor } from './lib/taskTags';
@@ -48,6 +49,7 @@
     on,
     actionError,
     wide = false,
+    collapse = false,
     nav,
     tags,
     onexpand,
@@ -58,6 +60,8 @@
     on?: TaskBodyActions;
     actionError?: string;
     wide?: boolean;
+    /** Whether a long description collapses (the task dialog); the task page shows it in full. */
+    collapse?: boolean;
     nav?: Snippet;
     /** What makes the task's tag chips editable; none for the read-only preview. */
     tags?: TagEditor;
@@ -263,7 +267,9 @@
     </aside>
 
     <div class="min-w-0 {wide ? '2xl:col-start-1 2xl:row-start-2' : ''}" data-testid="task-main">
-    {#if task.description !== ''}
+    {#if task.description !== '' && collapse}
+      {#key task.ref}<LongDescription source={task.description} testid="task-description" />{/key}
+    {:else if task.description !== ''}
       <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->
       <div class="description wrap-anywhere" data-testid="task-description">{@html renderMarkdown(task.description)}</div>
     {/if}

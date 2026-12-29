@@ -1,7 +1,7 @@
 <script lang="ts">
   import { blockingLabel, canAct, modeLabel, stateLabel, stateLine, type Ask } from './lib/asks';
   import { absoluteTime, relativeTime } from './lib/format';
-  import { renderMarkdown } from './lib/markdown';
+  import LongDescription from './LongDescription.svelte';
   import { taskHref } from './lib/taskPage';
 
   // A list of asks as the task page and the initiative page draw them (PRD R10): ref, state, blocking, question, who
@@ -35,8 +35,7 @@
         <time datetime={ask.created_at} title={absoluteTime(ask.created_at)}>{relativeTime(ask.created_at, now)}</time>
       </p>
       {#if ask.details !== ''}
-        <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->
-        <div class="description wrap-anywhere" data-testid="ask-details">{@html renderMarkdown(ask.details)}</div>
+        <LongDescription source={ask.details} testid="ask-details" />
       {/if}
       <p class="text-text-muted" data-testid="ask-line">{stateLine(ask)}</p>
       {#if ask.state === 'answered'}

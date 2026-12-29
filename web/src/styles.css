@@ -237,6 +237,26 @@ summary:focus-visible,
 }
 
 /*
+ * A long description collapsed (LongDescription.svelte): its first 12 lines of body text, fading out over the last
+ * three. The line height is the description's, so `lh` counts its lines. The cut is `clip`, not `hidden`, so focus
+ * cannot scroll the box, and the 4 px above leave room for the focus ring of a first line. The fade gives way while
+ * something inside has keyboard focus.
+ */
+.description-clamp {
+  line-height: 1.6;
+}
+.description-clamp.is-collapsed {
+  max-height: calc(12lh + 4px);
+  margin-top: -4px;
+  padding-top: 4px;
+  overflow-y: clip;
+  mask-image: linear-gradient(to bottom, black calc(100% - 3lh), transparent);
+}
+.description-clamp.is-collapsed:has(:focus-visible) {
+  mask-image: none;
+}
+
+/*
  * Tag chips (lib/chipFilter.ts `tagHue`): `--h` is a hue from the FNV-1a hash of the tag text, the same in both themes.
  * Light and dark each get a pastel background with a dark (or light) text of that hue, so every tag stays legible.
  * The source is told by the border as well as by words: an actor kind is dashed, a task's own tag dotted.
