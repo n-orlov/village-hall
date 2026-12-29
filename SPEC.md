@@ -3652,11 +3652,17 @@ event (`ask_answered`, `ask_withdrawn`, `task_closed`, `lease_acked`, `check_rec
 initiative page). The question stays at the top. The refusal (`dialog-error`), **Send answer** and **Cancel** stay at
 the bottom. Only what is between them (`answer-scroll`: the details, the suggested options, the answer field and the
 initiative link) scrolls, and the page behind does not: the lock of **Dialogs and sheets** holds, and a touch drag that
-starts on the question or the footer is cancelled too. From Tailwind's `sm` (640 px) the dialog is centred, its text
+starts on the question or the footer is cancelled too. The viewport here is the **visual viewport**, so that the footer
+stays above the on-screen keyboard: the dialog takes its place and size from `window.visualViewport` and follows its
+`resize` and `scroll` events (`web/src/lib/visualViewport.ts`; no timer), a `resize` scrolls the focused note into view,
+and the backdrop still covers the whole page. A browser without a visual viewport gets the layout viewport. Where too
+little is visible for a long question (a phone on its side with the keyboard up), the question is cut off at the visible
+height less 14rem, never below one line, so that the footer stays in sight. From Tailwind's `sm` (640 px) the dialog is centred, its text
 about 70ch wide and as tall as its content needs, up to the viewport less a margin of 1rem (the safe-area inset where
 that is larger) on each side. Below 640 px it fills the screen, with the question, the middle and the footer inside the
 safe areas. Every other dialog keeps the layout above. `e2e/answer-dialog.spec.ts` asserts this at the phone and the
-desktop viewport and at 639 and 640 px, with axe in both themes.
+desktop viewport and at 639 and 640 px, with axe in both themes, and the on-screen keyboard with a simulated visual
+viewport.
 
 **Timeline view** (`#/timeline`, `web/src/Timeline.svelte`, R6). The route table holds it as the entry `timeline` (nav
 label Timeline) between Tasks and Notes. It reads `GET /api/v1/timeline` (§6.10) under the filter in the fragment's query

@@ -227,6 +227,86 @@ test.describe('Answer dialog layout by width', () => {
   });
 });
 
+// Chromium in a test has no on-screen keyboard, so the page gets a visual viewport of its own, which the test resizes and
+// scrolls as the keyboard would.
+async function fakeVisualViewport(page: Page) {
+  await page.addInitScript(() => {
+    const fake = Object.assign(new EventTarget(), { offsetTop: 0, offsetLeft: 0, width: window.innerWidth, height: window.innerHeight });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fake });
+  });
+}
+
+const changeVisualViewport = (page: Page, type: 'resize' | 'scroll', change: { offsetTop?: number; height?: number }) =>
+  page.evaluate(
+    ([type, change]) => {
+      Object.assign(window.visualViewport!, change);
+      window.visualViewport!.dispatchEvent(new Event(type));
+    },
+    [type, change] as const,
+  );
+
+// Each part lies wholly inside the visual viewport, by its own box: the page's idea of "in view" is the layout viewport.
+async function expectInside(page: Page, parts: Locator[], { offsetTop, height }: { offsetTop: number; height: number }) {
+  for (const part of parts) {
+    const box = await settledBox(page, part);
+    expect(box.y).toBeGreaterThanOrEqual(offsetTop - 0.5);
+    expect(box.y + box.height).toBeLessThanOrEqual(offsetTop + height + 0.5);
+  }
+}
+
+for (const vp of layoutViewports) {
+  test.describe(`Answer dialog with an on-screen keyboard, ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
+    test.use({ viewport: vp.size });
+
+    test('the footer and the focused note stay inside the visual viewport', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-keyboard-${vp.name}`;
+      const { post } = await apiFor(playwright, baseURL, slug);
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Above the keyboard?', details: LONG })).ref;
+      await fakeVisualViewport(page);
+      await openFromNow(page, slug, ask);
+      const note = page.getByRole('textbox', { name: 'Answer' });
+      const parts = [page.getByTestId('answer-question'), note, page.getByTestId('answer-footer')];
+      await note.focus();
+      // The note as low in the middle as it goes, where a shorter dialog would leave it out of sight.
+      await note.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+
+      const height = vp.size.height - 340;
+      await changeVisualViewport(page, 'resize', { height });
+      await expectInside(page, parts, { offsetTop: 0, height });
+
+      await changeVisualViewport(page, 'scroll', { offsetTop: 100 });
+      await expectInside(page, parts, { offsetTop: 100, height });
+      await expect(note).toBeFocused();
+      // The backdrop still covers the whole page.
+      expect(await page.getByTestId('dialog-backdrop').boundingBox()).toEqual({ x: 0, y: 0, ...vp.size });
+
+      // The keyboard closes.
+      await changeVisualViewport(page, 'resize', { offsetTop: 0, height: vp.size.height });
+      await expectInside(page, parts, { offsetTop: 0, height: vp.size.height });
+    });
+  });
+}
+
+test.describe('Answer dialog with an on-screen keyboard over a phone on its side, 844x390', () => {
+  test.use({ viewport: { width: 844, height: 390 } });
+
+  test('a long question gives way so that the footer stays in sight', async ({ page, playwright, baseURL }) => {
+    const slug = 'e2e-answer-keyboard-side';
+    const { post } = await apiFor(playwright, baseURL, slug);
+    const ask = (await post('/api/v1/asks', { initiative: slug, question: QUESTION_200, details: LONG })).ref;
+    await fakeVisualViewport(page);
+    await openFromNow(page, slug, ask);
+    const footer = page.getByTestId('answer-footer');
+    await page.getByRole('textbox', { name: 'Answer' }).focus();
+    await changeVisualViewport(page, 'resize', { height: 200 });
+    await expectInside(page, [page.getByTestId('answer-question'), footer], { offsetTop: 0, height: 200 });
+    // Some of the middle is left, with the note in it.
+    const middle = await settledBox(page, page.getByTestId('answer-scroll'));
+    const note = await settledBox(page, page.getByRole('textbox', { name: 'Answer' }));
+    expect(Math.min(note.y + note.height, middle.y + middle.height) - Math.max(note.y, middle.y)).toBeGreaterThan(20);
+  });
+});
+
 test.describe(`Answer dialog inside the safe areas, ${phone.size.width}x${phone.size.height}`, () => {
   test.use({ viewport: phone.size });
 

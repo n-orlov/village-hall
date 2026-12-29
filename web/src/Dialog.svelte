@@ -4,6 +4,7 @@
   import type { CloseGuard } from './lib/closeGuard';
   import { dialogStack } from './lib/dialogStack';
   import { initialFocusIndex, keyAction, returnFocusTarget } from './lib/focustrap';
+  import { followViewport } from './lib/visualViewport';
 
   // The one dialog/sheet: mounted while open (the parent wraps it in {#if}). Below 768 px it is a
   // bottom sheet, from 768 px up a centred dialog. The focus rules live in lib/focustrap.ts.
@@ -28,7 +29,8 @@
     /**
      * The Answer dialog's layout: the child is a column with a fixed top, a middle marked `data-dialog-scroll` that alone
      * scrolls, and a fixed footer. Full screen below `sm` (inside the safe areas), from `sm` up a centred box about 70ch
-     * wide and as tall as its content, up to the viewport less a margin.
+     * wide and as tall as its content, up to the viewport less a margin. The viewport is the visual one, so that all
+     * this stays above the on-screen keyboard.
      */
     pinned?: boolean;
     /** A form's close guard: Escape and the backdrop ask it first, so a dirty form is asked "Discard changes" rather than lost. */
@@ -98,6 +100,19 @@
     };
   });
 
+  // The pinned layout's frame lies over the visual viewport. When that is resized (the on-screen keyboard opening), the
+  // focused note is scrolled into what is left of the middle.
+  function followVisualViewport(frame: HTMLElement) {
+    if (!pinned) return;
+    const stop = followViewport(window.visualViewport, (box, resized) => {
+      Object.assign(frame.style, box);
+      frame.style.setProperty('--visible-height', box.height);
+      const focused = document.activeElement;
+      if (resized && focused instanceof HTMLTextAreaElement && frame.contains(focused)) focused.scrollIntoView({ block: 'nearest' });
+    });
+    return { destroy: stop };
+  }
+
   function blockOutside(node: HTMLElement) {
     const ontouchmove = (event: TouchEvent) => {
       // A pinned panel scrolls in its middle only: a drag on its question or footer would scroll the page behind.
@@ -111,10 +126,10 @@
 
 <svelte:window {onkeydown} />
 
-<div class="fixed inset-0 z-50 flex justify-center {layout.frame}" use:blockOutside>
+<div class="fixed inset-0 z-50 flex justify-center {layout.frame}" use:blockOutside use:followVisualViewport>
   <button
     type="button"
-    class="dialog-backdrop absolute inset-0 cursor-default bg-text/50"
+    class="dialog-backdrop fixed inset-0 cursor-default bg-text/50"
     tabindex="-1"
     aria-hidden="true"
     data-testid="dialog-backdrop"

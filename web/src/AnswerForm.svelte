@@ -29,9 +29,10 @@
   }
 </script>
 
-<!-- In a `pinned` Dialog: the question and the footer stay put, and only what is between them scrolls. -->
+<!-- In a `pinned` Dialog: the question and the footer stay put, and only what is between them scrolls. Where too little
+     is visible (a phone on its side with the on-screen keyboard up), a long question is cut off so the footer stays. -->
 <form onsubmit={submit} class="flex min-h-0 flex-auto flex-col" data-testid="answer-form">
-  <h2 class="shrink-0 border-b border-border p-4 text-lg font-bold wrap-anywhere" data-testid="answer-question">{ask === undefined ? 'Answer the ask' : `${ask.ref}: ${ask.question}`}</h2>
+  <h2 class="max-h-[max(3.8125rem,calc(var(--visible-height,100dvh)-14rem))] shrink-0 overflow-hidden border-b border-border p-4 text-lg font-bold wrap-anywhere" data-testid="answer-question">{ask === undefined ? 'Answer the ask' : `${ask.ref}: ${ask.question}`}</h2>
 
   <div class="min-h-0 flex-auto space-y-4 overflow-y-auto overscroll-contain p-4" data-dialog-scroll data-testid="answer-scroll">
     {#if ask !== undefined}
