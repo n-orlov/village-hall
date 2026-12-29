@@ -182,7 +182,7 @@
     </Dialog>
   {:else if typeof dialog === 'object' && 'answer' in dialog}
     {@const target = dialog.answer}
-    <Dialog label="Answer ask" onclose={() => (dialog = undefined)} initialFocus="textarea[name=answer]">
+    <Dialog label="Answer ask" pinned onclose={() => (dialog = undefined)} initialFocus="textarea[name=answer]">
       <AnswerForm ask={target} error={view.actionError} onsubmit={(text) => answer(target, text)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if typeof dialog === 'object' && 'withdraw' in dialog}

@@ -29,39 +29,44 @@
   }
 </script>
 
-<form onsubmit={submit} class="flex flex-col gap-4" data-testid="answer-form">
-  <h2 class="text-lg font-bold wrap-anywhere" data-testid="answer-question">{ask === undefined ? 'Answer the ask' : `${ask.ref}: ${ask.question}`}</h2>
+<!-- In a `pinned` Dialog: the question and the footer stay put, and only what is between them scrolls. -->
+<form onsubmit={submit} class="flex min-h-0 flex-auto flex-col" data-testid="answer-form">
+  <h2 class="shrink-0 border-b border-border p-4 text-lg font-bold wrap-anywhere" data-testid="answer-question">{ask === undefined ? 'Answer the ask' : `${ask.ref}: ${ask.question}`}</h2>
 
-  {#if error !== undefined}
-    <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="dialog-error">{error}</p>
-  {/if}
-
-  {#if ask !== undefined}
-    {#if ask.details !== ''}
-      <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->
-      <div class="description wrap-anywhere text-sm" data-testid="answer-details">{@html renderMarkdown(ask.details)}</div>
+  <div class="min-h-0 flex-auto space-y-4 overflow-y-auto overscroll-contain p-4" data-dialog-scroll data-testid="answer-scroll">
+    {#if ask !== undefined}
+      {#if ask.details !== ''}
+        <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->
+        <div class="description wrap-anywhere" data-testid="answer-details">{@html renderMarkdown(ask.details)}</div>
+      {/if}
+      {#if ask.options.length > 0}
+        <div role="group" aria-label="Suggested answers" class="flex flex-wrap gap-2" data-testid="answer-options">
+          {#each ask.options as option (option)}
+            <button
+              type="button"
+              class="{button} max-w-full border-border text-text wrap-anywhere"
+              data-testid="answer-option"
+              onclick={() => (answer = option)}>{option}</button
+            >
+          {/each}
+        </div>
+      {/if}
     {/if}
-    {#if ask.options.length > 0}
-      <div role="group" aria-label="Suggested answers" class="flex flex-wrap gap-2" data-testid="answer-options">
-        {#each ask.options as option (option)}
-          <button
-            type="button"
-            class="{button} max-w-full border-border text-text wrap-anywhere"
-            data-testid="answer-option"
-            onclick={() => (answer = option)}>{option}</button
-          >
-        {/each}
-      </div>
+
+    <label class="block text-sm font-medium">Answer <textarea name="answer" rows="4" class={input} bind:value={answer}></textarea></label>
+
+    {#if ask?.initiative !== undefined}
+      <a class="flex min-h-11 w-fit max-w-full items-center text-sm text-accent wrap-anywhere hover:underline" href={initiativeHref(ask.initiative)} data-testid="answer-initiative">Initiative {ask.initiative}</a>
     {/if}
-  {/if}
-
-  <label class="block text-sm font-medium">Answer <textarea name="answer" rows="4" class={input} bind:value={answer}></textarea></label>
-
-  <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-    <button type="button" class="{button} border-border text-text" onclick={oncancel}>Cancel</button>
-    <button type="submit" class="{button} border-accent text-accent" disabled={busy || ask === undefined}>Send answer</button>
   </div>
-  {#if ask?.initiative !== undefined}
-    <a class="inline-flex min-h-11 items-center text-sm text-accent hover:underline" href={initiativeHref(ask.initiative)} data-testid="answer-initiative">Initiative {ask.initiative}</a>
-  {/if}
+
+  <div class="shrink-0 space-y-2 border-t border-border px-4 py-3" data-testid="answer-footer">
+    {#if error !== undefined}
+      <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="dialog-error">{error}</p>
+    {/if}
+    <div class="flex justify-end gap-2">
+      <button type="button" class="{button} border-border text-text" onclick={oncancel}>Cancel</button>
+      <button type="submit" class="{button} border-accent text-accent" disabled={busy || ask === undefined}>Send answer</button>
+    </div>
+  </div>
 </form>

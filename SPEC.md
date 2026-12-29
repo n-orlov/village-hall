@@ -3648,6 +3648,16 @@ acknowledged", "Check recorded on aa-1"). Nothing refetches by itself: the acted
 event (`ask_answered`, `ask_withdrawn`, `task_closed`, `lease_acked`, `check_recorded`) refreshes the view.
 `e2e/needs-me.spec.ts` covers the six actions and the refusal at phone and desktop, and `a11y.spec.ts` scans the Answer sheet.
 
+**The Answer dialog's layout** (`web/src/AnswerForm.svelte` in `Dialog` with `pinned`; Now, the task page and the
+initiative page). The question stays at the top. The refusal (`dialog-error`), **Send answer** and **Cancel** stay at
+the bottom. Only what is between them (`answer-scroll`: the details, the suggested options, the answer field and the
+initiative link) scrolls, and the page behind does not: the lock of **Dialogs and sheets** holds, and a touch drag that
+starts on the question or the footer is cancelled too. From Tailwind's `sm` (640 px) the dialog is centred, its text
+about 70ch wide and as tall as its content needs, up to the viewport less a margin of 1rem (the safe-area inset where
+that is larger) on each side. Below 640 px it fills the screen, with the question, the middle and the footer inside the
+safe areas. Every other dialog keeps the layout above. `e2e/answer-dialog.spec.ts` asserts this at the phone and the
+desktop viewport and at 639 and 640 px, with axe in both themes.
+
 **Timeline view** (`#/timeline`, `web/src/Timeline.svelte`, R6). The route table holds it as the entry `timeline` (nav
 label Timeline) between Tasks and Notes. It reads `GET /api/v1/timeline` (§6.10) under the filter in the fragment's query
 for the visible window (it opens on the server's default, 14 days back and 7 days ahead, and follows the pan, below) through `TimelineApi`, and `TimelineViewStore`
@@ -4196,7 +4206,7 @@ and `body` both get `overflow: hidden` (Safari scrolls the `html` one) and the p
 the panel does not chain its own scroll to the page (`overscroll-behavior: contain`), and a touch drag that starts
 outside the panel is cancelled (a non-passive `touchmove` listener on the overlay), because iOS scrolls the page
 under a fixed overlay otherwise; a drag inside the panel scrolls the panel (`e2e/dialogs.spec.ts`, which fails
-without the lock). It fades in (and the sheet slides up); under `prefers-reduced-motion: reduce` every animation and
+without the lock). The Answer dialog alone has its own layout (below). It fades in (and the sheet slides up); under `prefers-reduced-motion: reduce` every animation and
 transition is off. Interactive elements show a visible `:focus-visible` ring from the token
 stylesheet.
 

@@ -863,7 +863,7 @@
 {#if acting.open !== undefined}
   {@const target = acting.open.target}
   {#if acting.open.kind === 'answer'}
-    <Dialog label="Answer {target}" onclose={() => actions.cancel()} initialFocus="textarea[name=answer]">
+    <Dialog label="Answer {target}" pinned onclose={() => actions.cancel()} initialFocus="textarea[name=answer]">
       <AnswerForm ask={acting.ask} error={acting.error} onsubmit={(answer) => perform('answer', target, answer)} oncancel={() => actions.cancel()} />
     </Dialog>
   {:else if acting.open.kind === 'withdraw'}

@@ -1201,11 +1201,12 @@
       "id": "e2e-27",
       "kind": "e2e",
       "class": "docker",
-      "seconds": 243.1,
+      "seconds": 283.1,
       "workers": 1,
       "members": [
         "e2e/actors-chips.spec.ts",
         "e2e/actors.spec.ts",
+        "e2e/answer-dialog.spec.ts",
         "e2e/archive-chips.spec.ts",
         "e2e/archive-sources.spec.ts",
         "e2e/archive.spec.ts",

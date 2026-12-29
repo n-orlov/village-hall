@@ -13,6 +13,7 @@
     initialFocus,
     wide = false,
     wider = false,
+    pinned = false,
     guard,
     children,
   }: {
@@ -24,10 +25,31 @@
     wide?: boolean;
     /** From 768 px the widest dialog: a whole task beside its editor. */
     wider?: boolean;
+    /**
+     * The Answer dialog's layout: the child is a column with a fixed top, a middle marked `data-dialog-scroll` that alone
+     * scrolls, and a fixed footer. Full screen below `sm` (inside the safe areas), from `sm` up a centred box about 70ch
+     * wide and as tall as its content, up to the viewport less a margin.
+     */
+    pinned?: boolean;
     /** A form's close guard: Escape and the backdrop ask it first, so a dirty form is asked "Discard changes" rather than lost. */
     guard?: CloseGuard;
     children: Snippet;
   } = $props();
+
+  // The frame covers the viewport and places the panel in it; the panel's size and scrolling are the layout's.
+  const layout = $derived(
+    pinned
+      ? {
+          frame:
+            'items-stretch sm:items-center sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pr-[max(1rem,env(safe-area-inset-right))] sm:pb-[max(1rem,env(safe-area-inset-bottom))] sm:pl-[max(1rem,env(safe-area-inset-left))]',
+          panel:
+            'flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] sm:max-h-full sm:w-[calc(70ch+2rem+2px)] sm:max-w-full sm:rounded-md sm:border sm:p-0',
+        }
+      : {
+          frame: 'items-end md:items-center',
+          panel: `max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-md border p-4 md:rounded-md ${wider ? 'md:max-w-5xl' : wide ? 'md:max-w-2xl' : 'md:max-w-lg'}`,
+        },
+  );
 
   const requestClose = () => (guard === undefined ? onclose() : void guard.request(onclose));
 
@@ -78,7 +100,9 @@
 
   function blockOutside(node: HTMLElement) {
     const ontouchmove = (event: TouchEvent) => {
-      if (!(event.target instanceof Node) || !panel.contains(event.target)) event.preventDefault();
+      // A pinned panel scrolls in its middle only: a drag on its question or footer would scroll the page behind.
+      const scrolls = panel.querySelector('[data-dialog-scroll]') ?? panel;
+      if (!(event.target instanceof Node) || !scrolls.contains(event.target)) event.preventDefault();
     };
     node.addEventListener('touchmove', ontouchmove, { passive: false });
     return { destroy: () => node.removeEventListener('touchmove', ontouchmove) };
@@ -87,7 +111,7 @@
 
 <svelte:window {onkeydown} />
 
-<div class="fixed inset-0 z-50 flex items-end justify-center md:items-center" use:blockOutside>
+<div class="fixed inset-0 z-50 flex justify-center {layout.frame}" use:blockOutside>
   <button
     type="button"
     class="dialog-backdrop absolute inset-0 cursor-default bg-text/50"
@@ -98,7 +122,7 @@
   ></button>
   <div
     bind:this={panel}
-    class="dialog-panel relative max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-md border border-border bg-surface-raised p-4 text-text shadow-lg md:rounded-md {wider ? 'md:max-w-5xl' : wide ? 'md:max-w-2xl' : 'md:max-w-lg'}"
+    class="dialog-panel relative w-full border-border bg-surface-raised text-text shadow-lg {layout.panel}"
     role="dialog"
     aria-modal="true"
     aria-label={label}
