@@ -21,7 +21,7 @@ import { band, items, showAllBands } from './now';
 const test = base;
 
 // The one exemption (R13): a Timeline bar (planned, actual or lease) is a data mark sized by its time span, so it can be a few px wide; its task's 44 px row label opens the same preview (timeline-equivalent.spec.ts).
-const SELECTOR = 'a, button, input, select, textarea, [role=button]:not(.vis-item:is(.tl-planned, .tl-actual, .tl-lease))'; // exempts only the chart's task and lease bars: WCAG 2.5.8 equivalent control
+const SELECTOR = 'a, button, input, select, textarea, [data-testid=answer-option], [role=button]:not(.vis-item:is(.tl-planned, .tl-actual, .tl-lease))'; // exempts only the chart's task and lease bars: WCAG 2.5.8 equivalent control
 const MIN_HIT = 44;
 const MIN_FONT = 16;
 // Layout snaps to 1/64 px, so a 44 px box can measure 43.99997.
@@ -360,6 +360,7 @@ const PHASE2_STATES: Phase2State[] = [
       await attentionItem(page, seed.ask).getByRole('button', { name: `Answer ${seed.ask}` }).click();
       const dialog = await openDialog(page, `Answer ${seed.ask}`);
       await expect(page.getByTestId('answer-option')).toHaveCount(3);
+      await expect(dialog.getByRole('radio')).toHaveCount(3);
       await dialog.getByRole('textbox', { name: 'Answer' }).fill('Yes');
     },
   },

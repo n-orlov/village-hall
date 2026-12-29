@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ANSWER_LIMIT,
+  answerProblem,
   answeredLine,
   blockedReasons,
   blockingLabel,
   canAct,
   modeLabel,
+  noteLabel,
   openAsks,
   orderAsks,
+  orderChoices,
+  recommendedPicks,
+  replyBody,
   stateLabel,
   stateLine,
+  togglePick,
   withdrawnLine,
   type Ask,
+  type AskChoice,
 } from './asks';
 
 function ask(over: Partial<Ask>): Ask {
@@ -125,5 +133,64 @@ describe('the reasons a task is blocked', () => {
     ];
     expect(blockedReasons(list)).toEqual(['blocked by A1: Which database?']);
     expect(blockedReasons([])).toEqual([]);
+  });
+});
+
+const choice = (label: string, recommended = false): AskChoice => ({ label, description: '', recommended });
+const CHOICES = [choice('a'), choice('b', true), choice('c'), choice('d', true)];
+
+describe('the options of the Answer dialog', () => {
+  it("come with the recommended ones first and otherwise in the asker's order", () => {
+    expect(orderChoices(CHOICES).map((c) => c.label)).toEqual(['b', 'd', 'a', 'c']);
+    expect(CHOICES.map((c) => c.label)).toEqual(['a', 'b', 'c', 'd']);
+    expect(orderChoices([choice('x'), choice('y')]).map((c) => c.label)).toEqual(['x', 'y']);
+  });
+
+  it('open with the recommended ones picked, one only on a single choice', () => {
+    expect(recommendedPicks(CHOICES, true)).toEqual(['b', 'd']);
+    expect(recommendedPicks(CHOICES, false)).toEqual(['b']);
+    expect(recommendedPicks([choice('a')], false)).toEqual([]);
+    expect(recommendedPicks([], true)).toEqual([]);
+  });
+
+  it('take one pick on a single choice, and clear the picked one on a second click', () => {
+    expect(togglePick([], 'a', false)).toEqual(['a']);
+    expect(togglePick(['a'], 'b', false)).toEqual(['b']);
+    expect(togglePick(['b'], 'b', false)).toEqual([]);
+  });
+
+  it('add and remove picks on a multi ask', () => {
+    expect(togglePick(['a'], 'b', true)).toEqual(['a', 'b']);
+    expect(togglePick(['a', 'b'], 'a', true)).toEqual(['b']);
+    expect(togglePick(['b'], 'b', true)).toEqual([]);
+  });
+});
+
+describe('the reply of the Answer dialog', () => {
+  it('labels the text field as a note beside a pick, else as the answer', () => {
+    expect(noteLabel(['a'])).toBe('Note (optional)');
+    expect(noteLabel([])).toBe('Answer');
+  });
+
+  it('needs a pick or a note that is not blank', () => {
+    expect(answerProblem({ picks: [], note: '' })).toBe('Write an answer or pick one of the options.');
+    expect(answerProblem({ picks: [], note: ' \n\t ' })).toBe('Write an answer or pick one of the options.');
+    expect(answerProblem({ picks: [], note: 'x' })).toBeUndefined();
+    expect(answerProblem({ picks: ['a'], note: '' })).toBeUndefined();
+    expect(answerProblem({ picks: ['a'], note: '   ' })).toBeUndefined();
+  });
+
+  it('holds the note to the limit, counted in characters once trimmed, with picks or without', () => {
+    expect(answerProblem({ picks: [], note: ` ${'x'.repeat(ANSWER_LIMIT)} ` })).toBeUndefined();
+    expect(answerProblem({ picks: ['a'], note: '😀'.repeat(ANSWER_LIMIT) })).toBeUndefined();
+    expect(answerProblem({ picks: ['a'], note: 'x'.repeat(ANSWER_LIMIT + 1) })).toBe('An answer is at most 20000 characters; this one has 20001.');
+  });
+
+  it('is sent with its picks and the note trimmed', () => {
+    const picks = ['a'];
+    const body = replyBody({ picks, note: '  why  ' });
+    expect(body).toEqual({ picks: ['a'], note: 'why' });
+    expect(body.picks).not.toBe(picks);
+    expect(replyBody({ picks: [], note: '   ' })).toEqual({ picks: [], note: '' });
   });
 });

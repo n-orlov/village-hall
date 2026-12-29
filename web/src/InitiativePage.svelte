@@ -6,7 +6,7 @@
   import NoteForm from './NoteForm.svelte';
   import NoteList from './NoteList.svelte';
   import TaskNoteForm from './TaskNoteForm.svelte';
-  import { orderAsks, type Ask } from './lib/asks';
+  import { orderAsks, type Ask, type AskReply } from './lib/asks';
   import { newestFirst, type NoteForm as PostForm } from './lib/notes';
   import { ThreadApi, ThreadStore, type ThreadState } from './lib/threads';
   import { taskHref } from './lib/taskPage';
@@ -181,7 +181,7 @@
       void reloadNeeds();
     }
   }
-  const answer = (ask: Ask, text: string) => settle(threads.answer(scope, ask.ref, text), `Answered ${ask.ref}`);
+  const answer = (ask: Ask, reply: AskReply) => settle(threads.answer(scope, ask.ref, reply), `Answered ${ask.ref}`);
   const withdraw = (askRef: string, text: string) => settle(threads.withdraw(scope, askRef, text), `Withdrew ${askRef}`);
   const postNote = async (form: PostForm) => {
     if (await threads.postNote(scope, form)) {
@@ -395,7 +395,7 @@
   {:else if typeof dialog === 'object' && 'answer' in dialog}
     {@const target = dialog.answer}
     <Dialog label="Answer ask" pinned onclose={() => (dialog = undefined)} initialFocus="textarea[name=answer]">
-      <AnswerForm ask={target} error={thread.actionError} onsubmit={(text) => answer(target, text)} oncancel={() => (dialog = undefined)} />
+      <AnswerForm ask={target} error={thread.actionError} onsubmit={(reply) => answer(target, reply)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if typeof dialog === 'object'}
     {@const askRef = dialog.withdraw}

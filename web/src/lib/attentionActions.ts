@@ -8,7 +8,7 @@ import type { SectionKey } from './attention';
 import { errorText } from './fetches';
 import { problemText } from './keys';
 import type { Browser } from './session';
-import { answerProblem, reasonProblem } from './asks';
+import { answerProblem, reasonProblem, replyBody, type AskReply } from './asks';
 import { RESOLUTIONS, summaryProblem } from './taskPage';
 
 export { ANSWER_LIMIT, REASON_LIMIT, answerProblem, reasonProblem } from './asks';
@@ -84,23 +84,30 @@ export interface Plan {
 /** What the controller calls; `ActionsApi` is the real one. */
 export interface ActionApi {
   ask(ref: string): Promise<Ask>;
-  answer(ref: string, answer: string): Promise<unknown>;
+  answer(ref: string, reply: AskReply): Promise<unknown>;
   withdraw(ref: string, reason: string): Promise<unknown>;
   close(task: string, resolution: Resolution): Promise<unknown>;
   acknowledge(lease: string): Promise<unknown>;
   check(task: string, summary: string): Promise<unknown>;
 }
 
-const PLANS: Record<ActionKind, (api: ActionApi, target: string, input: string) => Plan> = {
-  answer: (api, ref, text) => ({ problem: answerProblem(text), call: () => api.answer(ref, text.trim()), done: `Answered ${ref}` }),
-  withdraw: (api, ref, text) => ({ problem: reasonProblem(text), call: () => api.withdraw(ref, text.trim()), done: `Withdrew ${ref}` }),
-  close: (api, task, resolution) => ({ problem: resolutionProblem(resolution), call: () => api.close(task, resolution as Resolution), done: `Task ${task} closed as ${resolution}` }),
+/** What an action's dialog hands over: the Answer dialog its picks and note, the others their one text. */
+export type ActionInput = string | AskReply;
+
+// A bare text given to Answer is a note with no picks; the other actions take the text.
+const textOf = (input: ActionInput): string => (typeof input === 'string' ? input : input.note);
+const replyOf = (input: ActionInput): AskReply => (typeof input === 'string' ? { picks: [], note: input } : input);
+
+const PLANS: Record<ActionKind, (api: ActionApi, target: string, input: ActionInput) => Plan> = {
+  answer: (api, ref, input) => ({ problem: answerProblem(replyOf(input)), call: () => api.answer(ref, replyBody(replyOf(input))), done: `Answered ${ref}` }),
+  withdraw: (api, ref, input) => ({ problem: reasonProblem(textOf(input)), call: () => api.withdraw(ref, textOf(input).trim()), done: `Withdrew ${ref}` }),
+  close: (api, task, input) => ({ problem: resolutionProblem(textOf(input)), call: () => api.close(task, textOf(input) as Resolution), done: `Task ${task} closed as ${textOf(input)}` }),
   acknowledge: (api, lease) => ({ problem: undefined, call: () => api.acknowledge(lease), done: `Lease ${lease} acknowledged` }),
-  check: (api, task, text) => ({ problem: summaryProblem(text), call: () => api.check(task, text.trim()), done: `Check recorded on ${task}` }),
+  check: (api, task, input) => ({ problem: summaryProblem(textOf(input)), call: () => api.check(task, textOf(input).trim()), done: `Check recorded on ${task}` }),
 };
 
 /** The plan of one action on one target with the typed input. */
-export function planFor(api: ActionApi, kind: ActionKind, target: string, input: string): Plan {
+export function planFor(api: ActionApi, kind: ActionKind, target: string, input: ActionInput): Plan {
   return PLANS[kind](api, target, input);
 }
 
@@ -157,7 +164,7 @@ export class AttentionActions {
    * Runs an action with the typed input. On success the dialog closes and the toast text comes back; on a refusal the
    * reason is kept (inside the dialog, or on the item when no dialog is open) and nothing comes back.
    */
-  async run(kind: ActionKind, target: string, input = ''): Promise<string | undefined> {
+  async run(kind: ActionKind, target: string, input: ActionInput = ''): Promise<string | undefined> {
     const plan = planFor(this.api, kind, target, input);
     let problem = plan.problem;
     if (problem === undefined) {
@@ -209,8 +216,8 @@ export class ActionsApi implements ActionApi {
     return this.send('GET', `/api/v1/asks/${encodeURIComponent(ref)}`, 'Reading the ask');
   }
 
-  answer(ref: string, answer: string): Promise<unknown> {
-    return this.send('POST', `/api/v1/asks/${encodeURIComponent(ref)}/answer`, 'Answering the ask', { answer });
+  answer(ref: string, reply: AskReply): Promise<unknown> {
+    return this.send('POST', `/api/v1/asks/${encodeURIComponent(ref)}/answer`, 'Answering the ask', reply);
   }
 
   withdraw(ref: string, reason: string): Promise<unknown> {

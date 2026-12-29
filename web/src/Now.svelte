@@ -24,6 +24,7 @@
     actionName,
     actionsFor,
     initiativeHref,
+    type ActionInput,
     type ActionKind,
     type ActionsState,
   } from './lib/attentionActions';
@@ -355,7 +356,7 @@
   }
 
   // An action's success shows a toast; the item itself leaves its section when the stream's event refreshes the view.
-  async function perform(kind: ActionKind, target: string, input = '') {
+  async function perform(kind: ActionKind, target: string, input: ActionInput = '') {
     const done = await actions.run(kind, target, input);
     if (done !== undefined) toast = say(toast, done);
   }
@@ -864,7 +865,7 @@
   {@const target = acting.open.target}
   {#if acting.open.kind === 'answer'}
     <Dialog label="Answer {target}" pinned onclose={() => actions.cancel()} initialFocus="textarea[name=answer]">
-      <AnswerForm ask={acting.ask} error={acting.error} onsubmit={(answer) => perform('answer', target, answer)} oncancel={() => actions.cancel()} />
+      <AnswerForm ask={acting.ask} error={acting.error} onsubmit={(reply) => perform('answer', target, reply)} oncancel={() => actions.cancel()} />
     </Dialog>
   {:else if acting.open.kind === 'withdraw'}
     <Dialog label="Withdraw {target}" onclose={() => actions.cancel()} initialFocus="input[name=text]">

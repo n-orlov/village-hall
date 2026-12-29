@@ -1,0 +1,58 @@
+<script lang="ts">
+  import type { AskChoice } from './lib/asks';
+  import { renderMarkdown } from './lib/markdown';
+
+  // The options of an ask in the Answer dialog, a full-width card each: a radio on a single choice, a checkbox on a
+  // `multi` ask. The whole card picks its option, but for a link in a description, which is only opened.
+  let {
+    choices,
+    multi,
+    picks,
+    onpick,
+  }: { choices: AskChoice[]; multi: boolean; picks: string[]; onpick: (label: string) => void } = $props();
+
+  function click(event: MouseEvent, label: string) {
+    if ((event.target as Element).closest('a') === null) onpick(label);
+  }
+</script>
+
+<div class="space-y-2" role={multi ? 'group' : 'radiogroup'} aria-label="Suggested answers" data-testid="answer-options">
+  {#each choices as choice, i (choice.label)}
+    {@const selected = picks.includes(choice.label)}
+    <!-- The keyboard works the input, whose click comes here too. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div
+      class="answer-card flex cursor-pointer items-start gap-1 rounded-md border-2 py-1 pr-3 pl-1 {selected || choice.recommended ? 'border-accent' : 'border-border'} {selected ? 'bg-accent/10' : ''}"
+      data-testid="answer-option"
+      onclick={(event) => click(event, choice.label)}
+    >
+      <span class="relative flex h-11 w-11 shrink-0 items-center justify-center">
+        <input
+          type={multi ? 'checkbox' : 'radio'}
+          name="pick"
+          class="absolute inset-0 m-0 h-full w-full cursor-pointer appearance-none rounded-md"
+          checked={selected}
+          aria-labelledby="answer-option-{i}-label{choice.recommended ? ` answer-option-${i}-pill` : ''}"
+          aria-describedby={choice.description === '' ? undefined : `answer-option-${i}-description`}
+        />
+        <span class="answer-control" aria-hidden="true" data-testid="answer-control"></span>
+      </span>
+      <div class="min-w-0 flex-auto space-y-1 py-2.5">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span id="answer-option-{i}-label" class="font-medium wrap-anywhere" data-testid="answer-option-label">{choice.label}</span>
+          {#if choice.recommended}
+            <span id="answer-option-{i}-pill" class="rounded-full border border-accent px-2 text-xs font-semibold text-accent" data-testid="answer-recommended">Recommended</span>
+          {/if}
+        </div>
+        {#if choice.description !== ''}
+          <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->
+          <div id="answer-option-{i}-description" class="description text-sm wrap-anywhere" data-testid="answer-option-description">{@html renderMarkdown(choice.description)}</div>
+        {/if}
+      </div>
+      <span class="mt-2.5 w-5 shrink-0 text-center text-lg leading-6 font-bold text-accent {selected ? '' : 'invisible'}" aria-hidden="true" data-testid="answer-check">✓</span>
+    </div>
+  {/each}
+  {#if multi}
+    <p class="text-sm text-text-muted" aria-live="polite" data-testid="answer-selected">{picks.length} selected</p>
+  {/if}
+</div>

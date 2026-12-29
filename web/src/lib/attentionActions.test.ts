@@ -76,9 +76,9 @@ describe('initiative links', () => {
 
 describe('input checks', () => {
   it('refuses an empty or oversized answer', () => {
-    expect(answerProblem('  ')).toMatch(/Write an answer/);
-    expect(answerProblem('x'.repeat(20001))).toBe('An answer is at most 20000 characters; this one has 20001.');
-    expect(answerProblem('x'.repeat(20000))).toBeUndefined();
+    expect(answerProblem({ picks: [], note: '  ' })).toMatch(/Write an answer/);
+    expect(answerProblem({ picks: [], note: 'x'.repeat(20001) })).toBe('An answer is at most 20000 characters; this one has 20001.');
+    expect(answerProblem({ picks: [], note: 'x'.repeat(20000) })).toBeUndefined();
   });
 
   it('allows an empty reason but not one over 200', () => {
@@ -102,7 +102,7 @@ describe('plans', () => {
     await planFor(api, 'close', 'aa-1', 'dropped').call();
     await planFor(api, 'acknowledge', 'L2', '').call();
     await planFor(api, 'check', 'aa-2', ' all well ').call();
-    expect(api.answer).toHaveBeenCalledWith('A1', 'Left');
+    expect(api.answer).toHaveBeenCalledWith('A1', { picks: [], note: 'Left' });
     expect(api.withdraw).toHaveBeenCalledWith('A1', 'no longer');
     expect(api.close).toHaveBeenCalledWith('aa-1', 'dropped');
     expect(api.acknowledge).toHaveBeenCalledWith('L2');
@@ -184,8 +184,8 @@ describe('the controller', () => {
   it('closes the dialog and returns the toast on success', async () => {
     const { api, actions } = rig();
     await actions.open('answer', 'A1');
-    expect(await actions.run('answer', 'A1', 'Left')).toBe('Answered A1');
-    expect(api.answer).toHaveBeenCalledWith('A1', 'Left');
+    expect(await actions.run('answer', 'A1', { picks: ['Left'], note: ' why ' })).toBe('Answered A1');
+    expect(api.answer).toHaveBeenCalledWith('A1', { picks: ['Left'], note: 'why' });
     expect(actions.state.open).toBeUndefined();
     expect(actions.state.ask).toBeUndefined();
   });
@@ -257,7 +257,7 @@ describe('the real calls', () => {
   it('sends each write to its path with the token and the body', async () => {
     const b = browser();
     const api = new ActionsApi(b, () => 'tok');
-    await api.answer('A1', 'Left');
+    await api.answer('A1', { picks: ['Left'], note: 'why' });
     await api.withdraw('A1', 'why');
     await api.withdraw('A1', '');
     await api.close('aa-1', 'dropped');
@@ -265,7 +265,7 @@ describe('the real calls', () => {
     await api.check('aa-2', 'fine');
     const calls = b.fetch.mock.calls.map(([url, init]) => [init!.method, url, (init!.headers as Record<string, string>)['X-CSRF-Token'], init!.body]);
     expect(calls).toEqual([
-      ['POST', '/api/v1/asks/A1/answer', 'tok', '{"answer":"Left"}'],
+      ['POST', '/api/v1/asks/A1/answer', 'tok', '{"picks":["Left"],"note":"why"}'],
       ['POST', '/api/v1/asks/A1/withdraw', 'tok', '{"reason":"why"}'],
       ['POST', '/api/v1/asks/A1/withdraw', 'tok', '{}'],
       ['POST', '/api/v1/tasks/aa-1/close', 'tok', '{"resolution":"dropped"}'],
@@ -276,7 +276,7 @@ describe('the real calls', () => {
 
   it('turns a problem document into the error text', async () => {
     const b = browser(409, { title: 'Conflict', detail: 'Ask A1 is already answered.' });
-    await expect(new ActionsApi(b, () => 'tok').answer('A1', 'x')).rejects.toThrow('Ask A1 is already answered.');
+    await expect(new ActionsApi(b, () => 'tok').answer('A1', { picks: [], note: 'x' })).rejects.toThrow('Ask A1 is already answered.');
   });
 
   it('says when the server is not reachable', async () => {

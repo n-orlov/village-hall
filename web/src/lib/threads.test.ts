@@ -37,13 +37,13 @@ describe('ThreadApi', () => {
   it('reads one note, answers and withdraws an ask and posts a note with the CSRF token', async () => {
     const { api: a, fetchFn } = api(async () => json({ ref: 'N1', body: 'b' }));
     expect((await a.note('N1')).body).toBe('b');
-    await a.answerAsk('A1', 'yes');
+    await a.answerAsk('A1', { picks: ['yes'], note: 'why' });
     await a.withdrawAsk('A1', 'why');
     await a.withdrawAsk('A1', '');
     await a.postNote({ summary: 's', initiative: 'aa' });
     expect(fetchFn.mock.calls.map((c) => [c[0], c[1]?.method, c[1]?.body])).toEqual([
       ['/api/v1/notes/N1', undefined, undefined],
-      ['/api/v1/asks/A1/answer', 'POST', '{"answer":"yes"}'],
+      ['/api/v1/asks/A1/answer', 'POST', '{"picks":["yes"],"note":"why"}'],
       ['/api/v1/asks/A1/withdraw', 'POST', '{"reason":"why"}'],
       ['/api/v1/asks/A1/withdraw', 'POST', '{}'],
       ['/api/v1/notes', 'POST', '{"summary":"s","initiative":"aa"}'],
@@ -56,7 +56,7 @@ describe('ThreadApi', () => {
     await expect(a.openAsks({ initiative: 'aa' })).rejects.toMatchObject({ message: 'Reading the asks failed (HTTP 500).' });
     await expect(a.notes({ initiative: 'aa' })).rejects.toMatchObject({ message: 'Reading the notes failed (HTTP 500).' });
     await expect(a.note('N1')).rejects.toMatchObject({ message: 'Reading the note failed (HTTP 500).' });
-    await expect(a.answerAsk('A1', 'x')).rejects.toMatchObject({ message: 'Answering the ask failed (HTTP 500).' });
+    await expect(a.answerAsk('A1', { picks: [], note: 'x' })).rejects.toMatchObject({ message: 'Answering the ask failed (HTTP 500).' });
     await expect(a.withdrawAsk('A1', '')).rejects.toMatchObject({ message: 'Withdrawing the ask failed (HTTP 500).' });
     await expect(a.postNote({ summary: 's' })).rejects.toMatchObject({ message: 'Posting the note failed (HTTP 500).' });
     const down = api(async () => Promise.reject(new TypeError('offline')));
@@ -99,9 +99,9 @@ describe('ThreadStore', () => {
   it('answers and withdraws with the trimmed text, then reads the lists again', async () => {
     const { api, store } = harness();
     await store.load(scope);
-    expect(await store.answer(scope, 'A1', ' yes ')).toBe(true);
+    expect(await store.answer(scope, 'A1', { picks: ['Left'], note: ' yes ' })).toBe(true);
     expect(await store.withdraw(scope, 'A1', ' no longer ')).toBe(true);
-    expect(api.answerAsk).toHaveBeenCalledWith('A1', 'yes');
+    expect(api.answerAsk).toHaveBeenCalledWith('A1', { picks: ['Left'], note: 'yes' });
     expect(api.withdrawAsk).toHaveBeenCalledWith('A1', 'no longer');
     expect(api.openAsks).toHaveBeenCalledTimes(3);
     expect(store.state.actionError).toBeUndefined();
@@ -109,7 +109,7 @@ describe('ThreadStore', () => {
 
   it('refuses an empty answer and an over-long reason without a request', async () => {
     const { api, store } = harness();
-    expect(await store.answer(scope, 'A1', '  ')).toBe(false);
+    expect(await store.answer(scope, 'A1', { picks: [], note: '  ' })).toBe(false);
     expect(store.state.actionError).toBe('Write an answer or pick one of the options.');
     expect(await store.withdraw(scope, 'A1', 'x'.repeat(201))).toBe(false);
     expect(store.state.actionError).toMatch(/at most 200/);
@@ -119,7 +119,7 @@ describe('ThreadStore', () => {
 
   it('says why when the API refuses an answer, and forgets the refusal on request', async () => {
     const { api, store } = harness({ answerAsk: vi.fn(async () => Promise.reject(new InitiativesError(409, 'ask is not open'))) });
-    expect(await store.answer(scope, 'A1', 'yes')).toBe(false);
+    expect(await store.answer(scope, 'A1', { picks: [], note: 'yes' })).toBe(false);
     expect(store.state.actionError).toBe('ask is not open');
     expect(api.openAsks).not.toHaveBeenCalled();
     store.clearActionError();

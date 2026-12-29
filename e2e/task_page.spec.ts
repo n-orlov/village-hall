@@ -598,8 +598,8 @@ for (const vp of viewports) {
       await one.getByRole('button', { name: `Answer ${first}` }).click();
       const answer = dialog(page, 'Answer ask');
       await expect(answer).toBeVisible();
-      await answer.getByRole('button', { name: 'postgres' }).click();
-      await expect(answer.getByRole('textbox', { name: 'Answer' })).toHaveValue('postgres');
+      await answer.getByRole('radio', { name: 'postgres' }).check();
+      await expect(answer.getByRole('textbox', { name: 'Note (optional)' })).toHaveValue('');
       await answer.getByRole('button', { name: 'Send answer' }).click();
       await expect(answer).toHaveCount(0);
       await expect(page.getByTestId('toast')).toContainText(`Answered ${first}`);
@@ -608,7 +608,7 @@ for (const vp of viewports) {
       await expect(asks.first().getAttribute('data-ref')).resolves.toBe(second);
       await expect(asks.nth(1)).toHaveAttribute('data-ref', first);
       await expect(one.getByTestId('ask-state')).toHaveText('Answered');
-      await expect(one.getByTestId('ask-answer')).toContainText('postgres');
+      await expect(one.getByTestId('ask-answer')).toContainText('Picked: postgres.');
       await expect(one.getByTestId('ask-line')).toContainText('answered by');
       await expect(one.getByTestId('ask-line')).toContainText('in the UI');
       await expect(one.getByRole('button')).toHaveCount(0);

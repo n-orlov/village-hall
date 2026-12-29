@@ -85,11 +85,49 @@ export function blockedReasons(asks: readonly Ask[]): string[] {
 export const ANSWER_LIMIT = 20000;
 export const REASON_LIMIT = 200;
 
-/** Why an answer cannot be sent: empty after trimming, or over the API's limit. Undefined when it can. */
-export function answerProblem(text: string): string | undefined {
-  const length = [...text.trim()].length;
-  if (length === 0) return 'Write an answer or pick one of the options.';
-  return length > ANSWER_LIMIT ? `An answer is at most ${ANSWER_LIMIT} characters; this one has ${length}.` : undefined;
+export type AskChoice = components['schemas']['AskChoice'];
+
+/** What the Answer dialog sends: the labels of the options picked, and the note. */
+export interface AskReply {
+  picks: string[];
+  note: string;
+}
+
+/** The options as the Answer dialog lists them: the recommended ones first, otherwise in the asker's order. */
+export function orderChoices(choices: readonly AskChoice[]): AskChoice[] {
+  return [...choices].sort((a, b) => Number(b.recommended) - Number(a.recommended));
+}
+
+/** The picks the Answer dialog opens with: the recommended options, at most one of them on a single choice. */
+export function recommendedPicks(choices: readonly AskChoice[], multi: boolean): string[] {
+  const labels = choices.filter((c) => c.recommended).map((c) => c.label);
+  return multi ? labels : labels.slice(0, 1);
+}
+
+/**
+ * The picks after a click on an option: a picked one is cleared (a radio too); another one is added on a `multi` ask
+ * and takes the place of the pick on a single choice.
+ */
+export function togglePick(picks: readonly string[], label: string, multi: boolean): string[] {
+  if (picks.includes(label)) return picks.filter((p) => p !== label);
+  return multi ? [...picks, label] : [label];
+}
+
+/** What the text field is: a note beside a pick, else the answer itself. */
+export function noteLabel(picks: readonly string[]): string {
+  return picks.length > 0 ? 'Note (optional)' : 'Answer';
+}
+
+/** Why a reply cannot be sent: neither a pick nor a note after trimming, or a note over the API's limit. Undefined when it can. */
+export function answerProblem({ picks, note }: AskReply): string | undefined {
+  const length = [...note.trim()].length;
+  if (length > ANSWER_LIMIT) return `An answer is at most ${ANSWER_LIMIT} characters; this one has ${length}.`;
+  return length === 0 && picks.length === 0 ? 'Write an answer or pick one of the options.' : undefined;
+}
+
+/** The body that answers an ask: the picks and the trimmed note. */
+export function replyBody({ picks, note }: AskReply): AskReply {
+  return { picks: [...picks], note: note.trim() };
 }
 
 /** Why a withdrawal's reason cannot be sent (it may be empty). */

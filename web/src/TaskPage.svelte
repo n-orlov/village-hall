@@ -10,7 +10,7 @@
   import TaskEditForm from './TaskEditForm.svelte';
   import TaskNoteForm from './TaskNoteForm.svelte';
   import Toast from './Toast.svelte';
-  import { type Ask } from './lib/asks';
+  import { type Ask, type AskReply } from './lib/asks';
   import { copyText } from './lib/clipboard';
   import { type NoteForm as PostForm } from './lib/notes';
   import { currentBrowser } from './lib/session';
@@ -101,7 +101,7 @@
   const milestone = (text: string) => finish(store.milestone(ref, text), `Milestone recorded on ${ref}`);
   const check = (text: string) => finish(store.recordCheck(ref, text), `Check recorded on ${ref}`);
   const endLease = (lease: string, outcome: string) => finish(store.endLease(ref, lease, outcome), `Lease ${lease} ended`);
-  const answer = (ask: Ask, text: string) => finish(store.answer(ref, ask.ref, text), `Answered ${ask.ref}`);
+  const answer = (ask: Ask, reply: AskReply) => finish(store.answer(ref, ask.ref, reply), `Answered ${ask.ref}`);
   const withdraw = (askRef: string, text: string) => finish(store.withdraw(ref, askRef, text), `Withdrew ${askRef}`);
   const postNote = (form: PostForm) => finish(store.postNote(ref, form), `Note posted on ${ref}`);
 
@@ -183,7 +183,7 @@
   {:else if typeof dialog === 'object' && 'answer' in dialog}
     {@const target = dialog.answer}
     <Dialog label="Answer ask" pinned onclose={() => (dialog = undefined)} initialFocus="textarea[name=answer]">
-      <AnswerForm ask={target} error={view.actionError} onsubmit={(text) => answer(target, text)} oncancel={() => (dialog = undefined)} />
+      <AnswerForm ask={target} error={view.actionError} onsubmit={(reply) => answer(target, reply)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if typeof dialog === 'object' && 'withdraw' in dialog}
     {@const askRef = dialog.withdraw}

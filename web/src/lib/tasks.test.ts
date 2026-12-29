@@ -560,13 +560,13 @@ describe('TasksApi dependency, note and lease calls', () => {
   it('reads one note, answers and withdraws an ask and posts a note', async () => {
     const { api: a, fetchFn } = api(async () => json({ ref: 'N1', body: 'b' }));
     expect((await a.note('N1')).body).toBe('b');
-    await a.answerAsk('A1', 'yes');
+    await a.answerAsk('A1', { picks: ['yes'], note: 'why' });
     await a.withdrawAsk('A1', 'why');
     await a.withdrawAsk('A1', '');
     await a.postNote({ summary: 's', task: 'aa-1' });
     expect(calls(fetchFn)).toEqual([
       ['/api/v1/notes/N1', undefined, undefined],
-      ['/api/v1/asks/A1/answer', 'POST', '{"answer":"yes"}'],
+      ['/api/v1/asks/A1/answer', 'POST', '{"picks":["yes"],"note":"why"}'],
       ['/api/v1/asks/A1/withdraw', 'POST', '{"reason":"why"}'],
       ['/api/v1/asks/A1/withdraw', 'POST', '{}'],
       ['/api/v1/notes', 'POST', '{"summary":"s","task":"aa-1"}'],
@@ -578,7 +578,7 @@ describe('TasksApi dependency, note and lease calls', () => {
     await expect(a.asksOf('aa-1')).rejects.toMatchObject({ message: 'Reading the asks failed (HTTP 500).' });
     await expect(a.notesOf('aa-1')).rejects.toMatchObject({ message: 'Reading the notes failed (HTTP 500).' });
     await expect(a.note('N1')).rejects.toMatchObject({ message: 'Reading the note failed (HTTP 500).' });
-    await expect(a.answerAsk('A1', 'x')).rejects.toMatchObject({ message: 'Answering the ask failed (HTTP 500).' });
+    await expect(a.answerAsk('A1', { picks: [], note: 'x' })).rejects.toMatchObject({ message: 'Answering the ask failed (HTTP 500).' });
     await expect(a.withdrawAsk('A1', '')).rejects.toMatchObject({ message: 'Withdrawing the ask failed (HTTP 500).' });
     await expect(a.postNote({ summary: 's' })).rejects.toMatchObject({ message: 'Posting the note failed (HTTP 500).' });
   });

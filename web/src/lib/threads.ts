@@ -2,7 +2,7 @@
 // session, and `ThreadStore` holds what the page draws: the open asks of the initiative and its tasks, its notes
 // (without bodies, which are read when a note is expanded), and the refusal of the last write.
 import { mountPrefix } from './apibase';
-import { answerProblem, reasonProblem, type Ask } from './asks';
+import { answerProblem, reasonProblem, replyBody, type Ask, type AskReply } from './asks';
 import { errorText } from './fetches';
 import { InitiativesError } from './initiatives';
 import { problemText } from './keys';
@@ -72,8 +72,8 @@ export class ThreadApi {
     return (await response.json()) as Note;
   }
 
-  answerAsk(ask: string, answer: string): Promise<Ask> {
-    return this.write<Ask>(`/api/v1/asks/${encodeURIComponent(ask)}/answer`, 'Answering the ask', { answer });
+  answerAsk(ask: string, reply: AskReply): Promise<Ask> {
+    return this.write<Ask>(`/api/v1/asks/${encodeURIComponent(ask)}/answer`, 'Answering the ask', reply);
   }
 
   withdrawAsk(ask: string, reason: string): Promise<Ask> {
@@ -147,8 +147,8 @@ export class ThreadStore {
     return Promise.resolve(false);
   }
 
-  answer(scope: ThreadScope, ask: string, answer: string): Promise<boolean> {
-    return this.checked(scope, answerProblem(answer), () => this.api.answerAsk(ask, answer.trim()));
+  answer(scope: ThreadScope, ask: string, reply: AskReply): Promise<boolean> {
+    return this.checked(scope, answerProblem(reply), () => this.api.answerAsk(ask, replyBody(reply)));
   }
 
   withdraw(scope: ThreadScope, ask: string, reason: string): Promise<boolean> {

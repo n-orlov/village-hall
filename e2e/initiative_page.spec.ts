@@ -508,7 +508,7 @@ for (const vp of viewports) {
 
       await one.getByRole('button', { name: `Answer ${onTask}` }).click();
       const answer = dialog(page, 'Answer ask');
-      await answer.getByRole('button', { name: 'postgres' }).click();
+      await answer.getByRole('radio', { name: 'postgres' }).check();
       await answer.getByRole('button', { name: 'Send answer' }).click();
       await expect(answer).toHaveCount(0);
       await expect(page.getByTestId('toast')).toContainText(`Answered ${onTask}`);

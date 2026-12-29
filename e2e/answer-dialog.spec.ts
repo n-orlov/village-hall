@@ -142,14 +142,31 @@ for (const vp of layoutViewports) {
       test('axe finds nothing serious or critical', async ({ page, playwright, baseURL }) => {
         const slug = `e2e-answer-axe-${vp.name}-${theme}`;
         const { post } = await apiFor(playwright, baseURL, slug);
-        const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Readable?', details: LONG, options: ['Yes', 'No'] })).ref;
+        const rich = 'Some `code`, a [link](#/notes) and a quote:\n\n> Quoted.\n\n| a | b |\n|---|---|\n| 1 | 2 |';
+        const options = [{ label: 'Yes', description: rich, recommended: true }, { label: 'No', description: rich }];
+        const single = (await post('/api/v1/asks', { initiative: slug, question: 'Readable?', details: LONG, options })).ref;
+        const multi = (await post('/api/v1/asks', { initiative: slug, question: 'Readable too?', multi: true, options })).ref;
         await page.emulateMedia({ reducedMotion: 'reduce' });
-        await openFromNow(page, slug, ask);
-        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-        await expectRefusalInFooter(page);
-        const { violations } = await new AxeBuilder({ page }).include('[role=dialog]').analyze();
-        const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
-        expect(blocking.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.failureSummary) }))).toEqual([]);
+        const analyze = async () => {
+          const { violations } = await new AxeBuilder({ page }).include('[role=dialog]').analyze();
+          const blocking = violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+          expect(blocking.map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.failureSummary) }))).toEqual([]);
+        };
+        // Each kind of card, once with the recommended one picked and once with nothing picked and the refusal shown.
+        for (const ref of [single, multi]) {
+          await openFromNow(page, slug, ref);
+          await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+          const yes = page.getByTestId('answer-option').first();
+          await expect(yes.getByTestId('answer-check')).toBeVisible();
+          // axe takes a label scrolled out of sight for a hidden one, so the cards are brought into view.
+          await page.getByTestId('answer-options').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+          await analyze();
+          await yes.getByTestId('answer-option-label').click();
+          await expect(yes.getByTestId('answer-check')).toBeHidden();
+          await expectRefusalInFooter(page);
+          await analyze();
+          await page.getByRole('button', { name: 'Cancel' }).click();
+        }
       });
     });
   }
@@ -324,3 +341,173 @@ test.describe(`Answer dialog inside the safe areas, ${phone.size.width}x${phone.
     expect(footer.y + footer.height).toBe(phone.size.height - 34);
   });
 });
+
+// The colour a token such as --accent is drawn in, as computed styles give it.
+const tokenColour = (page: Page, token: string) =>
+  page.evaluate((name) => {
+    const probe = document.body.appendChild(document.createElement('span'));
+    probe.style.color = `var(${name})`;
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  }, token);
+
+const card = (page: Page, label: string) => page.getByTestId('answer-option').filter({ has: page.getByTestId('answer-option-label').getByText(label, { exact: true }) });
+
+// What shows that a card is picked: its control filled, its border, its tint and its check mark.
+const looks = async (option: Locator) => ({
+  control: await option.getByTestId('answer-control').evaluate((el) => getComputedStyle(el).backgroundColor),
+  border: await option.evaluate((el) => getComputedStyle(el).borderTopColor),
+  tint: await option.evaluate((el) => getComputedStyle(el).backgroundColor),
+  check: await option.getByTestId('answer-check').isVisible(),
+});
+
+const NO_TINT = 'rgba(0, 0, 0, 0)';
+
+// A click on the card below and beside its control: on the description's plain text.
+const clickBody = (option: Locator) => option.getByText('Explains', { exact: false }).click();
+
+const described = (label: string, more = '') => ({ label, description: `Explains ${label}.\n\nRead [about ${label}](#/notes) first.${more}` });
+
+async function answered(api: Awaited<ReturnType<typeof apiFor>>['api'], ref: string) {
+  return (await (await api.get(`/api/v1/asks/${ref}`)).json()) as { state: string; picks: string[]; note: string; answer: string };
+}
+
+async function send(page: Page, ref: string) {
+  await page.getByRole('button', { name: 'Send answer' }).click();
+  await expect(page.getByTestId('toast')).toHaveText(`Answered ${ref}`);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+}
+
+// Follows the link of a card's description, which opens beside the dialog, and closes what it opened.
+async function followLink(page: Page, option: Locator) {
+  const [opened] = await Promise.all([page.waitForEvent('popup'), option.getByRole('link').click()]);
+  expect(opened.url()).toContain('#/notes');
+  await opened.close();
+}
+
+for (const vp of layoutViewports) {
+  test.describe(`Answer dialog option cards, ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
+    test.use({ viewport: vp.size });
+
+    test('a single choice: recommended first and marked, a selected card, the card body, a link, picks with a note', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-single-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const options = [described('Postgres', '\n\n**Runs** here already.'), { ...described('SQLite'), recommended: true }, described('Files')];
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which store?', options })).ref;
+      await openFromNow(page, slug, ask);
+
+      await expect(page.getByTestId('answer-option-label')).toHaveText(['SQLite', 'Postgres', 'Files']);
+      const group = page.getByRole('radiogroup', { name: 'Suggested answers' });
+      await expect(group.getByRole('radio')).toHaveCount(3);
+      await expect(page.getByTestId('answer-selected')).toHaveCount(0);
+      await expect(card(page, 'Postgres').getByTestId('answer-option-description').locator('strong')).toHaveText('Runs');
+      const middle = await settledBox(page, page.getByTestId('answer-scroll'));
+      expect((await settledBox(page, card(page, 'Files'))).width).toBeCloseTo(middle.width - 32, 0);
+
+      // The recommended card: its pill and its accent border, and picked from the start.
+      const accent = await tokenColour(page, '--accent');
+      await expect(card(page, 'SQLite').getByTestId('answer-recommended')).toHaveText('Recommended');
+      await expect(page.getByTestId('answer-recommended')).toHaveCount(1);
+      await expect(card(page, 'SQLite')).toHaveCSS('border-top-color', accent);
+      await expect(page.getByRole('radio', { name: 'SQLite' })).toBeChecked();
+
+      // The pick moved away from the recommended one: a selected card against one that is neither selected nor recommended.
+      await clickBody(card(page, 'Postgres'));
+      await expect(page.getByRole('radio', { name: 'Postgres' })).toBeChecked();
+      await expect(page.getByRole('radio', { name: 'SQLite' })).not.toBeChecked();
+      await page.mouse.move(0, 0);
+      const selected = await looks(card(page, 'Postgres'));
+      const plain = await looks(card(page, 'Files'));
+      expect(selected).toMatchObject({ control: accent, border: accent, check: true });
+      expect(selected.tint).not.toBe(NO_TINT);
+      expect(plain).toMatchObject({ tint: NO_TINT, check: false });
+      expect(plain.control).not.toBe(accent);
+      expect(plain.border).not.toBe(accent);
+      // Unpicked, the recommended one keeps its accent border and nothing else of a selected card.
+      expect(await looks(card(page, 'SQLite'))).toMatchObject({ border: accent, tint: NO_TINT, check: false });
+
+      // A link opens and changes no pick, in the picked card and in another one.
+      for (const label of ['Postgres', 'Files']) await followLink(page, card(page, label));
+      await expect(page.getByRole('radio', { name: 'Postgres' })).toBeChecked();
+      await expect(page.getByRole('radio', { name: 'Files' })).not.toBeChecked();
+
+      // A second click on the card body clears it; the note keeps its text through the changes.
+      const note = page.getByTestId('answer-scroll').locator('textarea');
+      await note.fill('Because it is there');
+      await clickBody(card(page, 'Postgres'));
+      await expect(page.getByRole('radio', { name: 'Postgres' })).not.toBeChecked();
+      await expect(page.getByRole('textbox', { name: 'Answer' })).toHaveValue('Because it is there');
+      // So does the control itself.
+      const files = page.getByRole('radio', { name: 'Files' });
+      await files.click();
+      await expect(files).toBeChecked();
+      await files.click();
+      await expect(files).not.toBeChecked();
+      await files.click();
+      await expect(files).toBeChecked();
+      await expect(page.getByRole('textbox', { name: 'Note (optional)' })).toHaveValue('Because it is there');
+
+      await send(page, ask);
+      expect(await answered(api, ask)).toMatchObject({ state: 'answered', picks: ['Files'], note: 'Because it is there', answer: 'Picked: Files. Because it is there' });
+    });
+
+    test('a multi choice counts what is selected and sends the picks in the asker order with the note', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-multi-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const options = [described('Lint'), described('Tests'), described('Docs')];
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which gates?', multi: true, options })).ref;
+      await openFromNow(page, slug, ask);
+
+      await expect(page.getByRole('group', { name: 'Suggested answers' }).getByRole('checkbox')).toHaveCount(3);
+      const count = page.getByTestId('answer-selected');
+      await expect(count).toHaveText('0 selected');
+      await clickBody(card(page, 'Docs'));
+      await clickBody(card(page, 'Lint'));
+      await expect(count).toHaveText('2 selected');
+      await clickBody(card(page, 'Tests'));
+      await expect(count).toHaveText('3 selected');
+      await followLink(page, card(page, 'Tests'));
+      await expect(count).toHaveText('3 selected');
+      // A second click on the card body clears a checkbox too.
+      await clickBody(card(page, 'Tests'));
+      await expect(count).toHaveText('2 selected');
+      await expect(page.getByRole('checkbox', { name: 'Tests' })).not.toBeChecked();
+      await expect(page.getByRole('checkbox', { name: 'Lint' })).toBeChecked();
+      await expect(page.getByRole('checkbox', { name: 'Docs' })).toBeChecked();
+
+      await page.getByRole('textbox', { name: 'Note (optional)' }).fill('  the rest later  ');
+      await send(page, ask);
+      expect(await answered(api, ask)).toMatchObject({ picks: ['Lint', 'Docs'], note: 'the rest later', answer: 'Picked: Lint, Docs. the rest later' });
+    });
+
+    test('a recommended option cleared as the last pick leaves the answer required', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-cleared-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Go?', options: [described('No'), { ...described('Yes'), recommended: true }] })).ref;
+      let posts = 0;
+      page.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().endsWith(`/asks/${ask}/answer`)) posts += 1;
+      });
+      await openFromNow(page, slug, ask);
+
+      await expect(page.getByRole('radio', { name: 'Yes' })).toBeChecked();
+      await expect(page.getByRole('textbox', { name: 'Note (optional)' })).toHaveAttribute('aria-required', 'false');
+      await clickBody(card(page, 'Yes'));
+      await expect(page.getByRole('radio', { name: 'Yes' })).not.toBeChecked();
+      const note = page.getByRole('textbox', { name: 'Answer' });
+      await expect(note).toHaveAttribute('aria-required', 'true');
+      for (const blank of ['', ' \n\t ']) {
+        await note.fill(blank);
+        await expectRefusalInFooter(page);
+      }
+      expect(posts).toBe(0);
+      expect((await answered(api, ask)).state).toBe('open');
+
+      await note.fill('Not yet');
+      await send(page, ask);
+      expect(posts).toBe(1);
+      expect(await answered(api, ask)).toMatchObject({ state: 'answered', picks: [], note: 'Not yet', answer: 'Not yet' });
+    });
+  });
+}

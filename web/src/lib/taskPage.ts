@@ -6,7 +6,7 @@ import { errorText } from './fetches';
 import { absoluteTime, relativeTime } from './format';
 import { viaOrigin } from './origin';
 import { targetsText } from './initiativePage';
-import { answerProblem, reasonProblem, type Ask } from './asks';
+import { answerProblem, reasonProblem, replyBody, type Ask, type AskReply } from './asks';
 import { pickerOptions } from './newTask';
 import { toNotePost, type Note, type NoteForm } from './notes';
 import type { Lease, Resolution, TaskDetail, TasksApi, TaskEvent } from './tasks';
@@ -321,8 +321,8 @@ export class TaskPageStore {
     return this.write(ref, () => this.api.ackLease(lease));
   }
 
-  answer(ref: string, ask: string, answer: string): Promise<boolean> {
-    return this.checked(ref, answerProblem(answer), () => this.api.answerAsk(ask, answer.trim()));
+  answer(ref: string, ask: string, reply: AskReply): Promise<boolean> {
+    return this.checked(ref, answerProblem(reply), () => this.api.answerAsk(ask, replyBody(reply)));
   }
 
   withdraw(ref: string, ask: string, reason: string): Promise<boolean> {

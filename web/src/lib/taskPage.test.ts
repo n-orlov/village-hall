@@ -439,9 +439,9 @@ describe('TaskPageStore asks and notes', () => {
   it('answers and withdraws with the trimmed text, then reads the page again', async () => {
     const { api, store } = harness();
     await store.load('aa-1');
-    expect(await store.answer('aa-1', 'A1', ' yes ')).toBe(true);
+    expect(await store.answer('aa-1', 'A1', { picks: ['Left'], note: ' yes ' })).toBe(true);
     expect(await store.withdraw('aa-1', 'A1', ' no longer ')).toBe(true);
-    expect(api.answerAsk).toHaveBeenCalledWith('A1', 'yes');
+    expect(api.answerAsk).toHaveBeenCalledWith('A1', { picks: ['Left'], note: 'yes' });
     expect(api.withdrawAsk).toHaveBeenCalledWith('A1', 'no longer');
     expect(api.asksOf).toHaveBeenCalledTimes(3);
   });
@@ -449,7 +449,7 @@ describe('TaskPageStore asks and notes', () => {
   it('refuses an empty answer and an over-long reason without a request', async () => {
     const { api, store } = harness();
     await store.load('aa-1');
-    expect(await store.answer('aa-1', 'A1', '  ')).toBe(false);
+    expect(await store.answer('aa-1', 'A1', { picks: [], note: '  ' })).toBe(false);
     expect(store.state.actionError).toBe('Write an answer or pick one of the options.');
     expect(await store.withdraw('aa-1', 'A1', 'x'.repeat(201))).toBe(false);
     expect(store.state.actionError).toMatch(/at most 200/);
@@ -460,7 +460,7 @@ describe('TaskPageStore asks and notes', () => {
   it('keeps the page and says why when the API refuses an answer', async () => {
     const { store } = harness({ answerAsk: vi.fn(async () => Promise.reject(new InitiativesError(409, 'ask is not open'))) });
     await store.load('aa-1');
-    expect(await store.answer('aa-1', 'A1', 'yes')).toBe(false);
+    expect(await store.answer('aa-1', 'A1', { picks: [], note: 'yes' })).toBe(false);
     expect(store.state.actionError).toBe('ask is not open');
   });
 

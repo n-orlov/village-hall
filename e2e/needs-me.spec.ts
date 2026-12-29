@@ -220,7 +220,7 @@ for (const vp of viewports) {
       await expect(tagChip(page, s.tag)).toHaveAttribute('aria-pressed', 'false');
     });
 
-    test('Answer with an option button fills the answer, sends it and the ask leaves its section', async ({ page, playwright, baseURL }) => {
+    test('Answer with an option card picks it, sends it and the ask leaves its section', async ({ page, playwright, baseURL }) => {
       const { slug, api } = await ground(playwright, baseURL, `opt-${vp.name}`);
       const task = (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title: 'Choosing' }, 201)).ref;
       const ask = await post<{ ref: string }>(
@@ -241,10 +241,11 @@ for (const vp of viewports) {
       await expect(page.getByTestId('answer-details').locator('strong')).toHaveText('one');
       await expect(page.getByTestId('answer-details')).toContainText('<script>window.pwned = 1</script>');
       expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBeUndefined();
-      await expect(page.getByTestId('answer-option')).toHaveText(['Left', 'Right']);
+      await expect(page.getByTestId('answer-option-label')).toHaveText(['Left', 'Right']);
 
       await page.getByTestId('answer-option').filter({ hasText: 'Right' }).click();
-      await expect(dialog(page).getByRole('textbox', { name: 'Answer' })).toHaveValue('Right');
+      await expect(dialog(page).getByRole('radio', { name: 'Right' })).toBeChecked();
+      await expect(dialog(page).getByRole('textbox', { name: 'Note (optional)' })).toHaveValue('');
       await dialog(page).getByRole('button', { name: 'Send answer' }).click();
 
       await expect(page.getByTestId('toast')).toHaveText(`Answered ${ask.ref}`, FIVE_SECONDS);
@@ -252,7 +253,7 @@ for (const vp of viewports) {
       await expect(items(page, 'open_asks')).toHaveCount(0, FIVE_SECONDS);
       await expect(band(page, 'asks').getByTestId('band-count')).toHaveText('0', FIVE_SECONDS);
       const got = await api.get(`/api/v1/asks/${ask.ref}`);
-      expect(await got.json()).toMatchObject({ state: 'answered', answer: 'Right', channel: 'ui' });
+      expect(await got.json()).toMatchObject({ state: 'answered', picks: ['Right'], note: '', answer: 'Picked: Right.', channel: 'ui' });
       await api.dispose();
     });
 

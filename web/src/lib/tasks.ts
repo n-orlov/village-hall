@@ -11,7 +11,7 @@ import { readMarks, tagsInUse } from './taskTags';
 import { InitiativesApi, InitiativesError, type InitiativeListItem, type TaskListItem } from './initiatives';
 import { toTaskCreate, type NewTaskForm, type TaskCreate } from './newTask';
 import { apiQuery, DEFAULT_TASKS_FILTER, type TasksFilter } from './taskFilters';
-import type { Ask } from './asks';
+import type { Ask, AskReply } from './asks';
 import { readNeeds, type NeedsAttention, type TaskList } from './needsAttention';
 import type { Note, NotePost } from './notes';
 import type { Browser } from './session';
@@ -253,8 +253,8 @@ export class TasksApi {
     return items;
   }
 
-  answerAsk(ask: string, answer: string): Promise<Ask> {
-    return this.write<Ask>('POST', `/api/v1/asks/${encodeURIComponent(ask)}/answer`, 'Answering the ask', { answer });
+  answerAsk(ask: string, reply: AskReply): Promise<Ask> {
+    return this.write<Ask>('POST', `/api/v1/asks/${encodeURIComponent(ask)}/answer`, 'Answering the ask', reply);
   }
 
   withdrawAsk(ask: string, reason: string): Promise<Ask> {

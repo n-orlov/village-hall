@@ -3635,7 +3635,7 @@ finite table of what an item offers: an open ask **Answer** and **Withdraw**, a 
 **Acknowledge**, an overdue watch **Record check** (a conflict is in no band and offers nothing: **The Conflicts panel on Now**). Each button (`action-<kind>`, 44 px) is named "<label>
 <ref>"; an item with a task link also links to its initiative (`initiative-link`, `#/i/<slug>`, the ref's slug). Answer opens
 the one `Dialog` over the ask read by `GET /asks/<ref>`: the question as its heading, the details as safe Markdown
-(`renderMarkdown`, so raw HTML shows as text), one button per suggested option that puts the option in the answer field, a free
+(`renderMarkdown`, so raw HTML shows as text), a card per option (below), a free
 text field (16 px), **Send answer**, and a link to the ask's initiative. Withdraw (optional reason, at most 200 characters),
 Close (the four resolutions) and Record check (summary, 1 to 200 characters) open the same dialog forms the task page uses;
 Acknowledge opens the dialog as a confirmation ("Acknowledge L2": what acknowledging does, **Cancel** and **Acknowledge
@@ -3648,9 +3648,24 @@ acknowledged", "Check recorded on aa-1"). Nothing refetches by itself: the acted
 event (`ask_answered`, `ask_withdrawn`, `task_closed`, `lease_acked`, `check_recorded`) refreshes the view.
 `e2e/needs-me.spec.ts` covers the six actions and the refusal at phone and desktop, and `a11y.spec.ts` scans the Answer sheet.
 
+**The Answer dialog's options and sending** (`web/src/AnswerForm.svelte`, `web/src/AnswerOptions.svelte`,
+`web/src/lib/asks.ts`). Each option of the ask's `choices` is a full-width card (`answer-option`): a radio on a
+single-choice ask and a checkbox on a `multi` one, with its label, its description as Markdown (under the safety rules
+of `lib/markdown.ts`) and, when it is recommended, a **Recommended** pill and an accent border. A selected card has a
+filled control, an accent border, a tinted background and a check mark. The whole card is clickable, the control and its
+44 px target included, except a link in a description, which only opens the link; a link in the details or in a
+description opens in a new tab, so that the dialog, with what was picked and written, stays. A click on a selected card
+clears it, a radio too. The recommended options are listed first, otherwise in the asker's order, and are selected when
+the dialog opens. A `multi` ask shows `N selected`. The text field is labelled `Note (optional)` while something is
+picked and `Answer` otherwise, when it is required; its text stays when the picks change. **Send answer** posts `{picks,
+note}` (§6.6) with the note trimmed, the same from Now, the task page and the initiative page. With no pick and a blank
+note nothing is sent and the refusal is shown; a refusal of the API keeps the picks and the text.
+`e2e/answer-dialog.spec.ts` covers the cards, their looks and the sending at the phone and the desktop viewport,
+`e2e/touch.spec.ts` holds each card and its control to 44 px, and axe runs on the cards in both themes.
+
 **The Answer dialog's layout** (`web/src/AnswerForm.svelte` in `Dialog` with `pinned`; Now, the task page and the
 initiative page). The question stays at the top. The refusal (`dialog-error`), **Send answer** and **Cancel** stay at
-the bottom. Only what is between them (`answer-scroll`: the details, the suggested options, the answer field and the
+the bottom. Only what is between them (`answer-scroll`: the details, the option cards, the answer field and the
 initiative link) scrolls, and the page behind does not: the lock of **Dialogs and sheets** holds, and a touch drag that
 starts on the question or the footer is cancelled too. The viewport here is the **visual viewport**, so that the footer
 stays above the on-screen keyboard: the dialog takes its place and size from `window.visualViewport` and follows its
@@ -4046,8 +4061,8 @@ or "stop: the asker stops until answered") and when, its details as safe Markdow
 waiting", "asker not waiting" or "asker stopped" for an open ask; "answered by alice in the UI", "... through the API" or
 "... relayed (on behalf of bob)" for an answered one, followed by the answer; "withdrawn: reason" for a withdrawn one). Only
 an open ask has **Answer** and **Withdraw** buttons. Answer opens the same sheet as the Now view (`AnswerForm`: the
-question, details, one button per suggested option that fills the field, and a free-text field; empty or over 20000
-characters is refused in the sheet) and posts `POST /asks/<ref>/answer`; Withdraw opens a sheet with an optional Reason (at
+question, details, a card per option and a free-text field, see **The Answer dialog's options and sending**; no pick and
+a blank text, or a text over 20000 characters, is refused in the sheet) and posts `POST /asks/<ref>/answer`; Withdraw opens a sheet with an optional Reason (at
 most 200 characters) and posts `POST /asks/<ref>/withdraw`. A refusal (an ask answered meanwhile is 409) shows in the open
 sheet, which stays open with what was typed; a success toasts ("Answered A3", "Withdrew A3") and reads the page again.
 **The blocked badge gives its reason**: for every open blocking ask the header prints "blocked by A3: <question>" under the
