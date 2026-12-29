@@ -156,7 +156,7 @@ function runEnd(lines: string[], from: number, keep: (line: string, i: number) =
 
 function fenced(lines: string[], from: number): [string, number] {
   const body = runEnd(lines, from + 1, (l) => !FENCE.test(l));
-  const html = `<pre><code>${escapeHtml(lines.slice(from + 1, body).join('\n'))}</code></pre>`;
+  const html = `<pre tabindex="0"><code>${escapeHtml(lines.slice(from + 1, body).join('\n'))}</code></pre>`;
   return [html, body + 1];
 }
 

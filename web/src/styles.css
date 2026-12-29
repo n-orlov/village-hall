@@ -16,6 +16,7 @@
   --surface: #f6f7f9;
   --surface-raised: #ffffff;
   --border: #d5d9e0;
+  --tint: #e9ebef;
   --text: #1a1d23;
   --text-muted: #565d6b;
   --accent: #1f5fd1;
@@ -42,6 +43,7 @@
   --surface: #14161a;
   --surface-raised: #1d2026;
   --border: #323843;
+  --tint: #2b303a;
   --text: #e8eaee;
   --text-muted: #a2a9b6;
   --accent: #7aa7ff;
@@ -133,17 +135,33 @@ summary:focus-visible,
 /* A rendered Markdown description (lib/markdown.ts writes only these elements). */
 .description {
   line-height: 1.6;
-  /* R13: long text is held to 75 characters a line however wide the column is. */
-  max-width: 75ch;
+  /* Long text is held to 70 characters a line however wide the column is (SPEC 11). */
+  max-width: 70ch;
 }
 .description > * + * {
   margin-top: var(--space-3);
 }
+/* Headings differ from body text by size and weight; each starts a section, so it takes more space above. */
 .description h3,
 .description h4,
 .description h5,
 .description h6 {
   font-weight: 700;
+}
+.description h3 {
+  font-size: 1.375em;
+}
+.description h4 {
+  font-size: 1.25em;
+}
+.description h5 {
+  font-size: 1.15em;
+}
+.description h6 {
+  font-size: 1.075em;
+}
+.description > * + :is(h3, h4, h5, h6) {
+  margin-top: var(--space-5);
 }
 .description ul,
 .description ol {
@@ -195,9 +213,16 @@ summary:focus-visible,
   font-family: var(--font-mono);
   font-size: 0.875em;
 }
+.description :not(pre) > code {
+  border-radius: 0.25rem;
+  background: var(--tint);
+  padding: 0.1em 0.3em;
+}
+/* A code block keeps its lines and scrolls sideways in its own box, whatever the container says about wrapping. */
 .description pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-raised);

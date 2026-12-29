@@ -97,11 +97,11 @@ describe('blocks', () => {
     expect(renderMarkdown('> a\n> b')).toBe('<blockquote><p>a<br>b</p></blockquote>');
   });
   it('renders fenced code verbatim and closes at the end of input when unterminated', () => {
-    expect(renderMarkdown('```go\nx := "<1>"\n\n  y\n```\nafter')).toBe('<pre><code>x := &quot;&lt;1&gt;&quot;\n\n  y</code></pre><p>after</p>');
-    expect(renderMarkdown('```\nopen')).toBe('<pre><code>open</code></pre>');
+    expect(renderMarkdown('```go\nx := "<1>"\n\n  y\n```\nafter')).toBe('<pre tabindex="0"><code>x := &quot;&lt;1&gt;&quot;\n\n  y</code></pre><p>after</p>');
+    expect(renderMarkdown('```\nopen')).toBe('<pre tabindex="0"><code>open</code></pre>');
   });
   it('ends a paragraph where another block starts', () => {
-    expect(renderMarkdown('text\n- item\n# head\n```\nc\n```')).toBe('<p>text</p><ul><li>item</li></ul><h3>head</h3><pre><code>c</code></pre>');
+    expect(renderMarkdown('text\n- item\n# head\n```\nc\n```')).toBe('<p>text</p><ul><li>item</li></ul><h3>head</h3><pre tabindex="0"><code>c</code></pre>');
   });
   it('accepts CRLF and CR line ends', () => {
     expect(renderMarkdown('a\r\n\r\nb\rc')).toBe('<p>a</p><p>b<br>c</p>');
@@ -316,7 +316,7 @@ describe('bare URLs', () => {
   });
   it('are not linked again in code or in an explicit link', () => {
     expect(renderInline('`http://e.com`')).toBe('<code>http://e.com</code>');
-    expect(renderMarkdown('```\nhttp://e.com\n```')).toBe('<pre><code>http://e.com</code></pre>');
+    expect(renderMarkdown('```\nhttp://e.com\n```')).toBe('<pre tabindex="0"><code>http://e.com</code></pre>');
     expect(renderInline('[http://a.com](http://b.com)')).toBe(linked('http://b.com', 'http://a.com'));
     expect(renderInline('[see **~~*http://a.com*~~**](/x)')).toBe(linked('/x', 'see <strong><del><em>http://a.com</em></del></strong>'));
     expect(renderInline('[http://a.com](javascript:x)')).toBe('http://a.com');
@@ -390,7 +390,7 @@ describe('hard line breaks', () => {
   it('leave a backslash inside a line or in code as it is', () => {
     expect(renderMarkdown('a\\b `c\\`')).toBe('<p>a\\b <code>c\\</code></p>');
     expect(renderMarkdown('a\\\\')).toBe('<p>a\\</p>');
-    expect(renderMarkdown('```\na\\\nb  \n```')).toBe('<pre><code>a\\\nb  </code></pre>');
+    expect(renderMarkdown('```\na\\\nb  \n```')).toBe('<pre tabindex="0"><code>a\\\nb  </code></pre>');
   });
   it('are not needed for a single newline in a paragraph to break it', () => {
     expect(renderMarkdown('a\nb')).toBe('<p>a<br>b</p>');

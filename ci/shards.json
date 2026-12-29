@@ -1201,7 +1201,7 @@
       "id": "e2e-27",
       "kind": "e2e",
       "class": "docker",
-      "seconds": 183.1,
+      "seconds": 243.1,
       "workers": 1,
       "members": [
         "e2e/actors-chips.spec.ts",
@@ -1212,6 +1212,7 @@
         "e2e/chip-late-filter.spec.ts",
         "e2e/chip-source-order.spec.ts",
         "e2e/conflicts.spec.ts",
+        "e2e/description.spec.ts",
         "e2e/force_done.spec.ts",
         "e2e/initiative-wide.spec.ts",
         "e2e/login.spec.ts",

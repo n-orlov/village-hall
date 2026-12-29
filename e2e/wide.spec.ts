@@ -4,9 +4,9 @@ import { phone } from './viewports';
 
 // R13 caps (SPEC 11, Wide layout): at 2560x1080 and 3440x1440 the single-table views keep their content at most 1280 px
 // wide, centred in the main column (left and right margins equal within 2 px), the Timeline frame takes the whole main
-// column, and long text (a task description) is held to 75 characters a line. Everything is measured by bounding box and
+// column, and long text (a task description) is held to 70 characters a line. Everything is measured by bounding box and
 // computed style, never by pixels. At the phone viewport (a layout spec keeps its phone variant, SPEC 15.2) the same
-// views are below the cap: each takes the whole main column, and the description keeps its 75ch measure.
+// views are below the cap: each takes the whole main column, and the description keeps its 70ch measure.
 const viewports = [
   { name: 'wide', size: { width: 2560, height: 1080 } },
   { name: 'ultrawide', size: { width: 3440, height: 1440 } },
@@ -218,7 +218,7 @@ for (const vp of viewports) {
       });
     }
 
-    test('a long task description has a max-width of at most 75ch and wraps inside it', async ({ page, playwright, baseURL }) => {
+    test('a long task description has a max-width of at most 70ch and wraps inside it', async ({ page, playwright, baseURL }) => {
       const api = await apiContext(playwright, baseURL);
       const slug = `e2e-wide-desc-${vp.name}`;
       await post(api, '/api/v1/initiatives', { slug, title: `Wide description ${vp.name}` });
@@ -237,16 +237,16 @@ for (const vp of viewports) {
         return { maxWidth: getComputedStyle(el).maxWidth, ch };
       });
       expect(measured.maxWidth).not.toBe('none');
-      expect(parseFloat(measured.maxWidth)).toBeLessThanOrEqual(75 * measured.ch + 0.5);
+      expect(parseFloat(measured.maxWidth)).toBeLessThanOrEqual(70 * measured.ch + 0.5);
       const width = (await description.boundingBox())!.width;
-      expect(width).toBeLessThanOrEqual(75 * measured.ch + 0.5);
+      expect(width).toBeLessThanOrEqual(70 * measured.ch + 0.5);
     });
   });
 }
 
 // Below 1280 px of main column the capped views take the whole column as before (SPEC 11, Wide layout caps), so at the
 // phone viewport each section and the Timeline frame are as wide as the main column, with no margin, and a long
-// description is held to 75ch and to the column.
+// description is held to 70ch and to the column.
 async function expectWholeColumn(page: Page, selector: string) {
   const box = (await page.locator(selector).boundingBox())!;
   const column = await mainColumn(page);
@@ -295,7 +295,7 @@ test.describe(`${phone.name} ${phone.size.width}x${phone.size.height}`, () => {
     await expectWholeColumn(page, '[data-testid=timeline-chart]');
   });
 
-  test('a long task description keeps a max-width of at most 75ch and stays inside the main column', async ({ page, playwright, baseURL }) => {
+  test('a long task description keeps a max-width of at most 70ch and stays inside the main column', async ({ page, playwright, baseURL }) => {
     const api = await apiContext(playwright, baseURL);
     const slug = `e2e-wide-desc-${phone.name}`;
     await post(api, '/api/v1/initiatives', { slug, title: `Wide description ${phone.name}` });
@@ -313,10 +313,10 @@ test.describe(`${phone.name} ${phone.size.width}x${phone.size.height}`, () => {
       return { maxWidth: getComputedStyle(el).maxWidth, ch };
     });
     expect(measured.maxWidth).not.toBe('none');
-    expect(parseFloat(measured.maxWidth)).toBeLessThanOrEqual(75 * measured.ch + 0.5);
+    expect(parseFloat(measured.maxWidth)).toBeLessThanOrEqual(70 * measured.ch + 0.5);
     const box = (await description.boundingBox())!;
     const column = await mainColumn(page);
-    expect(box.width).toBeLessThanOrEqual(75 * measured.ch + 0.5);
+    expect(box.width).toBeLessThanOrEqual(70 * measured.ch + 0.5);
     expect(box.x).toBeGreaterThanOrEqual(column.left - 0.5);
     expect(box.x + box.width).toBeLessThanOrEqual(column.right + 0.5);
   });
