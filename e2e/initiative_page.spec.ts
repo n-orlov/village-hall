@@ -505,6 +505,9 @@ for (const vp of viewports) {
       await expect(other.getByTestId('ask-task')).toHaveCount(0);
       await expect(page.locator(`[data-testid=ask][data-ref=${settled}]`)).toHaveCount(0);
       await expect(listedRow(page, task).getByTestId('flag-blocked')).toHaveText('blocked');
+      await expect(one.getByTestId('ask-option-label')).toHaveText(['sqlite', 'postgres']);
+      await expect(one.getByTestId('ask-options').locator('button, input, select, textarea, a, [role], [onclick]')).toHaveCount(0);
+      await expect(other.getByTestId('ask-options')).toHaveCount(0);
 
       await one.getByRole('button', { name: `Answer ${onTask}` }).click();
       const answer = dialog(page, 'Answer ask');

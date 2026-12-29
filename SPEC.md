@@ -4078,10 +4078,14 @@ every page) and notes (`GET /api/v1/notes?task=<ref>&fields=summary`, every page
 shows an **Asks** section: the asks of the task with the open ones first, then the answered, then the withdrawn, each state
 in raising order (`orderAsks`, `web/src/lib/asks.ts`). An ask prints its ref, a state badge, "blocks its task" (open) or
 "blocked its task" (settled) for a blocking ask, the question, who asked it, its mode ("poll: the asker polls for the answer"
-or "stop: the asker stops until answered") and when, its details as safe Markdown, and one line of state (`stateLine`: "asker
-waiting", "asker not waiting" or "asker stopped" for an open ask; "answered by alice in the UI", "... through the API" or
-"... relayed (on behalf of bob)" for an answered one, followed by the answer; "withdrawn: reason" for a withdrawn one). Only
-an open ask has **Answer** and **Withdraw** buttons. Answer opens the same sheet as the Now view (`AnswerForm`: the
+or "stop: the asker stops until answered") and when, its details as safe Markdown, its options, and one line of state
+(`stateLine`: "asker waiting", "asker not waiting" or "asker stopped" for an open ask; "answered by alice in the UI", "...
+through the API" or "... relayed (on behalf of bob)" for an answered one; "withdrawn: reason" for a withdrawn one). The
+options are read-only, none of them a control, and drawn in the asker's order (only the Answer dialog lists the recommended
+ones first): each with its label, its description as safe Markdown, the **Recommended** pill and, on an answered ask, a
+check mark that reads "Picked:" to a screen reader on a picked one. Under the state line an answered ask with picks shows
+its note ("Note: ...", nothing when it is empty), and one with no picks shows its answer ("Answer: ..."). Only an open ask
+has **Answer** and **Withdraw** buttons. Answer opens the same sheet as the Now view (`AnswerForm`: the
 question, details, a card per option and a free-text field, see **The Answer dialog's options and sending**; no pick and
 a blank text, or a text over 20000 characters, is refused in the sheet) and posts `POST /asks/<ref>/answer`; Withdraw opens a sheet with an optional Reason (at
 most 200 characters) and posts `POST /asks/<ref>/withdraw`. A refusal (an ask answered meanwhile is 409) shows in the open
@@ -4097,7 +4101,8 @@ optional Mentions (handles separated by spaces or commas, at most 20, each once)
 be sent in the sheet before any request, and a good one posts `POST /notes` with `task` set to the page's task and toasts
 "Note posted on aa-1". `e2e/task_page.spec.ts` covers, at 390x844 and 1440x900, an ask raised through the API (blocking,
 with options and details) that shows the blocked reason and is answered on the page (it moves below the open ask, says who
-answered and how, and the badge goes), an ask withdrawn with a reason, and a note posted from the sheet (an empty summary
+answered and how, the pick is marked and the badge goes), the options of an open ask, of one answered with picks and a note
+and of one answered with a plain answer, an ask withdrawn with a reason, and a note posted from the sheet (an empty summary
 refused first) that lands above the earlier note and whose body expands and collapses.
 
 **Open asks and Notes on the initiative page** (R10). After the tasks table the page shows two more sections, read with the
@@ -4106,7 +4111,7 @@ every page; the asks of the initiative and of its tasks, none of the answered or
 (`GET /api/v1/notes?initiative=<slug>&fields=summary`, every page; the notes on the initiative and on its tasks, no broadcasts).
 Either failing is one alert under the tasks, and the rest of the page stays. **Open asks** draws each ask the way the task page
 does (`AskList.svelte`, shared with it: ref, state, "blocks its task", question, asker, mode, details as safe Markdown, the
-state line) and adds the task the ask is on as a link to its page; an ask on the initiative itself has no task link. Its
+options, the state line) and adds the task the ask is on as a link to its page; an ask on the initiative itself has no task link. Its
 **Answer** and **Withdraw** buttons open the task page's sheets (`AnswerForm`, the optional Reason) and post
 `POST /asks/<ref>/answer` and `POST /asks/<ref>/withdraw`; a refusal shows in the open sheet, a success toasts ("Answered A3",
 "Withdrew A3"), reads the asks again (so the ask leaves the list) and reads the tasks again (a task that the ask blocked loses
@@ -4116,7 +4121,7 @@ of a note that is on a task as a link. **Post note** beside the heading opens th
 checks) and posts `POST /notes` with `initiative` set to the page's slug and no task, toasts "Note posted on <slug>" and reads
 the lists again; with none the section says "No notes." `e2e/initiative_page.spec.ts` covers, at 390x844 and 1440x900, open
 asks raised through the API on a task and on the initiative (the answered one and a board-wide one are not listed) that are
-answered and withdrawn from the page, and a note posted from the sheet that lands above a note on a task and whose body
+answered and withdrawn from the page (the one with options leaves the list once answered with a pick), and a note posted from the sheet that lands above a note on a task and whose body
 expands and collapses.
 
 **Live leases and conflicts in the UI** (R11). The Initiatives list and the initiative page already print the live lease

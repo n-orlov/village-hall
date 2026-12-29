@@ -608,7 +608,9 @@ for (const vp of viewports) {
       await expect(asks.first().getAttribute('data-ref')).resolves.toBe(second);
       await expect(asks.nth(1)).toHaveAttribute('data-ref', first);
       await expect(one.getByTestId('ask-state')).toHaveText('Answered');
-      await expect(one.getByTestId('ask-answer')).toContainText('Picked: postgres.');
+      await expect(one.getByTestId('ask-option').filter({ has: page.getByTestId('ask-option-picked') }).getByTestId('ask-option-label')).toHaveText('postgres');
+      await expect(one.getByTestId('ask-answer')).toHaveCount(0);
+      await expect(one.getByTestId('ask-note')).toHaveCount(0); // the pick carried no note
       await expect(one.getByTestId('ask-line')).toContainText('answered by');
       await expect(one.getByTestId('ask-line')).toContainText('in the UI');
       await expect(one.getByRole('button')).toHaveCount(0);
@@ -624,6 +626,47 @@ for (const vp of viewports) {
       await expect(page.getByTestId('toast')).toContainText(`Withdrew ${second}`);
       await expect(asks.nth(1)).toHaveAttribute('data-ref', second);
       await expect(page.locator(`[data-testid=ask][data-ref=${second}]`).getByTestId('ask-line')).toHaveText('withdrawn: not needed');
+      await api.dispose();
+    });
+
+    test('an ask lists its options read-only in the asker order, with the picks and note or the plain answer', async ({ page, playwright, baseURL }) => {
+      const api = await apiContext(playwright, baseURL);
+      const ref = await seedTask(api, `e2e-tp-opts-${vp.name}`);
+      const options = [{ label: 'Lint', description: 'Fast, **shallow**.' }, { label: 'Tests', recommended: true }, { label: 'Docs' }];
+      const raise = async (question: string) => (await post(api, '/api/v1/asks', { task: ref, question, options, multi: true }, 201)).ref;
+      const open = await raise('What runs first?');
+      const picked = await raise('What runs next?');
+      const plain = await raise('What runs last?');
+      await post(api, `/api/v1/asks/${picked}/answer`, { picks: ['Docs', 'Lint'], note: 'Tests can wait, a week.' }, 200);
+      await post(api, `/api/v1/asks/${plain}/answer`, { answer: 'None of them yet' }, 200);
+      await page.goto(`/#/t/${ref}`);
+
+      const ask = (askRef: string) => page.locator(`[data-testid=ask][data-ref=${askRef}]`);
+      for (const askRef of [open, picked, plain]) {
+        const options = ask(askRef).getByTestId('ask-options');
+        await expect(options.getByTestId('ask-option-label')).toHaveText(['Lint', 'Tests', 'Docs']);
+        await expect(options.getByTestId('ask-option').nth(0).getByTestId('ask-option-description').locator('strong')).toHaveText('shallow');
+        await expect(options.getByTestId('ask-option-description')).toHaveCount(1);
+        await expect(options.getByTestId('ask-option').filter({ has: page.getByTestId('ask-option-recommended') }).getByTestId('ask-option-label')).toHaveText('Tests');
+        await expect(options.getByTestId('ask-option-recommended')).toHaveText('Recommended');
+        await expect(options.locator('button, input, select, textarea, a, [role], [onclick]')).toHaveCount(0);
+      }
+
+      await expect(ask(open).getByTestId('ask-option-picked')).toHaveCount(0);
+      await expect(ask(open).getByTestId('ask-note')).toHaveCount(0);
+      await expect(ask(open).getByTestId('ask-answer')).toHaveCount(0);
+
+      const marked = ask(picked).getByTestId('ask-option').filter({ has: page.getByTestId('ask-option-picked') });
+      await expect(marked.getByTestId('ask-option-label')).toHaveText(['Lint', 'Docs']);
+      await expect(marked.first()).toContainText('Picked:'); // the check mark's text equivalent
+      await expect(ask(picked).getByTestId('ask-note')).toHaveText('Note: Tests can wait, a week.');
+      await expect(ask(picked).getByTestId('ask-answer')).toHaveCount(0);
+      const [list, note] = [(await ask(picked).getByTestId('ask-options').boundingBox())!, (await ask(picked).getByTestId('ask-note').boundingBox())!];
+      expect(note.y).toBeGreaterThanOrEqual(list.y + list.height);
+
+      await expect(ask(plain).getByTestId('ask-option-picked')).toHaveCount(0);
+      await expect(ask(plain).getByTestId('ask-note')).toHaveCount(0);
+      await expect(ask(plain).getByTestId('ask-answer')).toHaveText('Answer: None of them yet');
       await api.dispose();
     });
 

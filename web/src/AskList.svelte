@@ -2,10 +2,12 @@
   import { blockingLabel, canAct, modeLabel, stateLabel, stateLine, type Ask } from './lib/asks';
   import { absoluteTime, relativeTime } from './lib/format';
   import LongDescription from './LongDescription.svelte';
+  import { renderMarkdown } from './lib/markdown';
   import { taskHref } from './lib/taskPage';
 
   // A list of asks as the task page and the initiative page draw them (PRD R10): ref, state, blocking, question, who
-  // asked and how, details as Markdown, and for an answered ask the answer. An open ask carries Answer and Withdraw.
+  // asked and how, details as Markdown, the options (read-only, in the asker's order) and for an answered ask the note
+  // under the picked options, or the answer when none was picked. An open ask carries Answer and Withdraw.
   // `showTask` names the task an ask is on (the initiative page lists the asks of all its tasks). Without `actions` the
   // list is read-only (the timeline's task preview): no Answer or Withdraw.
   let {
@@ -22,6 +24,7 @@
 
 <ul class="flex flex-col gap-2" data-testid={testid}>
   {#each asks as ask (ask.ref)}
+    {@const picks = ask.picks ?? []}
     <li class="rounded-md border border-border bg-surface-raised p-3 text-sm wrap-anywhere" data-testid="ask" data-ref={ask.ref} data-state={ask.state}>
       <p>
         <code class="font-mono text-text-muted" data-testid="ask-ref">{ask.ref}</code>
@@ -37,8 +40,34 @@
       {#if ask.details !== ''}
         <LongDescription source={ask.details} testid="ask-details" />
       {/if}
+      {#if ask.choices.length > 0}
+        <ul class="my-2 flex max-w-[75ch] flex-col gap-2" aria-label="Options of {ask.ref}" data-testid="ask-options">
+          {#each ask.choices as choice (choice.label)}
+            {@const picked = picks.includes(choice.label)}
+            <li class="rounded-md border px-3 py-2 {picked ? 'border-accent bg-accent/10' : 'border-border'}" data-testid="ask-option">
+              <p class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                {#if picked}
+                  <span class="font-bold text-accent" data-testid="ask-option-picked"><span aria-hidden="true">✓</span><span class="sr-only">Picked:</span></span>
+                {/if}
+                <span class="font-medium" data-testid="ask-option-label">{choice.label}</span>
+                {#if choice.recommended}
+                  <span class="rounded-full border border-accent px-2 text-xs font-semibold text-accent" data-testid="ask-option-recommended">Recommended</span>
+                {/if}
+              </p>
+              {#if choice.description !== ''}
+                <!-- renderMarkdown escapes the source first and writes only its own markup (lib/markdown.ts). -->
+                <div class="description mt-1" data-testid="ask-option-description">{@html renderMarkdown(choice.description)}</div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       <p class="text-text-muted" data-testid="ask-line">{stateLine(ask)}</p>
-      {#if ask.state === 'answered'}
+      {#if picks.length > 0}
+        {#if ask.note}
+          <p class="max-w-[75ch]" data-testid="ask-note"><span class="text-text-muted">Note:</span> <span class="whitespace-pre-wrap">{ask.note}</span></p>
+        {/if}
+      {:else if ask.state === 'answered'}
         <p class="max-w-[75ch]" data-testid="ask-answer"><span class="text-text-muted">Answer:</span> {ask.answer ?? ''}</p>
       {/if}
       {#if actions !== undefined && canAct(ask)}
