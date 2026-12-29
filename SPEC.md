@@ -2573,9 +2573,9 @@ anything else is 1, except a 409 of `init close`, `init reopen`, `init edit`, `t
   `show`, `ls` or `withdraw` is the subcommand and any other starts a new ask; flags may precede the task.
   The option flags of a new ask:
   - `--option "Label"`, repeatable, one option each, in the order given;
-  - `--desc TEXT`, the Markdown description of the `--option` before it: `--desc -` reads standard input (so does `@-`) and
-    `--desc @FILE` reads a file (a file that cannot be read exits 1 with `cannot read the description file <path>`, before any
-    request);
+  - `--desc TEXT`, the Markdown description of the `--option` before it: `--desc -` reads standard input and
+    `--desc @FILE` always reads the file FILE, also one named `-` (`@-`), and is no reader of standard input (a file that
+    cannot be read exits 1 with `cannot read the description file <path>`, before any request);
   - `--recommend "Label"`, repeatable, at any position on the line: marks the option of that label, both compared trimmed;
   - `--multi`: the answer may pick several options.
 

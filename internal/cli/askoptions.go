@@ -97,7 +97,7 @@ func stdinReaders(details string, options []askOption) int {
 		n++
 	}
 	for _, o := range options {
-		if strings.TrimPrefix(o.Description, "@") == "-" {
+		if o.Description == "-" {
 			n++
 		}
 	}
@@ -130,15 +130,23 @@ func addAskTexts(body map[string]any, p parsedArgs, options []askOption) error {
 // of FILE; any other description is the text itself.
 func readDescriptions(options []askOption) error {
 	for i, o := range options {
-		src, file := strings.CutPrefix(o.Description, "@")
-		if !file && src != "-" {
-			continue
-		}
-		text, err := readTextSource(src, "description")
+		text, err := descriptionText(o.Description)
 		if err != nil {
 			return err
 		}
 		options[i].Description = text
 	}
 	return nil
+}
+
+// descriptionText is the description --desc names. The FILE of `@FILE` is
+// always a file, also one named `-`.
+func descriptionText(desc string) (string, error) {
+	if path, file := strings.CutPrefix(desc, "@"); file {
+		return readTextFile(path, "description")
+	}
+	if desc == "-" {
+		return readTextSource(desc, "description")
+	}
+	return desc, nil
 }

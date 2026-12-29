@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -61,12 +62,6 @@ func TestRaisePairsEachDescriptionAndRecommendationWithItsOption(t *testing.T) {
 				nil, nil,
 			},
 			{
-				"--desc @- is standard input",
-				[]string{"--option", "a", "--desc", "@-"},
-				[]any{map[string]any{"label": "a", "description": "piped"}},
-				nil, nil,
-			},
-			{
 				"--recommend before its option",
 				[]string{"--recommend", "b", "--option", "a", "--option", "b"},
 				[]any{"a", map[string]any{"label": "b", "recommended": true}},
@@ -114,6 +109,40 @@ func TestRaisePairsEachDescriptionAndRecommendationWithItsOption(t *testing.T) {
 	}
 }
 
+// The FILE of `--desc @FILE` is a file also when it is named `-`: it is not
+// standard input and does not count as a reader of it.
+func TestRaiseReadsAtDashDescriptionFromTheNamedFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("-", []byte("from the named file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	named := func(label string) any {
+		return map[string]any{"label": label, "description": "from the named file"}
+	}
+	piped := func(label string) any { return map[string]any{"label": label, "description": "piped"} }
+	for _, r := range raisers {
+		for _, c := range []struct {
+			name    string
+			flags   []string
+			options []any
+			details any
+		}{
+			{"alone", []string{"--option", "a", "--desc", "@-"}, []any{named("a")}, nil},
+			{"beside --details -", []string{"--details", "-", "--option", "a", "--desc", "@-"}, []any{named("a")}, "piped"},
+			{"before --desc -", []string{"--option", "a", "--desc=@-", "--option", "b", "--desc", "-"}, []any{named("a"), piped("b")}, nil},
+			{"on two options", []string{"--option", "a", "--desc", "@-", "--option", "b", "--desc", "@-"}, []any{named("a"), named("b")}, nil},
+		} {
+			t.Run(r.name+": "+c.name, func(t *testing.T) {
+				pipe(t, "piped")
+				code, _, body := sentBody(t, answering(201, askAnswer), append(append([]string{}, r.args...), c.flags...)...)
+				if code != ExitOK || body["details"] != c.details || !reflect.DeepEqual(body["options"], c.options) {
+					t.Errorf("exit %d details %v options %v", code, body["details"], body["options"])
+				}
+			})
+		}
+	}
+}
+
 func TestRaiseOptionUsageErrorsSendNothing(t *testing.T) {
 	for _, r := range raisers {
 		for _, c := range []struct {
@@ -129,7 +158,7 @@ func TestRaiseOptionUsageErrorsSendNothing(t *testing.T) {
 			{"two different --recommend without --multi", []string{"--option", "a", "--option", "b", "--recommend", "a", "--recommend", "b"}},
 			{"--multi with no --option", []string{"--multi"}},
 			{"--details - with --desc -", []string{"--details", "-", "--option", "a", "--desc", "-"}},
-			{"--details - with --desc @-", []string{"--details", "-", "--option", "a", "--desc", "@-"}},
+			{"--desc - on two options around one from a file", []string{"--option", "a", "--desc", "-", "--option", "b", "--desc", "@-", "--option", "c", "--desc=-"}},
 			{"two --desc -", []string{"--option", "a", "--desc", "-", "--option", "b", "--desc", "-"}},
 			{"--multi with a value", []string{"--option", "a", "--multi=yes"}},
 			{"--desc with no value", []string{"--option", "a", "--desc"}},
@@ -166,6 +195,23 @@ func TestRaiseWithAFileThatCannotBeReadSendsNothing(t *testing.T) {
 			if code != ExitError || out != "" || errs != want || len(f.requests) != 0 {
 				t.Errorf("%s: got %d %q %q with %d requests", r.name, code, out, errs, len(f.requests))
 			}
+		}
+	}
+}
+
+func TestRaiseWithNoFileNamedDashLeavesStandardInputAlone(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, r := range raisers {
+		pipe(t, "not to be read")
+		f := answering(201, askAnswer)
+		srv := httptest.NewServer(f)
+		code, out, errs := runEnv(f.env(srv), append(append([]string{}, r.args...), "--option", "a", "--desc", "@-")...)
+		srv.Close()
+		if code != ExitError || out != "" || errs != "cannot read the description file -\n" || len(f.requests) != 0 {
+			t.Errorf("%s: got %d %q %q with %d requests", r.name, code, out, errs, len(f.requests))
+		}
+		if left, err := io.ReadAll(stdin); err != nil || string(left) != "not to be read" {
+			t.Errorf("%s: standard input holds %q (%v)", r.name, left, err)
 		}
 	}
 }

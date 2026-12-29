@@ -129,15 +129,23 @@ func readDescription(src string) (string, error) {
 // readTextSource reads a text flag's value: standard input for "-", else the
 // named file. what names the flag's subject in an error.
 func readTextSource(src, what string) (string, error) {
-	r := stdin
 	if src != "-" {
-		f, err := os.Open(src) //nolint:gosec // G304: the operator names the text file on the command line
-		if err != nil {
-			return "", fmt.Errorf("cannot read the %s file %s", what, src)
-		}
-		defer func() { _ = f.Close() }()
-		r = f
+		return readTextFile(src, what)
 	}
+	return readText(stdin, src, what)
+}
+
+// readTextFile reads the text of the file at path, also one named `-`.
+func readTextFile(path, what string) (string, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: the operator names the text file on the command line
+	if err != nil {
+		return "", fmt.Errorf("cannot read the %s file %s", what, path)
+	}
+	defer func() { _ = f.Close() }()
+	return readText(f, path, what)
+}
+
+func readText(r io.Reader, src, what string) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxDescriptionBytes))
 	if err != nil {
 		return "", fmt.Errorf("cannot read the %s from %s: %w", what, src, err)
