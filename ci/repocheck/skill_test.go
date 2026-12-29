@@ -1,10 +1,16 @@
 // skill_test.go checks skill/SKILL.md, the SPEC §9 identity template and
 // INSTALL-AGENT.md against the CLI they tell an agent to run (R13): the file's
 // shape, every `vh …` span against cli.Commands(), and every VH_/BOARD_ name
-// against the variable table or the installer's own list.
+// against the variable table or the installer's own list. It also holds the
+// skill to what it teaches about asking (Phase 9, R7): the five points, and a
+// worked example that the CLI takes as it stands.
 package repocheck
 
 import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,7 +20,7 @@ import (
 )
 
 // maxSkillLines is the length cap on skill/SKILL.md.
-const maxSkillLines = 25
+const maxSkillLines = 45
 
 // installerVariables is R8's list: the names install.sh and INSTALL-AGENT.md
 // read that are not in the product's variable table.
@@ -241,6 +247,111 @@ func TestReferenceCheckFailsOnAPlantedUnknownCommandAndVariable(t *testing.T) {
 	for _, planted := range []string{"VH_NO_SUCH_THING", "BOARD_NO_SUCH_THING", "VH_URLS"} {
 		if got := strings.Join(referenceProblems(good+" Set "+planted+"."), "; "); !strings.Contains(got, "unknown variable "+planted) {
 			t.Errorf("a planted %s gave %q", planted, got)
+		}
+	}
+}
+
+func TestSkillFileSaysTheFivePointsOfAskingWell(t *testing.T) {
+	text := strings.Join(strings.Fields(readRepoFile(t, "skill/SKILL.md")), " ")
+	for _, want := range []string{
+		"For a decision, give 2 to 4 `--option`s, each with a one-line `--desc` naming its trade-off, and no \"Other\" option: the person can always write a note.",
+		"`--recommend` the one you prefer, with the reason in its description; one only, unless `--multi`.",
+		"`--multi` when the options do not exclude each other.",
+		"The question is one sentence; long context goes in `--details` as Markdown",
+		"Read the picks and the note in the answer (`vh ask show A3`): a note can qualify or override the picks.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("skill/SKILL.md does not say %q", want)
+		}
+	}
+}
+
+var shellWord = regexp.MustCompile(`"[^"]*"|[^\s]+`)
+
+// skillExample returns the words after `vh` of the one worked example in
+// skill/SKILL.md: the indented block, its continued lines joined.
+func skillExample(t *testing.T) []string {
+	t.Helper()
+	var block []string
+	for _, l := range strings.Split(readRepoFile(t, "skill/SKILL.md"), "\n") {
+		if code, ok := strings.CutPrefix(l, "    "); ok {
+			block = append(block, code)
+		}
+	}
+	commands := strings.Split(strings.ReplaceAll(strings.Join(block, "\n"), "\\\n", " "), "\n")
+	if len(commands) != 1 || !strings.HasPrefix(commands[0], "vh ") {
+		t.Fatalf("skill/SKILL.md must have one indented example, a single vh command; got %q", commands)
+	}
+	words := shellWord.FindAllString(commands[0], -1)[1:]
+	for i, w := range words {
+		words[i] = strings.Trim(w, `"`)
+	}
+	return words
+}
+
+// runExample runs args as `vh` would against a server that accepts one ask,
+// and returns the exit code, stderr and the body of each request made.
+func runExample(t *testing.T, args []string) (int, string, []string) {
+	t.Helper()
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, r.Method+" "+r.URL.Path+" "+string(body))
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"ref":"A1","task":"shop-12","state":"open"}`))
+	}))
+	defer srv.Close()
+	env := map[string]string{
+		envvar.URL.Name(): srv.URL, envvar.APIKey.Name(): "brd_abcdefgh" + strings.Repeat("0", 44),
+		envvar.Actor.Name(): "claude:test", envvar.WayBack.Name(): "wb",
+	}
+	var out, errs bytes.Buffer
+	code := cli.Run(args, &out, &errs, func(k string) string { return env[k] })
+	srv.Close()
+	return code, errs.String(), bodies
+}
+
+func TestSkillExampleIsAValidAsk(t *testing.T) {
+	args := skillExample(t)
+	if args[0] != "ask" && args[0] != "block" {
+		t.Fatalf("the example runs vh %s, want ask or block", args[0])
+	}
+	code, errs, bodies := runExample(t, args)
+	if code != cli.ExitOK || len(bodies) != 1 {
+		t.Fatalf("%q: got exit %d, %q and %d requests", args, code, errs, len(bodies))
+	}
+	for _, want := range []string{
+		"POST /api/v1/asks ", `"multi":true`,
+		`{"label":"search filters","description":"asked for most, so worth the quiet hour its index rebuild needs","recommended":true}`,
+		`{"label":"CSV export","description":"reviewed and ready, so no risk to Friday; only one customer wants it","recommended":true}`,
+		`{"label":"new checkout","description":"the bigger win, but its payment tests have run only once"}`,
+	} {
+		if !strings.Contains(bodies[0], want) {
+			t.Errorf("the request lacks %s: %s", want, bodies[0])
+		}
+	}
+}
+
+func TestSkillExampleCheckFailsOnAMisspelledFlag(t *testing.T) {
+	example := skillExample(t)
+	misspelled := map[string]bool{}
+	for i, w := range example {
+		if !strings.HasPrefix(w, "--") || misspelled[w] {
+			continue
+		}
+		misspelled[w] = true
+		args := append([]string(nil), example...)
+		args[i] = w[:len(w)-1]
+		if code, _, bodies := runExample(t, args); code != cli.ExitUsage || len(bodies) != 0 {
+			t.Errorf("%s misspelled as %s: got exit %d and %d requests", w, args[i], code, len(bodies))
+		}
+	}
+	for _, flag := range []string{"--option", "--desc", "--recommend", "--multi"} {
+		if !misspelled[flag] {
+			t.Errorf("the example has no %s", flag)
 		}
 	}
 }

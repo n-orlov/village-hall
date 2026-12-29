@@ -3208,8 +3208,12 @@ back `pid <ppid> on <hostname>, cwd <cwd>`. It never reads tool-specific variabl
 ## 10. Agent skill
 
 The skill is a thin pointer; the protocol itself is `vh help agent` (§8.6), so it updates
-with the binary instead of with every operator's copy. `skill/SKILL.md` (generic; operators copy
-it once):
+with the binary instead of with every operator's copy. It carries one thing besides: how to ask
+the operator, in the five points of the protocol's ASKING WELL section, with one worked example of
+`vh block` that has options, descriptions, recommendations and `--multi` (Phase 9, R7).
+`ci/repocheck/skill_test.go` holds the file to 45 lines, checks the five points and every `vh …`
+command and flag in it, and runs the example against a stand-in server, so a flag the build does
+not take fails the test. `skill/SKILL.md` (generic; operators copy it once):
 
 ```markdown
 ---
@@ -3226,6 +3230,20 @@ Every turn:
 - `vh now` before the first change; start the task again if your lease ended or expired.
 - `vh catchup` at check-in and after a wait.
 - End in one true state: finished (`vh finish --done`), waiting (lease kept), needs a human (`vh block`), or paused (`vh finish "paused: where it stands; next step"`).
+Asking the operator, with `vh block` (ends your lease, then end your turn) or `vh ask`:
+- The question is one sentence; long context goes in `--details` as Markdown (a file, or - for stdin).
+- For a decision, give 2 to 4 `--option`s, each with a one-line `--desc` naming its trade-off, and no "Other" option: the person can always write a note.
+- `--recommend` the one you prefer, with the reason in its description; one only, unless `--multi`.
+- `--multi` when the options do not exclude each other.
+- Read the picks and the note in the answer (`vh ask show A3`): a note can qualify or override the picks.
+
+Example, where more than one option can be picked:
+
+    vh block shop-12 "Which of these should go into the Friday release?" --multi \
+      --option "search filters" --desc "asked for most, so worth the quiet hour its index rebuild needs" \
+      --option "CSV export" --desc "reviewed and ready, so no risk to Friday; only one customer wants it" \
+      --option "new checkout" --desc "the bigger win, but its payment tests have run only once" \
+      --recommend "search filters" --recommend "CSV export"
 ```
 
 The previous long outline is now the content of `vh help agent`.
