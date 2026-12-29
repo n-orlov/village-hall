@@ -296,6 +296,16 @@ describe('strikethrough', () => {
 });
 
 describe('bare URLs', () => {
+  it.each([
+    ['https://example.test/)topic(section).', 'https://example.test/)topic(section)', '.'],
+    ['http://e.com/a)b(c)', 'http://e.com/a)b(c)', ''],
+    ['http://e.com/a)b(c))', 'http://e.com/a)b(c)', ')'],
+    ['http://e.com/(a).)', 'http://e.com/(a)', '.)'],
+    ['http://e.com/a)(', 'http://e.com/a)(', ''],
+    ['http://e.com/((a)', 'http://e.com/((a)', ''],
+  ])('keep in %s a trailing parenthesis only when it closes one before it', (source, url, rest) => {
+    expect(renderInline(source)).toBe(linked(url) + rest);
+  });
   it('link http and https with the attributes of an explicit link', () => {
     expect(renderInline('see http://e.com/a now')).toBe(`see ${linked('http://e.com/a')} now`);
     expect(renderInline('https://e.com/a?b=1&c=2#d')).toBe(linked('https://e.com/a?b=1&amp;c=2#d'));

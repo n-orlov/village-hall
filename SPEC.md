@@ -1785,8 +1785,10 @@ is §7.2.
   `{label, description, recommended}` each, both in the asker's order and `[]` for an ask with none; `multi` is a
   boolean. An installed client that reads `options` as strings keeps working. The `AskRaised` of a raise and every
   document that nests an `Ask` have the three fields; the attention and actor summaries of an ask (`AttentionAsk`,
-  `ActorAsk`) do not, and a replayed `Idempotency-Key` response is the stored one. `ended_at` (§4.5) is present once the ask is answered or withdrawn and bounds when the end took effect
-  from above. `task` is the task's ref, `initiative` its slug, `asker` the handle of the actor that raised
+  `ActorAsk`) do not, and a replayed `Idempotency-Key` response is the stored one. `ended_at` (§4.5) bounds from
+  above when the end took effect. A read of an answered or withdrawn ask has it; it is left out of an open ask, of the
+  response to an answer or withdrawal that carried an `Idempotency-Key` (it is stamped after that response is stored, §6.1)
+  and of an end with no stamp: not written yet, failed to be written, or older than the column. `task` is the task's ref, `initiative` its slug, `asker` the handle of the actor that raised
   it, `state` `open`, `answered` or `withdrawn`, and absent optional fields are omitted. `asker_waiting` is derived: true
   when the ask is open, its mode is `poll` and a long poll on it (`poll_seen_at`, §4.5) was seen within the last 60
   seconds, so it is false until a long poll has run.
@@ -2796,7 +2798,7 @@ print, one line per effect, then the `now` summary of `vh now`:
   `→ vh task show <task>`) and for a closed initiative (`→ vh init show <initiative>`); **4** for an unknown task
   (`→ vh task ls`) or initiative (`→ vh init ls`); **2** for a missing argument, an unreadable `--ttl`, a flag the
   command does not have, or `--start` missing from `vh new` (one `usage:` line on stderr, nothing sent).
-- Both commands are in `cli.Commands()` with their flag tables (`start`: `--json --res --ttl`; `new`: `--json --res --start
+- Both commands are in `cli.Commands()` with their flag tables (`start`: `--json --notice --res --ttl`; `new`: `--json --res --start
   --tag --ttl`), so `vh help agent` text that names them resolves.
 
 **Built: `vh finish`.** `vh finish [<task>] "<outcome>" [--done] [--json]` sends one `POST /api/v1/finish` (§6.5). One
@@ -3096,8 +3098,7 @@ tells an agent *when* to check in, not only how. It adds six points, each someth
    host or service it uses.
 
 The text also names `vh task ls --ready` and `vh task move <ref> --top` (with `--bottom`, `--before <ref>`, `--after <ref>`)
-in its START section, on the lines that hold the search commands, so the 55-line budget of 100 columns still holds and
-the version stays v7 (the golden file records the wording). Its CATCHUP section likewise names both note aliases, `vh note ls` and `vh note list` (§8.3), with the refusal on the
+in its START section, on the lines that hold the search commands, so the budget held and the version stayed v7. Its CATCHUP section likewise names both note aliases, `vh note ls` and `vh note list` (§8.3), with the refusal on the
 posting path (a one-word summary such as `ls` is refused, not posted), and `vh task close <ref> <ref> --for operator`
 for several refs (§8.3) with what it prints (repeats count once; an `ok` line per closed ref, an `error <ref>: ...` line per failed ref
 and, only if any failed, `error: k of n not closed` last), without bumping the version, and keeps v6's output rules,
@@ -3432,7 +3433,7 @@ levels down), tables, lists, task items, quotes, fenced code, inline code, bold,
 breaks are the only markup.
 `~~x~~` is struck through when the marks touch their text; an unclosed `~~` and a run of tildes are text. A bare
 `http://` or `https://` URL is a link like an explicit one, except in code and in an explicit link's label; a trailing
-`.`, `,`, `;`, `:`, `!`, `?`, quote or `)` that closes no `(` of the URL stays outside it.
+`.`, `,`, `;`, `:`, `!`, `?`, quote or `)` that closes no `(` before it in the URL stays outside it.
 Inline code runs from a run of backticks to the next run of the same length on its line; a run that never closes is text.
 Code binds first and explicit links second, so a `*`, `~~` or bracket around or inside inline code never splits it, nor
 does a `*` or `~~` split a link, and their URLs are never linked apart from them.
@@ -3737,7 +3738,7 @@ little is visible for a long question (a phone on its side with the keyboard up)
 height less 14rem, never below one line, so that the footer stays in sight. From Tailwind's `sm` (640 px) the dialog is centred, its text
 about 70ch wide and as tall as its content needs, up to the viewport less a margin of 1rem (the safe-area inset where
 that is larger) on each side. Below 640 px it fills the screen, with the question, the middle and the footer inside the
-safe areas. Every other dialog keeps the layout above. `e2e/answer-dialog.spec.ts` asserts this at the phone and the
+safe areas. Every other dialog keeps the layout of **Dialogs and sheets**. `e2e/answer-dialog.spec.ts` asserts this at the phone and the
 desktop viewport and at 639 and 640 px, with axe in both themes, and the on-screen keyboard with a simulated visual
 viewport.
 
@@ -4153,8 +4154,8 @@ every page; the asks of the initiative and of its tasks, none of the answered or
 Either failing is one alert under the tasks, and the rest of the page stays. **Open asks** draws each ask the way the task page
 does (`AskList.svelte`, shared with it: ref, state, "blocks its task", question, asker, mode, details as safe Markdown, the
 options, the state line) and adds the task the ask is on as a link to its page; an ask on the initiative itself has no task link. Its
-**Answer** and **Withdraw** buttons open the task page's sheets (`AnswerForm`, the optional Reason) and post
-`POST /asks/<ref>/answer` and `POST /asks/<ref>/withdraw`; a refusal shows in the open sheet, a success toasts ("Answered A3",
+**Answer** and **Withdraw** buttons open the task page's dialogs (`AnswerForm`, the optional Reason) and post
+`POST /asks/<ref>/answer` and `POST /asks/<ref>/withdraw`; a refusal shows in the open dialog, a success toasts ("Answered A3",
 "Withdrew A3"), reads the asks again (so the ask leaves the list) and reads the tasks again (a task that the ask blocked loses
 its `blocked` flag). With none open the section says "No open asks." **Notes** draws each note newest first like the task page
 (`NoteList.svelte`, shared with it: summary, author, relative time, resource, **Show body** and **Hide body**), with the task
@@ -4285,11 +4286,12 @@ It renders `role="dialog"` and `aria-modal="true"` with an accessible label (`ar
 When it opens, focus moves into it: to the element the caller prefers, else the first focusable
 element, else the dialog container. Tab and Shift+Tab are trapped: Tab on the last focusable
 element wraps to the first and Shift+Tab on the first wraps to the last. Escape closes it, and so
-does a click on the backdrop. On close, focus returns to the element that had it when the dialog
+does a click on the backdrop; a dialog with a close guard (the task and initiative editors and the Answer dialog) asks
+first when a draft would be lost. On close, focus returns to the element that had it when the dialog
 opened (the opener), if that element is still in the page. Below 768 px the dialog is a bottom
 sheet, full width and anchored to the bottom edge; from 768 px up it is a centred dialog, of the forms'
 width, or wider with the `wide` option (a whole task to read, R5; the panel is then `max-w-2xl` instead of
-`max-w-lg`; the phone sheet is the same either way). While it is open the page behind does not scroll: `html`
+`max-w-lg`) or the `wider` one (a task beside its editor, `max-w-5xl`; the phone sheet is the same either way). While it is open the page behind does not scroll: `html`
 and `body` both get `overflow: hidden` (Safari scrolls the `html` one) and the previous values come back on close,
 the panel does not chain its own scroll to the page (`overscroll-behavior: contain`), and a touch drag that starts
 outside the panel is cancelled (a non-passive `touchmove` listener on the overlay), because iOS scrolls the page

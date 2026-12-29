@@ -43,13 +43,16 @@ function link(label: string, url: string): string {
 const TRAILING = new Set(['.', ',', ';', ':', '!', '?', '"', "'", '”', '’', '»']);
 const SCHEME_ONLY = /^https?:\/\/$/i;
 
-/** The length of the URL at the start of `match`: a trailing `)` belongs to it only when it closes one of its own. */
+/** The length of the URL at the start of `match`: a trailing `)` belongs to it only when it closes a `(` before it. */
 function urlLength(match: string): number {
-  let unopened = match.split(')').length - match.split('(').length;
-  let end = match.length;
-  for (; end > 0; end--) {
-    if (match[end - 1] === ')' && unopened > 0) unopened--;
-    else if (!TRAILING.has(match[end - 1])) break;
+  let depth = 0;
+  let end = 0;
+  for (let i = 0; i < match.length; i++) {
+    const c = match[i];
+    if (c === ')' && depth === 0) continue;
+    if (c === '(') depth++;
+    if (c === ')') depth--;
+    if (!TRAILING.has(c)) end = i + 1;
   }
   return end;
 }
