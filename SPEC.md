@@ -577,7 +577,8 @@ case. Timestamps are UTC milliseconds (`BIGINT`), `options` and `picks` are JSON
 **Migration `00020_structured_asks`** (one file per dialect). Up turns each string of `options` into a choice with that
 label, an empty description and no recommendation, sets `multi` false, and gives an already answered ask no picks and
 its `answer` as its `note`; `answer` does not change. A label is carried over exactly as stored, padded, multi-line or
-holding a NUL byte; of exactly equal labels in one ask only the first stays, and the order is kept. Down puts the
+holding a NUL byte; of exactly equal labels in one ask only the first stays, and the order is kept. Labels are
+compared as decoded strings, so two JSON spellings of one label (`x` and `x`) are equal. Down puts the
 remaining labels back as a string list and drops descriptions, recommendations, `multi`, `picks` and `note`.
 
 An ask read from the store carries its `Choices`, their labels as `Options`, `Multi`, `Picks` and `Note`. An API
