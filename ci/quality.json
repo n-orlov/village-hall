@@ -118,6 +118,7 @@
         "scopes": {
             "internal/server": [
                 "api.go",
+                "askbody.go",
                 "askops.go",
                 "askraised.go",
                 "askwait.go",
@@ -155,6 +156,7 @@
             "internal/cli": [
                 "adminkeys.go",
                 "args.go",
+                "askoptions.go",
                 "askpoll.go",
                 "asks.go",
                 "attention.go",
@@ -234,6 +236,7 @@
         "parts": {
             "internal/server": {
                 "ops": [
+                    "askbody.go",
                     "askops.go",
                     "askraised.go",
                     "attentionops.go",
@@ -278,6 +281,7 @@
                 "core": [
                     "adminkeys.go",
                     "args.go",
+                    "askoptions.go",
                     "block.go",
                     "catchup.go",
                     "cli.go",
