@@ -197,9 +197,10 @@ test.describe('Answer dialog layout by width', () => {
       await expect(panel(page)).toHaveCSS('border-top-left-radius', '0px');
 
       await page.setViewportSize({ width: 640, height: 800 });
+      // The frame follows the visual viewport's resize event, which comes after the new width has been laid out.
+      await expect.poll(async () => (await settledBox(page)).width).toBeCloseTo(608, 0);
       const box = await settledBox(page);
       expect(box.x).toBeCloseTo(16, 0);
-      expect(box.width).toBeCloseTo(608, 0);
       expect(box.y).toBeCloseTo((800 - box.height) / 2, 0);
       await expect(panel(page)).not.toHaveCSS('border-top-left-radius', '0px');
       if (ref === short) {
