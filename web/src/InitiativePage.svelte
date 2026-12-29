@@ -12,6 +12,7 @@
   import { taskHref } from './lib/taskPage';
   import { untrack } from 'svelte';
   import Dialog from './Dialog.svelte';
+  import { CloseGuard } from './lib/closeGuard';
   import FilterSelect from './FilterSelect.svelte';
   import { absoluteTime, relativeTime } from './lib/format';
   import { countBadges } from './lib/counts';
@@ -181,6 +182,8 @@
       void reloadNeeds();
     }
   }
+  // The Answer dialog's ways out ask it: locked while the answer is sent, and a draft asks "Discard changes".
+  const answerGuard = new CloseGuard();
   const answer = (ask: Ask, reply: AskReply) => settle(threads.answer(scope, ask.ref, reply), `Answered ${ask.ref}`);
   const withdraw = (askRef: string, text: string) => settle(threads.withdraw(scope, askRef, text), `Withdrew ${askRef}`);
   const postNote = async (form: PostForm) => {
@@ -394,8 +397,8 @@
     </Dialog>
   {:else if typeof dialog === 'object' && 'answer' in dialog}
     {@const target = dialog.answer}
-    <Dialog label="Answer ask" pinned onclose={() => (dialog = undefined)}>
-      <AnswerForm ask={target} error={thread.actionError} onsubmit={(reply) => answer(target, reply)} oncancel={() => (dialog = undefined)} />
+    <Dialog label="Answer ask" pinned guard={answerGuard} onclose={() => (dialog = undefined)}>
+      <AnswerForm guard={answerGuard} ask={target} error={thread.actionError} onsubmit={(reply) => answer(target, reply)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if typeof dialog === 'object'}
     {@const askRef = dialog.withdraw}

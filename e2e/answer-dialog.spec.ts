@@ -166,6 +166,8 @@ for (const vp of layoutViewports) {
           await expectRefusalInFooter(page);
           await analyze();
           await page.getByRole('button', { name: 'Cancel' }).click();
+          await analyze();
+          await page.getByTestId('discard').click();
         }
       });
     });
@@ -689,6 +691,216 @@ for (const vp of layoutViewports) {
         await expect(page.getByRole('radio', { name: 'Tall' })).toBeInViewport({ ratio: 1 });
         await expect.poll(async () => (await settledBox(page, card(page, 'Tall'))).y - (await settledBox(page, middle)).y).toBeLessThanOrEqual(9);
       }
+    });
+  });
+}
+
+// Holds the answer's POST until `release`, and counts how often it is sent.
+async function holdAnswer(page: Page, ref: string) {
+  let release = () => {};
+  const released = new Promise<void>((done) => (release = done));
+  const held = { posts: 0, release };
+  await page.route(`**/api/v1/asks/${ref}/answer`, async (route) => {
+    held.posts += 1;
+    await released;
+    await route.continue();
+  });
+  return held;
+}
+
+const discardGroup = (page: Page) => page.getByRole('group', { name: 'Discard changes' });
+const clickBackdrop = (page: Page) => page.getByTestId('dialog-backdrop').click({ position: { x: 5, y: 5 } });
+
+for (const vp of layoutViewports) {
+  // Below 640 px the panel covers the backdrop, so only the desktop can click it.
+  const backdrop = vp.name !== phone.name;
+
+  test.describe(`Answer dialog while sending and with a draft, ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {
+    test.use({ viewport: vp.size });
+
+    // The refusal is a real one: the ask is answered through the API while the dialog's POST is held. The success is sent
+    // with nothing changed, so that the lock alone, and not the discard guard, keeps the dialog open.
+    for (const end of ['refusal', 'success'] as const) {
+      test(`until the reply, the options, the note, Cancel, Escape and the backdrop do nothing: ${end}`, async ({ page, playwright, baseURL }) => {
+        const slug = `e2e-answer-held-${end}-${vp.name}`;
+        const { api, post } = await apiFor(playwright, baseURL, slug);
+        const options = [{ ...described('Lint'), recommended: true }, described('Tests')];
+        const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which gates?', multi: true, options })).ref;
+        await openFromNow(page, slug, ask);
+        const note = page.getByTestId('answer-scroll').locator('textarea');
+        const picked = end === 'refusal' ? ['Lint', 'Tests'] : ['Lint'];
+        const written = end === 'refusal' ? 'Both of them' : '';
+        if (end === 'refusal') {
+          await clickBody(card(page, 'Tests'));
+          await note.fill(written);
+        }
+        const expectDraft = async () => {
+          await expect(page.getByRole('checkbox', { name: 'Lint' })).toBeChecked({ checked: picked.includes('Lint') });
+          await expect(page.getByRole('checkbox', { name: 'Tests' })).toBeChecked({ checked: picked.includes('Tests') });
+          await expect(note).toHaveValue(written);
+        };
+
+        const held = await holdAnswer(page, ask);
+        await page.getByRole('button', { name: 'Send answer' }).click();
+        await expect.poll(() => held.posts).toBe(1);
+
+        // The options: by the card's body and by the control.
+        for (const label of ['Lint', 'Tests']) {
+          await expect(page.getByRole('checkbox', { name: label })).toBeDisabled();
+          await clickBody(card(page, label));
+          await page.getByRole('checkbox', { name: label }).click({ force: true });
+        }
+        await expect(note).toBeDisabled();
+        await note.click({ force: true });
+        await page.keyboard.type('more');
+        const cancel = page.getByRole('button', { name: 'Cancel' });
+        await expect(cancel).toBeDisabled();
+        await cancel.click({ force: true });
+        await page.keyboard.press('Escape');
+        if (backdrop) await clickBackdrop(page);
+        // The way out to the initiative is shut too.
+        const url = page.url();
+        const link = page.getByTestId('answer-initiative');
+        await expect(link).toHaveAttribute('inert');
+        await link.click({ force: true });
+        expect(page.url()).toBe(url);
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await expect(discardGroup(page)).toHaveCount(0);
+        await expectDraft();
+        expect(held.posts).toBe(1);
+
+        if (end === 'refusal') {
+          expect((await api.post(`/api/v1/asks/${ask}/answer`, { data: { note: 'Answered meanwhile' } })).status()).toBe(200);
+          held.release();
+          const error = page.getByTestId('answer-footer').getByTestId('dialog-error');
+          await expect(error).toContainText(ask);
+          await expect(error).toBeInViewport({ ratio: 1 });
+          await expectDraft();
+          // The dialog is open for business again.
+          await expect(note).toBeEnabled();
+          await expect(cancel).toBeEnabled();
+          await clickBody(card(page, 'Tests'));
+          await expect(page.getByRole('checkbox', { name: 'Tests' })).not.toBeChecked();
+        } else {
+          held.release();
+          await expect(page.getByTestId('toast')).toHaveText(`Answered ${ask}`);
+          await expect(page.getByRole('dialog')).toHaveCount(0);
+          expect(await answered(api, ask)).toMatchObject({ picks: picked, note: written });
+        }
+      });
+    }
+
+    test('a changed pick or note asks before it is discarded, on Now, the task page and the initiative page', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-guard-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const task = (await post('/api/v1/tasks', { initiative: slug, title: 'Guarded' })).ref;
+      const options = [{ ...described('Left'), recommended: true }, described('Right')];
+      const ask = (await post('/api/v1/asks', { task, question: 'Which way?', options })).ref;
+      const dialog = page.getByRole('dialog');
+      const answerButton = page.getByRole('button', { name: `Answer ${ask}` });
+      const note = page.getByTestId('answer-scroll').locator('textarea');
+      const ways = [
+        () => page.getByRole('button', { name: 'Cancel' }).click(),
+        () => page.keyboard.press('Escape'),
+        ...(backdrop ? [() => clickBackdrop(page)] : []),
+      ];
+      const changes = {
+        pick: async () => {
+          await clickBody(card(page, 'Right'));
+          return () => expect(page.getByRole('radio', { name: 'Right' })).toBeChecked();
+        },
+        note: async () => {
+          await note.fill('A thought');
+          return () => expect(note).toHaveValue('A thought');
+        },
+      };
+      const pages = {
+        now: () => openFromNow(page, slug, ask),
+        task: async () => {
+          await page.goto(`/#/t/${task}`);
+          await answerButton.click();
+        },
+        initiative: async () => {
+          await page.goto(`/#/i/${slug}`);
+          await answerButton.click();
+        },
+      };
+
+      for (const open of Object.values(pages)) {
+        for (const change of Object.values(changes)) {
+          await open();
+          const expectKept = await change();
+          for (const way of ways) {
+            await way();
+            await expect(discardGroup(page)).toContainText('Discard changes?');
+            await expect(page.getByTestId('keep-editing')).toBeFocused();
+            await expect(page.getByTestId('discard')).toBeInViewport({ ratio: 1 });
+            await page.getByTestId('keep-editing').click();
+            await expect(discardGroup(page)).toHaveCount(0);
+            await expectKept();
+          }
+          await page.keyboard.press('Escape');
+          await page.getByTestId('discard').click();
+          await expect(dialog).toHaveCount(0);
+        }
+      }
+      expect((await answered(api, ask)).state).toBe('open');
+    });
+
+    test('an untouched dialog with only its pre-selection closes at once, and so does one changed back', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-clean-${vp.name}`;
+      const { post } = await apiFor(playwright, baseURL, slug);
+      const options = [{ ...described('Left'), recommended: true }, described('Right')];
+      const ask = (await post('/api/v1/asks', { initiative: slug, question: 'Which way?', options })).ref;
+      const dialog = page.getByRole('dialog');
+      const ways = [
+        () => page.getByRole('button', { name: 'Cancel' }).click(),
+        () => page.keyboard.press('Escape'),
+        ...(backdrop ? [() => clickBackdrop(page)] : []),
+      ];
+      await openFromNow(page, slug, ask);
+      for (const way of ways) {
+        if ((await dialog.count()) === 0) await page.getByRole('button', { name: `Answer ${ask}` }).click();
+        await expect(page.getByRole('radio', { name: 'Left' })).toBeChecked();
+        await way();
+        await expect(dialog).toHaveCount(0);
+      }
+      await page.getByRole('button', { name: `Answer ${ask}` }).click();
+      await clickBody(card(page, 'Right'));
+      await clickBody(card(page, 'Left'));
+      const note = page.getByTestId('answer-scroll').locator('textarea');
+      await note.fill('Never mind');
+      await note.fill('  ');
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    });
+
+    test('a draft survives a live refresh of the task page', async ({ page, playwright, baseURL }) => {
+      const slug = `e2e-answer-live-${vp.name}`;
+      const { api, post } = await apiFor(playwright, baseURL, slug);
+      const task = (await post('/api/v1/tasks', { initiative: slug, title: 'Polled' })).ref;
+      const options = [{ ...described('Left'), recommended: true }, described('Right')];
+      const ask = (await post('/api/v1/asks', { task, question: 'Which way?', mode: 'poll', options })).ref;
+      await page.goto(`/#/t/${task}`);
+      await expect(page.getByRole('status', { name: /^Live updates:/ })).toHaveText('live');
+      const line = page.locator(`[data-testid=ask][data-ref=${ask}]`).getByTestId('ask-line');
+      await expect(line).toHaveText('asker not waiting');
+      await page.getByRole('button', { name: `Answer ${ask}` }).click();
+      await clickBody(card(page, 'Right'));
+      const note = page.getByTestId('answer-scroll').locator('textarea');
+      await note.fill('Typed before the refresh');
+
+      const held = api.get(`/api/v1/asks/${ask}?wait=10`);
+      try {
+        await expect(line).toHaveText('asker waiting');
+        await expect(page.getByRole('radio', { name: 'Right' })).toBeChecked();
+        await expect(page.getByRole('radio', { name: 'Left' })).not.toBeChecked();
+        await expect(note).toHaveValue('Typed before the refresh');
+      } finally {
+        await send(page, ask);
+        await held;
+      }
+      expect(await answered(api, ask)).toMatchObject({ picks: ['Right'], note: 'Typed before the refresh' });
     });
   });
 }

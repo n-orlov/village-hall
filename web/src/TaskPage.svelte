@@ -1,6 +1,7 @@
 <script lang="ts">
   import AnswerForm from './AnswerForm.svelte';
   import Dialog from './Dialog.svelte';
+  import { CloseGuard } from './lib/closeGuard';
   import { DialogEntry } from './lib/dialogEntry';
   import InitiativeConfirm from './InitiativeConfirm.svelte';
   import NoteForm from './NoteForm.svelte';
@@ -101,6 +102,8 @@
   const milestone = (text: string) => finish(store.milestone(ref, text), `Milestone recorded on ${ref}`);
   const check = (text: string) => finish(store.recordCheck(ref, text), `Check recorded on ${ref}`);
   const endLease = (lease: string, outcome: string) => finish(store.endLease(ref, lease, outcome), `Lease ${lease} ended`);
+  // The Answer dialog's ways out ask it: locked while the answer is sent, and a draft asks "Discard changes".
+  const answerGuard = new CloseGuard();
   const answer = (ask: Ask, reply: AskReply) => finish(store.answer(ref, ask.ref, reply), `Answered ${ask.ref}`);
   const withdraw = (askRef: string, text: string) => finish(store.withdraw(ref, askRef, text), `Withdrew ${askRef}`);
   const postNote = (form: PostForm) => finish(store.postNote(ref, form), `Note posted on ${ref}`);
@@ -182,8 +185,8 @@
     </Dialog>
   {:else if typeof dialog === 'object' && 'answer' in dialog}
     {@const target = dialog.answer}
-    <Dialog label="Answer ask" pinned onclose={() => (dialog = undefined)}>
-      <AnswerForm ask={target} error={view.actionError} onsubmit={(reply) => answer(target, reply)} oncancel={() => (dialog = undefined)} />
+    <Dialog label="Answer ask" pinned guard={answerGuard} onclose={() => (dialog = undefined)}>
+      <AnswerForm guard={answerGuard} ask={target} error={view.actionError} onsubmit={(reply) => answer(target, reply)} oncancel={() => (dialog = undefined)} />
     </Dialog>
   {:else if typeof dialog === 'object' && 'withdraw' in dialog}
     {@const askRef = dialog.withdraw}

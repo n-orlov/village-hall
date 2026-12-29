@@ -8,6 +8,7 @@ import {
   blockingLabel,
   canAct,
   modeLabel,
+  draftChanged,
   noteLabel,
   openAsks,
   orderAsks,
@@ -211,5 +212,28 @@ describe('the reply of the Answer dialog', () => {
     expect(body).toEqual({ picks: ['a'], note: 'why' });
     expect(body.picks).not.toBe(picks);
     expect(replyBody({ picks: [], note: '   ' })).toEqual({ picks: [], note: '' });
+  });
+});
+
+describe('the draft of the Answer dialog', () => {
+  it('is unchanged as the dialog opens, pre-selection and all, and with a blank note', () => {
+    expect(draftChanged({ picks: [], note: '' }, [])).toBe(false);
+    expect(draftChanged({ picks: ['a'], note: '' }, ['a'])).toBe(false);
+    expect(draftChanged({ picks: ['a', 'b'], note: ' \n\t ' }, ['a', 'b'])).toBe(false);
+  });
+
+  it('does not count the order of the picks', () => {
+    expect(draftChanged({ picks: ['b', 'a'], note: '' }, ['a', 'b'])).toBe(false);
+  });
+
+  it('is changed by a pick added, cleared or moved', () => {
+    expect(draftChanged({ picks: ['a'], note: '' }, [])).toBe(true);
+    expect(draftChanged({ picks: [], note: '' }, ['a'])).toBe(true);
+    expect(draftChanged({ picks: ['a', 'b'], note: '' }, ['a'])).toBe(true);
+    expect(draftChanged({ picks: ['b'], note: '' }, ['a'])).toBe(true);
+  });
+
+  it('is changed by a note', () => {
+    expect(draftChanged({ picks: ['a'], note: 'why' }, ['a'])).toBe(true);
   });
 });

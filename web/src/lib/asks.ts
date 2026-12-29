@@ -121,6 +121,14 @@ export function arrowTarget(key: string, index: number, count: number): number |
   return step === undefined ? undefined : (index + step + count) % count;
 }
 
+/**
+ * Whether closing the Answer dialog would lose something: a note, or picks that are not the ones it opened with. The
+ * pre-selection alone is not a change, blanks are no note, and the order of the picks does not count.
+ */
+export function draftChanged({ picks, note }: AskReply, preselected: readonly string[]): boolean {
+  return note.trim() !== '' || picks.length !== preselected.length || picks.some((p) => !preselected.includes(p));
+}
+
 /** What the text field is: a note beside a pick, else the answer itself. */
 export function noteLabel(picks: readonly string[]): string {
   return picks.length > 0 ? 'Note (optional)' : 'Answer';

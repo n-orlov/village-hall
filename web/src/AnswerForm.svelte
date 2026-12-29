@@ -1,25 +1,31 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import AnswerOptions from './AnswerOptions.svelte';
-  import { noteLabel, orderChoices, recommendedPicks, togglePick, type AskReply } from './lib/asks';
+  import { draftChanged, noteLabel, orderChoices, recommendedPicks, togglePick, type AskReply } from './lib/asks';
   import { initiativeHref } from './lib/attentionActions';
+  import type { CloseGuard } from './lib/closeGuard';
   import type { Ask } from './lib/attentionActions';
   import { linksInNewTab } from './lib/newTab';
   import { renderMarkdown } from './lib/markdown';
 
   // The Answer dialog's body: the question, its details as safe Markdown, a card per option and a note. A refusal comes in
-  // as `error`; the dialog stays open and the picks and the text stay.
+  // as `error`; the dialog stays open and the picks and the text stay. Every way out goes through the `guard`, which the
+  // parent gives to the `Dialog` too: while the answer is sent nothing can be changed or dismissed, and a changed pick or
+  // note asks "Discard changes" first.
   let {
     ask,
     error,
+    guard,
     onsubmit,
     oncancel,
-  }: { ask: Ask | undefined; error: string | undefined; onsubmit: (reply: AskReply) => Promise<void>; oncancel: () => void } = $props();
+  }: { ask: Ask | undefined; error: string | undefined; guard: CloseGuard; onsubmit: (reply: AskReply) => Promise<void>; oncancel: () => void } = $props();
 
   let note = $state('');
   let busy = $state(false);
   // The picks once the person has changed them; until then, the recommended options of the ask as it was loaded.
   let chosen = $state.raw<string[] | undefined>(undefined);
+  let confirming = $state(false);
+  let keepEditing: HTMLButtonElement | undefined = $state();
 
   const multi = $derived(ask?.multi ?? false);
   const choices = $derived(orderChoices(ask?.choices ?? []));
@@ -57,8 +63,29 @@
     card.scrollIntoView({ block: card.offsetHeight > middle.clientHeight ? 'start' : 'nearest' });
   }
 
+  async function confirmDiscard() {
+    confirming = true;
+    await tick();
+    keepEditing?.focus();
+  }
+
+  onMount(() =>
+    guard.attach({
+      dirty: () => busy || draftChanged({ picks, note }, recommendedPicks(choices, multi)),
+      ask: () => {
+        if (!busy) void confirmDiscard();
+      },
+    }),
+  );
+
+  function pick(label: string) {
+    chosen = togglePick(picks, label, multi);
+    confirming = false;
+  }
+
   async function submit(event: Event) {
     event.preventDefault();
+    confirming = false;
     busy = true;
     try {
       await onsubmit({ picks, note });
@@ -80,14 +107,14 @@
         <div class="description wrap-anywhere" data-testid="answer-details">{@html renderMarkdown(ask.details)}</div>
       {/if}
       {#if choices.length > 0}
-        <AnswerOptions {choices} {multi} {picks} onpick={(label) => (chosen = togglePick(picks, label, multi))} />
+        <AnswerOptions {choices} {multi} {picks} locked={busy} onpick={pick} />
       {/if}
     {/if}
 
-    <label class="block text-sm font-medium">{noteLabel(picks)} <textarea name="answer" rows="4" class={input} aria-required={picks.length === 0} bind:value={note}></textarea></label>
+    <label class="block text-sm font-medium">{noteLabel(picks)} <textarea name="answer" rows="4" class="{input} disabled:opacity-60" aria-required={picks.length === 0} disabled={busy} bind:value={note} oninput={() => (confirming = false)}></textarea></label>
 
     {#if ask?.initiative !== undefined}
-      <a class="flex min-h-11 w-fit max-w-full items-center text-sm text-accent wrap-anywhere hover:underline" href={initiativeHref(ask.initiative)} data-testid="answer-initiative">Initiative {ask.initiative}</a>
+      <a class="flex min-h-11 w-fit max-w-full items-center text-sm text-accent wrap-anywhere hover:underline" href={initiativeHref(ask.initiative)} inert={busy} data-testid="answer-initiative">Initiative {ask.initiative}</a>
     {/if}
   </div>
 
@@ -95,9 +122,19 @@
     {#if error !== undefined}
       <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="dialog-error">{error}</p>
     {/if}
-    <div class="flex justify-end gap-2">
-      <button type="button" class="{button} border-border text-text" onclick={oncancel}>Cancel</button>
-      <button type="submit" class="{button} border-accent text-accent" disabled={busy || ask === undefined}>Send answer</button>
-    </div>
+    {#if confirming}
+      <div role="group" aria-label="Discard changes" class="flex flex-col gap-2 rounded-md border border-warning px-3 py-2" data-testid="discard-confirm">
+        <p class="text-sm font-medium" data-testid="discard-message">Discard changes? What you picked and wrote is not sent.</p>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="{button} border-danger text-danger" data-testid="discard" onclick={oncancel}>Discard</button>
+          <button type="button" bind:this={keepEditing} class="{button} border-accent text-accent" data-testid="keep-editing" onclick={() => (confirming = false)}>Keep editing</button>
+        </div>
+      </div>
+    {:else}
+      <div class="flex justify-end gap-2">
+        <button type="button" class="{button} border-border text-text" disabled={busy} onclick={() => guard.request(oncancel)}>Cancel</button>
+        <button type="submit" class="{button} border-accent text-accent" disabled={busy || ask === undefined}>Send answer</button>
+      </div>
+    {/if}
   </div>
 </form>

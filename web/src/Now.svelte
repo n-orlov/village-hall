@@ -3,6 +3,7 @@
   import AnswerForm from './AnswerForm.svelte';
   import ChipFilter from './ChipFilter.svelte';
   import Dialog from './Dialog.svelte';
+  import { CloseGuard } from './lib/closeGuard';
   import NowDock from './NowDock.svelte';
   import NowItemTitle from './NowItemTitle.svelte';
   import BulkBar from './BulkBar.svelte';
@@ -145,6 +146,8 @@
   let acting: ActionsState = $state(NO_ACTIONS);
   const actionsApi = new ActionsApi(browser, () => csrf);
   const actions = new AttentionActions(actionsApi, (s) => (acting = s));
+  // The Answer dialog's ways out ask it: locked while the answer is sent, and a draft asks "Discard changes".
+  const answerGuard = new CloseGuard();
 
   // A restored filter may name an initiative or a tag the board no longer has: the first fetch waits for the list to drop them.
   // A link, an applied filter or Clear filters while the check runs is newer and wins: the late answer is dropped.
@@ -864,8 +867,8 @@
 {#if acting.open !== undefined}
   {@const target = acting.open.target}
   {#if acting.open.kind === 'answer'}
-    <Dialog label="Answer {target}" pinned onclose={() => actions.cancel()}>
-      <AnswerForm ask={acting.ask} error={acting.error} onsubmit={(reply) => perform('answer', target, reply)} oncancel={() => actions.cancel()} />
+    <Dialog label="Answer {target}" pinned guard={answerGuard} onclose={() => actions.cancel()}>
+      <AnswerForm guard={answerGuard} ask={acting.ask} error={acting.error} onsubmit={(reply) => perform('answer', target, reply)} oncancel={() => actions.cancel()} />
     </Dialog>
   {:else if acting.open.kind === 'withdraw'}
     <Dialog label="Withdraw {target}" onclose={() => actions.cancel()} initialFocus="input[name=text]">
