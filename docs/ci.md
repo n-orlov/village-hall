@@ -208,6 +208,10 @@ a member above that is split when it is a spec file or a Go package (below), and
 else a shard alone. `./ci/repocheck` shares no shard with another package whatever
 it records (`aloneMembers` in `ci/shardplan`): its tests start containers and
 whole shard runs, and a phone takes many times the recorded seconds for it.
+A Go package that leaves no coverage counters, having no test or none that runs
+code of the module (`./ci/suitecheck`), is never split and never in a shard
+without one that leaves some, because `ci/shard.sh` fails a shard that counted
+nothing: such a shard gets the quickest package another shard can spare.
 A feature file's time on a leg is the sum
 over its scenarios of the mean time of the scenario's name there. Packages of the
 two classes are not mixed, and neither are specs of different Playwright projects

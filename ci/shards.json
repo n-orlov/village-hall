@@ -7,9 +7,10 @@
       "id": "go-01",
       "kind": "go",
       "class": "light",
-      "seconds": 239.3,
+      "seconds": 240.3,
       "members": [
-        "./ci/suitecheck"
+        "./ci/suitecheck",
+        "./internal/version"
       ]
     },
     {
@@ -44,7 +45,7 @@
       "id": "go-04",
       "kind": "go",
       "class": "light",
-      "seconds": 163.2,
+      "seconds": 162.2,
       "members": [
         "./api",
         "./ci/allureverify",
@@ -79,7 +80,6 @@
         "./internal/testport",
         "./internal/timeline",
         "./internal/update",
-        "./internal/version",
         "./internal/webui"
       ]
     },

@@ -61,9 +61,9 @@ func fixture(t *testing.T) (repo, results string) {
 	repo, results = t.TempDir(), t.TempDir()
 	writeFile(t, repo, "go.mod", "module example.com/fix\n\ngo 1.26\n")
 	for _, pkg := range []string{"big", "a", "b", "c", "d", "new"} {
-		writeFile(t, repo, pkg+"/x.go", "package "+pkg+"\n")
+		writeFile(t, repo, pkg+"/x.go", "package "+pkg+"\n\nfunc F() {}\n")
+		writeFile(t, repo, pkg+"/x_test.go", "package "+pkg+"\n")
 	}
-	writeFile(t, repo, "a/x_test.go", "package a\n")
 	feature := func(name string, scenarios ...string) {
 		body := "Feature: " + name + "\n"
 		for _, s := range scenarios {
@@ -196,6 +196,44 @@ func TestPlanKeepsALongPackageAlone(t *testing.T) {
 	}
 }
 
+// A package whose tests run no code of the module leaves no coverage counters,
+// and ci/shard.sh fails a shard that left none: it is in a shard with a package
+// that leaves some, one with tests of its own, and is never split.
+func TestPlanGivesAPackageThatCountsNothingCompany(t *testing.T) {
+	repo, results := fixture(t)
+	writeFile(t, repo, "ci/keep", "")
+	for name, body := range map[string]string{
+		"bare/doc.go":       "// Package bare has a func in its comment alone.\npackage bare\n",
+		"bare/x_test.go":    "package bare_test\n\nimport (\n\t\"testing\"\n\n\t_ \"example.com/fix/bare\"\n)\n\nfunc TestA(*testing.T) {}\n",
+		"imports/x_test.go": "package imports\n\nimport (\n\t\"testing\"\n\n\t\"example.com/fix/a\"\n)\n\nfunc TestA(*testing.T) { a.F() }\n",
+		"outside/x_test.go": "package outside\n\nimport \"testing\"\n\nfunc TestA(*testing.T) {}\n",
+		"tau/x.go":          "package tau\n\nfunc F() {}\n",
+	} {
+		writeFile(t, repo, name, body)
+	}
+	writeFile(t, results, goJUnit, junit([]timed{
+		{"example.com/fix/bare", 300}, {"example.com/fix/outside", 239}, {"example.com/fix/imports", 235},
+		{"example.com/fix/big", 4}, {"example.com/fix/a", 3}, {"example.com/fix/b", 100},
+		{"example.com/fix/c", 5}, {"example.com/fix/d", 80}, {"example.com/fix/new", 6},
+		{"example.com/fix/tau", 0},
+	}, timed{"TestA", 150}, timed{"TestB", 150}))
+	if err := run([]string{"-repo", repo, "-junit", results, "-build", "b"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	wantRows(t, readPlan(t, filepath.Join(repo, "ci", "shards.json")), kindGo,
+		"light 303 ./a,./bare",
+		"light 243 ./big,./outside,./tau",
+		"light 240 ./c,./imports",
+		"light 186 ./b,./d,./new",
+	)
+	// With nothing to spare the packages are planned all the same.
+	alone := []bin{{members: []string{"./bare"}}, {members: []string{"./a"}}}
+	got := accompany(slices.Clone(alone), []member{{name: "./bare", uncounted: true}, {name: "./a"}})
+	if !reflect.DeepEqual(got, alone) {
+		t.Errorf("with no package to spare: %+v, want %+v", got, alone)
+	}
+}
+
 // The isolation spec is alone with two workers, the lists specs are apart from
 // the others, and every other shard has one worker.
 func TestPlanKeepsThePlaywrightProjectsApart(t *testing.T) {
@@ -275,9 +313,9 @@ func TestGoClassFollowsTheTestBinarysDependencies(t *testing.T) {
 	)
 	got, err := parseGoList(out, timings{goPackages: map[string]float64{"m/a": 3}})
 	want := []member{
-		{name: "./a", seconds: 3, group: classDocker},
-		{name: "./b", seconds: defaultSeconds, group: classDocker},
-		{name: ".", seconds: defaultSeconds, group: classLight},
+		{name: "./a", seconds: 3, group: classDocker, uncounted: true},
+		{name: "./b", seconds: defaultSeconds, group: classDocker, uncounted: true},
+		{name: ".", seconds: defaultSeconds, group: classLight, uncounted: true},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, %v, want %v", got, err, want)

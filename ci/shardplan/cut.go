@@ -81,7 +81,7 @@ type bin struct {
 // target into its parts.
 func bins(list []member) []bin {
 	var out []bin
-	for _, b := range pack(list) {
+	for _, b := range accompany(pack(list), list) {
 		if len(b.members) == 1 {
 			i := slices.IndexFunc(list, func(m member) bool { return m.name == b.members[0] })
 			if parts := splitParts(list[i]); parts != nil {
@@ -112,6 +112,46 @@ func pack(list []member) []bin {
 		}
 		bins[i].seconds += m.seconds
 		bins[i].members = append(bins[i].members, m.name)
+	}
+	return bins
+}
+
+// accompany gives each bin whose packages leave no coverage counters the
+// quickest package that leaves some, from a bin that keeps another such one:
+// ci/shard.sh fails a green shard that counted nothing, which is how a run that
+// lost its counters looks. That may take the bin past the target by the little
+// the package takes. With no package to spare the bins stay as they are.
+func accompany(bins []bin, list []member) []bin {
+	byName := map[string]member{}
+	for _, m := range list {
+		byName[m.name] = m
+	}
+	counted := func(b bin) []string {
+		return slices.DeleteFunc(slices.Clone(b.members), func(name string) bool { return byName[name].uncounted })
+	}
+	for i := range bins {
+		if len(counted(bins[i])) > 0 {
+			continue
+		}
+		from, quickest := -1, member{}
+		for j, b := range bins {
+			spare := counted(b)
+			if len(spare) < 2 {
+				continue
+			}
+			for _, name := range spare {
+				if m := byName[name]; from < 0 || m.seconds < quickest.seconds {
+					from, quickest = j, m
+				}
+			}
+		}
+		if from < 0 {
+			break
+		}
+		bins[from].seconds -= quickest.seconds
+		bins[from].members = slices.DeleteFunc(bins[from].members, func(name string) bool { return name == quickest.name })
+		bins[i].seconds += quickest.seconds
+		bins[i].members = append(bins[i].members, quickest.name)
 	}
 	return bins
 }

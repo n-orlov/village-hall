@@ -28,6 +28,9 @@ type member struct {
 	tests []member
 	// skipped is of a recorded test that did not run.
 	skipped bool
+	// uncounted is of a Go package that leaves no coverage counters: it has no
+	// test, or its test binary holds no code of the module.
+	uncounted bool
 }
 
 type members struct {
@@ -65,6 +68,7 @@ const (
 	fieldDir     = 'd'
 	fieldDep     = 'D'
 	fieldFile    = 'f' // a test file, one field each
+	fieldCode    = 'g' // a file that is no test, one field each
 
 	fieldEnd  = "\x00"
 	recordEnd = fieldEnd + "\n"
@@ -78,6 +82,8 @@ const listFormat = `p{{.ImportPath}}{{"\x00"}}` +
 	`{{with .Module}}m{{.Path}}{{"\x00"}}{{end}}` +
 	`d{{.Dir}}{{"\x00"}}` +
 	`{{range .Deps}}D{{.}}{{"\x00"}}{{end}}` +
+	`{{range .GoFiles}}g{{.}}{{"\x00"}}{{end}}` +
+	`{{range .CgoFiles}}g{{.}}{{"\x00"}}{{end}}` +
 	`{{range .TestGoFiles}}f{{.}}{{"\x00"}}{{end}}` +
 	`{{range .XTestGoFiles}}f{{.}}{{"\x00"}}{{end}}`
 
@@ -150,6 +156,9 @@ func mergeBuilds(lists [][]member) ([]member, error) {
 			if m.group == classDocker {
 				merged[at[m.name]].group = classDocker
 			}
+			if m.uncounted {
+				merged[at[m.name]].uncounted, merged[at[m.name]].tests = true, nil
+			}
 			in[m.name] = append(in[m.name], goBuilds[i].String())
 		}
 	}
@@ -187,47 +196,66 @@ func (p listed) containers() bool {
 	})
 }
 
+// importsModule reports whether the test binary of a package of module depends
+// on another package of it.
+func (p listed) importsModule(pkg, module string) bool {
+	return slices.ContainsFunc(p[fieldDep], func(dep string) bool {
+		path, _, _ := strings.Cut(dep, " ")
+		return path != pkg && path != pkg+"_test" && (path == module || strings.HasPrefix(path, module+"/"))
+	})
+}
+
+var function = regexp.MustCompile(`(?m)^func\b`)
+
 // parseGoList reads the output of one build's `go list -test`. A test binary
 // is the listed "<package>.test" that the checkout's pattern did not match: a
 // directory may be called that too, and is then a package like any other.
 func parseGoList(out string, t timings) ([]member, error) {
 	var packages []listed
-	docker := map[string]bool{}
+	binaries := map[string]listed{} // the test binaries, by package
 	for _, record := range strings.Split(out, recordEnd) {
 		switch p := parseListed(record); {
 		case p.value(fieldPath) == "" || p.value(fieldForTest) != "":
 		case p[fieldMatched] != nil:
 			packages = append(packages, p)
 		default:
-			docker[strings.TrimSuffix(p.value(fieldPath), ".test")] = p.containers()
+			binaries[strings.TrimSuffix(p.value(fieldPath), ".test")] = p
 		}
 	}
 	var list []member
 	for _, p := range packages {
-		browser, err := declaresBrowser(p.value(fieldDir), p[fieldFile])
+		browser, err := anyMatches(p.value(fieldDir), p[fieldFile], browserMarker)
 		if err != nil {
 			return nil, err
 		}
-		path := p.value(fieldPath)
+		code, err := anyMatches(p.value(fieldDir), p[fieldCode], function)
+		if err != nil {
+			return nil, err
+		}
+		path, module := p.value(fieldPath), p.value(fieldModule)
 		seconds, ok := t.goPackages[path]
-		list = append(list, member{
-			name:    relativePackage(path, p.value(fieldModule)),
-			seconds: recorded(seconds, ok),
-			group:   class(docker[path] || browser),
-			tests:   goTestsOf(t.goTests[path]),
-		})
+		m := member{
+			name:      relativePackage(path, module),
+			seconds:   recorded(seconds, ok),
+			group:     class(binaries[path].containers() || browser),
+			uncounted: len(p[fieldFile]) == 0 || !code && !binaries[path].importsModule(path, module),
+		}
+		if !m.uncounted { // each part would leave no counters
+			m.tests = goTestsOf(t.goTests[path])
+		}
+		list = append(list, m)
 	}
 	return list, nil
 }
 
-// declaresBrowser reports whether a file of dir has the browser marker.
-func declaresBrowser(dir string, files []string) (bool, error) {
+// anyMatches reports whether one of the files of dir matches the pattern.
+func anyMatches(dir string, files []string, pattern *regexp.Regexp) (bool, error) {
 	for _, name := range files {
-		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: a test file go list names in the checkout being planned
+		data, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: a Go file go list names in the checkout being planned
 		if err != nil {
 			return false, err
 		}
-		if browserMarker.Match(data) {
+		if pattern.Match(data) {
 			return true, nil
 		}
 	}

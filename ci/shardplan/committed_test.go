@@ -69,3 +69,21 @@ func TestCommittedPlanKeepsTheLongPackagesAlone(t *testing.T) {
 		}
 	}
 }
+
+// Every go shard of the committed plan holds a package that leaves coverage
+// counters: ci/shard.sh fails a shard that left none.
+func TestCommittedPlanCountsCoverageInEveryGoShard(t *testing.T) {
+	packages, err := goMembers("../..", timings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range readPlan(t, "../shards.json").Shards {
+		counts := slices.ContainsFunc(packages, func(m member) bool { return !m.uncounted && slices.Contains(s.Members, m.name) })
+		if s.Kind == kindGo && !counts {
+			t.Errorf("%s holds only %q, whose tests run no code of the module, so it would leave no coverage data", s.ID, s.Members)
+		}
+	}
+	if i := slices.IndexFunc(packages, func(m member) bool { return m.name == "./ci/suitecheck" }); i < 0 || !packages[i].uncounted {
+		t.Error("ci/suitecheck, whose shard left no coverage data when it was alone, is not seen to count nothing")
+	}
+}
