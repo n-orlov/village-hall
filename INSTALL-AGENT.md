@@ -115,7 +115,8 @@ an older `vh` earlier on `PATH` or a wrong download: stop.
 
 Take the board's address and your environment's API key from the operator's secret store, never
 from a file under version control, and derive your handle and way back from the operator's
-identity rules (`SPEC.md` §9). Export them in the shell that will run `vh`:
+identity rules (`SPEC.md` §9); the handle includes the host. Export all four in the shell that will
+run `vh`:
 
 ```sh
 export VH_URL="<the board's base URL>"

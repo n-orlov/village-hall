@@ -578,7 +578,7 @@ case. Timestamps are UTC milliseconds (`BIGINT`), `options` and `picks` are JSON
 label, an empty description and no recommendation, sets `multi` false, and gives an already answered ask no picks and
 its `answer` as its `note`; `answer` does not change. A label is carried over exactly as stored, padded, multi-line or
 holding a NUL byte; of exactly equal labels in one ask only the first stays, and the order is kept. Labels are
-compared as decoded strings, so two JSON spellings of one label (`x` and `x`) are equal. Down puts the
+compared as decoded strings, so two JSON spellings of one label (`"x"` and `"\u0078"`) are equal. Down puts the
 remaining labels back as a string list and drops descriptions, recommendations, `multi`, `picks` and `note`.
 
 An ask read from the store carries its `Choices`, their labels as `Options`, `Multi`, `Picks` and `Note`. An API
@@ -3190,15 +3190,15 @@ Template for the operator's instructions (first matching rule wins; adapt to you
 ## board identity
 Before using `vh`, export VH_URL, VH_API_KEY (this environment's key,
 from your secret store), VH_ACTOR and VH_WAY_BACK (the older BOARD_URL, BOARD_API_KEY,
-BOARD_ACTOR and BOARD_WAY_BACK names are still accepted), then run `vh whoami`:
-1. Autonomous run (e.g. RALPHD_RUN_ID set):   ralph:<run-id>
-   way back: `ralphctl status <run-id>`
-2. Session manager (e.g. DECK_SESSION_NAME set): deck:<DECK_PROFILE>/<DECK_SESSION_NAME>
-   way back: `deck` → profile <DECK_PROFILE>, session <DECK_SESSION_NAME>
+BOARD_ACTOR and BOARD_WAY_BACK names are still accepted), then run `vh whoami`.
+A handle is <kind>:<host>:<rest>, and the host is always included:
+1. Autonomous run (the runner sets a run id):  <tool>:<host>:<run id>
+   way back: the runner's command that shows run <run id>, on <host>
+2. Session manager (it names the session):     <tool>:<host>:<session name>
+   way back: open session <session name> in the session manager on <host>
 3. Claude Code (CLAUDE_CODE_SESSION_ID set):  claude:<host>:<first 8 of session id>
    way back: `claude --resume <session id>` on <host>, cwd <cwd>
 4. Fallback (CLI built-in):                    <tool|agent>:<host>:<pid>
-Always include the host when the identifier is not globally unique.
 Subagents never register: they act under their parent's handle.
 ```
 
