@@ -68,7 +68,14 @@ func writeShardFile(t *testing.T, path, body string, mode os.FileMode) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(body), mode); err != nil { //nolint:gosec // G703: a path under the test's temp dirs
+	// Through an os.Root: gosec's taint rule (G703) reports an os.WriteFile of
+	// this path in some runs and not in others, so no //nolint of it holds.
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	if err := dir.WriteFile(filepath.Base(path), []byte(body), mode); err != nil {
 		t.Fatal(err)
 	}
 }
