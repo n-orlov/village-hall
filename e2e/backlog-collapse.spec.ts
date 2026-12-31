@@ -197,6 +197,28 @@ const FRAGMENTS = [
   { name: 'a query in the fragment', query: '?watch=1', count: 3, filters: JSON.stringify({ v: 1, query: 'watch=1' }) },
 ];
 
+// The two ways to collapse the group of a tile being dragged, each from the keyboard, as the mouse is holding the handle.
+const DRAG_COLLAPSES: { name: string; slug: string; collapse: (page: Page, slug: string) => Promise<void> }[] = [
+  { name: 'its toggle', slug: 'toggle', collapse: (page, slug) => toggleOf(page, slug).press('Enter') },
+  { name: 'Collapse all', slug: 'all', collapse: (page) => page.getByTestId('backlog-collapse-all').press('Enter') },
+];
+
+const handleOf = (page: Page, ref: string) => page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`).getByTestId('backlog-tile-handle');
+
+async function centre(target: Locator) {
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+/** Presses the mouse on the handle of the tile `ref` and moves it far enough to be a drag; the button stays down. */
+async function startDrag(page: Page, ref: string) {
+  const from = await centre(handleOf(page, ref));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y + 12, { steps: 3 });
+  await expect(page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`)).toHaveAttribute('data-dragging', 'true');
+}
+
 const WAYS: { name: string; use: (toggle: Locator) => Promise<void> }[] = [
   { name: 'click', use: (toggle) => toggle.click() },
   { name: 'Enter', use: (toggle) => toggle.press('Enter') },
@@ -671,6 +693,51 @@ for (const vp of layoutViewports) {
         await page.goBack();
         await expect(page).toHaveURL(/#\/now/, FIVE_SECONDS);
         await expect(page.getByTestId('backlog-view')).toHaveCount(0);
+        await s.api.dispose();
+      });
+    }
+
+    for (const way of DRAG_COLLAPSES) {
+      test(`collapsing the group of a tile being dragged with ${way.name} cancels the drag`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-drag-${way.slug}`);
+        const [one, two] = s.held as [string, string];
+        const moves: string[] = [];
+        page.on('request', (request) => {
+          if (request.method() === 'POST' && request.url().endsWith('/move')) moves.push(request.url());
+        });
+        await page.goto(`/#/backlog?initiative=${s.first}&initiative=${s.second}`);
+        await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+        await expectExpanded(page, s.first, 2);
+
+        await startDrag(page, one);
+        await way.collapse(page, s.first);
+        await expectCollapsed(page, s.first, 2);
+        // The release is over the header: over another handle it would end a drag that was still followed.
+        const header = await centre(groupOf(page, s.first).getByTestId('backlog-group-count'));
+        await page.mouse.move(header.x, header.y);
+        await page.mouse.up();
+        expect(moves).toEqual([]);
+
+        // The live refreshes are not on hold: a task made behind the page is counted.
+        const three = await s.task(s.first, 'Collapse three');
+        await expectCollapsed(page, s.first, 3);
+        await toggleOf(page, s.first).click();
+        await expectExpanded(page, s.first, 3);
+        expect(await drawn(page, s.first)).toEqual([one, two, three]);
+        expect(moves).toEqual([]);
+
+        // A new drag, of the second tile onto the upper half of the first.
+        await groupOf(page, s.first).evaluate((el) => el.scrollIntoView());
+        await page.evaluate(() => window.scrollBy(0, -40));
+        await startDrag(page, two);
+        const target = (await page.locator(`[data-testid=backlog-tile][data-ref="${one}"]`).boundingBox())!;
+        await page.mouse.move(target.x + target.width * 0.25, target.y + target.height * 0.25, { steps: 8 });
+        await expect(groupOf(page, s.first).getByTestId('backlog-drop-placeholder')).toHaveCount(1);
+        const answered = page.waitForResponse((response) => response.url().endsWith('/move'), FIVE_SECONDS);
+        await page.mouse.up();
+        expect((await answered).status()).toBe(200);
+        expect(await drawn(page, s.first)).toEqual([two, one, three]);
+        expect(moves).toEqual([expect.stringContaining(`/api/v1/tasks/${two}/move`)]);
         await s.api.dispose();
       });
     }

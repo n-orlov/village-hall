@@ -326,6 +326,18 @@
   const moveHandle = (event: PointerEvent) => dragger.move(event.pointerId, { x: event.clientX, y: event.clientY });
   const releaseHandle = (event: PointerEvent) => dragger.up(event.pointerId, { x: event.clientX, y: event.clientY });
 
+  // A collapse cancels a drag of a tile of the group, as Escape does: the tile leaves the page.
+  function toggleGroup(initiative: string) {
+    dragger.cancelIn([initiative]);
+    collapse.toggle(initiative);
+  }
+
+  function collapseAll() {
+    const slugs = drawnSlugs();
+    dragger.cancelIn(slugs);
+    collapse.collapse(slugs);
+  }
+
   // Escape ends a drag with the order as it was.
   function escape(event: KeyboardEvent) {
     if (event.key !== 'Escape' || !dragger.following) return;
@@ -426,7 +438,7 @@
     </label>
     <!-- Both act on the groups drawn: a group the filters hide keeps its state. -->
     {#if groups.length > 0}
-      <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="backlog-collapse-all" onclick={() => collapse.collapse(drawnSlugs())}>Collapse all</button>
+      <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="backlog-collapse-all" onclick={collapseAll}>Collapse all</button>
       <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="backlog-expand-all" onclick={() => collapse.expand(drawnSlugs())}>Expand all</button>
     {/if}
     {#if backlogFiltered(shown)}
@@ -470,7 +482,7 @@
               aria-label="Tasks in {group.initiative}"
               aria-expanded={!folded}
               data-testid="backlog-group-toggle"
-              onclick={() => collapse.toggle(group.initiative)}><Icon d={folded ? CHEVRON_RIGHT : CHEVRON_DOWN} class="size-5" /></button
+              onclick={() => toggleGroup(group.initiative)}><Icon d={folded ? CHEVRON_RIGHT : CHEVRON_DOWN} class="size-5" /></button
             >
             <SelectBox label={groupLabel(group.initiative)} checked={all === 'all'} mixed={all === 'some'} ariaChecked={groupAria(all)} disabled={bulkOff || $runner.running} testid="select-group" onpick={() => pickGroup(selection, refs)} />
             <h3 id="backlog-group-{group.initiative}" class="flex min-w-0 flex-wrap items-center gap-x-2 text-lg font-semibold">

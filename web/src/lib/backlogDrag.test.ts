@@ -324,6 +324,54 @@ describe('DragController', () => {
     expect(still.log.holds).toEqual([]);
   });
 
+  it('a cancel for the dragged group sends no drop, releases the hold on live refreshes and lets another drag start', () => {
+    const { log, controller } = page();
+    controller.down(press(0));
+    controller.move(1, { x: 50, y: 170 });
+    controller.cancelIn(['other', 'g']);
+    expect(log.holds).toEqual(['hold', 'release']);
+    expect(log.shown.at(-1)).toBeUndefined();
+    expect(log.frames).toHaveLength(0);
+    expect(controller.up(1, { x: 50, y: 170 })).toBe(false);
+    expect(log.drops).toEqual([]);
+    expect(controller.down(press(1))).toBe(true);
+    controller.move(1, { x: 50, y: 5 });
+    controller.up(1, { x: 50, y: 5 });
+    expect(log.drops).toEqual([['t-1', 0]]);
+    expect(log.holds).toEqual(['hold', 'release', 'hold', 'drop t-1', 'release']);
+  });
+
+  it('a cancel for the group of a press that never moved sends nothing and lets another drag start', () => {
+    const { log, controller } = page();
+    controller.down(press(0));
+    controller.cancelIn(['g']);
+    expect(controller.following).toBe(false);
+    expect(log.holds).toEqual([]);
+    expect(controller.down(press(1))).toBe(true);
+  });
+
+  it('a cancel for another group leaves the drag alone', () => {
+    const { log, controller } = page();
+    controller.down(press(0));
+    controller.move(1, { x: 50, y: 170 });
+    const shown = log.shown.length;
+    controller.cancelIn(['other']);
+    controller.cancelIn([]);
+    expect(controller.dragging).toBe(true);
+    expect(log.shown).toHaveLength(shown);
+    expect(log.holds).toEqual(['hold']);
+    controller.up(1, { x: 50, y: 170 });
+    expect(log.drops).toEqual([['t-0', 1]]);
+    expect(log.holds).toEqual(['hold', 'drop t-0', 'release']);
+  });
+
+  it('a cancel for a group with no press does nothing', () => {
+    const { log, controller } = page();
+    controller.cancelIn(['g']);
+    expect(log.holds).toEqual([]);
+    expect(log.shown).toEqual([]);
+  });
+
   it('cancelling a press that never moved shows nothing', () => {
     const { log, controller } = page();
     controller.down(press(0));

@@ -1,7 +1,8 @@
 // The pointer drag of the Backlog's reordering (PRD R7, SPEC 11), with no DOM of its own: mouse, touch and pen all arrive as pointer
 // events (no HTML5 drag-and-drop, no library). A press on a tile's handle becomes a drag after DRAG_THRESHOLD px of movement; the
 // pointer picks a gap of the tile's initiative group (a placeholder shows it); the page scrolls while the pointer is near an edge;
-// a release inside the group moves the task there, and a release outside it, Escape or a press that never moved send nothing.
+// a release inside the group moves the task there, and a release outside it, Escape, a collapse of the group or a press that never
+// moved send nothing.
 // Boxes are in client coordinates; the DOM, the clock and the scroll come in through `DragEnv`, so the whole gesture is testable.
 
 import { slotIndex } from './backlogOrder';
@@ -209,6 +210,14 @@ export class DragController {
     const wasDragging = this.active;
     this.end();
     if (wasDragging) this.env.hold(false);
+  }
+
+  /**
+   * The groups `groups` are being collapsed: a press or a drag on a tile of one of them is cancelled. Its handle leaves the
+   * page, and a removed element hears neither the release nor the lost capture, which would leave the page on hold.
+   */
+  cancelIn(groups: readonly string[]): void {
+    if (this.press !== undefined && groups.includes(this.press.group)) this.cancel();
   }
 
   private end(): void {
