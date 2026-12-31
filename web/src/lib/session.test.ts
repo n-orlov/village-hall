@@ -11,6 +11,7 @@ import {
   type Session,
   type SessionState,
 } from './session';
+import { fakeIndexedDB } from '../testing/indexedDB';
 import { fakeLocks, settled } from '../testing/locks';
 import { pageVisit } from './visit';
 
@@ -177,6 +178,20 @@ describe('currentBrowser', () => {
     expect(b.hidden?.()).toBe(true);
     const bare = currentBrowser({ fetch: vi.fn(), location });
     expect([bare.locks, bare.hidden?.()]).toEqual([undefined, false]);
+  });
+
+  it('hands over locks made of IndexedDB to stand in for them, and none where there is none or reading it throws', () => {
+    const location = { assign: vi.fn(), pathname: '/', hash: '' };
+    expect(currentBrowser({ fetch: vi.fn(), location, indexedDB: fakeIndexedDB() }).fallback?.brief).toBe(true);
+    expect(currentBrowser({ fetch: vi.fn(), location }).fallback).toBeUndefined();
+    const blocked = {
+      fetch: vi.fn(),
+      location,
+      get indexedDB(): never {
+        throw new Error('blocked');
+      },
+    };
+    expect(currentBrowser(blocked).fallback).toBeUndefined();
   });
 });
 

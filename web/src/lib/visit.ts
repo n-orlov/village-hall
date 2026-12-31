@@ -10,6 +10,9 @@
 // - A page keeps its share while it is in view, so a click is saved at once. The end of the visit reaches it as a
 //   `storage` event, on which it lets go for good. A page out of view has no share, since the system may stop it for as
 //   long as it likes and signing out would wait for it: it asks for one for each write.
+// - A page without Web Locks takes its locks from IndexedDB (transactionLocks.ts). One of those lasts only as long as
+//   what runs under it, so such a page asks for one for each write, in view or not. A browser that offers neither saves
+//   with no lock: what has landed after the sign out is still dropped, but nothing keeps another tab out of a save.
 
 import type { ViewStorage } from './viewState';
 
@@ -22,14 +25,36 @@ export const START_LOCK = 'vh.visit-start';
 /** The slice of `navigator.locks` used here: tests pass a fake. */
 export interface Locks {
   request: (name: string, options: { mode: 'shared' | 'exclusive' }, granted: () => unknown) => Promise<unknown>;
+  /** A lock of these lasts only as long as `granted` runs: what that returns cannot keep it. */
+  brief?: boolean;
 }
 
-/** What a visit needs from the page. Without locks or without storage nothing is saved. */
+/** What a visit needs from the page. Without storage nothing is saved. */
 export interface VisitPage {
   storage?: ViewStorage;
   locks?: Locks;
+  /** What stands in for `locks` where the page has none. */
+  fallback?: Locks;
   /** Whether the page is out of view. */
   hidden?: () => boolean;
+}
+
+/** No lock at all, for a browser that offers none: what is asked for runs at once. */
+const NO_LOCKS: Locks = {
+  brief: true,
+  request: async (_name, _options, granted) => {
+    granted();
+  },
+};
+
+/** The locks a page can use, the best first; the last can always be had. */
+function locksOf({ locks, fallback }: VisitPage): Locks[] {
+  return [locks, fallback, NO_LOCKS].filter((one) => one !== undefined);
+}
+
+/** Runs `clear` alone, under the first of the locks that is given. */
+function alone([locks = NO_LOCKS, ...others]: Locks[], clear: () => void): Promise<unknown> {
+  return locks.request(VISIT_LOCK, { mode: 'exclusive' }, clear).catch(() => alone(others, clear));
 }
 
 /** Random, so that no two are the same, whichever tab makes them (`randomUUID` is missing on a plain http page). */
@@ -61,6 +86,7 @@ function startVisit(storage: ViewStorage | undefined): string {
 class Visit {
   private id: string | null = null;
   private over = false;
+  private locks = NO_LOCKS;
   /** Gives the page's share of the lock back; undefined while it has none. */
   private release: (() => void) | undefined;
   private waiting: (() => void)[] = [];
@@ -69,12 +95,19 @@ class Visit {
 
   /** Joins the visit running now, or starts one. */
   async start(): Promise<void> {
-    await this.page.locks
-      ?.request(START_LOCK, { mode: 'exclusive' }, () =>
-        this.share(() => (this.id = storedVisit(this.page.storage) ?? startVisit(this.page.storage))),
-      )
-      .catch(() => undefined);
-    if (this.id === null) this.end(); // no locks: nothing is saved
+    for (const locks of locksOf(this.page)) {
+      this.locks = locks;
+      await this.join().catch(() => undefined);
+      if (this.id !== null) return;
+    }
+  }
+
+  /** Looks for the visit's id, or makes it, while no other page does. */
+  private join(): Promise<unknown> {
+    const join = () => (this.id = storedVisit(this.page.storage) ?? startVisit(this.page.storage));
+    // A brief lock is over before the share asked for under it could be given: the id is looked for and made alone.
+    if (this.locks.brief) return this.locks.request(VISIT_LOCK, { mode: 'exclusive' }, join);
+    return this.locks.request(START_LOCK, { mode: 'exclusive' }, () => this.share(join));
   }
 
   /** Runs `write` if the visit is running: now when the page has its share, else once it is given one. */
@@ -118,8 +151,10 @@ class Visit {
         done();
         return this.shared();
       };
-      const asked = this.page.locks?.request(VISIT_LOCK, { mode: 'shared' }, given) ?? Promise.resolve();
-      asked.catch(() => undefined).finally(done);
+      this.locks
+        .request(VISIT_LOCK, { mode: 'shared' }, given)
+        .catch(() => undefined)
+        .finally(done);
     });
   }
 
@@ -127,7 +162,7 @@ class Visit {
   private shared(): Promise<void> | undefined {
     this.check();
     for (const write of this.waiting.splice(0)) write();
-    if (this.over || this.release || this.page.hidden?.()) return undefined;
+    if (this.over || this.release || this.locks.brief || this.page.hidden?.()) return undefined;
     return new Promise((release) => (this.release = release));
   }
 }
@@ -168,12 +203,12 @@ export class PageVisit {
   }
 
   /** Signing out: ends the visit in every tab, waits until none of them can write any more, and then runs `clear`. */
-  async signOut({ storage, locks }: VisitPage, clear: () => void): Promise<void> {
+  async signOut(page: VisitPage, clear: () => void): Promise<void> {
     this.leave();
     // Asked for before the id goes: a page that loads now waits behind this and does not start the next visit too early.
-    const cleared = locks?.request(VISIT_LOCK, { mode: 'exclusive' }, clear).catch(clear) ?? clear();
+    const cleared = alone(locksOf(page), clear);
     try {
-      storage?.removeItem(VISIT_KEY);
+      page.storage?.removeItem(VISIT_KEY);
     } catch {
       // A storage that throws holds nothing to clear.
     }

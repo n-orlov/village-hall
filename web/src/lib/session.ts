@@ -7,6 +7,7 @@ import { mountPrefix, problemDetail } from './apibase';
 import type { components } from './api/schema';
 import { clearOwnKeys } from './storageMigration';
 import { pageStorage, type ViewStorage, type ViewWindow } from './viewState';
+import { transactionLocks } from './transactionLocks';
 import { pageVisit, type Locks } from './visit';
 
 export type Session = components['schemas']['Session'];
@@ -35,6 +36,8 @@ export interface Browser {
   sessionStorage?: ViewStorage;
   /** The browser's locks (`navigator.locks`; undefined on a page that is not a secure context). */
   locks?: Locks;
+  /** What stands in for them there: locks made of IndexedDB (transactionLocks.ts). */
+  fallback?: Locks;
   /** Whether the page is out of view. */
   hidden?: () => boolean;
 }
@@ -51,6 +54,7 @@ export interface PageWindow {
   readonly localStorage?: ViewWindow['localStorage'];
   readonly sessionStorage?: ViewStorage;
   readonly navigator?: { readonly locks?: Locks };
+  readonly indexedDB?: IDBFactory;
   readonly document?: { readonly hidden: boolean };
 }
 
@@ -58,6 +62,15 @@ export interface PageWindow {
 function tabStorage(win: Pick<PageWindow, 'sessionStorage'>): ViewStorage | undefined {
   try {
     return win.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Locks made of the page's IndexedDB, or none where reading it throws (blocked storage). */
+function storedLocks(win: Pick<PageWindow, 'indexedDB'>): Locks | undefined {
+  try {
+    return transactionLocks(win.indexedDB);
   } catch {
     return undefined;
   }
@@ -75,6 +88,7 @@ export function currentBrowser(win: PageWindow = window): Browser {
     storage: pageStorage(win),
     sessionStorage: tabStorage(win),
     locks: win.navigator?.locks,
+    fallback: storedLocks(win),
     hidden: () => win.document?.hidden === true,
   };
 }
