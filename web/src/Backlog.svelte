@@ -94,7 +94,7 @@
   // The collapsed groups (lib/backlogCollapse.ts), loaded before the first draw and saved at each change. A collapsed group
   // draws its header only; its tasks stay in `groups`, so the counts, the ticks and the bulk actions still cover them.
   // They are saved only while the signed-in visit this view was opened in is running (lib/visit.ts).
-  const collapse = new BacklogCollapse(pageStorage(), (slugs) => (collapsed = slugs), pageVisit.writer());
+  const collapse = new BacklogCollapse(pageStorage(), (slugs) => (collapsed = slugs), pageVisit.running(pageStorage()));
   let collapsed: ReadonlySet<string> = $state.raw(collapse.collapsed);
   const CHEVRON_DOWN = 'M6 9l6 6 6-6';
   const CHEVRON_RIGHT = 'M9 18l6-6-6-6';

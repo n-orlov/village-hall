@@ -11,8 +11,7 @@
 //   `vh.view.v1.backlog-collapsed-saves` as `{"v":1,"saves":{"<slug>":"<id>"}}`.
 // - Nothing is written once the signed-in visit the view was opened in has ended (visit.ts), in this tab or in another:
 //   work still out at sign-out (a quick-add or bulk answer, a read of the open initiatives) neither writes a key back nor
-//   changes what a later visit saved. A save that has begun is finished before the sign out clears the storage.
-//   Expanding and dropping write only when they take something from what is saved.
+//   changes what a later visit saved. Expanding and dropping write only when they take something from what is saved.
 // - Bad storage never breaks the view: a value that cannot be used and a storage that throws on reading mean that all
 //   groups are expanded; when writing fails the changes hold until the view is left.
 
@@ -78,13 +77,6 @@ function forget(saved: Saved, slugs: readonly string[]): boolean {
   return found;
 }
 
-/** Saves a slug held here, as a save of its own. */
-function saveSlug(saved: Saved, slug: string, held: Held): void {
-  held.save = randomId();
-  saved.slugs.add(slug);
-  saved.saves.set(slug, held.save);
-}
-
 export class BacklogCollapse {
   private readonly held = new Map<string, Held>();
   private begun = 0;
@@ -95,8 +87,8 @@ export class BacklogCollapse {
   constructor(
     private readonly storage: ViewStorage | undefined,
     private readonly onChange: (collapsed: ReadonlySet<string>) => void = () => undefined,
-    /** Runs each save as long as the signed-in visit the view was opened in is running (`PageVisit.writer`). */
-    private readonly inVisit: (save: () => void) => void = (save) => save(),
+    /** Whether the signed-in visit the view was opened in is still running: once it is not, nothing is written. */
+    private readonly signedIn: () => boolean = () => true,
   ) {
     try {
       if (!storage) return;
@@ -116,10 +108,9 @@ export class BacklogCollapse {
     const fresh = new Map<string, Held>();
     for (const slug of slugs) if (!this.held.has(slug)) fresh.set(slug, { since: this.begun, save: undefined });
     fresh.forEach((held, slug) => this.held.set(slug, held));
-    const all = slugs.map((slug) => ({ slug, held: this.held.get(slug)! }));
     this.changed((saved) => {
       // What was collapsed here and is still saved is no new save: the one there may be another tab's.
-      for (const { slug, held } of all) if (fresh.has(slug) || !saved.slugs.has(slug)) saveSlug(saved, slug, held);
+      for (const slug of slugs) if (fresh.has(slug) || !saved.slugs.has(slug)) this.saveSlug(saved, slug);
       return true;
     });
   }
@@ -168,18 +159,26 @@ export class BacklogCollapse {
     if (gone.length === 0) return;
     for (const [slug] of gone) this.held.delete(slug);
     // Another id: another tab saved the slug since, and its save stays.
-    this.changed((saved) => forget(saved, gone.filter(([slug, held]) => saved.saves.get(slug) === held.save).map(([slug]) => slug)));
+    this.changed((saved) => forget(saved, gone.filter(([slug, { save }]) => saved.saves.get(slug) === save).map(([slug]) => slug)));
   }
 
-  /** `change` runs over what is saved then, which can be after the next change here when the page is out of view. */
+  /** Saves a slug held here, as a save of its own. */
+  private saveSlug(saved: Saved, slug: string): void {
+    const save = randomId();
+    saved.slugs.add(slug);
+    saved.saves.set(slug, save);
+    const held = this.held.get(slug);
+    if (held) held.save = save;
+  }
+
   private changed(change: (saved: Saved) => boolean): void {
-    this.inVisit(() => this.save(change));
+    this.save(change);
     this.onChange(this.collapsed);
   }
 
   private save(change: (saved: Saved) => boolean): void {
     try {
-      if (!this.storage) return;
+      if (!this.storage || !this.signedIn()) return;
       const saved = read(this.storage); // throws: what other tabs saved is unknown, so nothing is written over it
       if (!change(saved)) return;
       const saves = Object.fromEntries(saved.saves);

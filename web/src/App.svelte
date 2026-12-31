@@ -117,8 +117,7 @@
   const loadFailed = $derived(lazyFailed[route.id as LazyId] === true);
 </script>
 
-<svelte:window onhashchange={hashChanged} onstorage={() => pageVisit.storageChanged()} />
-<svelte:document onvisibilitychange={() => pageVisit.shown()} />
+<svelte:window onhashchange={hashChanged} onstorage={(event) => pageVisit.replaced(event)} />
 
 {#if auth.kind === 'loading' || auth.kind === 'redirecting'}
   <SessionCard title={auth.kind === 'loading' ? 'Signing in' : 'Redirecting to sign in'}>

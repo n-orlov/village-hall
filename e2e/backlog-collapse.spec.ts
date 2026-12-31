@@ -38,33 +38,19 @@ const toggleOf = (page: Page, slug: string) => groupOf(page, slug).getByRole('bu
 const saved = (page: Page) => page.evaluate((key) => localStorage.getItem(key), KEY);
 const value = (...collapsed: string[]) => JSON.stringify({ v: 1, collapsed });
 
-// A browser with no Web Locks, as on a plain http page: the app then takes its locks from IndexedDB.
+// A browser with no Web Locks, as on a plain http page, and one with no IndexedDB either: saving needs neither.
 const withoutWebLocks = () => Object.defineProperty(navigator, 'locks', { value: undefined });
-// And one that offers no IndexedDB either: it saves with no lock.
-const withoutAnyLock = () => {
+const withoutLocksOrIndexedDB = () => {
   Object.defineProperty(navigator, 'locks', { value: undefined });
   Object.defineProperty(window, 'indexedDB', { value: undefined });
 };
 
-/**
- * Comes back when the saves a page without Web Locks has asked for have run: a `readwrite` transaction made now runs
- * after theirs (web/src/lib/transactionLocks.ts). With Web Locks a page in view saves at once: nothing to wait for.
- */
-const savesRun = (page: Page) =>
-  page.evaluate(async () => {
-    if (navigator.locks || !window.indexedDB) return;
-    await new Promise<void>((done) => {
-      const open = indexedDB.open('vh.visit');
-      open.onsuccess = () => {
-        const transaction = open.result.transaction('vh.visit', 'readwrite');
-        transaction.objectStore('vh.visit').count();
-        transaction.oncomplete = () => {
-          open.result.close();
-          done();
-        };
-      };
-    });
-  });
+/** Clicks a control and reads the saved value before the page runs anything else: a change is saved in the click's own turn. */
+const clickAndRead = (control: Locator) =>
+  control.evaluate((el, key) => {
+    (el as HTMLElement).click();
+    return localStorage.getItem(key);
+  }, KEY);
 
 /** The group shows its header and nothing else: the toggle, the checkbox, the link and the count. */
 async function expectCollapsed(page: Page, slug: string, count: number) {
@@ -271,10 +257,8 @@ const WAYS: { name: string; use: (toggle: Locator) => Promise<void> }[] = [
 const SAVES = `${KEY}-saves`;
 const preferences = (page: Page) => page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), [KEY, SAVES]);
 
-const pressSignOut = (page: Page) => page.getByTestId('sidebar-foot').getByRole('button', { name: 'Sign out' }).click();
-
 async function signOut(page: Page) {
-  await pressSignOut(page);
+  await page.getByTestId('sidebar-foot').getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
   expect(await preferences(page)).toEqual([null, null]);
 }
@@ -375,7 +359,6 @@ test.describe('Backlog collapse and sign-out', () => {
     await page.goto(`/#/backlog?initiative=${s.first}&initiative=${s.second}`);
     await expectExpanded(page, s.first, count);
     await toggleOf(page, s.first).click();
-    await savesRun(page);
     const kept = await preferences(page);
     expect(kept[0]).toBe(value(s.first));
     expect(Object.keys((JSON.parse(kept[1]!) as { saves: object }).saves)).toEqual([s.first]);
@@ -439,10 +422,10 @@ test.describe('Backlog collapse and sign-out', () => {
       },
     },
   ];
-  for (const late of [...LATE.map((late) => ({ ...late, locks: true })), { ...LATE[2]!, locks: false }]) {
-    const browser = late.locks ? '' : ' with no Web Locks';
+  for (const late of [...LATE.map((late) => ({ ...late, locks: true })), ...LATE.slice(1).map((late) => ({ ...late, locks: false }))]) {
+    const browser = late.locks ? '' : ' with neither Web Locks nor IndexedDB';
     test(`${late.name} answered in the old tab after signing in again in another${browser} leaves what is saved there`, async ({ page, context, playwright, baseURL }) => {
-      if (!late.locks) await context.addInitScript(withoutWebLocks);
+      if (!late.locks) await context.addInitScript(withoutLocksOrIndexedDB);
       const s = await openBulk(page, playwright, baseURL, `again-${late.slug}${late.locks ? '' : '-bare'}`);
       const release = await late.start(page, s);
       const tab = await context.newPage();
@@ -452,12 +435,10 @@ test.describe('Backlog collapse and sign-out', () => {
 
       await answer(page, '/api/v1/tasks', release);
       await expect(toggleOf(page, s.first)).toHaveAttribute('aria-expanded', 'true', FIVE_SECONDS); // the answer did its work here
-      await savesRun(page);
       expect(await preferences(page)).toEqual(kept);
       await tab.reload();
       await expectCollapsed(tab, s.first, late.count);
       await toggleOf(tab, s.first).click();
-      await savesRun(tab);
       expect(await saved(tab)).toBe(value());
       await s.api.dispose();
     });
@@ -480,74 +461,6 @@ test.describe('Backlog collapse and sign-out', () => {
     expect(await saved(page)).toBe(value(s.first, s.second));
     await s.api.dispose();
   });
-
-  // A save that has begun in one tab and is stopped before one of its two writes while the person signs out in another:
-  // the sign out waits for it, so it clears what the save wrote, and nothing comes back after it.
-  const STOPPED: { name: string; slug: string; key: string; press: (page: Page, s: Seeded) => Locator }[] = [
-    { name: 'Expand all before its first write', slug: 'expand', key: SAVES, press: (page) => page.getByTestId('backlog-expand-all') },
-    { name: 'Expand all between its two writes', slug: 'between', key: KEY, press: (page) => page.getByTestId('backlog-expand-all') },
-    { name: 'Collapse all before its first write', slug: 'collapse', key: SAVES, press: (page) => page.getByTestId('backlog-collapse-all') },
-    { name: 'the toggle of another group between its two writes', slug: 'toggle', key: KEY, press: (page, s) => toggleOf(page, s.second) },
-  ];
-  const stops = [
-    ...STOPPED.map((stopped) => ({ ...stopped, locks: true })),
-    ...[STOPPED[1]!, STOPPED[2]!].map((stopped) => ({ ...stopped, locks: false })),
-  ];
-  for (const stopped of stops) {
-    const browser = stopped.locks ? '' : ' with no Web Locks';
-    test(`a sign-out in another tab waits for ${stopped.name}${browser}, and neither key comes back`, async ({ page, context, playwright, baseURL }) => {
-      if (!stopped.locks) await context.addInitScript(withoutWebLocks);
-      const s = await openBulk(page, playwright, baseURL, `stop-${stopped.slug}${stopped.locks ? '' : '-bare'}`);
-      await toggleOf(page, s.first).click();
-      await savesRun(page);
-      const tab = await context.newPage();
-      await tab.goto('/#/now');
-      await tab.evaluate((keys) => {
-        window.addEventListener('storage', () => {
-          const signedOut = document.querySelector('[data-testid=signed-out]') !== null;
-          if (signedOut && keys.some((key) => localStorage.getItem(key) !== null)) document.documentElement.dataset.written = 'after sign-out';
-        });
-      }, [KEY, SAVES]);
-
-      const session = await context.newCDPSession(page);
-      await session.send('Debugger.enable');
-      await page.evaluate((stopAt) => {
-        const write = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (name, text) {
-          if (name === stopAt) {
-            Storage.prototype.setItem = write;
-            // eslint-disable-next-line no-debugger -- the test stops the page here
-            debugger;
-          }
-          write.call(this, name, text);
-        };
-      }, stopped.key);
-      const paused = new Promise<void>((resolve) => session.once('Debugger.paused', () => resolve()));
-      const pressed = stopped.press(page, s).dispatchEvent('click');
-      await paused;
-      const loggedOut = tab.waitForResponse('**/auth/logout');
-      await pressSignOut(tab);
-      expect((await loggedOut).ok()).toBe(true);
-      // The sign out has asked for the lock once it has taken the visit's id away.
-      const waiting = () => tab.evaluate(async () => (await navigator.locks.query()).pending?.map(({ name, mode }) => `${name} ${mode}`));
-      if (stopped.locks) await expect.poll(waiting, FIVE_SECONDS).toEqual(['vh.visit exclusive']);
-      else await expect.poll(() => tab.evaluate(() => localStorage.getItem('vh.visit')), FIVE_SECONDS).toBeNull();
-      await expect(tab.getByTestId('signed-out')).toHaveCount(0);
-
-      await session.send('Debugger.resume');
-      await pressed;
-      await expect(tab.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
-      expect(await preferences(tab)).toEqual([null, null]);
-      await toggleOf(page, s.first).click(); // the old tab goes on, unsaved
-      await savesRun(page);
-      await expect(tab.locator('html')).not.toHaveAttribute('data-written', 'after sign-out');
-      await tab.reload();
-      await expect(tab.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
-      expect(await preferences(tab)).toEqual([null, null]);
-      expect(await preferences(page)).toEqual([null, null]);
-      await s.api.dispose();
-    });
-  }
 
   test('a Backlog whose session was being read when the person signed out in another tab writes neither key', async ({ page, context, playwright, baseURL }) => {
     const s = await seed(playwright, baseURL, 'out-session');
@@ -589,21 +502,38 @@ test.describe('Backlog collapse and sign-out', () => {
     const first = await fileHeld(page, s);
     await hide();
     await answer(page, '/api/v1/tasks', first);
-    await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second));
+    await expect(toggleOf(page, s.first)).toHaveAttribute('aria-expanded', 'true', FIVE_SECONDS);
+    expect(await saved(page)).toBe(value(s.second));
 
     await page.unrouteAll({ behavior: 'wait' });
     await page.evaluate(() => delete document.documentElement.dataset.answered);
     await toggleOf(page, s.first).click();
-    await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second, s.first));
+    expect(await saved(page)).toBe(value(s.second, s.first));
     const second = await fileHeld(page, s);
     const tab = await context.newPage();
     await tab.goto('/#/now');
     await signOut(tab);
     await answer(page, '/api/v1/tasks', second);
     await expect(toggleOf(page, s.first)).toHaveAttribute('aria-expanded', 'true', FIVE_SECONDS); // the answer did its work here
-    await page.evaluate(() => navigator.locks.request('vh.visit', { mode: 'exclusive' }, () => undefined)); // after its save would have run
     expect(await preferences(page)).toEqual([null, null]);
     expect(await preferences(tab)).toEqual([null, null]);
+    await s.api.dispose();
+  });
+
+  // Two tabs that open together find no id of the visit and make one each; the later one replaces the earlier.
+  test('a tab goes on saving when another tab replaced the id of the visit both are in', async ({ page, context, playwright, baseURL }) => {
+    const s = await openBulk(page, playwright, baseURL, 'two-ids');
+    const tab = await context.newPage();
+    await tab.goto('/#/now');
+    const heard = page.evaluate(() => new Promise<void>((done) => window.addEventListener('storage', () => done(), { once: true })));
+    await page.evaluate(() => undefined); // the listener is there
+    await tab.evaluate(() => localStorage.setItem('vh.visit', '1-2'));
+    await heard;
+    expect(await clickAndRead(toggleOf(page, s.first))).toBe(value(s.first));
+    await signOut(tab);
+    await toggleOf(page, s.second).click();
+    await expect(toggleOf(page, s.second)).toHaveAttribute('aria-expanded', 'false');
+    expect(await preferences(page)).toEqual([null, null]);
     await s.api.dispose();
   });
 
@@ -1141,55 +1071,82 @@ for (const vp of layoutViewports) {
   });
 }
 
-// Without Web Locks the collapsed groups are saved and restored as with them (the sign-out tests above run so too).
-test.describe('Backlog collapse with no Web Locks', () => {
-  const BROWSERS = [
-    { name: 'no Web Locks', slug: 'bare', without: withoutWebLocks },
-    { name: 'neither Web Locks nor IndexedDB', slug: 'none', without: withoutAnyLock },
-  ];
-  for (const browser of BROWSERS) {
-    test(`with ${browser.name} a toggle is saved and restored on the first draw after a reload`, async ({ page, context, playwright, baseURL }) => {
+// Saving the collapsed groups needs neither Web Locks nor IndexedDB: a browser that lacks them saves each change at once
+// and draws it first after a reload. (Sign-out in such a browser is among the tests above.)
+const BARE = [
+  { name: 'no Web Locks', slug: 'bare', without: withoutWebLocks },
+  { name: 'neither Web Locks nor IndexedDB', slug: 'none', without: withoutLocksOrIndexedDB },
+];
+for (const browser of BARE) {
+  test.describe(`Backlog collapse with ${browser.name}`, () => {
+    test.beforeEach(async ({ context }) => {
       await context.addInitScript(browser.without);
       await context.addInitScript(recordTiles);
-      const s = await seed(playwright, baseURL, `toggle-${browser.slug}`);
-      await page.goto(`/#/backlog?initiative=${s.first}`);
-      await expectExpanded(page, s.first, 2);
-      expect(await page.evaluate(() => typeof navigator.locks)).toBe('undefined');
+    });
 
-      await toggleOf(page, s.first).click();
-      await expectCollapsed(page, s.first, 2);
-      await savesRun(page);
-      expect(await saved(page)).toBe(value(s.first));
+    test('a toggle, Collapse all and Expand all are saved in the turn of their click and restored on the first draw', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `clicks-${browser.slug}`);
+      await page.goto(`/#/backlog?initiative=${s.first}&initiative=${s.second}`);
+      await expectExpanded(page, s.first, 2);
+      const sentinel = 'e2e-backlog-storage-check';
+      const kept = await page.evaluate((name) => {
+        localStorage.setItem(name, 'retained');
+        return { locks: typeof navigator.locks, stored: localStorage.getItem(name) };
+      }, sentinel);
+      expect(kept).toEqual({ locks: 'undefined', stored: 'retained' });
+
+      expect(await clickAndRead(toggleOf(page, s.first))).toBe(value(s.first));
       await page.reload();
       await expectCollapsed(page, s.first, 2);
+      await expectExpanded(page, s.second, 1);
+      expect(await tilesSeen(page)).toEqual([s.other]);
+      expect(await page.evaluate((name) => localStorage.getItem(name), sentinel)).toBe('retained');
+
+      expect(await clickAndRead(page.getByTestId('backlog-collapse-all'))).toBe(value(s.first, s.second));
+      await page.reload();
+      await expectCollapsed(page, s.first, 2);
+      await expectCollapsed(page, s.second, 1);
       expect(await tilesSeen(page)).toEqual([]);
+
+      expect(await clickAndRead(page.getByTestId('backlog-expand-all'))).toBe(value());
+      await page.reload();
+      await expectExpanded(page, s.first, 2);
+      await expectExpanded(page, s.second, 1);
       await s.api.dispose();
     });
-  }
 
-  test('Collapse all and the expansion of a quick-add are saved, and a new tab opens with them', async ({ page, context, playwright, baseURL }) => {
-    await context.addInitScript(withoutWebLocks);
-    await context.addInitScript(recordTiles);
-    const s = await seed(playwright, baseURL, 'all-bare');
-    const address = `/#/backlog?initiative=${s.first}&initiative=${s.second}`;
-    await page.goto(address);
-    await expectExpanded(page, s.first, 2);
-    await page.getByTestId('backlog-collapse-all').click();
-    await savesRun(page);
-    expect(await saved(page)).toBe(value(s.first, s.second));
+    test('the expansion of a quick-add is saved, and a new tab opens with it', async ({ page, context, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `file-${browser.slug}`);
+      const address = `/#/backlog?initiative=${s.first}&initiative=${s.second}`;
+      await page.goto(address);
+      await expectExpanded(page, s.first, 2);
+      await page.getByTestId('backlog-collapse-all').click();
+      await chooseInitiative(page, s.first);
+      await titleBox(page).fill('Filed without Web Locks');
+      await titleBox(page).press('Enter');
+      await expectExpanded(page, s.first, 3);
+      expect(await saved(page)).toBe(value(s.second));
 
-    await chooseInitiative(page, s.first);
-    await titleBox(page).fill('Filed without Web Locks');
-    await titleBox(page).press('Enter');
-    await expectExpanded(page, s.first, 3);
-    await savesRun(page);
-    expect(await saved(page)).toBe(value(s.second));
+      const tab = await context.newPage();
+      await tab.goto(address);
+      await expectCollapsed(tab, s.second, 1);
+      await expectExpanded(tab, s.first, 3);
+      expect(await tilesSeen(tab)).not.toContain(s.other);
+      await s.api.dispose();
+    });
 
-    const tab = await context.newPage();
-    await tab.goto(address);
-    await expectCollapsed(tab, s.second, 1);
-    await expectExpanded(tab, s.first, 3);
-    expect(await tilesSeen(tab)).not.toContain(s.other);
-    await s.api.dispose();
+    test('the expansion of a refused bulk move is saved and holds after a reload', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `bulk-${browser.slug}`);
+      await toggleOf(page, s.second).click();
+      const release = await refusedMoveHeld(page, s);
+      expect(await saved(page)).toBe(value(s.second, s.first));
+      release();
+      await expectExpanded(page, s.first, 4);
+      expect(await saved(page)).toBe(value(s.second));
+      await page.reload();
+      await expectCollapsed(page, s.second, 1);
+      await expectExpanded(page, s.first, 4);
+      await s.api.dispose();
+    });
   });
-});
+}

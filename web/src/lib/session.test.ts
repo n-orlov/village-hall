@@ -11,8 +11,6 @@ import {
   type Session,
   type SessionState,
 } from './session';
-import { fakeIndexedDB } from '../testing/indexedDB';
-import { fakeLocks, settled } from '../testing/locks';
 import { pageVisit } from './visit';
 
 const session: Session = { email: 'op@example.test', principal: 'oidc:op@example.test', actor: 'operator', csrf_token: 'tok' };
@@ -166,33 +164,6 @@ describe('currentBrowser', () => {
     };
     expect(currentBrowser(blocked).sessionStorage).toBeUndefined();
   });
-
-  it('hands the locks over, and whether the page is out of view', () => {
-    const location = { assign: vi.fn(), pathname: '/', hash: '' };
-    const locks = fakeLocks();
-    const document = { hidden: false };
-    const b = currentBrowser({ fetch: vi.fn(), location, navigator: { locks }, document });
-    expect(b.locks).toBe(locks);
-    expect(b.hidden?.()).toBe(false);
-    document.hidden = true;
-    expect(b.hidden?.()).toBe(true);
-    const bare = currentBrowser({ fetch: vi.fn(), location });
-    expect([bare.locks, bare.hidden?.()]).toEqual([undefined, false]);
-  });
-
-  it('hands over locks made of IndexedDB to stand in for them, and none where there is none or reading it throws', () => {
-    const location = { assign: vi.fn(), pathname: '/', hash: '' };
-    expect(currentBrowser({ fetch: vi.fn(), location, indexedDB: fakeIndexedDB() }).fallback?.brief).toBe(true);
-    expect(currentBrowser({ fetch: vi.fn(), location }).fallback).toBeUndefined();
-    const blocked = {
-      fetch: vi.fn(),
-      location,
-      get indexedDB(): never {
-        throw new Error('blocked');
-      },
-    };
-    expect(currentBrowser(blocked).fallback).toBeUndefined();
-  });
 });
 
 describe('initialState', () => {
@@ -308,7 +279,6 @@ describe('SessionController', () => {
     const tab = memoryStorage({ 'vh.entry.test': '{"t":2}' });
     const { c, fetchFn, b } = controller(async () => Response.json(session));
     b.storage = storage;
-    b.locks = fakeLocks();
     b.sessionStorage = tab;
     await c.start();
     fetchFn.mockImplementation(async () => new Response('{}', { status: 403 }));
@@ -321,49 +291,53 @@ describe('SessionController', () => {
     const storage = memoryStorage({});
     const { c, fetchFn, b } = controller(async () => Response.json(session));
     b.storage = storage;
-    b.locks = fakeLocks();
     await c.start();
-    const save = pageVisit.writer();
-    save(() => storage.setItem('vh.saved', 'one'));
+    const running = pageVisit.running(storage);
+    expect(running()).toBe(true);
     fetchFn.mockImplementation(async () => new Response('{}', { status: 403 }));
     await c.signOut();
-    save(() => storage.setItem('vh.saved', 'two'));
-    expect(storage.data['vh.saved']).toBe('two');
+    expect(running()).toBe(true);
     fetchFn.mockImplementation(async () => new Response(null, { status: 204 }));
     await c.signOut();
-    save(() => storage.setItem('vh.saved', 'three'));
-    await settled();
+    expect(running()).toBe(false);
     expect(storage.data).toEqual({});
   });
 
-  it('is in no visit without a session, and holds up no sign out', async () => {
-    const storage = memoryStorage({});
-    const locks = fakeLocks();
-    const { c, b } = controller(async () => new Response('{}', { status: 401 }));
-    Object.assign(b, { storage, locks });
+  it('takes the id of the visit away before it clears anything else, so that no tab saves over what is cleared', async () => {
+    const storage = memoryStorage({ 'vh.view.v1.tasks': 'x', 'vh.theme': 'dark' });
+    const { c, b } = controller(async () => Response.json(session));
+    const removed: string[] = [];
+    b.storage = {
+      ...storage,
+      removeItem: (key: string) => {
+        removed.push(key);
+        storage.removeItem(key);
+      },
+    };
     await c.start();
-    pageVisit.writer()(() => storage.setItem('vh.saved', 'late'));
-    await settled();
-    expect(storage.data['vh.saved']).toBeUndefined();
-    const given = vi.fn();
-    await locks.request('vh.visit', { mode: 'exclusive' }, given);
-    expect(given).toHaveBeenCalledOnce();
+    await c.signOut();
+    expect(removed[0]).toBe('vh.visit');
   });
 
-  it('is in the ended visit when somebody signs out in another tab while the session is being read', async () => {
-    const storage = memoryStorage({});
-    const { c, b } = controller(async () => {
-      storage.removeItem('vh.visit'); // signed out in another tab after the server answered
-      pageVisit.storageChanged();
-      return Response.json(session);
-    });
-    Object.assign(b, { storage, locks: fakeLocks() });
-    await c.start();
-    expect(c.state.kind).toBe('signed-in');
-    pageVisit.writer()(() => storage.setItem('vh.saved', 'late'));
-    await settled();
-    expect(storage.data).toEqual({});
-  });
+  it.each(['nobody signs in', 'somebody signs in again'])(
+    'is in the ended visit when somebody signs out in another tab while the session is being read, and %s',
+    async (then) => {
+      // The first has no id to find when it asks and makes one: that one is of the ended visit too.
+      const found: Record<string, string>[] = [{}, { 'vh.visit': '1-2' }];
+      for (const before of found) {
+        const storage = memoryStorage(before);
+        const { c, b } = controller(async () => {
+          storage.removeItem('vh.visit'); // signed out in another tab after the server answered
+          if (then.startsWith('somebody')) storage.setItem('vh.visit', '3-4');
+          return Response.json(session);
+        });
+        b.storage = storage;
+        await c.start();
+        expect(c.state.kind).toBe('signed-in');
+        expect(pageVisit.running(storage)()).toBe(false);
+      }
+    },
+  );
 
   it('stays signed in when the logout fails', async () => {
     const { c, fetchFn, setHash } = controller(async () => Response.json(session));
