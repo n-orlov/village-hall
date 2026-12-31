@@ -1167,63 +1167,58 @@ describe('waiting for the list to be up to date', () => {
     const first = backlog.load();
     answers[0]!.ok([task('aa-1')]);
     await first;
+    // A wait that a read ends is over by the time that read's own promise resolves, so a test awaits the read and looks.
     const wait = () => {
-      const seen = { over: false };
-      void backlog.upToDate().then(() => (seen.over = true));
+      const seen = { over: false, ended: Promise.resolve() };
+      seen.ended = backlog.upToDate().then(() => {
+        seen.over = true;
+      });
       return seen;
     };
-    // What a wait that ended has queued has run.
-    const run = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-    return { backlog, answers, wait, run };
+    return { backlog, answers, wait };
   }
 
   it('ends when a read begun after the call is drawn, not for one begun before it', async () => {
-    const { backlog, answers, wait, run } = await held();
+    const { backlog, answers, wait } = await held();
     const before = backlog.refresh();
     const seen = wait();
     answers[1]!.ok([task('aa-1')]);
     await before;
-    await run();
     expect(seen.over).toBe(false);
     const after = backlog.refresh();
     answers[2]!.ok([task('aa-1')]);
     await after;
-    await run();
     expect(seen.over).toBe(true);
   });
 
   it('waits through a read that fails and one set aside for a drag', async () => {
-    const { backlog, answers, wait, run } = await held();
+    const { backlog, answers, wait } = await held();
     const seen = wait();
     const failed = backlog.refresh();
     answers[1]!.fail();
     await failed;
-    await run();
     expect(seen.over).toBe(false);
     const aside = backlog.refresh();
     backlog.hold(true);
     answers[2]!.ok([task('aa-1')]);
     await aside;
-    await run();
     expect(seen.over).toBe(false);
     backlog.hold(false);
     answers[3]!.ok([task('aa-1')]);
-    await run();
+    await seen.ended; // the read made again is the store's own, with no promise to await here
     expect(seen.over).toBe(true);
   });
 
   it('waits while a read for other filters is out, though a newer read is drawn', async () => {
-    const { backlog, answers, wait, run } = await held();
+    const { backlog, answers, wait } = await held();
     const seen = wait();
     const filtered = backlog.navigate({ ...DEFAULT_BACKLOG_VIEW, notReady: true });
     const newer = backlog.refresh();
     answers[2]!.ok([task('aa-1')]);
     await newer;
-    await run();
     expect(seen.over).toBe(false); // the tiles' controls are still off
     answers[1]!.ok([task('aa-1')]);
     await filtered;
-    await run();
     expect(seen.over).toBe(true);
   });
 });
