@@ -1326,6 +1326,48 @@ test('the R10 list names the Now bands, the eight confirms, the Tasks list and t
   ]);
 });
 
+// ---- Phase 10 (R1): the collapsed Backlog ----------------------------------------------------------------------------------
+
+// The finite list of the Phase 10 states, at the phone, the desktop and the wide viewport: the Backlog with a collapsed group above
+// an expanded one (the Phase 7 and the R13 initiatives, both only read).
+const PHASE10_STATES: { name: string; open: (page: Page, seed: Seed4) => Promise<void> }[] = [
+  {
+    name: 'Backlog with a collapsed group',
+    open: async (page, seed) => {
+      await page.goto(`/#/backlog?initiative=${P7_SLUG}&initiative=${P4_SLUG}`);
+      await expect(p4Tile(page, seed.refs[0]!)).toBeVisible();
+      const toggle = p7BacklogGroup(page).getByTestId('backlog-group-toggle');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(p7BacklogGroup(page).getByTestId('backlog-tile')).toHaveCount(0);
+      await expect(page.getByTestId('backlog-collapse-all')).toBeVisible();
+      await expect(page.getByTestId('backlog-expand-all')).toBeVisible();
+    },
+  },
+];
+
+for (const vp of allViewports) {
+  for (const theme of themes) {
+    test.describe(`Phase 10 states at ${vp.name} ${vp.size.width}x${vp.size.height}, ${theme} theme`, () => {
+      test.use({ viewport: vp.size, colorScheme: theme });
+
+      for (const state of PHASE10_STATES) {
+        test(`${state.name} has no axe violation`, async ({ page, playwright, baseURL }) => {
+          seeded4 ??= seedPhase4(playwright, baseURL);
+          seeded7 ??= seedPhase7(playwright, baseURL);
+          await seeded7;
+          await state.open(page, await seeded4);
+          await scan(page, theme, EVERY_IMPACT);
+        });
+      }
+    });
+  }
+}
+
+test('the Phase 10 list names the Backlog with a collapsed group', () => {
+  expect(PHASE10_STATES.map((s) => s.name)).toEqual(['Backlog with a collapsed group']);
+});
+
 // The five sorted tables (Tasks, Initiatives, the initiative page, Archive, Actors), with their header buttons from 768 px and their
 // SortSelect card layout below it. The phone and desktop scans are PHASE3_STATES' (they run in the viewport loops above) and expectSorted
 // checks the header button or the Sort select of each; the wide scans are these.

@@ -95,10 +95,11 @@
   let collapsed: ReadonlySet<string> = $state.raw(collapse.collapsed);
   const CHEVRON_DOWN = 'M6 9l6 6 6-6';
   const CHEVRON_RIGHT = 'M9 18l6-6-6-6';
+  const drawnSlugs = () => groups.map((g) => g.initiative);
   // A saved slug goes once its initiative is not open and no group of it is drawn. While the skeleton shows, the groups
   // are still to be read, so none is reported.
   $effect(() => {
-    if (!showsSkeleton(view.loading, view.tasks.length)) collapse.draw(groups.map((g) => g.initiative));
+    if (!showsSkeleton(view.loading, view.tasks.length)) collapse.draw(drawnSlugs());
   });
 
   $effect(() => {
@@ -405,6 +406,11 @@
       <span aria-hidden="true" class="inline-flex h-5 w-5 items-center justify-center rounded border border-border text-xs {shown.watch ? 'border-accent bg-accent text-surface-raised' : ''}">{shown.watch ? '✓' : ''}</span>
       Show watch
     </label>
+    <!-- Both act on the groups drawn: a group the filters hide keeps its state. -->
+    {#if groups.length > 0}
+      <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="backlog-collapse-all" onclick={() => collapse.collapse(drawnSlugs())}>Collapse all</button>
+      <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="backlog-expand-all" onclick={() => collapse.expand(drawnSlugs())}>Expand all</button>
+    {/if}
     {#if backlogFiltered(shown)}
       <button type="button" class="min-h-11 rounded-md border border-border px-4 text-sm font-medium text-text" data-testid="clear-filters" onclick={clear}>Clear filters</button>
     {/if}

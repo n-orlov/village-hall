@@ -163,6 +163,76 @@ for (const vp of layoutViewports) {
       await s.api.dispose();
     });
 
+    test('Collapse all and Expand all act on the groups drawn, both hold after a reload, and they show only with a group', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-all`);
+      // The two initiative chips make the seeded groups the only ones drawn.
+      await page.goto(`/#/backlog?initiative=${s.first}&initiative=${s.second}`);
+      await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+      await expect(page.getByTestId('backlog-group')).toHaveCount(2);
+      const collapseAll = page.getByTestId('backlog-toggles').getByTestId('backlog-collapse-all');
+      const expandAll = page.getByTestId('backlog-toggles').getByTestId('backlog-expand-all');
+      await expect(collapseAll).toHaveRole('button');
+      await expect(collapseAll).toHaveAccessibleName('Collapse all');
+      await expect(expandAll).toHaveRole('button');
+      await expect(expandAll).toHaveAccessibleName('Expand all');
+
+      await collapseAll.click();
+      expect(await saved(page)).toBe(value(s.first, s.second));
+      await expectCollapsed(page, s.first, 2);
+      await expectCollapsed(page, s.second, 1);
+      await page.reload();
+      await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+      await expectCollapsed(page, s.first, 2);
+      await expectCollapsed(page, s.second, 1);
+
+      await expandAll.click();
+      expect(await saved(page)).toBe(value());
+      await expectExpanded(page, s.first, 2);
+      await expectExpanded(page, s.second, 1);
+      await page.reload();
+      await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+      await expectExpanded(page, s.first, 2);
+      await expectExpanded(page, s.second, 1);
+
+      // A tag no task has: no group is drawn, so neither button is there.
+      await page.goto(`/#/backlog?tag=e2e-blc-${vp.name}-none`);
+      await expect(page.getByTestId('backlog-empty')).toBeVisible(FIVE_SECONDS);
+      await expect(page.getByTestId('backlog-collapse-all')).toHaveCount(0);
+      await expect(page.getByTestId('backlog-expand-all')).toHaveCount(0);
+      await s.api.dispose();
+    });
+
+    test('Collapse all and Expand all leave a group that a filter hides as it is', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-all-hidden`);
+      const underFilter = async () => {
+        await page.goto(`/#/backlog?initiative=${s.second}`);
+        await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+        await expect(groupOf(page, s.first)).toHaveCount(0);
+      };
+      const clearFilter = async () => {
+        await page.getByTestId('clear-filters').click();
+        await expect(groupOf(page, s.first)).toBeVisible(FIVE_SECONDS);
+      };
+
+      await underFilter();
+      await page.getByTestId('backlog-collapse-all').click();
+      expect(await saved(page)).toBe(value(s.second));
+      await expectCollapsed(page, s.second, 1);
+      await clearFilter();
+      await expectExpanded(page, s.first, 2);
+      await expectCollapsed(page, s.second, 1);
+
+      await toggleOf(page, s.first).click();
+      await underFilter();
+      await page.getByTestId('backlog-expand-all').click();
+      expect(await saved(page)).toBe(value(s.first));
+      await expectExpanded(page, s.second, 1);
+      await clearFilter();
+      await expectCollapsed(page, s.first, 2);
+      await expectExpanded(page, s.second, 1);
+      await s.api.dispose();
+    });
+
     test('Clear filters and a task created elsewhere leave the group collapsed', async ({ page, playwright, baseURL }) => {
       const s = await seed(playwright, baseURL, `${vp.name}-stays`);
       await page.goto('/#/backlog?watch=1');

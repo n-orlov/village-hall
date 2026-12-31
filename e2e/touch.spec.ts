@@ -698,6 +698,23 @@ const PHASE7_STATES: Phase7State[] = [
   { name: 'Backlog with a ticked tile', open: p7Backlog },
 ];
 
+// ---- Phase 10 (R1): the collapsed Backlog ------------------------------------------------------------------------------------
+
+// The Backlog over the Phase 7 initiative with its one group collapsed; the toggle and the two toolbar buttons by name.
+const PHASE10_STATES: Phase7State[] = [
+  {
+    name: 'Backlog with a collapsed group',
+    open: async (page) => {
+      await page.goto(`/#/backlog?initiative=${P7_SLUG}`);
+      const group = page.locator(`[data-testid=backlog-group][data-initiative="${P7_SLUG}"]`);
+      await group.getByTestId('backlog-group-toggle').click();
+      await expect(group.getByTestId('backlog-group-toggle')).toHaveAttribute('aria-expanded', 'false');
+      await expect(group.getByTestId('backlog-tile')).toHaveCount(0);
+      return ['backlog-group-toggle', 'backlog-collapse-all', 'backlog-expand-all'].map((testid) => ({ controls: testid, target: page.getByTestId(testid), atLeast: 1 }));
+    },
+  },
+];
+
 // Every control of the state is an element of the page's measured list at once (expectTouchFriendly), and each named control is
 // looked at on its own: a shrunk checkbox or bar button fails with its name.
 async function expectP7Targets(page: Page, controls: Awaited<ReturnType<Phase7State['open']>>) {
@@ -906,6 +923,16 @@ test.describe('phone 390x844', () => {
     });
   }
 
+  for (const state of PHASE10_STATES) {
+    test(`${state.name} has 44 px hit areas for its toggle and toolbar buttons`, async ({ page, playwright, baseURL }) => {
+      seeded7 ??= seedPhase7(playwright, baseURL);
+      await seeded7;
+      const controls = await state.open(page);
+      await expectP7Targets(page, controls);
+      await expectTouchFriendly(page, 6);
+    });
+  }
+
   for (const word of LIVE_STATES) {
     test(`the live indicator reading ${word} sits on a page of 44 px hit areas`, async ({ page, context }) => {
       if (word === 'reconnecting') {
@@ -932,6 +959,10 @@ test.describe('phone 390x844', () => {
       await context.setOffline(false);
     });
   }
+
+  test('the Phase 10 list names the Backlog with a collapsed group', () => {
+    expect(PHASE10_STATES.map((s) => s.name)).toEqual(['Backlog with a collapsed group']);
+  });
 
   test('the Phase 7 list names the Now bands, the Tasks list and the Backlog with ticked rows', () => {
     expect(PHASE7_STATES.map((s) => s.name)).toEqual([
