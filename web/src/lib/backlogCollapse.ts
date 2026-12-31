@@ -9,6 +9,8 @@
 // - Such a drop takes from the storage only the save this tab knows. The list of slugs cannot tell a slug that another
 //   tab expanded and collapsed again from one left alone, so each save of a slug has an id of its own, kept apart under
 //   `vh.view.v1.backlog-collapsed-saves` as `{"v":1,"saves":{"<slug>":"<id>"}}`.
+// - Expanding and dropping write only when they take something from what is saved. So work still out at sign-out (a
+//   quick-add or bulk answer, a read of the open initiatives) finds nothing saved and writes neither key back.
 // - Bad storage never breaks the view: a value that cannot be used and a storage that throws on reading mean that all
 //   groups are expanded; when writing fails the changes hold until the view is left.
 
@@ -68,9 +70,14 @@ interface Held {
   save: unknown;
 }
 
-function forget(saved: Saved, slug: string): void {
-  saved.slugs.delete(slug);
-  saved.saves.delete(slug);
+/** Takes the slugs from what is saved; false when none of them was there, so that there is nothing to write. */
+function forget(saved: Saved, slugs: readonly string[]): boolean {
+  let found = false;
+  for (const slug of slugs) {
+    const listed = saved.slugs.delete(slug);
+    found = saved.saves.delete(slug) || listed || found;
+  }
+  return found;
 }
 
 export class BacklogCollapse {
@@ -105,12 +112,13 @@ export class BacklogCollapse {
     this.changed((saved) => {
       // What was collapsed here and is still saved is no new save: the one there may be another tab's.
       for (const slug of slugs) if (fresh.has(slug) || !saved.slugs.has(slug)) this.saveSlug(saved, slug);
+      return true;
     });
   }
 
   expand(slugs: readonly string[]): void {
     for (const slug of slugs) this.held.delete(slug);
-    this.changed((saved) => slugs.forEach((slug) => forget(saved, slug)));
+    this.changed((saved) => forget(saved, slugs));
   }
 
   toggle(slug: string): void {
@@ -151,10 +159,8 @@ export class BacklogCollapse {
     );
     if (gone.length === 0) return;
     for (const [slug] of gone) this.held.delete(slug);
-    this.changed((saved) => {
-      // Another id: another tab saved the slug since, and its save stays.
-      for (const [slug, { save }] of gone) if (saved.saves.get(slug) === save) forget(saved, slug);
-    });
+    // Another id: another tab saved the slug since, and its save stays.
+    this.changed((saved) => forget(saved, gone.filter(([slug, { save }]) => saved.saves.get(slug) === save).map(([slug]) => slug)));
   }
 
   /** Saves a slug held here, as a save of its own. */
@@ -166,16 +172,16 @@ export class BacklogCollapse {
     if (held) held.save = save;
   }
 
-  private changed(change: (saved: Saved) => void): void {
+  private changed(change: (saved: Saved) => boolean): void {
     this.save(change);
     this.onChange(this.collapsed);
   }
 
-  private save(change: (saved: Saved) => void): void {
+  private save(change: (saved: Saved) => boolean): void {
     try {
       if (!this.storage) return;
       const saved = read(this.storage); // throws: what other tabs saved is unknown, so nothing is written over it
-      change(saved);
+      if (!change(saved)) return;
       const saves = Object.fromEntries(saved.saves);
       this.storage.setItem(BACKLOG_COLLAPSED_SAVES_KEY, JSON.stringify({ v: VIEW_STATE_VERSION, saves }));
       this.storage.setItem(BACKLOG_COLLAPSED_KEY, JSON.stringify({ v: VIEW_STATE_VERSION, collapsed: [...saved.slugs] }));

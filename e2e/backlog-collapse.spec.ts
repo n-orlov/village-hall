@@ -106,6 +106,21 @@ async function holdTaskReads(page: Page) {
   return () => open();
 }
 
+/** As `holdTaskReads`, but the server answers each read before it is held, so a sign out cannot turn it away. */
+async function holdTaskAnswers(page: Page, answered: () => void) {
+  const gate = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === '/api/v1/tasks',
+    async (route) => {
+      const response = await route.fetch();
+      answered();
+      await gate.promise;
+      await route.fulfill({ response });
+    },
+  );
+  return () => gate.resolve();
+}
+
 // The quick-add select offers what the accepted read of the open initiatives has.
 const offered = (page: Page, slug: string) => page.getByTestId('backlog-quickadd-initiative').locator(`option[value="${slug}"]`);
 
@@ -177,14 +192,14 @@ async function refuse(page: Page, endpoint: 'move' | 'close', ref: string, detai
  * Ticks the third and fourth tiles, collapses their group and presses To top with the third tile's move refused and the
  * read the batch makes when it ends held: it comes back with that read asked for and unanswered, and what releases it.
  */
-async function refusedMoveHeld(page: Page, s: Awaited<ReturnType<typeof openBulk>>) {
+async function refusedMoveHeld(page: Page, s: Awaited<ReturnType<typeof openBulk>>, hold: (page: Page) => Promise<() => void> = holdTaskReads) {
   const [, , three, four] = s.tiles as [string, string, string, string];
   await tileBox(page, three).check();
   await tileBox(page, four).check();
   await toggleOf(page, s.first).click();
   await expectCollapsed(page, s.first, 4);
   await refuse(page, 'move', three, 'moved elsewhere');
-  const release = await holdTaskReads(page);
+  const release = await hold(page);
   const asked = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/v1/tasks', FIVE_SECONDS);
   await barButton(page, 'To top (2)').click();
   await asked;
@@ -224,6 +239,104 @@ const WAYS: { name: string; use: (toggle: Locator) => Promise<void> }[] = [
   { name: 'Enter', use: (toggle) => toggle.press('Enter') },
   { name: 'Space', use: (toggle) => toggle.press(' ') },
 ];
+
+const SAVES = `${KEY}-saves`;
+const preferences = (page: Page) => page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), [KEY, SAVES]);
+
+async function signOut(page: Page) {
+  await page.getByTestId('sidebar-foot').getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
+  expect(await preferences(page)).toEqual([null, null]);
+}
+
+/**
+ * Lets `release` answer a request held at `path`, and comes back once the page has read the answer's body and run what
+ * follows from it: the mark is set by a task of its own, after every microtask the answer started.
+ */
+async function answer(page: Page, path: string, release: () => void) {
+  await page.evaluate((read) => {
+    const parse = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body: unknown = await parse.call(this);
+      if (new URL(this.url).pathname === read) setTimeout(() => (document.documentElement.dataset.answered = 'yes'));
+      return body;
+    };
+  }, path);
+  release();
+  await expect(page.locator('html')).toHaveAttribute('data-answered', 'yes', FIVE_SECONDS);
+}
+
+// Work still out when the person signs out must not write the collapsed groups back. Sign out is in the sidebar here.
+test.describe('Backlog collapse and sign-out', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('a quick-add answered after sign-out writes neither key back', async ({ page, playwright, baseURL }) => {
+    const s = await seed(playwright, baseURL, 'out-quickadd');
+    const title = 'Quick-add filed just before sign-out';
+    await page.goto(`/#/backlog?initiative=${s.first}`);
+    await toggleOf(page, s.first).click();
+    await expectCollapsed(page, s.first, 2);
+
+    const committed = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    await page.route('**/api/v1/tasks', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      committed.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await chooseInitiative(page, s.first);
+    await titleBox(page).fill(title);
+    await titleBox(page).press('Enter');
+    expect(await committed.promise).toBe(201);
+    await signOut(page);
+    await answer(page, '/api/v1/tasks', release.resolve);
+    expect(await preferences(page)).toEqual([null, null]);
+    await s.api.dispose();
+  });
+
+  test('a bulk move that ends with a refused tile after sign-out writes neither key back', async ({ page, playwright, baseURL }) => {
+    const s = await openBulk(page, playwright, baseURL, 'out-bulk');
+    const answered = Promise.withResolvers<void>();
+    const release = await refusedMoveHeld(page, s, (on) => holdTaskAnswers(on, answered.resolve));
+    await answered.promise;
+    await signOut(page);
+    await answer(page, '/api/v1/tasks', release);
+    expect(await preferences(page)).toEqual([null, null]);
+    await s.api.dispose();
+  });
+
+  test('a read of the open initiatives that drops a closed one after sign-out writes neither key back', async ({ page, playwright, baseURL }) => {
+    const s = await seed(playwright, baseURL, 'out-read');
+    await collapseBoth(page, s);
+    // The filter hides the first group, so the read that finds its initiative closed drops the slug.
+    await page.goto(`/#/backlog?initiative=${s.second}`);
+    await expect(groupOf(page, s.first)).toHaveCount(0, FIVE_SECONDS);
+    await expect(offered(page, s.first)).toHaveCount(1, FIVE_SECONDS);
+
+    const asked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === '/api/v1/initiatives',
+      async (route) => {
+        if (new URL(route.request().url()).searchParams.get('status') !== 'open') return route.continue();
+        const response = await route.fetch();
+        asked.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      },
+    );
+    await closeTasks(s);
+    await closeFirst(s);
+    await asked.promise;
+    expect(await saved(page)).toBe(value(s.first, s.second));
+    await signOut(page);
+    await answer(page, '/api/v1/initiatives', release.resolve);
+    expect(await preferences(page)).toEqual([null, null]);
+    await s.api.dispose();
+  });
+});
 
 for (const vp of layoutViewports) {
   test.describe(`Backlog collapse at ${vp.name} ${vp.size.width}x${vp.size.height}`, () => {

@@ -109,6 +109,63 @@ describe('storage', () => {
   });
 });
 
+describe('work still out at sign-out', () => {
+  // Each entry is what an answer of the signed-in visit does when it lands after the keys are gone.
+  it.each<[string, (state: BacklogCollapse, read: number) => void]>([
+    ['a quick-add expands its group', (state) => state.expand(['alpha'])],
+    ['a bulk action expands the groups with a failed tile', (state) => state.expand(['alpha', 'beta'])],
+    ['a read of the open initiatives drops the closed ones', (state, read) => void state.takeRead(read, [])],
+  ])('%s: neither key is written back', (_, answer) => {
+    const storage = fakeStorage();
+    const state = new BacklogCollapse(storage);
+    state.collapse(['alpha', 'beta']);
+    state.draw([]);
+    const read = state.beginRead();
+    clearOwnKeys(storage);
+    storage.setItem.mockClear();
+
+    answer(state, read);
+    expect(storage.data).toEqual({});
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('groups that are no longer drawn after sign-out: neither key is written back', () => {
+    const storage = holding('closed');
+    const state = new BacklogCollapse(storage);
+    state.draw(['closed']);
+    state.takeRead(state.beginRead(), []);
+    clearOwnKeys(storage);
+    state.draw([]);
+    expect(collapsedIn(state)).toEqual([]);
+    expect(storage.data).toEqual({});
+  });
+
+  it("another tab's answer after this tab signed out writes neither key", () => {
+    const storage = fakeStorage();
+    new BacklogCollapse(storage).collapse(['alpha']);
+    const other = new BacklogCollapse(storage);
+    clearOwnKeys(storage);
+    other.expand(['alpha']);
+    expect(collapsedIn(other)).toEqual([]);
+    expect(storage.data).toEqual({});
+  });
+
+  it('the keys stay absent until a group is collapsed in a signed-in view, which saves only that', () => {
+    const storage = holding('alpha');
+    const before = new BacklogCollapse(storage);
+    clearOwnKeys(storage);
+    before.expand(['alpha']);
+    const next = new BacklogCollapse(storage);
+    next.draw(['beta']);
+    next.takeRead(next.beginRead(), ['beta']);
+    next.expand(['beta']); // nothing is saved, so nothing is taken from it
+    expect(storage.data).toEqual({});
+    next.toggle('beta');
+    expect(storage.data[KEY]).toBe(value('beta'));
+    expect([...parseSaves(storage.data[SAVES] ?? null).keys()]).toEqual(['beta']);
+  });
+});
+
 describe('two tabs', () => {
   it("a change keeps another tab's slugs, and does not bring back one the other tab expanded", () => {
     const storage = holding('old');
