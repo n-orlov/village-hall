@@ -6,12 +6,16 @@
 // - A change is written at once over a fresh read of the storage, so it keeps what another tab saved for other groups.
 // - A slug goes only when the accepted read of the open initiatives lacks it and no group of it is drawn. Until the
 //   view says which groups it draws (`draw`), none counts as not drawn.
+// - Such a drop takes from the storage only the save this tab knows. The list of slugs cannot tell a slug that another
+//   tab expanded and collapsed again from one left alone, so each save of a slug has an id of its own, kept apart under
+//   `vh.view.v1.backlog-collapsed-saves` as `{"v":1,"saves":{"<slug>":"<id>"}}`.
 // - Bad storage never breaks the view: a value that cannot be used and a storage that throws on reading mean that all
 //   groups are expanded; when writing fails the changes hold until the view is left.
 
 import { VIEW_STATE_VERSION, viewKey, type ViewStorage } from './viewState';
 
 export const BACKLOG_COLLAPSED_KEY = viewKey('backlog-collapsed');
+export const BACKLOG_COLLAPSED_SAVES_KEY = viewKey('backlog-collapsed-saves');
 
 /** The slugs a stored value holds; none for a value that is absent, malformed or of another version. */
 export function parseCollapsed(raw: string | null): string[] {
@@ -26,14 +30,51 @@ export function parseCollapsed(raw: string | null): string[] {
   }
 }
 
-/** The saved slugs; throws what the storage throws. */
-function read(storage: ViewStorage): Set<string> {
-  return new Set(parseCollapsed(storage.getItem(BACKLOG_COLLAPSED_KEY)));
+/** The id of each slug's save; none for a value that cannot be used. */
+export function parseSaves(raw: string | null): Map<string, unknown> {
+  try {
+    const { v, saves } = JSON.parse(raw ?? '{}') as { v?: unknown; saves: object };
+    return new Map(v === VIEW_STATE_VERSION ? Object.entries(saves) : []);
+  } catch {
+    return new Map();
+  }
+}
+
+/** What is saved. */
+interface Saved {
+  slugs: Set<string>;
+  /** The id of the save of each slug; a slug saved without one has none. */
+  saves: Map<string, unknown>;
+}
+
+/** Reads what is saved; throws what the storage throws. */
+function read(storage: ViewStorage): Saved {
+  return {
+    slugs: new Set(parseCollapsed(storage.getItem(BACKLOG_COLLAPSED_KEY))),
+    saves: parseSaves(storage.getItem(BACKLOG_COLLAPSED_SAVES_KEY)),
+  };
+}
+
+/** Random, so that no two saves share one, whichever tab makes them (`randomUUID` is missing on a plain http page). */
+function newSaveId(): string {
+  return crypto.getRandomValues(new Uint32Array(2)).join('-');
+}
+
+/** What this tab knows of a slug it holds collapsed. */
+interface Held {
+  /** How many initiative reads had started when this tab loaded or collapsed it. */
+  since: number;
+  /** The id of the save this tab loaded or made. */
+  save: unknown;
+}
+
+function forget(saved: Saved, slug: string): void {
+  saved.slugs.delete(slug);
+  saved.saves.delete(slug);
 }
 
 export class BacklogCollapse {
-  /** Each collapsed slug, with how many initiative reads had started when this tab loaded or collapsed it. */
-  private readonly since = new Map<string, number>();
+  private readonly held = new Map<string, Held>();
   private begun = 0;
   private accepted = 0;
   private open: ReadonlySet<string> = new Set();
@@ -44,7 +85,9 @@ export class BacklogCollapse {
     private readonly onChange: (collapsed: ReadonlySet<string>) => void = () => undefined,
   ) {
     try {
-      if (storage) for (const slug of read(storage)) this.since.set(slug, 0);
+      if (!storage) return;
+      const { slugs, saves } = read(storage);
+      for (const slug of slugs) this.held.set(slug, { since: 0, save: saves.get(slug) });
     } catch {
       // A storage that cannot be read: every group is expanded.
     }
@@ -52,21 +95,26 @@ export class BacklogCollapse {
 
   /** The slugs of the collapsed groups, those of groups that are not drawn included. */
   get collapsed(): ReadonlySet<string> {
-    return new Set(this.since.keys());
+    return new Set(this.held.keys());
   }
 
   collapse(slugs: readonly string[]): void {
-    for (const slug of slugs) if (!this.since.has(slug)) this.since.set(slug, this.begun);
-    this.changed((saved) => slugs.forEach((slug) => saved.add(slug)));
+    const fresh = new Map<string, Held>();
+    for (const slug of slugs) if (!this.held.has(slug)) fresh.set(slug, { since: this.begun, save: undefined });
+    fresh.forEach((held, slug) => this.held.set(slug, held));
+    this.changed((saved) => {
+      // What was collapsed here and is still saved is no new save: the one there may be another tab's.
+      for (const slug of slugs) if (fresh.has(slug) || !saved.slugs.has(slug)) this.saveSlug(saved, slug);
+    });
   }
 
   expand(slugs: readonly string[]): void {
-    for (const slug of slugs) this.since.delete(slug);
-    this.changed((saved) => slugs.forEach((slug) => saved.delete(slug)));
+    for (const slug of slugs) this.held.delete(slug);
+    this.changed((saved) => slugs.forEach((slug) => forget(saved, slug)));
   }
 
   toggle(slug: string): void {
-    if (this.since.has(slug)) this.expand([slug]);
+    if (this.held.has(slug)) this.expand([slug]);
     else this.collapse([slug]);
   }
 
@@ -98,23 +146,39 @@ export class BacklogCollapse {
     const drawn = this.drawn;
     if (drawn === undefined) return;
     // A read counts for a slug only if it started after the slug was loaded or collapsed here.
-    const gone = [...this.since]
-      .filter(([slug, since]) => this.accepted > since && !this.open.has(slug) && !drawn.has(slug))
-      .map(([slug]) => slug);
-    if (gone.length > 0) this.expand(gone);
+    const gone = [...this.held].filter(
+      ([slug, { since }]) => this.accepted > since && !this.open.has(slug) && !drawn.has(slug),
+    );
+    if (gone.length === 0) return;
+    for (const [slug] of gone) this.held.delete(slug);
+    this.changed((saved) => {
+      // Another id: another tab saved the slug since, and its save stays.
+      for (const [slug, { save }] of gone) if (saved.saves.get(slug) === save) forget(saved, slug);
+    });
   }
 
-  private changed(change: (saved: Set<string>) => void): void {
+  /** Saves a slug held here, as a save of its own. */
+  private saveSlug(saved: Saved, slug: string): void {
+    const save = newSaveId();
+    saved.slugs.add(slug);
+    saved.saves.set(slug, save);
+    const held = this.held.get(slug);
+    if (held) held.save = save;
+  }
+
+  private changed(change: (saved: Saved) => void): void {
     this.save(change);
     this.onChange(this.collapsed);
   }
 
-  private save(change: (saved: Set<string>) => void): void {
+  private save(change: (saved: Saved) => void): void {
     try {
       if (!this.storage) return;
       const saved = read(this.storage); // throws: what other tabs saved is unknown, so nothing is written over it
       change(saved);
-      this.storage.setItem(BACKLOG_COLLAPSED_KEY, JSON.stringify({ v: VIEW_STATE_VERSION, collapsed: [...saved] }));
+      const saves = Object.fromEntries(saved.saves);
+      this.storage.setItem(BACKLOG_COLLAPSED_SAVES_KEY, JSON.stringify({ v: VIEW_STATE_VERSION, saves }));
+      this.storage.setItem(BACKLOG_COLLAPSED_KEY, JSON.stringify({ v: VIEW_STATE_VERSION, collapsed: [...saved.slugs] }));
     } catch {
       // Private mode or a full quota: the view works, it just does not remember.
     }

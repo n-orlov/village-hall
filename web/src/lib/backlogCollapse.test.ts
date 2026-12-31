@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BACKLOG_COLLAPSED_KEY, BacklogCollapse, parseCollapsed } from './backlogCollapse';
+import { BACKLOG_COLLAPSED_KEY, BACKLOG_COLLAPSED_SAVES_KEY, BacklogCollapse, parseCollapsed, parseSaves } from './backlogCollapse';
 import { clearOwnKeys } from './storageMigration';
 
 function fakeStorage(initial: Record<string, string> = {}) {
@@ -21,6 +21,7 @@ function fakeStorage(initial: Record<string, string> = {}) {
 }
 
 const KEY = 'vh.view.v1.backlog-collapsed';
+const SAVES = 'vh.view.v1.backlog-collapsed-saves';
 const value = (...collapsed: string[]) => JSON.stringify({ v: 1, collapsed });
 const holding = (...slugs: string[]) => fakeStorage({ [KEY]: value(...slugs) });
 const collapsedIn = (state: BacklogCollapse) => [...state.collapsed].sort();
@@ -37,6 +38,7 @@ describe('storage', () => {
 
     state.collapse(['alpha', 'beta']);
     expect(BACKLOG_COLLAPSED_KEY).toBe(KEY);
+    expect(BACKLOG_COLLAPSED_SAVES_KEY).toBe(SAVES);
     expect(storage.data[KEY]).toBe('{"v":1,"collapsed":["alpha","beta"]}');
     expect(collapsedIn(new BacklogCollapse(storage))).toEqual(['alpha', 'beta']);
 
@@ -101,6 +103,7 @@ describe('storage', () => {
 
   it('is removed by sign out', () => {
     const storage = holding('alpha');
+    new BacklogCollapse(storage).collapse(['beta']);
     clearOwnKeys(storage);
     expect(storage.data).toEqual({});
   });
@@ -128,6 +131,85 @@ describe('two tabs', () => {
     first.takeRead(first.beginRead(), []);
     expect(savedIn(storage)).toEqual(['theirs']);
   });
+
+  // A tab whose read finds `same` closed while no group of it is drawn: it stops holding the slug in any case.
+  const dropSame = (tab: BacklogCollapse) => {
+    tab.draw([]);
+    tab.takeRead(tab.beginRead(), []);
+    expect(collapsedIn(tab)).not.toContain('same');
+  };
+
+  it('a slug this tab loaded and another tab then expanded and collapsed again is not removed by this tab', () => {
+    const storage = holding('same');
+    const first = new BacklogCollapse(storage);
+    const second = new BacklogCollapse(storage);
+    second.toggle('same');
+    second.toggle('same');
+    second.collapse(['different']);
+    dropSame(first);
+    expect(savedIn(storage)).toEqual(['different', 'same']);
+  });
+
+  it('nor one this tab collapsed itself, when the other tab saved it later', () => {
+    const storage = fakeStorage();
+    const first = new BacklogCollapse(storage);
+    const second = new BacklogCollapse(storage);
+    first.collapse(['same']);
+    second.collapse(['same']); // saved already, by the first tab
+    dropSame(first);
+    expect(savedIn(storage)).toEqual(['same']);
+    dropSame(second); // the save is the second tab's own
+    expect(savedIn(storage)).toEqual([]);
+  });
+
+  it("collapsing all again does not make the other tab's later save this tab's own", () => {
+    const storage = holding('same');
+    const first = new BacklogCollapse(storage);
+    const second = new BacklogCollapse(storage);
+    second.toggle('same');
+    second.toggle('same');
+    first.collapse(['same', 'more']);
+    dropSame(first);
+    expect(savedIn(storage)).toEqual(['same']);
+  });
+
+  it('a slug this tab collapses after the other tab saved it is removed by this tab', () => {
+    const storage = fakeStorage();
+    const first = new BacklogCollapse(storage);
+    new BacklogCollapse(storage).collapse(['same']);
+    first.collapse(['same']);
+    dropSame(first);
+    expect(savedIn(storage)).toEqual([]);
+  });
+
+  it('a slug the other tab expanded and collapsing all saved again here is removed by this tab', () => {
+    const storage = holding('same');
+    const first = new BacklogCollapse(storage);
+    new BacklogCollapse(storage).expand(['same']);
+    first.collapse(['same']);
+    expect(savedIn(storage)).toEqual(['same']);
+    dropSame(first);
+    expect(savedIn(storage)).toEqual([]);
+  });
+
+  it('a tab opened later drops what an earlier one saved, and no id is left behind', () => {
+    const storage = fakeStorage();
+    new BacklogCollapse(storage).collapse(['same']);
+    expect([...parseSaves(storage.data[SAVES] ?? null).keys()]).toEqual(['same']);
+    dropSame(new BacklogCollapse(storage));
+    expect(savedIn(storage)).toEqual([]);
+    expect(storage.data[SAVES]).toBe('{"v":1,"saves":{}}');
+  });
+
+  it.each(['not json', 'null', '{"v":1}', '{"v":1,"saves":null}', '{"v":2,"saves":{"same":"1"}}'])(
+    'ids that cannot be used (%s) count as none: the slug is still dropped',
+    (raw) => {
+      expect([...parseSaves(raw)]).toEqual([]);
+      const storage = fakeStorage({ [KEY]: value('same'), [SAVES]: raw });
+      dropSame(new BacklogCollapse(storage));
+      expect(savedIn(storage)).toEqual([]);
+    },
+  );
 });
 
 describe('dropping', () => {
