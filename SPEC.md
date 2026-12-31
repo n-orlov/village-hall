@@ -3743,6 +3743,13 @@ safe areas. Every other dialog keeps the layout of **Dialogs and sheets**. `e2e/
 desktop viewport and at 639 and 640 px, with axe in both themes, and the on-screen keyboard with a simulated visual
 viewport.
 
+**A view that cannot be loaded** (`web/src/App.svelte`). Timeline, Now, Backlog and Tasks are loaded on demand, so the
+import of one can fail, for example after a deploy, when the running page names files that no longer exist. The main area
+then shows an alert (`view-load-error`), "This view could not be loaded. The app may have been updated. Reload the page
+to try again.", and a **Reload** button (`view-reload`) that reloads the page at the same address, so a filter in the
+fragment is kept. The import is not tried again in the running page, and the page never reloads by itself. The navigation
+stays usable.
+
 **Timeline view** (`#/timeline`, `web/src/Timeline.svelte`, R6). The route table holds it as the entry `timeline` (nav
 label Timeline) between Tasks and Notes. It reads `GET /api/v1/timeline` (§6.10) under the filter in the fragment's query
 for the visible window (it opens on the server's default, 14 days back and 7 days ahead, and follows the pan, below) through `TimelineApi`, and `TimelineViewStore`
@@ -4857,6 +4864,8 @@ Each Playwright worker starts a board server of its own before its first test (`
 `e2e/notices.spec.ts` covers the notices banner (§11, The notices banner): at 390 px in both themes the banner on Now, Tasks and a task page (holder, intent, resources, time left, the task link) with no sideways scroll and no serious or critical axe violation, and gone once the notice ends; on every other view that it precedes the content and lies wholly above it; with `GET /api/v1/now` delayed by 500 ms on Now, Tasks and a task page, layout shift 0 and the content's top y unchanged; and, with that read held until the test lets it go (inside the first-read cap, so the view is drawn under the banner), one row ticked on Now's Done, not closed band and on Tasks and the bulk bar it draws adding no layout shift and leaving the content's top y (measured on the page) as it was. A read held past `FIRST_READ_CAP_MS`, or a notice started while a view is open, moves a drawn view by the banner's height (§11), and no case pins that.
 
 `e2e/table-sort-breakpoint.spec.ts` covers the table-sort breakpoint (§11, The table-sort rule): for each of Tasks, Initiatives, the initiative page's Tasks, Archive, Actors and API keys, at 767, 768 and 1023 px, it asserts that below 768 px the Sort select shows and no header button is visible or takes focus (by script or by Tab), and that from 768 px the select is hidden, every header button is visible and operable, and the table neither scrolls the page sideways nor draws a cell past the right edge; on a coarse pointer (`hasTouch`), in Sparse and Compact density, at 768 x 900, 800 x 420 (a phone held landscape), 900, 1023 and 1024 px, every header button is at least 44 px high **and** 44 px wide and lies inside its own header cell; on a fine pointer at 768, 800, 1024, 1279 and 1280 px every header button lies inside its header cell. `web/src/lib/columnSort.test.ts` pins the one 768 px breakpoint (`sortSurface`, no second breakpoint).
+
+`e2e/view-load-error.spec.ts` covers a view whose code cannot be loaded (§11, A view that cannot be loaded) at the desktop width: for each of Timeline, Now, Backlog and Tasks, the view's script is aborted, the alert and its Reload button are drawn, the script is let through and Reload loads a new document (a mark on `window` is gone) that shows the view at the same address, with no document loaded before the button was pressed; a script answered 404, as after a deploy, does the same, and on the Backlog the address and its filters are still there after Reload.
 
 `features/task_rank.feature` covers where a new task stands: the first three tasks of a fresh initiative rank 1024, 2048 and 3072, a task created after others were ranked above its seq times 1024 lands last in its initiative (its `backlog_rank` exceeds that of every other task of the initiative), and the rank of another initiative's tasks is ignored (both legs). `TestNewTaskRankIsSeqTimes1024` and `TestCreateAfterTwoBottomMovesLandsLast` in `internal/tasks` hold the same rule through the move service.
 

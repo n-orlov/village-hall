@@ -34,7 +34,9 @@
 
   // Four views are loaded on demand, the first time their route is shown: the Timeline (vis-timeline, vis-data and moment,
   // and the vis stylesheet) and Now, Tasks and the Backlog (the bulk-action code: BulkBar, the batch runner and the confirm
-  // dialogs). They stay out of the entry chunk (web/src/bundle.test.ts).
+  // dialogs). They stay out of the entry chunk (web/src/bundle.test.ts). A view whose code cannot be loaded (after a deploy
+  // the running page names files that are gone) shows an alert with Reload: only a new page has the new names, so the
+  // import is not tried again here, and the page never reloads by itself.
   const LOADERS: Record<LazyId, () => Promise<{ default: unknown }>> = {
     timeline: () => import('./Timeline.svelte'),
     now: () => import('./Now.svelte'),
@@ -42,11 +44,15 @@
     tasks: () => import('./Tasks.svelte'),
   };
   let lazyViews: Partial<Record<LazyId, ViewComponent>> = $state({});
+  let lazyFailed: Partial<Record<LazyId, true>> = $state({});
   const requested = new Set<LazyId>();
   function loadLazy(id: LazyId) {
     if (requested.has(id)) return;
     requested.add(id);
-    void LOADERS[id]().then((m) => (lazyViews[id] = m.default as ViewComponent));
+    void LOADERS[id]().then(
+      (m) => (lazyViews[id] = m.default as ViewComponent),
+      () => (lazyFailed[id] = true),
+    );
   }
 
   // The root and `#/attention` land on `#/now`, in place (no history entry), keeping the query of the fragment.
@@ -107,6 +113,7 @@
   });
 
   const View = $derived(route.id in LOADERS ? lazyViews[route.id as LazyId] : VIEWS[route.id as Exclude<RouteId, LazyId>]);
+  const loadFailed = $derived(lazyFailed[route.id as LazyId] === true);
 </script>
 
 <svelte:window onhashchange={hashChanged} />
@@ -147,6 +154,18 @@
       {#key param}
         {#if View}
           <View csrf={auth.session.csrf_token} {param} />
+        {:else if loadFailed}
+          <div class="flex flex-col items-start gap-3">
+            <p role="alert" class="rounded-md border border-danger px-3 py-2 text-sm text-danger" data-testid="view-load-error">
+              This view could not be loaded. The app may have been updated. Reload the page to try again.
+            </p>
+            <button
+              type="button"
+              class="min-h-11 rounded-md border border-accent px-4 font-semibold text-accent hover:bg-surface"
+              data-testid="view-reload"
+              onclick={() => window.location.reload()}>Reload</button
+            >
+          </div>
         {/if}
       {/key}
     {/if}
