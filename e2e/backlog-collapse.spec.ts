@@ -127,6 +127,38 @@ async function collapseBoth(page: Page, s: Seeded) {
   expect(await saved(page)).toBe(value(s.first, s.second));
 }
 
+// The bulk actions over a collapsed group (R2): the two seeded groups alone, the first with four ready tasks, in order.
+async function openBulk(page: Page, playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, name: string) {
+  const s = await seed(playwright, baseURL, name);
+  const tiles = [s.held[0]!, s.held[1]!, await s.task(s.first, 'Collapse three'), await s.task(s.first, 'Collapse four')];
+  await page.goto(`/#/backlog?initiative=${s.first}&initiative=${s.second}`);
+  await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+  await expectExpanded(page, s.first, 4);
+  expect(await drawn(page, s.first)).toEqual(tiles);
+  return { ...s, tiles };
+}
+
+const tileBox = (page: Page, ref: string) => page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`).getByTestId('select-tile');
+const groupBox = (page: Page, slug: string) => groupOf(page, slug).getByTestId('select-group');
+const barButton = (page: Page, name: string) => page.getByTestId('bulk-bar').getByRole('button', { name, exact: true });
+const expectSelected = (page: Page, n: number) => expect(page.getByTestId('bulk-count')).toHaveText(`${n} selected`);
+const drawn = (page: Page, slug: string) =>
+  groupOf(page, slug)
+    .getByTestId('backlog-tile')
+    .evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute('data-ref')));
+
+/** Which of the four tiles are ticked, read off their checkboxes. */
+async function expectTicked(page: Page, tiles: string[], ticked: string[]) {
+  for (const ref of tiles) await expect(tileBox(page, ref)).toBeChecked({ checked: ticked.includes(ref) });
+}
+
+// The ready tasks of the first initiative in the order the API returns them.
+async function apiOrder(s: Seeded) {
+  const response = await s.api.get(`/api/v1/tasks?initiative=${s.first}&status=open&ready=true&sort=rank`);
+  expect(response.status()).toBe(200);
+  return ((await response.json()) as { items: { ref: string }[] }).items.map((task) => task.ref);
+}
+
 // A bare fragment, and a query that still draws both groups and adds the watch task to the first one.
 const FRAGMENTS = [
   { name: 'a bare fragment', query: '', count: 2, filters: null },
@@ -302,6 +334,90 @@ for (const vp of layoutViewports) {
       await expect(page.getByTestId('backlog-quickadd-error')).toBeVisible(FIVE_SECONDS);
       await expect(titleBox(page)).toHaveValue(long);
       await stillCollapsed();
+      await s.api.dispose();
+    });
+
+    test('two ticked tiles stay ticked and counted through a collapse, and To top moves them while the group is collapsed', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-top`);
+      const [one, two, three, four] = s.tiles as [string, string, string, string];
+      await tileBox(page, three).check();
+      await tileBox(page, four).check();
+      await expectSelected(page, 2);
+
+      await toggleOf(page, s.first).click();
+      await expectCollapsed(page, s.first, 4);
+      await expectSelected(page, 2);
+      await expect(groupBox(page, s.first)).toHaveAttribute('aria-checked', 'mixed');
+      await toggleOf(page, s.first).click();
+      await expectExpanded(page, s.first, 4);
+      await expectTicked(page, s.tiles, [three, four]);
+
+      await toggleOf(page, s.first).click();
+      await expectCollapsed(page, s.first, 4);
+      await expectSelected(page, 2);
+      await barButton(page, 'To top (2)').click();
+      await expect(page.getByTestId('toast')).toHaveText('Moved 2', FIVE_SECONDS);
+      await expectCollapsed(page, s.first, 4);
+      await toggleOf(page, s.first).click();
+      await expectExpanded(page, s.first, 4);
+      expect(await drawn(page, s.first)).toEqual([three, four, one, two]);
+      expect(await apiOrder(s)).toEqual([three, four, one, two]);
+      await s.api.dispose();
+    });
+
+    test('To bottom moves two ticked tiles of a collapsed group in their order, and the group stays collapsed', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-bottom`);
+      const [one, two, three, four] = s.tiles as [string, string, string, string];
+      await tileBox(page, one).check();
+      await tileBox(page, three).check();
+      await toggleOf(page, s.first).click();
+      await expectCollapsed(page, s.first, 4);
+      await expectSelected(page, 2);
+
+      await barButton(page, 'To bottom (2)').click();
+      // The toast comes once the batch has ended and the list was read again.
+      await expect(page.getByTestId('toast')).toHaveText('Moved 2', FIVE_SECONDS);
+      expect(await apiOrder(s)).toEqual([two, four, one, three]);
+      await expectCollapsed(page, s.first, 4);
+      expect(await saved(page)).toBe(value(s.first));
+      await toggleOf(page, s.first).click();
+      await expectExpanded(page, s.first, 4);
+      expect(await drawn(page, s.first)).toEqual([two, four, one, three]);
+      await s.api.dispose();
+    });
+
+    test('the checkbox of a collapsed group ticks its tiles, which the bar counts and which are ticked after expanding', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-group`);
+      await toggleOf(page, s.first).click();
+      await expectCollapsed(page, s.first, 4);
+      await groupBox(page, s.first).check();
+      await expectSelected(page, 4);
+      await expect(groupBox(page, s.first)).toBeChecked();
+      await toggleOf(page, s.first).click();
+      await expectExpanded(page, s.first, 4);
+      await expectTicked(page, s.tiles, s.tiles);
+      await expect(tileBox(page, s.other)).not.toBeChecked();
+      await s.api.dispose();
+    });
+
+    test('Close from the bar closes the ticked tiles of a collapsed group', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-close`);
+      const [one, two, three, four] = s.tiles as [string, string, string, string];
+      await tileBox(page, one).check();
+      await tileBox(page, three).check();
+      await toggleOf(page, s.first).click();
+      await expectCollapsed(page, s.first, 4);
+
+      await barButton(page, 'Close (2)').click();
+      const dialog = page.getByRole('dialog', { name: 'Close 2 tasks' });
+      await expect(dialog.getByTestId('bulk-confirm-row')).toHaveCount(2);
+      await dialog.getByRole('button', { name: 'Close 2', exact: true }).click();
+      await expect(page.getByTestId('toast')).toHaveText('Closed 2', FIVE_SECONDS);
+      for (const [ref, status] of [[one, 'closed'], [two, 'open'], [three, 'closed'], [four, 'open']] as const) {
+        const task = (await (await s.api.get(`/api/v1/tasks/${ref}`)).json()) as { status: string };
+        expect(task.status, ref).toBe(status);
+      }
+      await expectCollapsed(page, s.first, 2);
       await s.api.dispose();
     });
 
