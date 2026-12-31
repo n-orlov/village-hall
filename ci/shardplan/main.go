@@ -6,8 +6,8 @@
 // The members are what the checkout holds: every Go package, every feature file
 // (once per database leg) and every e2e spec file. The JUnit files give their
 // times; a member with none gets defaultSeconds. Shards are cut to
-// targetSeconds, and a member above it is a shard alone, except a spec file,
-// which is split by test title (split.go).
+// targetSeconds, and a member above it is split into parts by test when it is a
+// spec file or a Go package (split.go), else a shard alone.
 //
 //	go run ./ci/shardplan -select <shard id> -list <file> [-out ci/shards.json]
 //
@@ -117,10 +117,13 @@ func writePlan(o options, out string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	plan := cutPlan(o.build, members)
-	if plan.Pinned, err = pinnedIn(out); err != nil {
+	pinned, err := pinnedIn(out)
+	if err != nil {
 		return err
 	}
+	keepWhole(members.goPackages, pinned)
+	plan := cutPlan(o.build, members)
+	plan.Pinned = pinned
 	var data bytes.Buffer
 	encoder := json.NewEncoder(&data)
 	encoder.SetEscapeHTML(false) // test titles hold "<" and "&"

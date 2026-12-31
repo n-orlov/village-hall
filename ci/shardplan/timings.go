@@ -66,7 +66,9 @@ var xmlExact = strings.NewReplacer("\r", "&#xD;", "\ufffe", "\ufffd", "\uffff", 
 // timings are a build's recorded seconds.
 type timings struct {
 	goPackages map[string]float64 // by import path
-	specs      map[string]float64 // by spec file name
+	// Each test of a package, subtests included, by its name.
+	goTests map[string]map[string]testTime
+	specs   map[string]float64 // by spec file name
 	// Each test of a spec, by its id (titleID).
 	specTests map[string]map[string]testTime
 	// The mean seconds of one run of a scenario, by its Go subtest name, on
@@ -98,7 +100,7 @@ func suiteTimes(f junitFile) map[string]float64 {
 	return times
 }
 
-// testTime is what a build recorded of one test of a spec.
+// testTime is what a build recorded of one test of a spec or a Go package.
 type testTime struct {
 	seconds float64
 	skipped bool // on every case of its title
@@ -168,6 +170,7 @@ func readTimings(dir string) (timings, error) {
 	}
 	return timings{
 		goPackages: suiteTimes(files[goJUnit]),
+		goTests:    caseTimes(files[goJUnit]),
 		specs:      suiteTimes(files[e2eJUnit]),
 		specTests:  caseTimes(files[e2eJUnit]),
 		sqlite:     scenarioTimes(files[sqliteJUnit]),

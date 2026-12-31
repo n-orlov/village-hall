@@ -46,8 +46,8 @@ type shard struct {
 	ID      string   `json:"id"`
 	Kind    string   `json:"kind"`
 	Members []string `json:"members"`
-	// Tests and Rest are of a part of a split spec file: the titles it runs, or
-	// every one no other part lists.
+	// Tests and Rest are of a part of a split spec file or Go package: the tests
+	// it runs, or every one no other part lists.
 	Tests []string `json:"tests"`
 	Rest  bool     `json:"rest"`
 }

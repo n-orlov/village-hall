@@ -49,18 +49,23 @@ func TestCommittedPlanKeepsTheStoresApart(t *testing.T) {
 }
 
 // The committed plan holds each package of aloneMembers in a shard with nothing
-// else.
+// else, or each part of it in one.
 func TestCommittedPlanKeepsTheLongPackagesAlone(t *testing.T) {
 	p := readPlan(t, "../shards.json")
 	for _, name := range aloneMembers {
 		var holding [][]string
+		whole, shared := 0, false
 		for _, s := range p.Shards {
 			if s.Kind == kindGo && slices.Contains(s.Members, name) {
 				holding = append(holding, s.Members)
+				shared = shared || len(s.Members) != 1
+				if !s.Rest && len(s.Tests) == 0 {
+					whole++
+				}
 			}
 		}
-		if len(holding) != 1 || len(holding[0]) != 1 {
-			t.Errorf("%s is in the go shards %q, want one shard of its own", name, holding)
+		if len(holding) == 0 || shared || (whole != 0 && len(holding) != 1) {
+			t.Errorf("%s is in the go shards %q, want shards of its own", name, holding)
 		}
 	}
 }

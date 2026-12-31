@@ -194,6 +194,32 @@ func TestWhatAShardThatDidNotPassLacksIsExplainedByIt(t *testing.T) {
 	}
 }
 
+// Of a split package, the part that lists a test owns it and the rest part every
+// other one, so that a part that failed explains nothing of another's.
+func TestAPartOfAPackageExplainsItsOwnTestsAlone(t *testing.T) {
+	dir, _, inventory := fixtureRun(t)
+	split := strings.Replace(checkedPlan, `{"id": "go-01", "kind": "go", "members": ["./a"]}`,
+		`{"id": "go-01", "kind": "go", "members": ["./a"], "tests": ["TestA"]}, {"id": "go-03", "kind": "go", "members": ["./a"], "rest": true}`, 1)
+	plan := filepath.Join(t.TempDir(), "shards.json")
+	write(t, filepath.Dir(plan), "shards.json", split)
+	write(t, dir, "junit-go-01.xml", junit(suite("m/a", pass("TestA"), pass("TestA/sub"))))
+	green(t, dir, "go-03", []string{"a"}, suite("m/a", `<testcase name="TestSkipped"><skipped/></testcase>`))
+	out, code := checked(t, dir, plan, inventory)
+	wantLines(t, out, "the same tests as the commit: 0 missing, 0 doubled, 0 unexpected")
+	if code != 0 {
+		t.Errorf("exit %d for a whole split run, want 0", code)
+	}
+
+	write(t, dir, "junit-go-01.xml", junit(suite("m/a", fail("TestMain"))))
+	write(t, dir, "status-go-01.txt", "failed\n")
+	write(t, dir, "junit-go-03.xml", junit())
+	out, code = checked(t, dir, plan, inventory)
+	if code != 1 || !strings.Contains(out, "missing: go m/a: TestSkipped: 0 in the report, 1 expected (shard go-03 passed)") ||
+		!strings.Contains(out, "1 test(s) missing or unexpected in go-01, which did not pass") {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+}
+
 func TestAComparisonThatCannotBeMadeExitsTwo(t *testing.T) {
 	for name, spoil := range map[string]func(t *testing.T, dir, inventory string){
 		"no inventory": func(t *testing.T, _, inventory string) { write(t, inventory, "../inventory.json", "") },

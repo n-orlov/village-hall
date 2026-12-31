@@ -294,7 +294,7 @@ func TestSplitLeavesWholeWhatItCannotCut(t *testing.T) {
 		"no tests":      {name: "x", seconds: 500},
 		"one test":      {name: "x", seconds: 500, tests: two[:1]},
 	} {
-		if got := specParts(m); got != nil {
+		if got := splitParts(m); got != nil {
 			t.Errorf("%s: split into %+v", name, got)
 		}
 	}
@@ -370,4 +370,54 @@ func TestSelectWritesAPartsTitles(t *testing.T) {
 			t.Errorf("%s: got %v, want an error naming %q", name, err, c.want)
 		}
 	}
+}
+
+// goSplitPlan is the plan of a checkout whose package ./big ran 600 s, of
+// tests that took 1200 s side by side, with the pinned entries given.
+func goSplitPlan(t *testing.T, pinned string) Plan {
+	t.Helper()
+	repo, results := fixture(t)
+	writeFile(t, repo, "ci/shards.json", `{"shards": [], "pinned": [`+pinned+`]}`)
+	writeFile(t, results, goJUnit, junit([]timed{{"example.com/fix/big", 600}},
+		timed{"TestA", 400}, timed{"TestA/sub", 399}, timed{"TestB", 300}, timed{"TestC", 300}, timed{"TestD", 199},
+		timed{"TestE", 0}, timed{"TestF", 0}, timed{"TestG", 0}))
+	if err := run([]string{"-repo", repo, "-junit", results, "-build", "b"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return readPlan(t, filepath.Join(repo, "ci", "shards.json"))
+}
+
+// A Go package above the target is split by top-level test, its tests' times
+// scaled to the package's own; a test too quick to be timed weighs next to
+// nothing, not the mean of the others.
+func TestSplitCutsAPackageByTopLevelTest(t *testing.T) {
+	var parts []Shard
+	for _, s := range goSplitPlan(t, "").Shards {
+		if s.Kind == kindGo && slices.Contains(s.Members, "./big") {
+			parts = append(parts, s)
+		}
+	}
+	want := [][]string{{"TestA", "TestE", "TestF", "TestG"}, {"TestB"}, {"TestC"}, nil}
+	if len(parts) != len(want) {
+		t.Fatalf("%d parts, want %d: %+v", len(parts), len(want), parts)
+	}
+	var total float64
+	for i, s := range parts {
+		total += s.Seconds
+		if !slices.Equal(s.Tests, want[i]) || s.Rest != (want[i] == nil) {
+			t.Errorf("part %d runs %v, rest %v, want %v", i+1, s.Tests, s.Rest, want[i])
+		}
+		if s.Seconds > targetSeconds || s.Class != classLight || s.Workers != 0 || len(s.Members) != 1 {
+			t.Errorf("part %+v", s)
+		}
+	}
+	if total < 599 || total > 601 {
+		t.Errorf("the parts take %g s in all, want the package's 600", total)
+	}
+}
+
+// A pinned package stays whole: its limit is one of the package.
+func TestSplitLeavesAPinnedPackageWhole(t *testing.T) {
+	p := goSplitPlan(t, `{"member": "./big", "limit": "40s", "reason": "held to 40s"}`)
+	wantRows(t, p, kindGo, "light 600 ./big", "light 240 ./a,./b,./c,./d", "light 60 ./new")
 }

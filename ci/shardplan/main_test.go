@@ -273,7 +273,7 @@ func TestGoClassFollowsTheTestBinarysDependencies(t *testing.T) {
 		[]string{"pm/b", "a", "mm"}, []string{"pm/b.test", "D" + containerDependency + " [m/b.test]"},
 		[]string{"pm", "a", "mm"}, []string{"pm.test", "Dfmt"},
 	)
-	got, err := parseGoList(out, map[string]float64{"m/a": 3})
+	got, err := parseGoList(out, timings{goPackages: map[string]float64{"m/a": 3}})
 	want := []member{
 		{name: "./a", seconds: 3, group: classDocker},
 		{name: "./b", seconds: defaultSeconds, group: classDocker},
@@ -305,7 +305,7 @@ func TestGoClassFollowsTheBrowserMarker(t *testing.T) {
 			writeFile(t, repo, pkg+"/doc.go", "package "+pkg+"\n")
 		}
 	}
-	got, err := goMembers(repo, nil)
+	got, err := goMembers(repo, timings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestGoClassIsTheSameFromEveryMachine(t *testing.T) {
 		t.Setenv("GOOS", env[0])
 		t.Setenv("GOARCH", env[1])
 		t.Setenv("CGO_ENABLED", env[2])
-		got, err := goMembers(repo, nil)
+		got, err := goMembers(repo, timings{})
 		if err != nil {
 			t.Fatalf("%v: %v", env, err)
 		}
@@ -394,7 +394,7 @@ func TestGoMembersRefuseAPackageMissingFromABuild(t *testing.T) {
 		writeFile(t, repo, file, "package only\n")
 		for _, arch := range []string{"amd64", "arm64"} {
 			t.Setenv("GOARCH", arch)
-			if _, err := goMembers(repo, nil); err == nil || !strings.Contains(err.Error(), want) {
+			if _, err := goMembers(repo, timings{}); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s from %s: got %v, want an error with %q", file, arch, err, want)
 			}
 		}
@@ -461,7 +461,7 @@ func TestPlanReadsEveryGoFileByItsWholeName(t *testing.T) {
 // A test file go list names and that cannot be read ends the plan.
 func TestGoClassRefusesAnUnreadableTestFile(t *testing.T) {
 	out := listing([]string{"pm", "a", "mm", "d" + t.TempDir(), "fgone_test.go"})
-	if _, err := parseGoList(out, nil); err == nil || !strings.Contains(err.Error(), "gone_test.go") {
+	if _, err := parseGoList(out, timings{}); err == nil || !strings.Contains(err.Error(), "gone_test.go") {
 		t.Errorf("got %v, want an error naming the file", err)
 	}
 }

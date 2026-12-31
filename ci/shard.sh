@@ -19,7 +19,8 @@
 # second opinion.
 #
 # This runs every kind of the plan: go, features-sqlite, features-postgres and
-# e2e. An e2e shard runs its spec files, or its part of one, without the
+# e2e. A go shard runs every test of its packages but TestFeatures, or its part of
+# one package by test name. An e2e shard runs its spec files, or its part of one, without the
 # projects they depend on (--no-deps): worker-isolation is a shard of its own.
 # It exits 0 when the shard is green, 1 when it is not and 2 on a usage error,
 # an unknown id included. The results go to $BOARD_CI_OUT (ci-results when unset), a directory
@@ -99,7 +100,7 @@ class=$(printf '%s\n' "$shard" | sed -n 's/^class //p')
 members=$(printf '%s\n' "$shard" | sed -n 's/^member //p' | tr '\n' ' ')
 members=${members% }
 workers=$(printf '%s\n' "$shard" | sed -n 's/^workers //p')
-# Set for a part of a split spec file, empty for whole files.
+# Set for a part of a split spec file or Go package, empty for whole members.
 part=$(printf '%s\n' "$shard" | sed -n 's/^part //p')
 # The Vitest lane is one command of its own, not a shard of the plan.
 if [ "$id" = vitest ]; then
@@ -171,6 +172,34 @@ if [ -n "$only" ] && [ "$mode" != results ]; then
     [ "$kind" != e2e ] || part=yes
 fi
 
+# The tests of a go shard: every one but TestFeatures, whose scenarios are the
+# features shards'. Of a split package a part runs the tests it lists, and the
+# rest part every one that the package's other parts do not list. A listed name is
+# a whole one: a Go identifier, with nothing in it a pattern would read.
+go_run='' go_skip='^TestFeatures$'
+if [ "$kind" = go ] && [ -n "$part" ] && [ -z "$only" ]; then
+    listed=$(awk -v id="$id" -v package="$members" '
+        $1 == "\"id\":" { own = ($2 == "\"" id "\","); go = members = tests = held = 0; next }
+        $1 == "\"kind\":" { go = ($2 == "\"go\","); next }
+        $1 == "\"members\":" { members = 1; next }
+        $1 == "\"tests\":" && $2 == "[" { tests = 1; next }
+        $1 == "\"rest\":" && own && $2 ~ /^true/ { rest = 1 }
+        $1 ~ /^\]/ { members = tests = 0; next }
+        { split($0, q, "\"") }
+        members && go && q[2] == package { held = 1 }
+        tests && held { if (own) { mine = mine "|" q[2] } else { others = others "|" q[2] } }
+        END { print (rest ? "rest" others : "tests" mine) }
+    ' "$plan")
+    case "$listed" in
+        'rest|'*) go_skip="^(TestFeatures|${listed#*|})\$" ;;
+        'tests|'*) go_run="^(${listed#*|})\$" ;;
+        *)
+            echo "ci/shard.sh: shard $id is a part of $members, but $plan lists no test for it" >&2
+            exit 2
+            ;;
+    esac
+fi
+
 case "$class" in
     light) memory=2500m ;;
     docker) memory=3g ;;
@@ -206,7 +235,7 @@ from_sub() {
     esac
 }
 
-# part_command <function>: hands the command that writes a part's titles to it.
+# part_command <function>: hands the command that writes a spec part's titles to it.
 part_command() {
     "$1" go run ./ci/shardplan -select "$id" -list "$outdir/playwright-$id/part.json"
 }
@@ -225,8 +254,7 @@ test_command() {
     action=$1
     case "$kind" in
         go)
-            # Every test of the packages but TestFeatures, whose scenarios are the
-            # features shards'. shellcheck: the flags are a space-separated list.
+            # The flags are a space-separated list.
             # shellcheck disable=SC2086
             if [ -n "$only" ]; then
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --raw-command \
@@ -235,7 +263,7 @@ test_command() {
                     $go_extra_flags
             else
                 set -- go run "$gotestsum_pkg" --format testname --junitfile "$outdir/junit-$id.xml" --packages "$members" \
-                    -- -p=2 -count=1 -skip '^TestFeatures$' "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
+                    -- -p=2 -count=1 ${go_run:+-run "$go_run"} -skip "$go_skip" "-timeout=$unit_test_timeout" "-covermode=$covermode" -cover -coverpkg=./... \
                     $go_extra_flags -args "-test.gocoverdir=$outdir/covdata-$id"
             fi
             ;;
@@ -294,7 +322,7 @@ if [ "$mode" != inside ]; then
     if [ "$mode" = dry ]; then
         echo "BOARD_CI_CPUS=$cpus BOARD_CI_MEMORY=$memory ci/run.sh ci/shard.sh --inside ${only:+--only $only }$id"
         outdir=$out
-        [ -z "$part" ] || [ -n "$only" ] || part_command show
+        [ "$kind" != e2e ] || [ -z "$part" ] || [ -n "$only" ] || part_command show
         test_command show
         exit 0
     fi

@@ -44,6 +44,25 @@ func shardFixture(t *testing.T) string {
 	return dir
 }
 
+// addShards puts shards at the end of a fixture's plan.
+func addShards(t *testing.T, dir string, shards ...planShard) {
+	t.Helper()
+	path := filepath.Join(dir, "ci", "shards.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan shardPlan
+	if err := json.Unmarshal(data, &plan); err != nil {
+		t.Fatal(err)
+	}
+	plan.Shards = append(plan.Shards, shards...)
+	if data, err = json.MarshalIndent(plan, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	writeShardFile(t, path, string(data), 0o644)
+}
+
 func writeShardFile(t *testing.T, path, body string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -121,6 +140,88 @@ func TestShardDryRun(t *testing.T) {
 		if want := tc.limits + tc.id + "\n" + tc.tests + "\n"; status != 0 || out != want {
 			t.Errorf("dry run of %s %v: exit %d, printed\n%s\nwant\n%s", tc.id, tc.env, status, out, want)
 		}
+	}
+}
+
+// A part of a split Go package runs the tests it lists by their whole names, and
+// the rest part all but the ones the package's other parts list, so that each
+// test, one added later too, runs in one part. Neither runs TestFeatures.
+func TestShardDryRunGoPart(t *testing.T) {
+	dir := shardFixture(t)
+	part := func(id string, tests ...string) planShard {
+		return planShard{ID: id, Kind: "go", Class: "docker", Members: []string{"./ci/c"}, Tests: tests, Rest: tests == nil}
+	}
+	addShards(t, dir,
+		part("go-02", "TestOne", "TestTwo"), part("go-03"), part("go-04", "TestThree"),
+		planShard{ID: "go-05", Kind: "go", Class: "docker", Members: []string{"./ci/other"}, Tests: []string{"TestOther"}},
+		planShard{ID: "go-06", Kind: "go", Class: "docker", Members: []string{"./ci/alone"}, Rest: true},
+	)
+	for id, want := range map[string]string{
+		"go-02": "-run '^(TestOne|TestTwo)$' -skip '^TestFeatures$'",
+		"go-03": "-skip '^(TestFeatures|TestOne|TestTwo|TestThree)$'",
+		"go-04": "-run '^(TestThree)$' -skip '^TestFeatures$'",
+	} {
+		out, status := runShard(t, dir, cpuStubs(t, 8), nil, "--dry-run", id)
+		want = "BOARD_CI_CPUS=4 BOARD_CI_MEMORY=3g ci/run.sh ci/shard.sh --inside " + id + "\n" +
+			"go run gotest.tools/gotestsum@v1.13.0 --format testname --junitfile ci-results/junit-" + id + ".xml --packages ./ci/c" +
+			" -- -p=2 -count=1 " + want + " -timeout=25m -covermode=set -cover -coverpkg=./... -args -test.gocoverdir=ci-results/covdata-" + id + "\n"
+		if status != 0 || out != want {
+			t.Errorf("dry run of %s: exit %d, printed\n%s\nwant\n%s", id, status, out, want)
+		}
+	}
+	// A second opinion runs its own selection, whatever part it is of.
+	writeShardFile(t, filepath.Join(dir, "sel"), "m/c\t^TestOne$\n", 0o644)
+	if out, status := runShard(t, dir, cpuStubs(t, 8), nil, "--dry-run", "--only", "sel", "go-02"); status != 0 ||
+		!strings.Contains(out, " -skip '^TestFeatures$' ") || strings.Contains(out, "TestTwo") {
+		t.Errorf("dry run of go-02 --only: exit %d, printed\n%s", status, out)
+	}
+	if out, status := runShard(t, dir, cpuStubs(t, 8), nil, "--dry-run", "go-06"); status != 2 || out != "" {
+		t.Errorf("a rest part with no other part: exit %d, printed %q; want 2", status, out)
+	}
+}
+
+// The two patterns, as `go test` reads them, run each test of a package once.
+func TestGoPartPatternsRunEachTestOnce(t *testing.T) {
+	dir := shardFixture(t)
+	addShards(t, dir,
+		planShard{ID: "go-02", Kind: "go", Class: "light", Members: []string{"./p"}, Tests: []string{"TestA", "TestC"}},
+		planShard{ID: "go-03", Kind: "go", Class: "light", Members: []string{"./p"}, Rest: true},
+	)
+	writeShardFile(t, filepath.Join(dir, "go.mod"), "module m\n\ngo 1.26\n", 0o644)
+	writeShardFile(t, filepath.Join(dir, "p", "p_test.go"), `package p
+
+import "testing"
+
+func TestA(t *testing.T)        { t.Run("TestB", func(*testing.T) {}) }
+func TestAdded(*testing.T)      {}
+func TestB(t *testing.T)        { t.Run("TestA", func(*testing.T) {}) }
+func TestC(*testing.T)          {}
+func TestFeatures(*testing.T)   {}
+func TestFeaturesOne(*testing.T) {}
+`, 0o644)
+	flags := regexp.MustCompile(`-count=1 ((?:-run '[^']*' )?-skip '[^']*') `)
+	ran := map[string][]string{}
+	for _, id := range []string{"go-02", "go-03"} {
+		out, _ := runShard(t, dir, "", nil, "--dry-run", id)
+		m := flags.FindStringSubmatch(out)
+		if m == nil {
+			t.Fatalf("%s: no -skip in %s", id, out)
+		}
+		cmd := exec.Command("sh", "-c", "go test -v "+m[1]+" ./p")
+		cmd.Dir = dir
+		got, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", id, err, got)
+		}
+		for _, line := range regexp.MustCompile(`(?m)^--- PASS: (\S+)`).FindAllStringSubmatch(string(got), -1) {
+			ran[id] = append(ran[id], line[1])
+		}
+	}
+	if want := []string{"TestA", "TestC"}; !slices.Equal(ran["go-02"], want) {
+		t.Errorf("the part that lists tests ran %v, want %v", ran["go-02"], want)
+	}
+	if want := []string{"TestAdded", "TestB", "TestFeaturesOne"}; !slices.Equal(ran["go-03"], want) {
+		t.Errorf("the rest part ran %v, want %v", ran["go-03"], want)
 	}
 }
 

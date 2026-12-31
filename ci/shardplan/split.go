@@ -8,12 +8,15 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 )
 
-// A spec file above the target is cut into parts by test title. Each part but
-// one lists the titles it runs (Shard.Tests); the last, the rest part
-// (Shard.Rest), runs every test of the file that no other part lists. So a test
-// added or renamed after the plan was cut still runs, in the rest part, once.
+// A spec file above the target is cut into parts by test title, and a Go package
+// above it by top-level test function. Each part but one lists the tests it runs
+// (Shard.Tests); the last, the rest part (Shard.Rest), runs every test of the
+// file or package that no other part lists. So a test added or renamed after the
+// plan was cut still runs, in the rest part, once. ci/shard.sh reads a Go part's
+// tests from the plan itself; a spec's go through -select.
 
 // A partSelection is what e2e/part-reporter.ts reads to run one part: the tests
 // of the titles, or with Rest every test of the file but those. A title is a
@@ -25,10 +28,12 @@ type partSelection struct {
 	Rest  bool     `json:"rest"`
 }
 
-// specParts is the parts of a spec above the target, or nil when it stays
-// whole. The tests' weights are scaled to the file's time, which also holds the
-// hooks that no test's time does. The part with the least time takes the rest.
-func specParts(m member) []bin {
+// splitParts is the parts of a member above the target, or nil when it stays
+// whole. The tests' weights are scaled to the member's time, which also holds a
+// spec's hooks, that no test's time does, and is less than the sum of a Go
+// package's tests that run side by side. The part with the least time takes the
+// rest.
+func splitParts(m member) []bin {
 	if m.seconds <= targetSeconds || len(m.tests) < 2 {
 		return nil
 	}
@@ -45,7 +50,7 @@ func specParts(m member) []bin {
 	return parts
 }
 
-// weighted is a copy of the recorded tests of a spec with the weight each is
+// weighted is a copy of the recorded tests of a member with the weight each is
 // packed by. That is its recorded time, when that is above zero. A skipped test
 // without one weighs nothing. Any other test without one (the build gives no
 // time, or zero) weighs the mean of those with one, or defaultSeconds when no
@@ -107,8 +112,8 @@ func scaled(tests []member, factor float64) []member {
 	return out
 }
 
-// asParts turns bins of test titles into the parts of spec.
-func asParts(parts []bin, spec string) {
+// asParts turns bins of tests into the parts of the member they are of.
+func asParts(parts []bin, of string) {
 	rest := 0
 	for i, p := range parts {
 		if p.seconds <= parts[rest].seconds {
@@ -118,7 +123,7 @@ func asParts(parts []bin, spec string) {
 	for i := range parts {
 		titles := parts[i].members
 		slices.Sort(titles)
-		parts[i].members = []string{spec}
+		parts[i].members = []string{of}
 		if i == rest {
 			parts[i].rest = true
 		} else {
@@ -135,6 +140,32 @@ func testsOf(times map[string]testTime) []member {
 	}
 	slices.SortFunc(list, func(a, b member) int { return cmp.Compare(a.name, b.name) })
 	return list
+}
+
+// goTestSeconds is the time of a Go test recorded with none: `go test` reports
+// hundredths of a second, so it ran in less than half of one.
+const goTestSeconds = 0.005
+
+// goTestsOf is a package's recorded top-level tests, in the order of their
+// names. A subtest runs with its top-level test, whose time holds its own.
+func goTestsOf(times map[string]testTime) []member {
+	tests := slices.DeleteFunc(testsOf(times), func(t member) bool { return strings.Contains(t.name, "/") })
+	for i := range tests {
+		if !tests[i].skipped {
+			tests[i].seconds = max(tests[i].seconds, goTestSeconds)
+		}
+	}
+	return tests
+}
+
+// keepWhole leaves a pinned Go package unsplit: its limit is one of the whole
+// package (ci/pkgtime reads one testsuite of it).
+func keepWhole(packages []member, pinned []Pin) {
+	for i, p := range packages {
+		if slices.ContainsFunc(pinned, func(pin Pin) bool { return pin.Member == p.name }) {
+			packages[i].tests = nil
+		}
+	}
 }
 
 // selection is the part of a split spec that the shard id runs, or nil for a

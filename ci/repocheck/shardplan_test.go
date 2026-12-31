@@ -40,7 +40,7 @@ type planShard struct {
 	Seconds float64  `json:"seconds"`
 	Workers int      `json:"workers"`
 	Members []string `json:"members"`
-	// Of a part of a split spec: the titles it runs, or the rest of the file.
+	// Of a part of a split spec or Go package: the tests it runs, or the rest.
 	Tests []string `json:"tests"`
 	Rest  bool     `json:"rest"`
 }
@@ -62,8 +62,8 @@ type planTree struct {
 const pinnedMax = 10
 
 // planProblems: each member of the checkout is in exactly one shard of each
-// kind that runs it (a spec file split by test: in the parts of one split,
-// splitProblems), no shard lists anything else, a shard that runs a browser is
+// kind that runs it (a spec file or Go package split by test: in the parts of
+// one split, splitProblems), no shard lists anything else, a shard that runs a browser is
 // of the docker class, and the pinned list is in order (pinProblems).
 func planProblems(p shardPlan, tree planTree) []string {
 	kinds := []struct {
@@ -80,11 +80,11 @@ func planProblems(p shardPlan, tree planTree) []string {
 	for _, k := range kinds {
 		listed[k.name] = map[string]int{}
 	}
-	parts := map[string][]planShard{} // the parts of a split spec, by member
+	parts := map[string][]planShard{} // the parts of a split member, by member
 	for _, s := range p.Shards {
 		if s.Rest || len(s.Tests) != 0 {
-			if s.Kind != "e2e" || len(s.Members) != 1 {
-				problems = append(problems, fmt.Sprintf("shard %s runs part of a file, which only an e2e shard of one spec file does", s.ID))
+			if (s.Kind != "e2e" && s.Kind != "go") || len(s.Members) != 1 {
+				problems = append(problems, fmt.Sprintf("shard %s runs part of a member, which only a shard of one spec file or one Go package does", s.ID))
 			} else {
 				parts[s.Members[0]] = append(parts[s.Members[0]], s)
 			}
@@ -105,7 +105,7 @@ func planProblems(p shardPlan, tree planTree) []string {
 			switch n := listed[k.name][m]; {
 			case n == 0:
 				problems = append(problems, fmt.Sprintf("%s is in no %s shard", m, k.name))
-			case n > 1 && (k.name != "e2e" || len(parts[m]) != n):
+			case n > 1 && len(parts[m]) != n:
 				problems = append(problems, fmt.Sprintf("%s is %d times in the %s shards", m, n, k.name))
 			}
 		}
@@ -115,15 +115,18 @@ func planProblems(p shardPlan, tree planTree) []string {
 			}
 		}
 	}
-	for _, spec := range slices.Sorted(maps.Keys(parts)) {
-		problems = append(problems, splitProblems(spec, parts[spec])...)
+	for _, m := range slices.Sorted(maps.Keys(parts)) {
+		problems = append(problems, splitProblems(m, parts[m])...)
+		if strings.HasPrefix(m, "./") && slices.ContainsFunc(p.Pinned, func(pin planPin) bool { return pin.Member == m }) {
+			problems = append(problems, m+" is split, and its pinned limit is one of the whole package")
+		}
 	}
 	return append(problems, pinProblems(p.Pinned, tree)...)
 }
 
-// splitProblems: the parts of a split spec run each of its tests once. Exactly
-// one part runs the rest of the file, so a test no part lists still runs; each
-// other part lists titles, and no title is listed twice. A title is a whole one
+// splitProblems: the parts of a split spec or Go package run each of its tests
+// once. Exactly one part runs the rest, so a test no part lists still runs; each
+// other part lists tests, and none is listed twice. A spec's title is a whole one
 // (e2e/part-reporter.ts), so a test may be named like another part's describe.
 func splitProblems(spec string, parts []planShard) []string {
 	var problems, titles []string
@@ -528,8 +531,39 @@ func TestShardPlanCheckCountsASplitSpecByPart(t *testing.T) {
 		`e2e/one.spec.ts: the test "d › a" is in two parts`)
 	wantProblems(t, "a test named like a describe", planProblems(split(a, planShard{Tests: []string{"d"}}, rest), tree))
 
-	p, _ := planFixture()
-	p.Shards[0].Rest = true
-	wantProblems(t, "a part of a package", planProblems(p, tree),
-		"shard go-01 runs part of a file, which only an e2e shard of one spec file does")
+	for i, id := range []string{"go-01", "features-sqlite-01"} {
+		p, _ := planFixture()
+		p.Shards[i].Rest = true
+		if id == "features-sqlite-01" {
+			p.Shards[i].Members, tree.features = tree.features[:1], tree.features[:1]
+			p.Shards[2].Members = tree.features
+		}
+		wantProblems(t, "a part of what is not split", planProblems(p, tree),
+			"shard "+id+" runs part of a member, which only a shard of one spec file or one Go package does")
+	}
+}
+
+func TestShardPlanCheckCountsASplitPackageByPart(t *testing.T) {
+	_, tree := planFixture()
+	split := func(parts ...planShard) shardPlan {
+		p, _ := planFixture()
+		p.Shards[0].Members = []string{".", "./features"}
+		for i, part := range parts {
+			part.ID, part.Kind, part.Members = fmt.Sprintf("go-%02d", i+2), "go", []string{"./a"}
+			p.Shards = append(p.Shards, part)
+		}
+		return p
+	}
+	a, b, rest := planShard{Tests: []string{"TestA"}}, planShard{Tests: []string{"TestB"}}, planShard{Rest: true}
+	wantProblems(t, "a whole split", planProblems(split(a, b, rest), tree))
+	wantProblems(t, "no rest part", planProblems(split(a, b), tree),
+		"./a is split with 0 parts that take the rest, want one")
+	wantProblems(t, "a whole run beside the parts", planProblems(split(a, rest, planShard{}), tree),
+		"./a is 3 times in the go shards")
+	wantProblems(t, "a doubled test", planProblems(split(a, a, rest), tree),
+		`./a: the test "TestA" is in two parts`)
+	pinned := split(a, rest)
+	pinned.Pinned = []planPin{{"./a", "40s", "its wall time is held to 40s"}}
+	wantProblems(t, "a split package with a limit", planProblems(pinned, tree),
+		"./a is split, and its pinned limit is one of the whole package")
 }

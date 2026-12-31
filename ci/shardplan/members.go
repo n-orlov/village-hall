@@ -24,7 +24,7 @@ type member struct {
 	// group is what it may share a shard with: the class of a Go package, the
 	// Playwright project of a spec.
 	group string
-	// tests are the recorded tests of a spec that may be split.
+	// tests are the recorded tests of a spec or a Go package that may be split.
 	tests []member
 	// skipped is of a recorded test that did not run.
 	skipped bool
@@ -120,14 +120,14 @@ func (b goBuild) list(repo string) (string, error) {
 // plans. A package is of the docker class when, in one of the builds, its test
 // binary depends on testcontainers or one of its test files declares a browser:
 // the plan is one for all nodes, and a shard may run on any of them.
-func goMembers(repo string, times map[string]float64) ([]member, error) {
+func goMembers(repo string, t timings) ([]member, error) {
 	lists := make([][]member, len(goBuilds))
 	for i, b := range goBuilds {
 		out, err := b.list(repo)
 		if err != nil {
 			return nil, err
 		}
-		if lists[i], err = parseGoList(out, times); err != nil {
+		if lists[i], err = parseGoList(out, t); err != nil {
 			return nil, err
 		}
 	}
@@ -190,7 +190,7 @@ func (p listed) containers() bool {
 // parseGoList reads the output of one build's `go list -test`. A test binary
 // is the listed "<package>.test" that the checkout's pattern did not match: a
 // directory may be called that too, and is then a package like any other.
-func parseGoList(out string, times map[string]float64) ([]member, error) {
+func parseGoList(out string, t timings) ([]member, error) {
 	var packages []listed
 	docker := map[string]bool{}
 	for _, record := range strings.Split(out, recordEnd) {
@@ -209,8 +209,13 @@ func parseGoList(out string, times map[string]float64) ([]member, error) {
 			return nil, err
 		}
 		path := p.value(fieldPath)
-		seconds, ok := times[path]
-		list = append(list, member{name: relativePackage(path, p.value(fieldModule)), seconds: recorded(seconds, ok), group: class(docker[path] || browser)})
+		seconds, ok := t.goPackages[path]
+		list = append(list, member{
+			name:    relativePackage(path, p.value(fieldModule)),
+			seconds: recorded(seconds, ok),
+			group:   class(docker[path] || browser),
+			tests:   goTestsOf(t.goTests[path]),
+		})
 	}
 	return list, nil
 }
@@ -379,7 +384,7 @@ func globFiles(repo, pattern string) ([]string, error) {
 }
 
 func readMembers(repo string, t timings) (m members, err error) {
-	if m.goPackages, err = goMembers(repo, t.goPackages); err != nil {
+	if m.goPackages, err = goMembers(repo, t); err != nil {
 		return m, err
 	}
 	if m.sqlite, m.postgres, err = featureMembers(repo, t); err != nil {

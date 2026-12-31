@@ -167,8 +167,8 @@ one (below). The pipeline starts one unit to each ("The map"). Each shard has:
 - `seconds`: the members' recorded time;
 - `workers`: of an `e2e` shard, its Playwright worker count: 1, but 2 for the
   shard of `worker-isolation.spec.ts`;
-- `tests` or `rest`: of a part of a split spec file (below): the test titles the
-  part runs, or `true` for the part that runs the rest of the file.
+- `tests` or `rest`: of a part of a split spec file or Go package (below): the
+  tests the part runs, or `true` for the part that runs the rest of them.
 
 The plan also has a list, `pinned`, of the members that run on amd64 only,
 because their subject is a real-time limit that a phone cannot keep steady.
@@ -204,10 +204,10 @@ The planner plans what the checkout holds: every package `go list ./...` names,
 every `features/*.feature` once for each database leg, and every
 `e2e/*.spec.ts`. A member the build has no time for gets 60 seconds and is in a
 shard all the same. Shards are cut to 240 recorded seconds, longest member first;
-a member above that is a shard alone, except a spec file, which is split (below).
-`./ci/repocheck` is a shard alone whatever it records (`aloneMembers` in
-`ci/shardplan`): its tests start containers and whole shard runs, and a phone
-takes many times the recorded seconds for it.
+a member above that is split when it is a spec file or a Go package (below), and is
+else a shard alone. `./ci/repocheck` shares no shard with another package whatever
+it records (`aloneMembers` in `ci/shardplan`): its tests start containers and
+whole shard runs, and a phone takes many times the recorded seconds for it.
 A feature file's time on a leg is the sum
 over its scenarios of the mean time of the scenario's name there. Packages of the
 two classes are not mixed, and neither are specs of different Playwright projects
@@ -285,6 +285,21 @@ of a test `Checkout` also takes every test of a describe `Checkout`.
 `TestSplitSpecRunsEachTestInOnePart` in `ci/repocheck` cuts a spec into parts and
 runs them with Playwright.
 
+### Split Go packages
+
+A Go package whose recorded time is above 240 seconds is cut the same way, by
+top-level test function: each part is a `go` shard with that package as its one
+member, and lists its tests by name or takes the rest. A subtest runs with its
+top-level test. The tests' times are scaled to the package's own, which is less
+than their sum when they run side by side, and a test `go test` reports with no
+time was too quick to be timed and weighs next to nothing. A package with an entry
+in `pinned` is never split: its limit is one of the whole package.
+
+`ci/shard.sh <id>` reads the names from the plan: a part that lists tests runs
+them with `-run`, and the rest part runs the package with the names of its other
+parts in `-skip`, so a test added after the plan was cut runs once, in the rest
+part. `ci/repocheck` holds each split package to the rules of a split file.
+
 ## Running one shard: `ci/shard.sh`
 
     ci/shard.sh <id>              # e.g. ci/shard.sh go-01 or e2e-02
@@ -297,7 +312,7 @@ One command runs one shard of the plan under `ci/run.sh`, on an amd64 or arm64
 node and on a workstation alike (which needs `board-ci:local`, built with
 `docker build -t board-ci:local -f ci/Dockerfile ci`). It runs every kind of the
 plan; the pipeline runs every shard and the Vitest lane with it. A `go` shard runs every test of its
-packages but `TestFeatures`; a features shard runs `TestFeatures` over its files
+packages, or of its part of one, but `TestFeatures`; a features shard runs `TestFeatures` over its files
 on its leg. An `e2e` shard runs `npm ci` in `e2e/` and then Playwright over its
 spec files, or its part of one, with `--no-deps`, so the `worker-isolation`
 project the others depend on runs only in its own shard. It uses the plan's

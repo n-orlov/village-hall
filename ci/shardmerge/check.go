@@ -209,9 +209,10 @@ func owners(shards []shard, inv inventory, k testKey) []string {
 		if k.group != inv.Module {
 			member = "./" + strings.TrimPrefix(k.group, inv.Module+"/")
 		}
-		return holding(shards, kindGo, member)
+		top, _, _ := strings.Cut(k.name, "/") // a subtest runs with it
+		return partOwners(shards, kindGo, member, func(test string) bool { return test == top })
 	case setPlaywright:
-		return specOwners(shards, k)
+		return partOwners(shards, kindE2E, "e2e/"+k.group, func(id string) bool { return reportedName(id) == k.name })
 	}
 	var ids []string
 	for file, f := range inv.Scenarios[k.set] {
@@ -233,16 +234,16 @@ func holding(shards []shard, kind, member string) []string {
 	return ids
 }
 
-// specOwners: of a split spec, the part that lists the test, else the parts
-// that list none, which run the rest.
-func specOwners(shards []shard, k testKey) []string {
+// partOwners: of a split member, the part that lists the test, else the parts
+// that list none, which run the rest; of a whole one, the shard that holds it.
+func partOwners(shards []shard, kind, member string, lists func(test string) bool) []string {
 	var listed, rest []string
 	for _, s := range shards {
-		if s.Kind != kindE2E || !slices.Contains(s.Members, "e2e/"+k.group) {
+		if s.Kind != kind || !slices.Contains(s.Members, member) {
 			continue
 		}
 		switch {
-		case slices.ContainsFunc(s.Tests, func(id string) bool { return reportedName(id) == k.name }):
+		case slices.ContainsFunc(s.Tests, lists):
 			listed = append(listed, s.ID)
 		case len(s.Tests) == 0:
 			rest = append(rest, s.ID)

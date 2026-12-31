@@ -52,15 +52,16 @@ type Shard struct {
 	// Workers is the Playwright worker count of an e2e shard.
 	Workers int      `json:"workers,omitempty"`
 	Members []string `json:"members"`
-	// A part of a split spec has one of the two: the titles it runs, or Rest,
-	// every test of the file the other parts do not list.
+	// A part of a split spec or Go package has one of the two: the tests it runs,
+	// or Rest, every test of the member the other parts do not list.
 	Tests []string `json:"tests,omitempty"`
 	Rest  bool     `json:"rest,omitempty"`
 }
 
 // aloneMembers share their shard with no other member, whatever they record:
 // their time on a slow node is far above what the plan records for them, so a
-// neighbour would take them near the shard's bound.
+// neighbour would take them near the shard's bound. Each part of one that is
+// split is a shard of its own too.
 var aloneMembers = []string{
 	// Its tests start containers and whole shard runs.
 	"./ci/repocheck",
@@ -71,19 +72,19 @@ type bin struct {
 	members []string
 	// alone takes no further member.
 	alone bool
-	// Of a part of a split spec.
+	// Of a part of a split member.
 	tests []string
 	rest  bool
 }
 
-// bins packs the members, and cuts a spec that is above the target into its
-// parts.
+// bins packs the members, and cuts a spec or a Go package that is above the
+// target into its parts.
 func bins(list []member) []bin {
 	var out []bin
 	for _, b := range pack(list) {
 		if len(b.members) == 1 {
 			i := slices.IndexFunc(list, func(m member) bool { return m.name == b.members[0] })
-			if parts := specParts(list[i]); parts != nil {
+			if parts := splitParts(list[i]); parts != nil {
 				out = append(out, parts...)
 				continue
 			}
