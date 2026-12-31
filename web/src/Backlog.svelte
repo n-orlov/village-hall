@@ -5,6 +5,7 @@
   import { BACKLOG_VIEW, backlogFiltered, backlogTagChoices, backlogViewHash, openBacklog, queryOfHash, viewFromQuery, viewToQuery, withoutTask, type BacklogViewState } from './lib/backlogView';
   import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
+  import { BacklogCollapse } from './lib/backlogCollapse';
   import { keyAction, keyTarget, moveControls, refocusAfterAnswer, type MoveAction, type MoveBody } from './lib/backlogOrder';
   import { DragController, type Box, type DragView, type Geometry } from './lib/backlogDrag';
   import { copyText } from './lib/clipboard';
@@ -12,6 +13,7 @@
   import { TaskDialogHost, taskFromQuery } from './lib/taskDialogHost';
   import BulkBar from './BulkBar.svelte';
   import Dialog from './Dialog.svelte';
+  import Icon from './Icon.svelte';
   import SelectBox from './SelectBox.svelte';
   import TagChips from './TagChips.svelte';
   import TaskPreview from './TaskPreview.svelte';
@@ -50,7 +52,7 @@
   import { currentBrowser } from './lib/session';
   import { showsSkeleton, TasksApi } from './lib/tasks';
   import { taskHref } from './lib/taskPage';
-  import { clearViewQuery, currentViewEnv, openView, saveViewQuery } from './lib/viewState';
+  import { clearViewQuery, currentViewEnv, openView, pageStorage, saveViewQuery } from './lib/viewState';
 
   // The shell hands every view `csrf` and `param`; the Backlog only reads.
   let { csrf }: { csrf?: string; param?: string } = $props();
@@ -86,6 +88,13 @@
   let tagChoices: TagChoice[] = $state([]);
   const groups = $derived(groupByInitiative(view.tasks));
   const empty = $derived(!view.loading && view.error === undefined && groups.length === 0);
+
+  // The collapsed groups (lib/backlogCollapse.ts), loaded before the first draw and saved at each change. A collapsed group
+  // draws its header only; its tasks stay in `groups`, so the counts, the ticks and the bulk actions still cover them.
+  const collapse = new BacklogCollapse(pageStorage(), (slugs) => (collapsed = slugs));
+  let collapsed: ReadonlySet<string> = $state.raw(collapse.collapsed);
+  const CHEVRON_DOWN = 'M6 9l6 6 6-6';
+  const CHEVRON_RIGHT = 'M9 18l6-6-6-6';
 
   $effect(() => {
     // The tags the tiles carry join the choices; reading `tagChoices` untracked keeps the effect off its own write.
@@ -419,78 +428,90 @@
       {#each groups as group (group.initiative)}
         {@const refs = refsOf(group)}
         {@const all = groupState(refs, (ref) => $selection.has(ref))}
+        {@const folded = collapsed.has(group.initiative)}
         <section aria-labelledby="backlog-group-{group.initiative}" data-testid="backlog-group" data-initiative={group.initiative}>
           <div class="mb-2 flex items-center gap-1">
+            <!-- size-11, not min-h-11: the toggle keeps 44 px in the compact density too. -->
+            <button
+              type="button"
+              class="inline-flex size-11 shrink-0 items-center justify-center rounded-md text-text-muted"
+              aria-label="Tasks in {group.initiative}"
+              aria-expanded={!folded}
+              data-testid="backlog-group-toggle"
+              onclick={() => collapse.toggle(group.initiative)}><Icon d={folded ? CHEVRON_RIGHT : CHEVRON_DOWN} class="size-5" /></button
+            >
             <SelectBox label={groupLabel(group.initiative)} checked={all === 'all'} mixed={all === 'some'} ariaChecked={groupAria(all)} disabled={bulkOff || $runner.running} testid="select-group" onpick={() => pickGroup(selection, refs)} />
             <h3 id="backlog-group-{group.initiative}" class="flex min-w-0 flex-wrap items-center gap-x-2 text-lg font-semibold">
               <a class="inline-flex min-h-11 min-w-11 max-w-full items-center text-accent wrap-anywhere hover:underline" href="#/i/{group.initiative}" data-testid="backlog-group-link">{group.initiative}</a>
               <span class="text-sm font-medium text-text-muted" data-testid="backlog-group-count">{group.tasks.length}</span>
             </h3>
           </div>
-          <ul class="relative grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
-            {#each group.tasks as task, index (task.id)}
-              {@const chip = chipOf(task)}
-              {@const hint = tileHint(task.description)}
-              {@const controls = moveControls(index, group.tasks.length)}
-              <li class="min-w-0 rounded-md border bg-surface-raised p-4 {drag?.ref === task.ref ? 'border-dashed border-accent shadow-lg' : 'border-border'}" data-testid="backlog-tile" data-ref={task.ref} data-dragging={drag?.ref === task.ref ? 'true' : undefined}>
-                <div class="flex items-start gap-1">
-                  <SelectBox label={tileLabel(task.title)} checked={$selection.has(task.ref)} disabled={bulkOff} testid="select-tile" onpick={(shift) => pickTile(selection, refs, task.ref, shift)} />
-                  <button type="button" class="min-h-11 min-w-0 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
-                </div>
-                {#if $selection.reason(task.ref) !== undefined}
-                  <p role="alert" class="mt-1 rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(task.ref)}</p>
-                {/if}
-                {#if chip !== undefined}
-                  <span class="mt-1 inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(chipTone(chip))}" data-testid="backlog-tile-chip" data-chip={chip}>{chip}</span>
-                {/if}
-                {#if hint !== ''}
-                  <p class="mt-1 text-sm text-text-muted wrap-anywhere" data-testid="backlog-tile-hint">{hint}</p>
-                {/if}
-                {#if task.tags.length > 0}
-                  <div class="mt-2" data-testid="backlog-tile-tags"><TagChips marks={ownMarks(task.tag_marks)} ref={task.ref} /></div>
-                {/if}
-                <div class="mt-1 flex flex-wrap items-center gap-x-4">
-                  <a class="inline-flex min-h-11 min-w-11 items-center font-mono text-sm text-accent hover:underline" href={taskHref(task.ref)} data-testid="backlog-tile-ref">{task.ref}</a>
-                  <time class="text-sm text-text-muted" datetime={task.created_at} title={absoluteTime(task.created_at)} data-testid="backlog-tile-age">{relativeTime(task.created_at, new Date())}</time>
-                  <button type="button" class="min-h-11 rounded-md border border-border px-3 text-sm font-medium text-text" data-testid="backlog-tile-copy" onclick={() => copyStart(task)}>Copy vh start</button>
-                </div>
-                {#if task.kind === 'work'}
-                  <div class="mt-1 flex flex-wrap items-center gap-2" role="group" aria-label="Order of {task.title}" data-testid="backlog-tile-order">
-                    <button
-                      type="button"
-                      class="inline-flex min-h-11 min-w-11 touch-none items-center justify-center rounded-md border border-border px-3 text-lg leading-none text-text-muted"
-                      aria-label="Reorder {task.title}"
-                      aria-keyshortcuts="ArrowUp ArrowDown Home End"
-                      data-testid="backlog-tile-handle"
-                      onkeydown={(e) => handleKey(e, task.ref, index, group.tasks.length)}
-                      onpointerdown={(e) => pressHandle(e, task, index)}
-                      onpointermove={moveHandle}
-                      onpointerup={releaseHandle}
-                      onpointercancel={() => dragger.cancel()}
-                      onlostpointercapture={() => dragger.cancel()}><span aria-hidden="true">⠿</span></button
-                    >
-                    {#each MOVE_BUTTONS as button (button.action)}
+          {#if !folded}
+            <ul class="relative grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" data-testid="backlog-tiles">
+              {#each group.tasks as task, index (task.id)}
+                {@const chip = chipOf(task)}
+                {@const hint = tileHint(task.description)}
+                {@const controls = moveControls(index, group.tasks.length)}
+                <li class="min-w-0 rounded-md border bg-surface-raised p-4 {drag?.ref === task.ref ? 'border-dashed border-accent shadow-lg' : 'border-border'}" data-testid="backlog-tile" data-ref={task.ref} data-dragging={drag?.ref === task.ref ? 'true' : undefined}>
+                  <div class="flex items-start gap-1">
+                    <SelectBox label={tileLabel(task.title)} checked={$selection.has(task.ref)} disabled={bulkOff} testid="select-tile" onpick={(shift) => pickTile(selection, refs, task.ref, shift)} />
+                    <button type="button" class="min-h-11 min-w-0 max-w-full text-left font-medium text-accent wrap-anywhere hover:underline" data-testid="backlog-tile-title" onclick={() => dialog.open(task.ref)}>{task.title}</button>
+                  </div>
+                  {#if $selection.reason(task.ref) !== undefined}
+                    <p role="alert" class="mt-1 rounded-md border border-danger px-3 py-2 text-sm text-danger wrap-anywhere" data-testid="bulk-row-error">{$selection.reason(task.ref)}</p>
+                  {/if}
+                  {#if chip !== undefined}
+                    <span class="mt-1 inline-block rounded-md border px-2 py-0.5 text-xs font-medium {toneClasses(chipTone(chip))}" data-testid="backlog-tile-chip" data-chip={chip}>{chip}</span>
+                  {/if}
+                  {#if hint !== ''}
+                    <p class="mt-1 text-sm text-text-muted wrap-anywhere" data-testid="backlog-tile-hint">{hint}</p>
+                  {/if}
+                  {#if task.tags.length > 0}
+                    <div class="mt-2" data-testid="backlog-tile-tags"><TagChips marks={ownMarks(task.tag_marks)} ref={task.ref} /></div>
+                  {/if}
+                  <div class="mt-1 flex flex-wrap items-center gap-x-4">
+                    <a class="inline-flex min-h-11 min-w-11 items-center font-mono text-sm text-accent hover:underline" href={taskHref(task.ref)} data-testid="backlog-tile-ref">{task.ref}</a>
+                    <time class="text-sm text-text-muted" datetime={task.created_at} title={absoluteTime(task.created_at)} data-testid="backlog-tile-age">{relativeTime(task.created_at, new Date())}</time>
+                    <button type="button" class="min-h-11 rounded-md border border-border px-3 text-sm font-medium text-text" data-testid="backlog-tile-copy" onclick={() => copyStart(task)}>Copy vh start</button>
+                  </div>
+                  {#if task.kind === 'work'}
+                    <div class="mt-1 flex flex-wrap items-center gap-2" role="group" aria-label="Order of {task.title}" data-testid="backlog-tile-order">
                       <button
                         type="button"
-                        class="min-h-11 min-w-11 rounded-md border border-border px-3 text-sm font-medium text-text disabled:opacity-50"
-                        disabled={controls[button.action].disabled}
-                        data-testid="backlog-move-{button.action}"
-                        onclick={() => moveTo(task.ref, controls[button.action].target)}>{button.label}</button
+                        class="inline-flex min-h-11 min-w-11 touch-none items-center justify-center rounded-md border border-border px-3 text-lg leading-none text-text-muted"
+                        aria-label="Reorder {task.title}"
+                        aria-keyshortcuts="ArrowUp ArrowDown Home End"
+                        data-testid="backlog-tile-handle"
+                        onkeydown={(e) => handleKey(e, task.ref, index, group.tasks.length)}
+                        onpointerdown={(e) => pressHandle(e, task, index)}
+                        onpointermove={moveHandle}
+                        onpointerup={releaseHandle}
+                        onpointercancel={() => dragger.cancel()}
+                        onlostpointercapture={() => dragger.cancel()}><span aria-hidden="true">⠿</span></button
                       >
-                    {/each}
-                  </div>
-                {/if}
-              </li>
-            {/each}
-            {#if drag?.placeholder !== undefined && drag.group === group.initiative}
-              <li
-                aria-hidden="true"
-                class="pointer-events-none absolute rounded-full bg-accent"
-                style="left: {drag.placeholder.left}px; top: {drag.placeholder.top}px; width: {drag.placeholder.width}px; height: {drag.placeholder.height}px;"
-                data-testid="backlog-drop-placeholder"
-              ></li>
-            {/if}
-          </ul>
+                      {#each MOVE_BUTTONS as button (button.action)}
+                        <button
+                          type="button"
+                          class="min-h-11 min-w-11 rounded-md border border-border px-3 text-sm font-medium text-text disabled:opacity-50"
+                          disabled={controls[button.action].disabled}
+                          data-testid="backlog-move-{button.action}"
+                          onclick={() => moveTo(task.ref, controls[button.action].target)}>{button.label}</button
+                        >
+                      {/each}
+                    </div>
+                  {/if}
+                </li>
+              {/each}
+              {#if drag?.placeholder !== undefined && drag.group === group.initiative}
+                <li
+                  aria-hidden="true"
+                  class="pointer-events-none absolute rounded-full bg-accent"
+                  style="left: {drag.placeholder.left}px; top: {drag.placeholder.top}px; width: {drag.placeholder.width}px; height: {drag.placeholder.height}px;"
+                  data-testid="backlog-drop-placeholder"
+                ></li>
+              {/if}
+            </ul>
+          {/if}
         </section>
       {/each}
     </div>
