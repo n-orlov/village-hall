@@ -243,8 +243,10 @@ const WAYS: { name: string; use: (toggle: Locator) => Promise<void> }[] = [
 const SAVES = `${KEY}-saves`;
 const preferences = (page: Page) => page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), [KEY, SAVES]);
 
+const pressSignOut = (page: Page) => page.getByTestId('sidebar-foot').getByRole('button', { name: 'Sign out' }).click();
+
 async function signOut(page: Page) {
-  await page.getByTestId('sidebar-foot').getByRole('button', { name: 'Sign out' }).click();
+  await pressSignOut(page);
   await expect(page.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
   expect(await preferences(page)).toEqual([null, null]);
 }
@@ -443,6 +445,122 @@ test.describe('Backlog collapse and sign-out', () => {
     expect(await preferences(page)).toEqual(kept);
     await toggleOf(page, s.second).click(); // the view opened since saves as before
     expect(await saved(page)).toBe(value(s.first, s.second));
+    await s.api.dispose();
+  });
+
+  // A save that has begun in one tab and is stopped before one of its two writes while the person signs out in another:
+  // the sign out waits for it, so it clears what the save wrote, and nothing comes back after it.
+  const STOPPED: { name: string; slug: string; key: string; press: (page: Page, s: Seeded) => Locator }[] = [
+    { name: 'Expand all before its first write', slug: 'expand', key: SAVES, press: (page) => page.getByTestId('backlog-expand-all') },
+    { name: 'Expand all between its two writes', slug: 'between', key: KEY, press: (page) => page.getByTestId('backlog-expand-all') },
+    { name: 'Collapse all before its first write', slug: 'collapse', key: SAVES, press: (page) => page.getByTestId('backlog-collapse-all') },
+    { name: 'the toggle of another group between its two writes', slug: 'toggle', key: KEY, press: (page, s) => toggleOf(page, s.second) },
+  ];
+  for (const stopped of STOPPED) {
+    test(`a sign-out in another tab waits for ${stopped.name}, and neither key comes back`, async ({ page, context, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `stop-${stopped.slug}`);
+      await toggleOf(page, s.first).click();
+      const tab = await context.newPage();
+      await tab.goto('/#/now');
+      await tab.evaluate((keys) => {
+        window.addEventListener('storage', () => {
+          const signedOut = document.querySelector('[data-testid=signed-out]') !== null;
+          if (signedOut && keys.some((key) => localStorage.getItem(key) !== null)) document.documentElement.dataset.written = 'after sign-out';
+        });
+      }, [KEY, SAVES]);
+
+      const session = await context.newCDPSession(page);
+      await session.send('Debugger.enable');
+      await page.evaluate((stopAt) => {
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, text) {
+          if (name === stopAt) {
+            Storage.prototype.setItem = write;
+            // eslint-disable-next-line no-debugger -- the test stops the page here
+            debugger;
+          }
+          write.call(this, name, text);
+        };
+      }, stopped.key);
+      const paused = new Promise<void>((resolve) => session.once('Debugger.paused', () => resolve()));
+      const pressed = stopped.press(page, s).dispatchEvent('click');
+      await paused;
+      const loggedOut = tab.waitForResponse('**/auth/logout');
+      await pressSignOut(tab);
+      expect((await loggedOut).ok()).toBe(true);
+      const waiting = () => tab.evaluate(async () => (await navigator.locks.query()).pending?.map(({ name, mode }) => `${name} ${mode}`));
+      await expect.poll(waiting, FIVE_SECONDS).toEqual(['vh.visit exclusive']);
+      await expect(tab.getByTestId('signed-out')).toHaveCount(0);
+
+      await session.send('Debugger.resume');
+      await pressed;
+      await expect(tab.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
+      expect(await preferences(tab)).toEqual([null, null]);
+      await toggleOf(page, s.first).click(); // the old tab goes on, unsaved
+      await expect(tab.locator('html')).not.toHaveAttribute('data-written', 'after sign-out');
+      await tab.reload();
+      await expect(tab.getByTestId('signed-out')).toBeVisible(FIVE_SECONDS);
+      expect(await preferences(tab)).toEqual([null, null]);
+      expect(await preferences(page)).toEqual([null, null]);
+      await s.api.dispose();
+    });
+  }
+
+  test('a Backlog whose session was being read when the person signed out in another tab writes neither key', async ({ page, context, playwright, baseURL }) => {
+    const s = await seed(playwright, baseURL, 'out-session');
+    const tab = await context.newPage();
+    await tab.goto('/#/now');
+    await expect(tab.getByRole('navigation', { name: 'Main' })).toBeVisible(FIVE_SECONDS);
+
+    // The old session's answers: the server gives them before the sign out, and the page gets them after it.
+    const answered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route('**/auth/session', async (route) => {
+      const response = await route.fetch();
+      answered.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    const tasks = await tab.request.get('/api/v1/tasks?limit=200');
+    const body = await tasks.text();
+    await page.route((url) => url.pathname === '/api/v1/tasks', (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
+    await page.goto(`/#/backlog?initiative=${s.first}`);
+    await answered.promise;
+    await signOut(tab);
+    release.resolve();
+    await page.getByTestId('backlog-collapse-all').click();
+    await expect(page.getByTestId('backlog-tile')).toHaveCount(0);
+    expect(await preferences(page)).toEqual([null, null]);
+    expect(await preferences(tab)).toEqual([null, null]);
+    await s.api.dispose();
+  });
+
+  test('a tab out of view saves the expansion of a quick-add during the visit, and not after a sign-out', async ({ page, context, playwright, baseURL }) => {
+    const s = await openBulk(page, playwright, baseURL, 'hidden');
+    const hide = () =>
+      page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    await page.getByTestId('backlog-collapse-all').click();
+    const first = await fileHeld(page, s);
+    await hide();
+    await answer(page, '/api/v1/tasks', first);
+    await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second));
+
+    await page.unrouteAll({ behavior: 'wait' });
+    await page.evaluate(() => delete document.documentElement.dataset.answered);
+    await toggleOf(page, s.first).click();
+    await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second, s.first));
+    const second = await fileHeld(page, s);
+    const tab = await context.newPage();
+    await tab.goto('/#/now');
+    await signOut(tab);
+    await answer(page, '/api/v1/tasks', second);
+    await expect(toggleOf(page, s.first)).toHaveAttribute('aria-expanded', 'true', FIVE_SECONDS); // the answer did its work here
+    await page.evaluate(() => navigator.locks.request('vh.visit', { mode: 'exclusive' }, () => undefined)); // after its save would have run
+    expect(await preferences(page)).toEqual([null, null]);
+    expect(await preferences(tab)).toEqual([null, null]);
     await s.api.dispose();
   });
 

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BACKLOG_COLLAPSED_KEY, BACKLOG_COLLAPSED_SAVES_KEY, BacklogCollapse, parseCollapsed, parseSaves } from './backlogCollapse';
 import { clearOwnKeys } from './storageMigration';
-import { PageVisit, storedVisit } from './visit';
+import { fakeLocks, settled } from '../testing/locks';
+import { PageVisit } from './visit';
 
 function fakeStorage(initial: Record<string, string> = {}) {
   const data: Record<string, string> = { ...initial };
@@ -169,11 +170,29 @@ describe('work still out at sign-out', () => {
 
 // The work of a visit that has ended, landing while somebody is signed in again, in this tab or another.
 describe('work still out at sign-out, after signing in again', () => {
-  type Storage = ReturnType<typeof fakeStorage>;
-  /** A Backlog opened by a page that loads its session now. */
-  function open(storage: Storage, page = new PageVisit()) {
-    page.join(storage, storedVisit(storage));
-    return new BacklogCollapse(storage, undefined, page.running(storage));
+  /** One browser: `open` is a Backlog opened by a page that loads its session now. */
+  function fakeBrowser() {
+    const storage = fakeStorage();
+    const locks = fakeLocks();
+    const pages: PageVisit[] = [];
+    let hidden = false;
+    return {
+      storage,
+      async open(page = new PageVisit()) {
+        if (!pages.includes(page)) pages.push(page);
+        await page.begin({ storage, locks, hidden: () => hidden });
+        return new BacklogCollapse(storage, undefined, page.writer());
+      },
+      async signOut() {
+        const out = new PageVisit().signOut({ storage, locks }, () => clearOwnKeys(storage));
+        for (const page of pages) page.storageChanged();
+        await out;
+      },
+      hide(value: boolean) {
+        hidden = value;
+        for (const page of pages) page.shown();
+      },
+    };
   }
 
   it.each<[string, (state: BacklogCollapse, read: number) => void]>([
@@ -182,51 +201,81 @@ describe('work still out at sign-out, after signing in again', () => {
     ['a read of the open initiatives drops the closed ones', (state, read) => void state.takeRead(read, [])],
     ['a click in the old view collapses another group', (state) => state.toggle('gamma')],
     ['a click in the old view expands the group', (state) => state.toggle('alpha')],
-  ])('%s: what the new visit saved stays as it is', (_, answer) => {
-    const storage = fakeStorage();
-    const old = open(storage);
+  ])('%s: what the new visit saved stays as it is', async (_, answer) => {
+    const { storage, open, signOut } = fakeBrowser();
+    const old = await open();
     old.collapse(['alpha', 'beta']);
     old.draw([]);
     const read = old.beginRead();
-    clearOwnKeys(storage);
+    await signOut();
 
-    const next = open(storage);
+    const next = await open();
     next.collapse(['alpha']);
     const kept = { ...storage.data };
     answer(old, read);
+    await settled();
     expect(storage.data).toEqual(kept);
     expect(savedIn(storage)).toEqual(['alpha']);
     next.expand(['alpha']); // the new visit saves as before
     expect(savedIn(storage)).toEqual([]);
   });
 
-  it('the page signs in again without a reload: only its new view saves', () => {
-    const storage = fakeStorage();
+  it('the page signs in again without a reload: only its new view saves', async () => {
+    const { storage, open, signOut } = fakeBrowser();
     const page = new PageVisit();
-    const old = open(storage, page);
+    const old = await open(page);
     old.collapse(['alpha']);
-    clearOwnKeys(storage);
-    open(storage, page).collapse(['alpha', 'beta']);
+    await signOut();
+    (await open(page)).collapse(['alpha', 'beta']);
     old.expand(['alpha']);
+    await settled();
     expect(savedIn(storage)).toEqual(['alpha', 'beta']);
   });
 
-  it('a click in a view left open in another tab after sign-out holds there and writes neither key', () => {
-    const storage = fakeStorage();
-    const old = open(storage);
-    clearOwnKeys(storage);
+  it('a click in a view left open in another tab after sign-out holds there and writes neither key', async () => {
+    const { storage, open, signOut } = fakeBrowser();
+    const old = await open();
+    await signOut();
     old.toggle('alpha');
+    await settled();
     expect(collapsedIn(old)).toEqual(['alpha']);
     expect(storage.data).toEqual({});
   });
 
-  it('a view that was left saves an answer that comes during the same visit', () => {
-    const storage = fakeStorage();
-    const left = open(storage);
+  it('a view that was left saves an answer that comes during the same visit', async () => {
+    const { storage, open } = fakeBrowser();
+    const left = await open();
     left.collapse(['alpha', 'beta']);
-    open(storage);
+    await open();
     left.expand(['alpha']);
     expect(savedIn(storage)).toEqual(['beta']);
+  });
+
+  it('the changes of a page out of view are saved in their order, each over what is saved then', async () => {
+    const { storage, open, hide } = fakeBrowser();
+    const state = await open();
+    state.draw([]);
+    state.collapse(['alpha', 'closed']);
+    hide(true);
+    state.expand(['alpha']);
+    state.collapse(['beta', 'gone']);
+    state.takeRead(state.beginRead(), ['beta']); // drops one saved and one that is still to be saved
+    expect(savedIn(storage)).toEqual(['alpha', 'closed']);
+    await settled();
+    expect(savedIn(storage)).toEqual(['beta']);
+    expect([...parseSaves(storage.data[SAVES] ?? null).keys()]).toEqual(['beta']);
+  });
+
+  it('a change of a page out of view that is still to be saved at sign-out is not saved', async () => {
+    const { storage, open, signOut, hide } = fakeBrowser();
+    const state = await open();
+    state.collapse(['alpha']);
+    hide(true);
+    const out = signOut();
+    state.collapse(['beta']);
+    await out;
+    await settled();
+    expect(storage.data).toEqual({});
   });
 });
 

@@ -7,7 +7,7 @@ import { mountPrefix, problemDetail } from './apibase';
 import type { components } from './api/schema';
 import { clearOwnKeys } from './storageMigration';
 import { pageStorage, type ViewStorage, type ViewWindow } from './viewState';
-import { pageVisit, storedVisit } from './visit';
+import { pageVisit, type Locks } from './visit';
 
 export type Session = components['schemas']['Session'];
 
@@ -33,6 +33,10 @@ export interface Browser {
   storage?: ViewStorage;
   /** The page's sessionStorage, which holds the entry state (undefined where it is blocked). */
   sessionStorage?: ViewStorage;
+  /** The browser's locks (`navigator.locks`; undefined on a page that is not a secure context). */
+  locks?: Locks;
+  /** Whether the page is out of view. */
+  hidden?: () => boolean;
 }
 
 /** The login page for the app mounted at `pathname`: "/auth/login" at the root. */
@@ -46,6 +50,8 @@ export interface PageWindow {
   location: { assign: (url: string) => void; pathname: string; hash: string };
   readonly localStorage?: ViewWindow['localStorage'];
   readonly sessionStorage?: ViewStorage;
+  readonly navigator?: { readonly locks?: Locks };
+  readonly document?: { readonly hidden: boolean };
 }
 
 /** The page's sessionStorage, or undefined where reading it throws (blocked storage). */
@@ -68,6 +74,8 @@ export function currentBrowser(win: PageWindow = window): Browser {
     },
     storage: pageStorage(win),
     sessionStorage: tabStorage(win),
+    locks: win.navigator?.locks,
+    hidden: () => win.document?.hidden === true,
   };
 }
 
@@ -152,9 +160,9 @@ export class SessionController {
 
   private async load(): Promise<void> {
     this.set({ kind: 'loading' });
-    const before = storedVisit(this.browser.storage);
+    await pageVisit.begin(this.browser);
     const state = await loadSession(this.browser);
-    if (state.kind === 'signed-in') pageVisit.join(this.browser.storage, before);
+    if (state.kind !== 'signed-in') pageVisit.leave();
     this.set(state);
   }
 
@@ -166,13 +174,15 @@ export class SessionController {
   /**
    * Sign out: the server clears the session, then every `board.*` and `vh.*` key of both storages goes (the saved
    * view state, the theme and the entry state; R16, R3; and the visit's id, which ends the visit for every open tab),
-   * then the Signed out view shows.
+   * then the Signed out view shows. The keys go once no tab can write the visit's work any more (visit.ts).
    */
   async signOut(): Promise<SignOutResult> {
     if (this.state.kind !== 'signed-in') return 'failed';
     if (!(await logout(this.browser, this.state.session.csrf_token))) return 'failed';
-    clearOwnKeys(this.browser.storage); // the next person on this browser starts at the defaults
-    clearOwnKeys(this.browser.sessionStorage);
+    await pageVisit.signOut(this.browser, () => {
+      clearOwnKeys(this.browser.storage); // the next person on this browser starts at the defaults
+      clearOwnKeys(this.browser.sessionStorage);
+    });
     this.browser.setHash(SIGNED_OUT_HASH);
     this.set({ kind: 'signed-out' });
     return 'signed-out';

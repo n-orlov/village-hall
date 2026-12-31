@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fakeLocks, settled } from '../testing/locks';
 import { clearOwnKeys } from './storageMigration';
-import { PageVisit, randomId, storedVisit, VISIT_KEY } from './visit';
+import { PageVisit, randomId, START_LOCK, storedVisit, VISIT_KEY, VISIT_LOCK, type Locks } from './visit';
 
 function fakeStorage(data: Record<string, string> = {}) {
   return {
@@ -18,15 +19,31 @@ function fakeStorage(data: Record<string, string> = {}) {
     },
   };
 }
-type Fake = ReturnType<typeof fakeStorage>;
 const boom = (): never => {
   throw new Error('SecurityError');
 };
 
-/** A page that loads its session now. */
-function load(storage: Fake, page = new PageVisit()) {
-  page.join(storage, storedVisit(storage));
-  return page;
+/** One browser: its storage, its locks and its tabs. */
+function fakeBrowser() {
+  const storage = fakeStorage();
+  const locks = fakeLocks();
+  const clear = () => clearOwnKeys(storage);
+  /** A tab that has loaded its session. */
+  async function open(page = new PageVisit()) {
+    const view = { hidden: false };
+    await page.begin({ storage, locks, hidden: () => view.hidden });
+    const save = page.writer();
+    return {
+      page,
+      /** Saves `value` as a view opened now does. */
+      save: (value: string) => save(() => storage.setItem('vh.saved', value)),
+      hide: (hidden: boolean) => {
+        view.hidden = hidden;
+        page.shown();
+      },
+    };
+  }
+  return { storage, locks, clear, open, saved: () => storage.data['vh.saved'] };
 }
 
 describe('randomId', () => {
@@ -38,7 +55,7 @@ describe('randomId', () => {
 
 describe('storedVisit', () => {
   it('is the id under vh.visit, and null when there is none, no storage or one that throws', () => {
-    expect(VISIT_KEY).toBe('vh.visit');
+    expect([VISIT_KEY, VISIT_LOCK, START_LOCK]).toEqual(['vh.visit', 'vh.visit', 'vh.visit-start']);
     expect(storedVisit(fakeStorage({ 'vh.visit': '1-2' }))).toBe('1-2');
     expect(storedVisit(fakeStorage())).toBeNull();
     expect(storedVisit(undefined)).toBeNull();
@@ -46,113 +63,213 @@ describe('storedVisit', () => {
   });
 });
 
-describe('PageVisit', () => {
-  it('runs in no visit before the session is loaded', () => {
-    expect(new PageVisit().running(fakeStorage())()).toBe(false);
-  });
-
-  it('the first page starts the visit, and a second tab and a reload join it', () => {
-    const storage = fakeStorage();
-    const first = load(storage);
+describe('a running visit', () => {
+  it('is started by the first page and joined by the later ones, which all save at once', async () => {
+    const { storage, open, saved } = fakeBrowser();
+    const first = await open();
     const id = storage.data[VISIT_KEY];
     expect(id).toMatch(/^\d+-\d+$/);
-    const second = load(storage);
+    const second = await open();
     expect(storage.data[VISIT_KEY]).toBe(id);
-    expect([first, second].map((page) => page.running(storage)())).toEqual([true, true]);
+    first.save('first');
+    expect(saved()).toBe('first');
+    second.save('second');
+    expect(saved()).toBe('second');
   });
 
-  it('ends for every tab at sign out, and stays ended for them when somebody signs in again', () => {
+  it('is one for two pages that load at the same moment', async () => {
+    const { open, saved } = fakeBrowser();
+    const tabs = await Promise.all([open(), open()]);
+    for (const tab of tabs) tab.page.storageChanged();
+    tabs[0].save('first');
+    expect(saved()).toBe('first');
+    tabs[1].save('second');
+    expect(saved()).toBe('second');
+  });
+
+  it('goes on when another tab changes another key', async () => {
+    const { storage, open, saved } = fakeBrowser();
+    const tab = await open();
+    storage.data['vh.theme'] = 'dark';
+    tab.page.storageChanged();
+    tab.save('kept');
+    expect(saved()).toBe('kept');
+  });
+
+  it('a page out of view saves too, in the order of the changes, once it is given a share of the lock', async () => {
+    const { open, saved } = fakeBrowser();
+    const tab = await open();
+    tab.hide(true);
+    tab.save('one');
+    tab.save('two');
+    expect(saved()).toBeUndefined();
+    await settled();
+    expect(saved()).toBe('two');
+  });
+
+  it('a page that comes into view again saves at once, after what still waited', async () => {
+    const { open, saved } = fakeBrowser();
+    const tab = await open();
+    tab.hide(true);
+    tab.hide(false);
+    tab.hide(false); // nothing more to ask for
+    tab.save('waits');
+    expect(saved()).toBeUndefined();
+    await settled();
+    expect(saved()).toBe('waits');
+    tab.save('at once');
+    expect(saved()).toBe('at once');
+  });
+
+  it('saves nothing before the session is asked for', async () => {
+    const write = vi.fn();
+    const page = new PageVisit();
+    page.shown();
+    page.storageChanged();
+    page.writer()(write);
+    await settled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('saves nothing without storage or locks, or when one of them throws, and does not throw', async () => {
     const storage = fakeStorage();
-    const checks = [load(storage), load(storage)].map((page) => page.running(storage));
-    clearOwnKeys(storage);
+    const locks = fakeLocks();
+    const refused: Locks = { request: () => Promise.reject(new Error('SecurityError')) };
+    for (const page of [
+      { locks },
+      { storage },
+      { storage, locks: refused },
+      { storage: { ...storage, setItem: boom }, locks },
+      { storage: { ...storage, setItem: boom, getItem: boom }, locks },
+    ]) {
+      const write = vi.fn();
+      const visit = new PageVisit();
+      await visit.begin(page);
+      visit.writer()(write);
+      visit.shown();
+      await settled();
+      expect(write).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('signing out', () => {
+  it('waits for a tab in view to hear of it, whose last save is cleared too', async () => {
+    const { storage, locks, clear, open } = fakeBrowser();
+    const old = await open();
+    const tab = await open();
+    const out = vi.fn();
+    void tab.page.signOut({ storage, locks }, clear).then(out);
+    await settled();
+    expect(storage.data[VISIT_KEY]).toBeUndefined(); // what the old tab is told of
+    old.save('a save that had begun');
+    expect(out).not.toHaveBeenCalled();
+
+    old.page.storageChanged();
+    await settled();
+    expect(out).toHaveBeenCalledOnce();
     expect(storage.data).toEqual({});
-    expect(checks.map((check) => check())).toEqual([false, false]);
-    const next = load(storage).running(storage);
-    expect(checks.map((check) => check())).toEqual([false, false]);
-    expect(next()).toBe(true);
+    old.save('late');
+    old.hide(false);
+    old.save('late');
+    await settled();
+    expect(storage.data).toEqual({});
   });
 
-  it('a page that signs in again without a reload is in the new visit, its checks of the old one are not', () => {
-    const storage = fakeStorage();
-    const page = load(storage);
-    const old = page.running(storage);
-    clearOwnKeys(storage);
-    load(storage, page);
-    expect(old()).toBe(false);
-    expect(page.running(storage)()).toBe(true);
+  it('does not wait for a tab out of view, whose saves are dropped when it is given its share', async () => {
+    const { storage, locks, clear, open } = fakeBrowser();
+    const old = await open();
+    old.hide(true);
+    const tab = await open();
+    const out = tab.page.signOut({ storage, locks }, clear);
+    old.save('late');
+    await out;
+    expect(storage.data).toEqual({});
+    old.save('later');
+    old.hide(false);
+    await settled();
+    old.save('and later');
+    await settled();
+    expect(storage.data).toEqual({});
+  });
+
+  it('is over for the page itself at once', async () => {
+    const { storage, locks, clear, open } = fakeBrowser();
+    const tab = await open();
+    const out = tab.page.signOut({ storage, locks }, clear);
+    tab.save('late');
+    await out;
+    tab.save('late');
+    await settled();
+    expect(storage.data).toEqual({});
   });
 
   it.each(['nobody has signed in since', 'somebody has signed in since'])(
-    'joins nothing when the visit ended while the session was being read and %s',
-    (since) => {
-      const storage = fakeStorage();
-      load(storage);
-      const before = storedVisit(storage);
-      clearOwnKeys(storage);
-      if (since.startsWith('somebody')) load(storage);
+    'ends the visit for a page whose session was still being read, when %s',
+    async (since) => {
+      const { storage, locks, clear, open } = fakeBrowser();
+      const late = await open(); // it has asked for the session, and the answer is on its way
+      const tab = await open();
+      const out = tab.page.signOut({ storage, locks }, clear);
+      late.page.storageChanged();
+      await out;
+      if (since.startsWith('somebody')) (await open()).save('new');
       const kept = { ...storage.data };
-      const late = new PageVisit();
-      late.join(storage, before);
-      expect(late.running(storage)()).toBe(false);
+      late.page.writer()(() => storage.setItem('vh.saved', 'late'));
+      await settled();
       expect(storage.data).toEqual(kept);
     },
   );
 
-  it('joins the visit another tab started while the session was being read', () => {
-    const storage = fakeStorage();
-    load(storage);
-    const page = new PageVisit();
-    page.join(storage, null);
-    expect(page.running(storage)()).toBe(true);
+  it('leaves a page that loads meanwhile waiting, which then starts a visit of its own', async () => {
+    const { storage, locks, clear, open, saved } = fakeBrowser();
+    const old = await open();
+    const id = storage.data[VISIT_KEY];
+    const out = new PageVisit().signOut({ storage, locks }, clear);
+    const next = open();
+    await settled();
+    expect(storage.data[VISIT_KEY]).toBeUndefined();
+    old.page.storageChanged();
+    await out;
+    (await next).save('new');
+    expect(saved()).toBe('new');
+    expect(storage.data[VISIT_KEY]).not.toBe(id);
+    old.save('late');
+    await settled();
+    expect(saved()).toBe('new');
   });
 
-  it('is in no visit with a storage that is absent or throws, and does not throw', () => {
-    const full = { ...fakeStorage(), setItem: boom };
-    for (const storage of [undefined, full, { ...full, getItem: boom }]) {
-      const page = new PageVisit();
-      page.join(storage, null);
-      expect(page.running(storage)()).toBe(false);
+  it('a page that signs in again without a reload saves in the new visit, its views of the old one do not', async () => {
+    const { storage, locks, clear, open, saved } = fakeBrowser();
+    const old = await open();
+    await old.page.signOut({ storage, locks }, clear);
+    const next = await open(old.page);
+    old.save('late');
+    await settled();
+    expect(saved()).toBeUndefined();
+    next.save('new');
+    expect(saved()).toBe('new');
+  });
+
+  it('clears without locks, and when the lock or the storage throws', async () => {
+    const refused: Locks = { request: () => Promise.reject(new Error('SecurityError')) };
+    for (const page of [{}, { locks: refused }, { locks: fakeLocks(), storage: { ...fakeStorage(), removeItem: boom } }]) {
+      const clear = vi.fn();
+      await new PageVisit().signOut(page, clear);
+      expect(clear).toHaveBeenCalledOnce();
     }
   });
+});
 
-  it('a visit that could not be saved is not taken up when one is saved later', () => {
-    const storage = fakeStorage();
-    const page = new PageVisit();
-    page.join({ ...storage, setItem: boom }, null);
-    const check = page.running(storage);
-    load(storage);
-    expect(check()).toBe(false);
-  });
-
-  it('two tabs that started a visit each at the same moment end up in the later one', () => {
-    const storage = fakeStorage();
-    const first = load(storage);
-    const check = first.running(storage);
-    const oldValue = storage.data[VISIT_KEY]!;
-    storage.data[VISIT_KEY] = '1-2';
-    expect(check()).toBe(false);
-    first.replaced({ key: VISIT_KEY, oldValue, newValue: '1-2' });
-    expect(check()).toBe(true);
-  });
-
-  it.each([
-    ['a sign out', (id: string) => ({ key: VISIT_KEY, oldValue: id, newValue: null })],
-    ['a sign in after a sign out', () => ({ key: VISIT_KEY, oldValue: null, newValue: '1-2' })],
-    ["the replacement of another visit's id", () => ({ key: VISIT_KEY, oldValue: '3-4', newValue: '1-2' })],
-    ['another key', (id: string) => ({ key: 'vh.theme', oldValue: id, newValue: '1-2' })],
-  ])('%s in another tab does not move this page to the visit stored then', (_, event) => {
-    const storage = fakeStorage();
-    const page = load(storage);
-    const check = page.running(storage);
-    const id = storage.data[VISIT_KEY]!;
-    storage.data[VISIT_KEY] = '1-2';
-    page.replaced(event(id));
-    expect(check()).toBe(false);
-  });
-
-  it('a page in no visit does not take up one that starts in another tab', () => {
-    const page = new PageVisit();
-    page.replaced({ key: VISIT_KEY, oldValue: null, newValue: '1-2' });
-    expect(page.running(fakeStorage({ [VISIT_KEY]: '1-2' }))()).toBe(false);
+describe('a page with no session', () => {
+  it('leaves its visit and keeps nobody waiting', async () => {
+    const { storage, locks, clear, open, saved } = fakeBrowser();
+    const tab = await open();
+    tab.page.leave();
+    tab.save('late');
+    await settled();
+    expect(saved()).toBeUndefined();
+    await new PageVisit().signOut({ storage, locks }, clear);
+    expect(storage.data).toEqual({});
   });
 });
