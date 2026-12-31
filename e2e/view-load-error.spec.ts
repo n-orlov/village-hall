@@ -28,7 +28,7 @@ async function signIn(page: Page): Promise<void> {
 }
 
 /** The link of the desktop navigation that opens a view. */
-const nav = (page: Page, title: string) => page.getByTestId('nav-sidebar').getByRole('link', { name: title });
+const nav = (page: Page, title: string) => page.getByTestId('nav-sidebar').getByRole('link', { name: title, exact: true });
 
 /** Leaves the view's script unanswered. The first request for it is handed to the test; any later one is aborted. */
 async function hold(page: Page, view: View): Promise<{ request: Promise<Route> }> {
