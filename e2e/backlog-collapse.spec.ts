@@ -23,11 +23,13 @@ async function seed(playwright: PlaywrightTestArgs['playwright'], baseURL: strin
   await post(api, '/api/v1/initiatives', { slug: second, title: `Collapse ${name} second` });
   const task = async (initiative: string, title: string, extra: object = {}) =>
     (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative, title, ...extra })).ref;
-  await task(first, 'Collapse one');
-  await task(first, 'Collapse two');
-  await task(first, 'Collapse watch', { kind: 'watch', cadence_seconds: 900 });
-  await task(second, 'Collapse other');
-  return { api, first, second, task };
+  const held = [
+    await task(first, 'Collapse one'),
+    await task(first, 'Collapse two'),
+    await task(first, 'Collapse watch', { kind: 'watch', cadence_seconds: 900 }),
+  ];
+  const other = await task(second, 'Collapse other');
+  return { api, first, second, task, held, other };
 }
 
 const groupOf = (page: Page, slug: string) => page.locator(`[data-testid=backlog-group][data-initiative="${slug}"]`);
@@ -53,6 +55,42 @@ async function expectExpanded(page: Page, slug: string, count: number) {
   await expect(groupOf(page, slug).getByTestId('backlog-tile')).toHaveCount(count);
   await expect(groupOf(page, slug).getByTestId('backlog-group-count')).toHaveText(String(count));
 }
+
+/**
+ * Runs in the page before its scripts and notes the ref of every tile that enters or leaves the document, so a tile
+ * drawn for one moment is noted too.
+ */
+function recordTiles() {
+  const seen = new Set<string>();
+  Object.assign(window, { tilesSeen: seen });
+  new MutationObserver((records) => {
+    for (const node of records.flatMap((record) => [...record.addedNodes, ...record.removedNodes])) {
+      if (!(node instanceof Element)) continue;
+      const tiles = [...node.querySelectorAll('[data-testid=backlog-tile]')];
+      if (node.matches('[data-testid=backlog-tile]')) tiles.push(node);
+      for (const tile of tiles) seen.add(tile.getAttribute('data-ref') ?? '');
+    }
+  }).observe(document, { childList: true, subtree: true });
+}
+
+type Recorded = Window & { tilesSeen: Set<string> };
+const tilesSeen = (page: Page) => page.evaluate(() => [...(window as unknown as Recorded).tilesSeen]);
+// For the ways that keep the document: what was drawn before them is forgotten.
+const forgetTiles = (page: Page) => page.evaluate(() => (window as unknown as Recorded).tilesSeen.clear());
+
+const navigate = (page: Page, name: 'Now' | 'Backlog') => page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name }).click();
+
+async function leaveBacklog(page: Page) {
+  await navigate(page, 'Now');
+  await expect(page).toHaveURL(/#\/now/, FIVE_SECONDS);
+  await expect(page.getByTestId('backlog-view')).toHaveCount(0);
+}
+
+// A bare fragment, and a query that still draws both groups and adds the watch task to the first one.
+const FRAGMENTS = [
+  { name: 'a bare fragment', query: '', count: 2, filters: null },
+  { name: 'a query in the fragment', query: '?watch=1', count: 3, filters: JSON.stringify({ v: 1, query: 'watch=1' }) },
+];
 
 const WAYS: { name: string; use: (toggle: Locator) => Promise<void> }[] = [
   { name: 'click', use: (toggle) => toggle.click() },
@@ -113,5 +151,90 @@ for (const vp of layoutViewports) {
       expect(await saved(page)).toBe(value(s.first));
       await s.api.dispose();
     });
+
+    for (const [index, fragment] of FRAGMENTS.entries()) {
+      test(`the group is collapsed from the first draw after a reload, in a new tab, through the navigation, Back and Forward, with ${fragment.name}`, async ({ context, page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-restore-${index}`);
+        await context.addInitScript(recordTiles);
+        const hash = `#/backlog${fragment.query}`;
+        const restored = async (on: Page) => {
+          await expect(groupOf(on, s.second)).toBeVisible(FIVE_SECONDS);
+          await expect(on).toHaveURL((url) => url.hash === hash, FIVE_SECONDS);
+          await expectCollapsed(on, s.first, fragment.count);
+          await expectExpanded(on, s.second, 1);
+          const seen = await tilesSeen(on);
+          // The recorder is at work: it has the tile of the expanded group.
+          expect(seen).toContain(s.other);
+          expect(seen.filter((ref) => s.held.includes(ref))).toEqual([]);
+        };
+
+        await page.goto(`/${hash}`);
+        await expect(groupOf(page, s.first)).toBeVisible(FIVE_SECONDS);
+        await expectExpanded(page, s.first, fragment.count);
+        // Before the collapse the recorder notes the tiles of this group as well.
+        expect(await tilesSeen(page)).toEqual(expect.arrayContaining(s.held.slice(0, fragment.count)));
+        await toggleOf(page, s.first).click();
+        await expectCollapsed(page, s.first, fragment.count);
+
+        await test.step('reload', async () => {
+          await page.reload();
+          await restored(page);
+        });
+        await test.step('a new tab', async () => {
+          const tab = await context.newPage();
+          await tab.goto(`/${hash}`);
+          await restored(tab);
+          await tab.close();
+        });
+        await test.step('the navigation', async () => {
+          await leaveBacklog(page);
+          await forgetTiles(page);
+          await navigate(page, 'Backlog');
+          await restored(page);
+        });
+        await test.step('Back', async () => {
+          await leaveBacklog(page);
+          await forgetTiles(page);
+          await page.goBack();
+          await restored(page);
+        });
+        await test.step('Forward', async () => {
+          await page.goBack();
+          await expect(page).toHaveURL(/#\/now/, FIVE_SECONDS);
+          await expect(page.getByTestId('backlog-view')).toHaveCount(0);
+          await forgetTiles(page);
+          await page.goForward();
+          await restored(page);
+        });
+        await s.api.dispose();
+      });
+
+      test(`collapsing and expanding leave the fragment, the history and the saved filters alone, with ${fragment.name}`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-history-${index}`);
+        const state = () => page.evaluate(() => ({ hash: location.hash, entries: history.length, filters: localStorage.getItem('vh.view.v1.backlog') }));
+        await page.goto('/#/now');
+        await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible(FIVE_SECONDS);
+        await page.goto(`/#/backlog${fragment.query}`);
+        await expect(groupOf(page, s.first)).toBeVisible(FIVE_SECONDS);
+        await expectExpanded(page, s.first, fragment.count);
+        const before = await state();
+        expect(before).toMatchObject({ hash: `#/backlog${fragment.query}`, filters: fragment.filters });
+
+        await toggleOf(page, s.first).click();
+        await expectCollapsed(page, s.first, fragment.count);
+        expect(await state()).toEqual(before);
+        await toggleOf(page, s.first).click();
+        await expectExpanded(page, s.first, fragment.count);
+        expect(await state()).toEqual(before);
+        await toggleOf(page, s.first).click();
+        await expectCollapsed(page, s.first, fragment.count);
+        expect(await state()).toEqual(before);
+
+        await page.goBack();
+        await expect(page).toHaveURL(/#\/now/, FIVE_SECONDS);
+        await expect(page.getByTestId('backlog-view')).toHaveCount(0);
+        await s.api.dispose();
+      });
+    }
   });
 }
