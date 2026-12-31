@@ -95,6 +95,11 @@
   let collapsed: ReadonlySet<string> = $state.raw(collapse.collapsed);
   const CHEVRON_DOWN = 'M6 9l6 6 6-6';
   const CHEVRON_RIGHT = 'M9 18l6-6-6-6';
+  // A saved slug goes once its initiative is not open and no group of it is drawn. While the skeleton shows, the groups
+  // are still to be read, so none is reported.
+  $effect(() => {
+    if (!showsSkeleton(view.loading, view.tasks.length)) collapse.draw(groups.map((g) => g.initiative));
+  });
 
   $effect(() => {
     // The tags the tiles carry join the choices; reading `tagChoices` untracked keeps the effect off its own write.
@@ -309,10 +314,13 @@
     dragger.cancel();
   }
 
-  // The open initiatives the quick-add select offers; a failed read leaves the inbox and the chosen one.
+  // The open initiatives, for the quick-add select and the collapsed groups: of overlapping reads the newest begun that
+  // succeeds wins. A failed read changes nothing.
   async function readOpenInitiatives() {
+    const started = collapse.beginRead();
     try {
-      openInitiatives = openSlugs(await initiativesApi.list('open'));
+      const open = openSlugs(await initiativesApi.list('open'));
+      if (collapse.takeRead(started, open)) openInitiatives = open;
     } catch {
       // the select keeps what it has
     }

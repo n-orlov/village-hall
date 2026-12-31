@@ -4,7 +4,8 @@
 //
 // - What this tab holds is what it draws: it is loaded once and does not follow another tab live.
 // - A change is written at once over a fresh read of the storage, so it keeps what another tab saved for other groups.
-// - A slug goes only when the accepted read of the open initiatives lacks it and no group of it is drawn.
+// - A slug goes only when the accepted read of the open initiatives lacks it and no group of it is drawn. Until the
+//   view says which groups it draws (`draw`), none counts as not drawn.
 // - Bad storage never breaks the view: a value that cannot be used and a storage that throws on reading mean that all
 //   groups are expanded; when writing fails the changes hold until the view is left.
 
@@ -36,7 +37,7 @@ export class BacklogCollapse {
   private begun = 0;
   private accepted = 0;
   private open: ReadonlySet<string> = new Set();
-  private drawn: ReadonlySet<string> = new Set();
+  private drawn: ReadonlySet<string> | undefined;
 
   constructor(
     private readonly storage: ViewStorage | undefined,
@@ -87,16 +88,18 @@ export class BacklogCollapse {
     return true;
   }
 
-  /** The slugs of the groups drawn now. */
+  /** The slugs of the groups drawn now; not to be called while the tasks are still to be read. */
   draw(slugs: readonly string[]): void {
     this.drawn = new Set(slugs);
     this.drop();
   }
 
   private drop(): void {
+    const drawn = this.drawn;
+    if (drawn === undefined) return;
     // A read counts for a slug only if it started after the slug was loaded or collapsed here.
     const gone = [...this.since]
-      .filter(([slug, since]) => this.accepted > since && !this.open.has(slug) && !this.drawn.has(slug))
+      .filter(([slug, since]) => this.accepted > since && !this.open.has(slug) && !drawn.has(slug))
       .map(([slug]) => slug);
     if (gone.length > 0) this.expand(gone);
   }

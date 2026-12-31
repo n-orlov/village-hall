@@ -124,6 +124,7 @@ describe('two tabs', () => {
     const storage = holding('mine');
     const first = new BacklogCollapse(storage);
     new BacklogCollapse(storage).collapse(['theirs']);
+    first.draw([]);
     first.takeRead(first.beginRead(), []);
     expect(savedIn(storage)).toEqual(['theirs']);
   });
@@ -133,9 +134,20 @@ describe('dropping', () => {
   it('a closed slug with no group drawn is dropped', () => {
     const storage = holding('closed', 'open');
     const state = new BacklogCollapse(storage);
+    state.draw([]);
     expect(state.takeRead(state.beginRead(), ['open'])).toBe(true);
     expect(collapsedIn(state)).toEqual(['open']);
     expect(savedIn(storage)).toEqual(['open']);
+  });
+
+  it('nothing is dropped before the view has said which groups it draws', () => {
+    const storage = holding('closed');
+    const state = new BacklogCollapse(storage);
+    state.takeRead(state.beginRead(), []);
+    expect(collapsedIn(state)).toEqual(['closed']);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    state.draw([]);
+    expect(savedIn(storage)).toEqual([]);
   });
 
   it('a slug whose group is only hidden by a filter is kept while its initiative is open', () => {
@@ -189,6 +201,7 @@ describe('order of the reads', () => {
 
   it('an older read that succeeds after a newer one failed is accepted', () => {
     const state = new BacklogCollapse(holding('closed'));
+    state.draw([]);
     const older = state.beginRead();
     state.beginRead(); // the newer one fails
     expect(state.takeRead(older, [])).toBe(true);
@@ -209,6 +222,7 @@ describe('order of the reads', () => {
 
   it('a read that started before the group was collapsed does not count for it', () => {
     const state = new BacklogCollapse(fakeStorage());
+    state.draw([]);
     const started = state.beginRead();
     state.collapse(['new']);
     state.takeRead(started, []);

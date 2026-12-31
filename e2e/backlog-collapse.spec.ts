@@ -86,6 +86,38 @@ async function leaveBacklog(page: Page) {
   await expect(page.getByTestId('backlog-view')).toHaveCount(0);
 }
 
+type Seeded = Awaited<ReturnType<typeof seed>>;
+
+/** Closes the three tasks of the first initiative through the API; `closeFirst` then closes the initiative. */
+async function closeTasks(s: Seeded) {
+  for (const ref of s.held) expect((await s.api.post(`/api/v1/tasks/${ref}/close`, { data: { resolution: 'dropped' } })).status()).toBe(200);
+}
+const closeFirst = async (s: Seeded) => expect((await s.api.post(`/api/v1/initiatives/${s.first}/close`, { data: {} })).status()).toBe(200);
+
+/** Holds every read of the task list until the returned function is called; reads after that pass. */
+async function holdTaskReads(page: Page) {
+  let open: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const isTaskRead = (url: URL) => url.pathname === '/api/v1/tasks';
+  await page.route(isTaskRead, async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return () => open();
+}
+
+// The quick-add select offers what the accepted read of the open initiatives has.
+const offered = (page: Page, slug: string) => page.getByTestId('backlog-quickadd-initiative').locator(`option[value="${slug}"]`);
+
+/** Opens the Backlog and collapses both seeded groups. */
+async function collapseBoth(page: Page, s: Seeded) {
+  await page.goto('/#/backlog');
+  await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+  await toggleOf(page, s.first).click();
+  await toggleOf(page, s.second).click();
+  expect(await saved(page)).toBe(value(s.first, s.second));
+}
+
 // A bare fragment, and a query that still draws both groups and adds the watch task to the first one.
 const FRAGMENTS = [
   { name: 'a bare fragment', query: '', count: 2, filters: null },
@@ -149,6 +181,72 @@ for (const vp of layoutViewports) {
       await expectCollapsed(page, s.first, 3);
       await expect(page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`)).toHaveCount(0);
       expect(await saved(page)).toBe(value(s.first));
+      await s.api.dispose();
+    });
+
+    test('closing the tasks and then the initiative of a collapsed group removes its slug from the saved value', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-closed`);
+      await collapseBoth(page, s);
+      await expect(offered(page, s.first)).toHaveCount(1, FIVE_SECONDS);
+      await closeTasks(s);
+      // Its group is gone, but the initiative is open: the slug stays.
+      await expect(groupOf(page, s.first)).toHaveCount(0, FIVE_SECONDS);
+      expect(await saved(page)).toBe(value(s.first, s.second));
+      await closeFirst(s);
+      await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second));
+      await expect(offered(page, s.first)).toHaveCount(0);
+      await expectCollapsed(page, s.second, 1);
+      await s.api.dispose();
+    });
+
+    test('while the task read is held the slug of a closed initiative stays saved, and it goes once the read lands', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-held`);
+      await collapseBoth(page, s);
+      await expect(offered(page, s.first)).toHaveCount(1, FIVE_SECONDS);
+
+      await test.step('a live refresh: the group is still drawn', async () => {
+        const release = await holdTaskReads(page);
+        await closeTasks(s);
+        await closeFirst(s);
+        // The initiative read has ended and was taken.
+        await expect(offered(page, s.first)).toHaveCount(0, FIVE_SECONDS);
+        await expectCollapsed(page, s.first, 2);
+        expect(await saved(page)).toBe(value(s.first, s.second));
+        release();
+        await expect(groupOf(page, s.first)).toHaveCount(0, FIVE_SECONDS);
+        await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second));
+      });
+
+      await test.step('the first read after a reload: no group is drawn yet', async () => {
+        await page.evaluate(([key, text]) => localStorage.setItem(key, text), [KEY, value(s.first, s.second)]);
+        const release = await holdTaskReads(page);
+        await page.reload();
+        await expect(offered(page, s.second)).toHaveCount(1, FIVE_SECONDS);
+        await expect(page.getByTestId('backlog-skeleton')).toBeVisible();
+        expect(await saved(page)).toBe(value(s.first, s.second));
+        release();
+        await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+        await expect.poll(() => saved(page), FIVE_SECONDS).toBe(value(s.second));
+        await expectCollapsed(page, s.second, 1);
+      });
+      await s.api.dispose();
+    });
+
+    test('a filter that hides a collapsed group leaves its slug saved, and the group is collapsed when the filter is cleared', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-hidden`);
+      await collapseBoth(page, s);
+      await page.goto(`/#/backlog?initiative=${s.second}`);
+      await expect(groupOf(page, s.first)).toHaveCount(0, FIVE_SECONDS);
+      // A read of the open initiatives taken while the group is hidden: after a reload, under the same filter.
+      await page.reload();
+      await expect(offered(page, s.first)).toHaveCount(1, FIVE_SECONDS);
+      await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+      await expect(groupOf(page, s.first)).toHaveCount(0);
+      expect(await saved(page)).toBe(value(s.first, s.second));
+      await page.getByTestId('clear-filters').click();
+      await expect(groupOf(page, s.first)).toBeVisible(FIVE_SECONDS);
+      await expectCollapsed(page, s.first, 2);
+      expect(await saved(page)).toBe(value(s.first, s.second));
       await s.api.dispose();
     });
 
