@@ -109,6 +109,15 @@ async function holdTaskReads(page: Page) {
 // The quick-add select offers what the accepted read of the open initiatives has.
 const offered = (page: Page, slug: string) => page.getByTestId('backlog-quickadd-initiative').locator(`option[value="${slug}"]`);
 
+const titleBox = (page: Page) => page.getByTestId('backlog-quickadd-title');
+const chooseInitiative = (page: Page, slug: string) => page.getByTestId('backlog-quickadd-initiative').selectOption(slug);
+
+// The two ways to file from the box; Add takes the focus off the title box, which the view puts back.
+const FILINGS: { stream: 'up' | 'aborted'; file: (page: Page) => Promise<void> }[] = [
+  { stream: 'up', file: (page) => page.getByTestId('backlog-quickadd-add').click() },
+  { stream: 'aborted', file: (page) => titleBox(page).press('Enter') },
+];
+
 /** Opens the Backlog and collapses both seeded groups. */
 async function collapseBoth(page: Page, s: Seeded) {
   await page.goto('/#/backlog');
@@ -230,6 +239,69 @@ for (const vp of layoutViewports) {
       await clearFilter();
       await expectCollapsed(page, s.first, 2);
       await expectExpanded(page, s.second, 1);
+      await s.api.dispose();
+    });
+
+    for (const filing of FILINGS) {
+      test(`a task filed by quick-add expands its collapsed group, saved, with the focus in the title box, with the stream ${filing.stream}`, async ({ page, playwright, baseURL }) => {
+        const s = await seed(playwright, baseURL, `${vp.name}-add-${filing.stream}`);
+        if (filing.stream === 'aborted') await page.route('**/api/v1/stream', (route) => route.abort());
+        await collapseBoth(page, s);
+        const indicator = page.getByTestId('live-indicator').first();
+        if (filing.stream === 'up') await expect(indicator).toHaveAttribute('data-state', 'live', FIVE_SECONDS);
+        else await expect(indicator).not.toHaveAttribute('data-state', 'live');
+        const titles = groupOf(page, s.first).getByTestId('backlog-tile-title');
+        const file = async (title: string) => {
+          await chooseInitiative(page, s.first);
+          await titleBox(page).fill(title);
+          await filing.file(page);
+          await expect(titleBox(page)).toHaveValue('', FIVE_SECONDS);
+        };
+
+        await file('Collapse filed');
+        await expect(titles.last()).toHaveText('Collapse filed', FIVE_SECONDS);
+        await expectExpanded(page, s.first, 3);
+        await expect(titleBox(page)).toBeFocused();
+        // Only the group filed into was expanded.
+        expect(await saved(page)).toBe(value(s.second));
+        await expectCollapsed(page, s.second, 1);
+        await page.reload();
+        await expect(groupOf(page, s.second)).toBeVisible(FIVE_SECONDS);
+        await expectExpanded(page, s.first, 3);
+        await expect(titles.last()).toHaveText('Collapse filed');
+        await expectCollapsed(page, s.second, 1);
+
+        // A group drawn expanded here that another tab has saved as collapsed stays saved so.
+        await page.evaluate(([key, text]) => localStorage.setItem(key, text), [KEY, value(s.first, s.second)]);
+        await file('Collapse filed again');
+        await expect(titles.last()).toHaveText('Collapse filed again', FIVE_SECONDS);
+        await expectExpanded(page, s.first, 4);
+        expect(await saved(page)).toBe(value(s.first, s.second));
+        await s.api.dispose();
+      });
+    }
+
+    test('an empty title and a title the server refuses leave the group collapsed', async ({ page, playwright, baseURL }) => {
+      const s = await seed(playwright, baseURL, `${vp.name}-add-refused`);
+      await collapseBoth(page, s);
+      await chooseInitiative(page, s.first);
+      const stillCollapsed = async () => {
+        await expectCollapsed(page, s.first, 2);
+        expect(await saved(page)).toBe(value(s.first, s.second));
+      };
+      for (const title of ['', '   ']) {
+        await titleBox(page).fill(title);
+        await titleBox(page).press('Enter');
+        await expect(page.getByTestId('backlog-quickadd-title-error')).toBeVisible();
+        await stillCollapsed();
+      }
+      // One character more than the server takes.
+      const long = 'x'.repeat(201);
+      await titleBox(page).fill(long);
+      await titleBox(page).press('Enter');
+      await expect(page.getByTestId('backlog-quickadd-error')).toBeVisible(FIVE_SECONDS);
+      await expect(titleBox(page)).toHaveValue(long);
+      await stillCollapsed();
       await s.api.dispose();
     });
 

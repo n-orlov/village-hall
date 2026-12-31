@@ -208,6 +208,9 @@
     const outcome = await quickStore.submit(quickInitiative, quickTitle);
     if (outcome.kind === 'filed') {
       quickTitle = '';
+      // A collapsed group the task went into is opened, and saved so: the task's initiative, as the select may have changed
+      // while the request was out. A group drawn expanded here is left as saved.
+      if (collapsed.has(outcome.task.initiative)) collapse.expand([outcome.task.initiative]);
       // With the stream down the create response is drawn at once, among the groups in initiative creation order: an initiative
       // made behind the page is read first (best effort) so its group lands in the place `sort=rank` gives it.
       if (live().state !== 'live') await readInitiativeOrder();
