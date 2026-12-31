@@ -3,7 +3,7 @@
 // controls off while the read shown is not current. A group's ticked work tiles move as a block in their current relative order:
 // To top sends `{top: true}` for them from last to first (so they end first in their order), To bottom `{bottom: true}` from first
 // to last; groups go in display order. No DOM, no Svelte.
-import type { BatchItem, Step } from './batch';
+import type { BatchItem, Outcome, Step } from './batch';
 import type { BacklogState } from './backlog';
 import { planMove, type MoveBody, type Ordered } from './backlogOrder';
 import { errorText } from './fetches';
@@ -172,4 +172,19 @@ export function pickTile(selection: Selection, refs: readonly string[], ref: str
 export function pickGroup(selection: Selection, refs: readonly string[]): void {
   const all = groupState(refs, (ref) => selection.has(ref)) === 'all';
   for (const ref of refs) if (selection.has(ref) === all) selection.toggle(ref);
+}
+
+/**
+ * The collapsed groups to open when a batch has ended and the list is up to date again: those of `groups` (the tiles as drawn
+ * now) that are in `collapsed` and hold a tile the batch failed or skipped and that still has its `reason` to show. A tile that
+ * has left the result is in no group.
+ */
+export function groupsToOpen(
+  outcomes: readonly Outcome[],
+  groups: readonly BlockGroup[],
+  collapsed: ReadonlySet<string>,
+  reason: (ref: string) => string | undefined,
+): string[] {
+  const missed = new Set(outcomes.filter((one) => one.status !== 'ok' && reason(one.key) !== undefined).map((one) => one.key));
+  return groups.filter((group) => collapsed.has(group.initiative) && group.tasks.some((tile) => missed.has(tile.ref))).map((group) => group.initiative);
 }

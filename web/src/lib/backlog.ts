@@ -239,6 +239,10 @@ export class BacklogStore {
   private readonly fetches = new Fetches();
   /** The ticket of the newest read begun. */
   private begun = 0;
+  /** The ticket of the newest read whose tasks were drawn. */
+  private drawn = 0;
+  /** Who waits for the list to be up to date (`upToDate`), each with the ticket of the newest read begun when it asked. */
+  private waiting: { after: number; done: () => void }[] = [];
   /**
    * The tasks the create response put in, each with the ticket of the newest read begun before it: a read begun no later than
    * that cannot hold the task, so its outcome gets the task again; the first read begun after it to land replaces it.
@@ -338,18 +342,40 @@ export class BacklogStore {
       outcome = { error: errorText(e) };
     }
     const newest = this.fetches.end(ticket);
-    this.land(outcome, newest, during || this.setAside(moves));
+    this.land(ticket, outcome, newest, during || this.setAside(moves));
   }
 
   /**
    * Draws a read's `outcome` when it is the newest and not set aside (`overtaken`); a read set aside is made again later. The tasks
    * of a drawn read are the server's order, ranks included, so they no longer need the care a move that went through asks.
    */
-  private land(outcome: Partial<BacklogState>, newest: boolean, overtaken: boolean): void {
+  private land(ticket: number, outcome: Partial<BacklogState>, newest: boolean, overtaken: boolean): void {
     if (overtaken) this.stale = true;
     const drawn = newest && !overtaken;
-    if (drawn && outcome.tasks !== undefined) this.renumbered = false;
-    this.set({ ...(drawn ? outcome : {}), ...(drawn && outcome.tasks !== undefined ? { answersFilter: true } : {}), loading: this.fetches.busy });
+    const tiles = drawn && outcome.tasks !== undefined;
+    if (tiles) {
+      this.renumbered = false;
+      this.drawn = ticket;
+    }
+    this.set({ ...(drawn ? outcome : {}), ...(tiles ? { answersFilter: true } : {}), loading: this.fetches.busy });
+    this.release();
+  }
+
+  /**
+   * Resolves once the list is up to date with what happened before this call: a read begun after it is drawn, and the tiles
+   * answer the filters with no read out that would replace them. A read that fails or is set aside leaves it waiting for a
+   * later one, so ask before the read that is to count is begun.
+   */
+  upToDate(): Promise<void> {
+    const after = this.begun;
+    return new Promise((done) => this.waiting.push({ after, done }));
+  }
+
+  private release(): void {
+    if (this.current.loading || !this.current.answersFilter) return;
+    const met = this.waiting.filter((one) => this.drawn > one.after);
+    this.waiting = this.waiting.filter((one) => !met.includes(one));
+    for (const one of met) one.done();
   }
 
   /** Whether a read that landed now must not be drawn: a move began since it began or is out, or a drag is in progress. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BatchRunner } from './batch';
+import { BatchRunner, type Step } from './batch';
 import { Selection } from './selection';
 import {
   backlogBulkDisabled,
@@ -9,6 +9,7 @@ import {
   groupAria,
   groupLabel,
   groupState,
+  groupsToOpen,
   MOVE_PROGRESS,
   MOVE_VERB,
   movableCount,
@@ -431,5 +432,58 @@ describe('the message of one block request', () => {
     expect(await moveMessage(async () => ({ ref: 'aa-1' }))).toBeUndefined();
     expect(await moveMessage(async () => Promise.reject(new Error('task is not movable')))).toBe('task is not movable');
     expect(await moveMessage(async () => Promise.reject('offline'))).toBe('offline');
+  });
+});
+
+describe('the collapsed groups a batch opens when it has ended', () => {
+  const folded = new Set(['aa', 'bb']);
+  // A batch over the two groups, run as the view runs it: what fails or is skipped stays ticked with its reason.
+  const batch = async (refs: string[], step: Step = async () => undefined, skip: Record<string, string> = {}) => {
+    const selection = new Selection();
+    selection.setVisible([...A.tasks, ...B.tasks].map((t) => t.ref));
+    for (const ref of refs) selection.toggle(ref);
+    const items = refs.map((ref) => ({ key: ref, ref, skip: skip[ref] }));
+    const { outcomes } = (await new BatchRunner().run(items, step, { selection, verb: MOVE_VERB }))!;
+    const open = (groups: BlockGroup[], collapsed = folded) => groupsToOpen(outcomes, groups, collapsed, (ref) => selection.reason(ref));
+    return { open, selection };
+  };
+  const refuse =
+    (...refs: string[]): Step =>
+    async (item) => {
+      if (refs.includes(item.ref)) throw new Error('moved elsewhere');
+    };
+
+  it('opens the group of a failed tile, and no other', async () => {
+    const { open } = await batch(['aa-1', 'bb-2'], refuse('bb-2'));
+    expect(open([A, B])).toEqual(['bb']);
+  });
+
+  it('opens the group of a skipped tile', async () => {
+    const { open } = await batch(['aa-1', 'bb-2'], undefined, { 'aa-1': WATCH_SKIP });
+    expect(open([A, B])).toEqual(['aa']);
+  });
+
+  it('opens every group with such a tile, each once, in the order drawn', async () => {
+    const { open } = await batch(['aa-1', 'aa-2', 'bb-2'], refuse('aa-1', 'aa-2', 'bb-2'));
+    expect(open([A, B])).toEqual(['aa', 'bb']);
+  });
+
+  it('opens nothing for a tile that has left the result, though others of its group remain', async () => {
+    const { open, selection } = await batch(['aa-2'], refuse('aa-2'));
+    const left = group('aa', ...A.tasks.filter((t) => t.ref !== 'aa-2'));
+    selection.setVisible([...left.tasks, ...B.tasks].map((t) => t.ref));
+    expect(open([left, B])).toEqual([]);
+  });
+
+  it('opens nothing when nothing failed or was skipped', async () => {
+    const { open } = await batch(['aa-1', 'bb-2']);
+    expect(open([A, B])).toEqual([]);
+  });
+
+  it('opens nothing once the reason has been cleared, and leaves an expanded group alone', async () => {
+    const { open, selection } = await batch(['aa-1'], refuse('aa-1'));
+    expect(open([A, B], new Set(['bb']))).toEqual([]);
+    selection.clear();
+    expect(open([A, B])).toEqual([]);
   });
 });

@@ -19,7 +19,7 @@
   import TaskPreview from './TaskPreview.svelte';
   import TasksBulkConfirm from './TasksBulkConfirm.svelte';
   import Toast from './Toast.svelte';
-  import { BatchRunner } from './lib/batch';
+  import { BatchRunner, type Outcome } from './lib/batch';
   import {
     MOVE_PROGRESS,
     MOVE_VERB,
@@ -31,6 +31,7 @@
     groupAria,
     groupLabel,
     groupState,
+    groupsToOpen,
     movableCount,
     pickGroup,
     pickTile,
@@ -142,6 +143,7 @@
     store.showBlock((tasks) => blockOrder(tasks, plan));
     const step = blockStep(plan, (ref, _to, body) => sendMove(ref, body));
     const result = await runner.run(plan.items, step, { selection, verb: MOVE_VERB });
+    if (result !== undefined) openMissed(result.outcomes);
     await store.holdBatch(false);
     if (result !== undefined) toast = say(toast, result.summary);
     await settleFocus(from);
@@ -162,9 +164,22 @@
     if (confirm === undefined) return;
     runningVerb = progressVerb('close');
     const result = await runner.run(confirmItems(confirm), confirmStep(tasksApi, confirm), { selection, verb: summaryVerb('close') });
-    if (result !== undefined) toast = say(toast, result.summary);
+    if (result !== undefined) {
+      toast = say(toast, result.summary);
+      openMissed(result.outcomes);
+    }
     void store.refresh();
     await settleFocus(opener);
+  }
+
+  // A collapsed group with a failed or skipped tile is opened, and saved so, for the reason on the tile to be read, once the
+  // list is up to date again. Called before the read that follows the batch is begun, so that read counts.
+  function openMissed(outcomes: readonly Outcome[]) {
+    void store.upToDate().then(async () => {
+      await tick(); // the selection has taken the tiles drawn
+      const slugs = groupsToOpen(outcomes, groups, collapsed, (ref) => selection.reason(ref));
+      if (slugs.length > 0) collapse.expand(slugs);
+    });
   }
 
   // The bar's button that started the batch was off while it ran: focus goes back to it if nothing else took it.

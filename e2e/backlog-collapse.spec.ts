@@ -159,6 +159,38 @@ async function apiOrder(s: Seeded) {
   return ((await response.json()) as { items: { ref: string }[] }).items.map((task) => task.ref);
 }
 
+// The reason a batch's refusal leaves on the tile `ref`.
+const reasonOf = (page: Page, ref: string) => page.locator(`[data-testid=backlog-tile][data-ref="${ref}"]`).getByTestId('bulk-row-error');
+
+/** Refuses the `endpoint` request of the one task `ref` with `detail`; the others reach the server. */
+async function refuse(page: Page, endpoint: 'move' | 'close', ref: string, detail: string) {
+  await page.route(`**/api/v1/tasks/${ref}/${endpoint}`, (route) =>
+    route.fulfill({
+      status: 409,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({ type: 'about:blank', title: 'Conflict', status: 409, detail, next: 'Read what exists, or choose another name.' }),
+    }),
+  );
+}
+
+/**
+ * Ticks the third and fourth tiles, collapses their group and presses To top with the third tile's move refused and the
+ * read the batch makes when it ends held: it comes back with that read asked for and unanswered, and what releases it.
+ */
+async function refusedMoveHeld(page: Page, s: Awaited<ReturnType<typeof openBulk>>) {
+  const [, , three, four] = s.tiles as [string, string, string, string];
+  await tileBox(page, three).check();
+  await tileBox(page, four).check();
+  await toggleOf(page, s.first).click();
+  await expectCollapsed(page, s.first, 4);
+  await refuse(page, 'move', three, 'moved elsewhere');
+  const release = await holdTaskReads(page);
+  const asked = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/v1/tasks', FIVE_SECONDS);
+  await barButton(page, 'To top (2)').click();
+  await asked;
+  return release;
+}
+
 // A bare fragment, and a query that still draws both groups and adds the watch task to the first one.
 const FRAGMENTS = [
   { name: 'a bare fragment', query: '', count: 2, filters: null },
@@ -418,6 +450,56 @@ for (const vp of layoutViewports) {
         expect(task.status, ref).toBe(status);
       }
       await expectCollapsed(page, s.first, 2);
+      await s.api.dispose();
+    });
+
+    test('a refused move expands the collapsed group once the list is read again, with the reason on the tile, saved', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-refused`);
+      const [one, two, three, four] = s.tiles as [string, string, string, string];
+      const release = await refusedMoveHeld(page, s);
+      await expectCollapsed(page, s.first, 4);
+      expect(await saved(page)).toBe(value(s.first));
+      release();
+      await expectExpanded(page, s.first, 4);
+      await expect(reasonOf(page, three)).toHaveText('moved elsewhere');
+      await expect(page.getByTestId('bulk-row-error')).toHaveCount(1);
+      expect(await saved(page)).toBe(value());
+      expect(await drawn(page, s.first)).toEqual([four, one, two, three]);
+      await page.reload();
+      await expectExpanded(page, s.first, 4);
+      await s.api.dispose();
+    });
+
+    test('a refused tile that has left the result when the list is read again leaves its group collapsed', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-left`);
+      const three = s.tiles[2]!;
+      const release = await refusedMoveHeld(page, s);
+      // Closed elsewhere before the held read reaches the server, so that read no longer has the tile.
+      expect((await s.api.post(`/api/v1/tasks/${three}/close`, { data: { resolution: 'dropped' } })).status()).toBe(200);
+      release();
+      // The toast comes once the list was read again.
+      await expect(page.getByTestId('toast')).toHaveText(`Moved 1, 1 failed: ${three} moved elsewhere`, FIVE_SECONDS);
+      await expectCollapsed(page, s.first, 3);
+      expect(await saved(page)).toBe(value(s.first));
+      await s.api.dispose();
+    });
+
+    test('a refused Close of a tile in a collapsed group expands it with the reason', async ({ page, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `${vp.name}-bulk-noclose`);
+      const [one, , three] = s.tiles as [string, string, string, string];
+      await tileBox(page, one).check();
+      await tileBox(page, three).check();
+      await toggleOf(page, s.first).click();
+      await expectCollapsed(page, s.first, 4);
+      await refuse(page, 'close', three, 'closed elsewhere');
+
+      await barButton(page, 'Close (2)').click();
+      await page.getByRole('dialog', { name: 'Close 2 tasks' }).getByRole('button', { name: 'Close 2', exact: true }).click();
+      await expect(page.getByTestId('toast')).toHaveText(`Closed 1, 1 failed: ${three} closed elsewhere`, FIVE_SECONDS);
+      await expectExpanded(page, s.first, 3);
+      await expect(reasonOf(page, three)).toHaveText('closed elsewhere');
+      await expect(tileBox(page, three)).toBeChecked();
+      expect(await saved(page)).toBe(value());
       await s.api.dispose();
     });
 
