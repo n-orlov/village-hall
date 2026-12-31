@@ -7,6 +7,7 @@ import { mountPrefix, problemDetail } from './apibase';
 import type { components } from './api/schema';
 import { clearOwnKeys } from './storageMigration';
 import { pageStorage, type ViewStorage, type ViewWindow } from './viewState';
+import { pageVisit, storedVisit } from './visit';
 
 export type Session = components['schemas']['Session'];
 
@@ -151,7 +152,10 @@ export class SessionController {
 
   private async load(): Promise<void> {
     this.set({ kind: 'loading' });
-    this.set(await loadSession(this.browser));
+    const before = storedVisit(this.browser.storage);
+    const state = await loadSession(this.browser);
+    if (state.kind === 'signed-in') pageVisit.join(this.browser.storage, before);
+    this.set(state);
   }
 
   /** Retry on the error card: loads the session again. Any other state is left alone. */
@@ -161,7 +165,8 @@ export class SessionController {
 
   /**
    * Sign out: the server clears the session, then every `board.*` and `vh.*` key of both storages goes (the saved
-   * view state, the theme and the entry state; R16, R3), then the Signed out view shows.
+   * view state, the theme and the entry state; R16, R3; and the visit's id, which ends the visit for every open tab),
+   * then the Signed out view shows.
    */
   async signOut(): Promise<SignOutResult> {
     if (this.state.kind !== 'signed-in') return 'failed';

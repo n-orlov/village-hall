@@ -9,12 +9,14 @@
 // - Such a drop takes from the storage only the save this tab knows. The list of slugs cannot tell a slug that another
 //   tab expanded and collapsed again from one left alone, so each save of a slug has an id of its own, kept apart under
 //   `vh.view.v1.backlog-collapsed-saves` as `{"v":1,"saves":{"<slug>":"<id>"}}`.
-// - Expanding and dropping write only when they take something from what is saved. So work still out at sign-out (a
-//   quick-add or bulk answer, a read of the open initiatives) finds nothing saved and writes neither key back.
+// - Nothing is written once the signed-in visit the view was opened in has ended (visit.ts), in this tab or in another:
+//   work still out at sign-out (a quick-add or bulk answer, a read of the open initiatives) neither writes a key back nor
+//   changes what a later visit saved. Expanding and dropping write only when they take something from what is saved.
 // - Bad storage never breaks the view: a value that cannot be used and a storage that throws on reading mean that all
 //   groups are expanded; when writing fails the changes hold until the view is left.
 
 import { VIEW_STATE_VERSION, viewKey, type ViewStorage } from './viewState';
+import { randomId } from './visit';
 
 export const BACKLOG_COLLAPSED_KEY = viewKey('backlog-collapsed');
 export const BACKLOG_COLLAPSED_SAVES_KEY = viewKey('backlog-collapsed-saves');
@@ -57,11 +59,6 @@ function read(storage: ViewStorage): Saved {
   };
 }
 
-/** Random, so that no two saves share one, whichever tab makes them (`randomUUID` is missing on a plain http page). */
-function newSaveId(): string {
-  return crypto.getRandomValues(new Uint32Array(2)).join('-');
-}
-
 /** What this tab knows of a slug it holds collapsed. */
 interface Held {
   /** How many initiative reads had started when this tab loaded or collapsed it. */
@@ -90,6 +87,8 @@ export class BacklogCollapse {
   constructor(
     private readonly storage: ViewStorage | undefined,
     private readonly onChange: (collapsed: ReadonlySet<string>) => void = () => undefined,
+    /** Whether the signed-in visit the view was opened in is still running: once it is not, nothing is written. */
+    private readonly signedIn: () => boolean = () => true,
   ) {
     try {
       if (!storage) return;
@@ -165,7 +164,7 @@ export class BacklogCollapse {
 
   /** Saves a slug held here, as a save of its own. */
   private saveSlug(saved: Saved, slug: string): void {
-    const save = newSaveId();
+    const save = randomId();
     saved.slugs.add(slug);
     saved.saves.set(slug, save);
     const held = this.held.get(slug);
@@ -179,7 +178,7 @@ export class BacklogCollapse {
 
   private save(change: (saved: Saved) => boolean): void {
     try {
-      if (!this.storage) return;
+      if (!this.storage || !this.signedIn()) return;
       const saved = read(this.storage); // throws: what other tabs saved is unknown, so nothing is written over it
       if (!change(saved)) return;
       const saves = Object.fromEntries(saved.saves);

@@ -11,6 +11,7 @@ import {
   type Session,
   type SessionState,
 } from './session';
+import { pageVisit } from './visit';
 
 const session: Session = { email: 'op@example.test', principal: 'oidc:op@example.test', actor: 'operator', csrf_token: 'tok' };
 
@@ -282,8 +283,42 @@ describe('SessionController', () => {
     await c.start();
     fetchFn.mockImplementation(async () => new Response('{}', { status: 403 }));
     expect(await c.signOut()).toBe('failed');
-    expect(Object.keys(storage.data)).toEqual(['vh.view.v1.tasks', 'vh.theme']);
+    expect(Object.keys(storage.data)).toEqual(['vh.view.v1.tasks', 'vh.theme', 'vh.visit']);
     expect(Object.keys(tab.data)).toEqual(['vh.entry.test']);
+  });
+
+  it('starts a visit when the session is loaded, which a failed sign out leaves running and a sign out ends', async () => {
+    const storage = memoryStorage({});
+    const { c, fetchFn, b } = controller(async () => Response.json(session));
+    b.storage = storage;
+    await c.start();
+    const running = pageVisit.running(storage);
+    expect(running()).toBe(true);
+    fetchFn.mockImplementation(async () => new Response('{}', { status: 403 }));
+    await c.signOut();
+    expect(running()).toBe(true);
+    fetchFn.mockImplementation(async () => new Response(null, { status: 204 }));
+    await c.signOut();
+    expect(running()).toBe(false);
+    expect(storage.data).toEqual({});
+  });
+
+  it('starts no visit without a session, nor when the visit ends while the session is being read', async () => {
+    const storage = memoryStorage({});
+    const none = controller(async () => new Response('{}', { status: 401 }));
+    none.b.storage = storage;
+    await none.c.start();
+    expect(storage.data).toEqual({});
+
+    storage.setItem('vh.visit', '1-2');
+    const late = controller(async () => {
+      storage.removeItem('vh.visit'); // signed out in another tab after the server answered
+      return Response.json(session);
+    });
+    late.b.storage = storage;
+    await late.c.start();
+    expect(storage.data).toEqual({});
+    expect(pageVisit.running(storage)()).toBe(false);
   });
 
   it('stays signed in when the logout fails', async () => {

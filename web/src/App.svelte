@@ -17,6 +17,7 @@
   import { TasksApi } from './lib/tasks';
   import { loginUrl, currentBrowser, SessionController, type SessionState } from './lib/session';
   import { replaceHash } from './lib/historyEntry';
+  import { pageVisit } from './lib/visit';
   import { ROUTES, navEntries, redirectHash, resolveRoute, routeParam, type RouteId } from './lib/routes';
 
   // The component of each view; the table in lib/routes.ts decides which one is on screen.
@@ -116,7 +117,7 @@
   const loadFailed = $derived(lazyFailed[route.id as LazyId] === true);
 </script>
 
-<svelte:window onhashchange={hashChanged} />
+<svelte:window onhashchange={hashChanged} onstorage={(event) => pageVisit.replaced(event)} />
 
 {#if auth.kind === 'loading' || auth.kind === 'redirecting'}
   <SessionCard title={auth.kind === 'loading' ? 'Signing in' : 'Redirecting to sign in'}>

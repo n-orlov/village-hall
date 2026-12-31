@@ -336,6 +336,129 @@ test.describe('Backlog collapse and sign-out', () => {
     expect(await preferences(page)).toEqual([null, null]);
     await s.api.dispose();
   });
+
+  /** Signs in again on the Signed out view of `page` and collapses the first group anew; returns what is then saved. */
+  async function collapseInNewVisit(page: Page, s: Seeded, count: number) {
+    await page.getByRole('link', { name: 'Sign in' }).click();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible(FIVE_SECONDS);
+    expect(await preferences(page)).toEqual([null, null]);
+    await page.goto(`/#/backlog?initiative=${s.first}&initiative=${s.second}`);
+    await expectExpanded(page, s.first, count);
+    await toggleOf(page, s.first).click();
+    const kept = await preferences(page);
+    expect(kept[0]).toBe(value(s.first));
+    expect(Object.keys((JSON.parse(kept[1]!) as { saves: object }).saves)).toEqual([s.first]);
+    return kept;
+  }
+
+  /** Files a task into the first group with the server's answer held; comes back once the server has filed it. */
+  async function fileHeld(page: Page, s: Seeded) {
+    const committed = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    await page.route('**/api/v1/tasks', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      committed.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await chooseInitiative(page, s.first);
+    await titleBox(page).fill('Filed in the visit before');
+    await titleBox(page).press('Enter');
+    expect(await committed.promise).toBe(201);
+    return () => release.resolve();
+  }
+
+  // The first tab's work is still out when the person signs out, signs in again and collapses the same group in a second.
+  const LATE: { name: string; slug: string; count: number; start: (page: Page, s: Awaited<ReturnType<typeof openBulk>>) => Promise<() => void> }[] = [
+    {
+      name: 'a refused bulk Close',
+      slug: 'close',
+      count: 4,
+      start: async (page, s) => {
+        await tileBox(page, s.tiles[2]!).check();
+        await toggleOf(page, s.first).click();
+        await refuse(page, 'close', s.tiles[2]!, 'closed elsewhere');
+        const answered = Promise.withResolvers<void>();
+        const release = await holdTaskAnswers(page, answered.resolve);
+        await barButton(page, 'Close (1)').click();
+        await page.getByRole('dialog', { name: 'Close 1 task' }).getByRole('button', { name: 'Close 1', exact: true }).click();
+        await answered.promise;
+        return release;
+      },
+    },
+    {
+      name: 'a refused To top',
+      slug: 'top',
+      count: 4,
+      start: async (page, s) => {
+        const answered = Promise.withResolvers<void>();
+        const release = await refusedMoveHeld(page, s, (on) => holdTaskAnswers(on, answered.resolve));
+        await answered.promise;
+        return release;
+      },
+    },
+    {
+      name: 'a quick-add',
+      slug: 'file',
+      count: 5,
+      start: async (page, s) => {
+        await toggleOf(page, s.first).click();
+        return fileHeld(page, s);
+      },
+    },
+  ];
+  for (const late of LATE) {
+    test(`${late.name} answered in the old tab after signing in again in another leaves what is saved there`, async ({ page, context, playwright, baseURL }) => {
+      const s = await openBulk(page, playwright, baseURL, `again-${late.slug}`);
+      const release = await late.start(page, s);
+      const tab = await context.newPage();
+      await tab.goto('/#/now');
+      await signOut(tab);
+      const kept = await collapseInNewVisit(tab, s, late.count);
+
+      await answer(page, '/api/v1/tasks', release);
+      await expect(toggleOf(page, s.first)).toHaveAttribute('aria-expanded', 'true', FIVE_SECONDS); // the answer did its work here
+      expect(await preferences(page)).toEqual(kept);
+      await tab.reload();
+      await expectCollapsed(tab, s.first, late.count);
+      await toggleOf(tab, s.first).click();
+      expect(await saved(tab)).toBe(value());
+      await s.api.dispose();
+    });
+  }
+
+  test('a quick-add answered after the same page is signed in again, with no reload, leaves what is saved', async ({ page, context, playwright, baseURL }) => {
+    const s = await openBulk(page, playwright, baseURL, 'again-back');
+    await toggleOf(page, s.first).click();
+    const release = await fileHeld(page, s);
+    await signOut(page);
+    const tab = await context.newPage();
+    await tab.goto('/#/signed-out');
+    const kept = await collapseInNewVisit(tab, s, 5);
+
+    await page.goBack();
+    await expectCollapsed(page, s.first, 5);
+    await answer(page, '/api/v1/tasks', release);
+    expect(await preferences(page)).toEqual(kept);
+    await toggleOf(page, s.second).click(); // the view opened since saves as before
+    expect(await saved(page)).toBe(value(s.first, s.second));
+    await s.api.dispose();
+  });
+
+  test('a toggle pressed in a tab left open after sign-out in another writes neither key', async ({ page, context, playwright, baseURL }) => {
+    const s = await openBulk(page, playwright, baseURL, 'left-open');
+    await toggleOf(page, s.first).click();
+    const tab = await context.newPage();
+    await tab.goto('/#/now');
+    await signOut(tab);
+    await toggleOf(page, s.first).click();
+    await toggleOf(page, s.second).click();
+    await expect(toggleOf(page, s.first)).toHaveAttribute('aria-expanded', 'true');
+    await expect(toggleOf(page, s.second)).toHaveAttribute('aria-expanded', 'false');
+    expect(await preferences(page)).toEqual([null, null]);
+    await s.api.dispose();
+  });
 });
 
 for (const vp of layoutViewports) {

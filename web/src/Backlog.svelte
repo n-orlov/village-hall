@@ -6,6 +6,7 @@
   import { openSlugs, QUICK_ADD_INITIATIVE, quickAddOptions, QuickAddStore, type QuickAddState } from './lib/backlogQuickAdd';
   import { ownMarks, startCommand, startCopyToast, tileHint } from './lib/backlogTile';
   import { BacklogCollapse } from './lib/backlogCollapse';
+  import { pageVisit } from './lib/visit';
   import { keyAction, keyTarget, moveControls, refocusAfterAnswer, type MoveAction, type MoveBody } from './lib/backlogOrder';
   import { DragController, type Box, type DragView, type Geometry } from './lib/backlogDrag';
   import { copyText } from './lib/clipboard';
@@ -92,7 +93,8 @@
 
   // The collapsed groups (lib/backlogCollapse.ts), loaded before the first draw and saved at each change. A collapsed group
   // draws its header only; its tasks stay in `groups`, so the counts, the ticks and the bulk actions still cover them.
-  const collapse = new BacklogCollapse(pageStorage(), (slugs) => (collapsed = slugs));
+  // They are saved only while the signed-in visit this view was opened in is running (lib/visit.ts).
+  const collapse = new BacklogCollapse(pageStorage(), (slugs) => (collapsed = slugs), pageVisit.running(pageStorage()));
   let collapsed: ReadonlySet<string> = $state.raw(collapse.collapsed);
   const CHEVRON_DOWN = 'M6 9l6 6 6-6';
   const CHEVRON_RIGHT = 'M9 18l6-6-6-6';

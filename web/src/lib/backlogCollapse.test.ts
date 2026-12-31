@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BACKLOG_COLLAPSED_KEY, BACKLOG_COLLAPSED_SAVES_KEY, BacklogCollapse, parseCollapsed, parseSaves } from './backlogCollapse';
 import { clearOwnKeys } from './storageMigration';
+import { PageVisit, storedVisit } from './visit';
 
 function fakeStorage(initial: Record<string, string> = {}) {
   const data: Record<string, string> = { ...initial };
@@ -163,6 +164,69 @@ describe('work still out at sign-out', () => {
     next.toggle('beta');
     expect(storage.data[KEY]).toBe(value('beta'));
     expect([...parseSaves(storage.data[SAVES] ?? null).keys()]).toEqual(['beta']);
+  });
+});
+
+// The work of a visit that has ended, landing while somebody is signed in again, in this tab or another.
+describe('work still out at sign-out, after signing in again', () => {
+  type Storage = ReturnType<typeof fakeStorage>;
+  /** A Backlog opened by a page that loads its session now. */
+  function open(storage: Storage, page = new PageVisit()) {
+    page.join(storage, storedVisit(storage));
+    return new BacklogCollapse(storage, undefined, page.running(storage));
+  }
+
+  it.each<[string, (state: BacklogCollapse, read: number) => void]>([
+    ['a bulk action or a quick-add expands the group saved anew', (state) => state.expand(['alpha'])],
+    ['it expands one group of several', (state) => state.expand(['beta', 'alpha'])],
+    ['a read of the open initiatives drops the closed ones', (state, read) => void state.takeRead(read, [])],
+    ['a click in the old view collapses another group', (state) => state.toggle('gamma')],
+    ['a click in the old view expands the group', (state) => state.toggle('alpha')],
+  ])('%s: what the new visit saved stays as it is', (_, answer) => {
+    const storage = fakeStorage();
+    const old = open(storage);
+    old.collapse(['alpha', 'beta']);
+    old.draw([]);
+    const read = old.beginRead();
+    clearOwnKeys(storage);
+
+    const next = open(storage);
+    next.collapse(['alpha']);
+    const kept = { ...storage.data };
+    answer(old, read);
+    expect(storage.data).toEqual(kept);
+    expect(savedIn(storage)).toEqual(['alpha']);
+    next.expand(['alpha']); // the new visit saves as before
+    expect(savedIn(storage)).toEqual([]);
+  });
+
+  it('the page signs in again without a reload: only its new view saves', () => {
+    const storage = fakeStorage();
+    const page = new PageVisit();
+    const old = open(storage, page);
+    old.collapse(['alpha']);
+    clearOwnKeys(storage);
+    open(storage, page).collapse(['alpha', 'beta']);
+    old.expand(['alpha']);
+    expect(savedIn(storage)).toEqual(['alpha', 'beta']);
+  });
+
+  it('a click in a view left open in another tab after sign-out holds there and writes neither key', () => {
+    const storage = fakeStorage();
+    const old = open(storage);
+    clearOwnKeys(storage);
+    old.toggle('alpha');
+    expect(collapsedIn(old)).toEqual(['alpha']);
+    expect(storage.data).toEqual({});
+  });
+
+  it('a view that was left saves an answer that comes during the same visit', () => {
+    const storage = fakeStorage();
+    const left = open(storage);
+    left.collapse(['alpha', 'beta']);
+    open(storage);
+    left.expand(['alpha']);
+    expect(savedIn(storage)).toEqual(['beta']);
   });
 });
 
