@@ -224,28 +224,38 @@ func parseGoList(out string, t timings) ([]member, error) {
 	}
 	var list []member
 	for _, p := range packages {
-		browser, err := anyMatches(p.value(fieldDir), p[fieldFile], browserMarker)
+		m, err := p.member(binaries[p.value(fieldPath)], t)
 		if err != nil {
 			return nil, err
-		}
-		code, err := anyMatches(p.value(fieldDir), p[fieldCode], function)
-		if err != nil {
-			return nil, err
-		}
-		path, module := p.value(fieldPath), p.value(fieldModule)
-		seconds, ok := t.goPackages[path]
-		m := member{
-			name:      relativePackage(path, module),
-			seconds:   recorded(seconds, ok),
-			group:     class(binaries[path].containers() || browser),
-			uncounted: len(p[fieldFile]) == 0 || !code && !binaries[path].importsModule(path, module),
-		}
-		if !m.uncounted { // each part would leave no counters
-			m.tests = goTestsOf(t.goTests[path])
 		}
 		list = append(list, m)
 	}
 	return list, nil
+}
+
+// member is a package of the checkout as the planner takes it, with its test
+// binary.
+func (p listed) member(binary listed, t timings) (member, error) {
+	dir, path, module := p.value(fieldDir), p.value(fieldPath), p.value(fieldModule)
+	browser, err := anyMatches(dir, p[fieldFile], browserMarker)
+	if err != nil {
+		return member{}, err
+	}
+	code, err := anyMatches(dir, p[fieldCode], function)
+	if err != nil {
+		return member{}, err
+	}
+	seconds, ok := t.goPackages[path]
+	m := member{
+		name:      relativePackage(path, module),
+		seconds:   recorded(seconds, ok),
+		group:     class(binary.containers() || browser),
+		uncounted: len(p[fieldFile]) == 0 || !code && !binary.importsModule(path, module),
+	}
+	if !m.uncounted { // each part would leave no counters
+		m.tests = goTestsOf(t.goTests[path])
+	}
+	return m, nil
 }
 
 // anyMatches reports whether one of the files of dir matches the pattern.

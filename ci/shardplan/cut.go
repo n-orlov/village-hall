@@ -122,38 +122,52 @@ func pack(list []member) []bin {
 // lost its counters looks. That may take the bin past the target by the little
 // the package takes. With no package to spare the bins stay as they are.
 func accompany(bins []bin, list []member) []bin {
-	byName := map[string]member{}
+	counted := map[string]member{} // by name, the members that leave counters
 	for _, m := range list {
-		byName[m.name] = m
-	}
-	counted := func(b bin) []string {
-		return slices.DeleteFunc(slices.Clone(b.members), func(name string) bool { return byName[name].uncounted })
+		if !m.uncounted {
+			counted[m.name] = m
+		}
 	}
 	for i := range bins {
-		if len(counted(bins[i])) > 0 {
+		if len(countedIn(bins[i], counted)) > 0 {
 			continue
 		}
-		from, quickest := -1, member{}
-		for j, b := range bins {
-			spare := counted(b)
-			if len(spare) < 2 {
-				continue
-			}
-			for _, name := range spare {
-				if m := byName[name]; from < 0 || m.seconds < quickest.seconds {
-					from, quickest = j, m
-				}
-			}
+		if from, m := quickestSpare(bins, counted); from >= 0 {
+			bins[from].seconds -= m.seconds
+			bins[from].members = slices.DeleteFunc(bins[from].members, func(name string) bool { return name == m.name })
+			bins[i].seconds += m.seconds
+			bins[i].members = append(bins[i].members, m.name)
 		}
-		if from < 0 {
-			break
-		}
-		bins[from].seconds -= quickest.seconds
-		bins[from].members = slices.DeleteFunc(bins[from].members, func(name string) bool { return name == quickest.name })
-		bins[i].seconds += quickest.seconds
-		bins[i].members = append(bins[i].members, quickest.name)
 	}
 	return bins
+}
+
+// countedIn is the members of a bin that are among counted.
+func countedIn(b bin, counted map[string]member) []member {
+	var in []member
+	for _, name := range b.members {
+		if m, ok := counted[name]; ok {
+			in = append(in, m)
+		}
+	}
+	return in
+}
+
+// quickestSpare is the quickest counted member of the bins that hold another
+// one, and the index of its bin, which is -1 when there is none.
+func quickestSpare(bins []bin, counted map[string]member) (from int, quickest member) {
+	from = -1
+	for i, b := range bins {
+		spare := countedIn(b, counted)
+		if len(spare) < 2 {
+			continue
+		}
+		m := slices.MinFunc(spare, func(a, b member) int { return cmp.Compare(a.seconds, b.seconds) })
+		if from < 0 || m.seconds < quickest.seconds {
+			from, quickest = i, m
+		}
+	}
+	return from, quickest
 }
 
 // shards packs each group of the list apart, in the order of the groups given.
