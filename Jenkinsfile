@@ -207,9 +207,10 @@
 // CPU caps (R6, task 020): a unit's cpus: is exported as BOARD_CI_CPUS, which
 // ci/run.sh passes as docker run --cpus and ci/image-build.sh as its BuildKit
 // container's cpu-quota (ci/repocheck/cpucap_test.go); empty is no cap. A shard
-// and Vitest set their own limits (ci/shard.sh). Each image lane holds 1 CPU: at 2 the image build's two
+// and Vitest set their own limits (ci/shard.sh). Image build holds 1 CPU: at 2 its two
 // cross-compiles ran 8 compile threads in the third minute and one load row
-// passed 12.
+// passed 12. The two checks after it hold 3: at 1 a phone with a cold Go cache
+// took 14 to 20 minutes for the dry run's four binaries.
 //
 // Playwright workers: each e2e shard's count is the plan's (ci/shards.json,
 // written by ci/shardplan): 1, but 2 for worker-isolation.spec.ts.
@@ -1642,11 +1643,11 @@ List laneUnits() {
               stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-arm64.tar,ci-results/board-image-oci.tar', allowEmpty: true
               imageTarStashed = true
             }]
-  units << [name: 'Deployed check', minutes: 30, cpus: 1, after: 'Image build', needs: ['image'], label: poolLabel(),
+  units << [name: 'Deployed check', minutes: 30, cpus: 3, after: 'Image build', needs: ['image'], label: poolLabel(),
             body: { unitStep('ci/image-check.sh "$BOARD_CI_OUT"') }]
   // The release dry run (SPEC 12.5): every asset built at this commit and
   // checked, nothing published.
-  units << [name: 'Release dry run', minutes: 30, cpus: 1, after: 'Image build', needs: ['web-dist', 'image'], label: poolLabel(),
+  units << [name: 'Release dry run', minutes: 30, cpus: 3, after: 'Image build', needs: ['web-dist', 'image'], label: poolLabel(),
             body: { unitStep('ci/release-check.sh "$BOARD_CI_OUT"') }]
   units << [name: 'Allure smoke', minutes: 15, cpus: 1, label: poolLabel(),
             body: {

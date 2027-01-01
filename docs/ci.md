@@ -1302,8 +1302,8 @@ that the Perf unit's command runs under it into another (`TestPerfUnitSamplesLoa
 The load ceiling of 12 is the hardware thread count of `int21h-ws`, the pool's
 amd64 node it was set on, and an uncapped Go build of a cold cache runs 25-30
 threads there (measured on main #304). The lanes and Quality therefore run under a CPU cap, the `cpus:`
-field of their entry in the `Jenkinsfile` (Lint 2, Web UI 2, each of the three image
-lanes 1, Allure smoke 1, Quality 4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
+field of their entry in the `Jenkinsfile` (Lint 2, Web UI 2, Image build 1,
+Deployed check and Release dry run 3 each, Allure smoke 1, Quality 4): the attempt exports it as `BOARD_CI_CPUS`, `ci/run.sh` turns it into
 `docker run --cpus` (the kernel throttles the container's threads at that many
 CPUs, and a throttled thread is not runnable, so it adds nothing to the load
 average), and `ci/image-build.sh` gives its BuildKit container the same quota
@@ -1311,7 +1311,8 @@ average), and `ci/image-build.sh` gives its BuildKit container the same quota
 build` calls as the Dockerfile's `GOMAXPROCS` build arg, because a BuildKit step
 cgroup hides the quota from Go and the two cross-compiles otherwise ran 28 runnable
 compile threads in #310's first minutes. Image build holds 1 CPU, not 2: at 2 its two
-cross-compiles still ran about 8 compile threads and one load row crossed 12. A shard
+cross-compiles still ran about 8 compile threads and one load row crossed 12. The two checks
+after it hold 3: at 1 a phone with a cold Go cache took 14 to 20 minutes for the dry run. A shard
 and the Vitest lane take their limits from `ci/shard.sh` instead: half the node's
 CPUs, at most 4 ("Running one shard"). Postgres testcontainers start outside the
 cap. Empty or unset means no cap (a local run, the mutation and stability units).
