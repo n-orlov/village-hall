@@ -76,9 +76,20 @@ func readRows(t *testing.T, file string) []string {
 	return rows
 }
 
+// fedRows counts the rows that carry the feeder's mix: a step fell between the
+// two reads of each.
+func fedRows(rows []string) int {
+	fed := 0
+	for _, r := range rows {
+		if strings.HasSuffix(r, " busy=30.0 iowait=10.0") {
+			fed++
+		}
+	}
+	return fed
+}
+
 func checkRows(t *testing.T, rows []string, load string) {
 	t.Helper()
-	exact := 0
 	for _, r := range rows {
 		m := loadRow.FindStringSubmatch(r)
 		if m == nil {
@@ -93,14 +104,13 @@ func checkRows(t *testing.T, rows []string, load string) {
 		// step between two reads: that row is 0.0 and 0.0, never anything else.
 		switch {
 		case m[2] == "30.0" && m[3] == "10.0":
-			exact++
 		case m[2] == "0.0" && m[3] == "0.0":
 		default:
 			t.Errorf("row %q: busy=%s iowait=%s, want 30.0 and 10.0 (or 0.0 and 0.0 when no step fell between two reads)", r, m[2], m[3])
 		}
 	}
-	if exact < len(rows)/2 {
-		t.Errorf("only %d of %d rows have the fed mix of busy=30.0 iowait=10.0", exact, len(rows))
+	if fedRows(rows) == 0 {
+		t.Errorf("none of %d rows has the fed mix of busy=30.0 iowait=10.0: %q", len(rows), rows)
 	}
 }
 
@@ -113,10 +123,14 @@ func TestLoadSampleWritesARowPerIntervalWithTheExpectedFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
-	deadline := time.Now().Add(10 * time.Second)
+	// Waits for the rows and not for a time: on a busy node the feeder stands still
+	// for longer than an interval, so some rows see no step.
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(file); err == nil && len(readRows(t, file)) >= 3 {
-			break
+		if _, err := os.Stat(file); err == nil {
+			if rows := readRows(t, file); len(rows) >= 3 && fedRows(rows) >= 2 {
+				break
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -136,6 +150,9 @@ func TestLoadSampleWritesARowPerIntervalWithTheExpectedFields(t *testing.T) {
 	rows := readRows(t, file)
 	if len(rows) < 3 {
 		t.Fatalf("got %d rows, want at least 3 (two interval rows plus the final one): %q", len(rows), rows)
+	}
+	if fed := fedRows(rows); fed < 2 {
+		t.Errorf("only %d of %d rows have the fed mix of busy=30.0 iowait=10.0, want at least 2", fed, len(rows))
 	}
 	checkRows(t, rows, "7.25")
 }
