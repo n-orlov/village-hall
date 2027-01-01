@@ -40,6 +40,10 @@ buildx)
 	if [ "$2" = build ]; then
 		case $oci in
 		type=oci,dest=*) oci=${oci#type=oci,dest=}; echo "$STUB_ME" >"${oci%%,*}" ;;
+		type=docker,dest=*)
+			oci=${oci#type=docker,dest=}
+			{ echo "${oci##*,name=}"; echo "$STUB_ME"; } >"${oci%%,*}"
+			;;
 		esac
 		[ -z "$tag" ] || echo "$STUB_ME" >"$(slot "$tag")"
 	fi
@@ -95,7 +99,10 @@ func newPool(t *testing.T) pool {
 	t.Helper()
 	p := pool{t: t, node: t.TempDir(), bin: t.TempDir()}
 	writeFiles(t, p.node, map[string]string{"tags/.keep": ""})
-	for name, body := range map[string]string{"docker": nodeDockerStub, "curl": "#!/bin/sh\nprintf 200\n"} {
+	for name, body := range map[string]string{
+		"docker": nodeDockerStub, "curl": "#!/bin/sh\nprintf 200\n",
+		"uname": "#!/bin/sh\necho \"${STUB_MACHINE:-x86_64}\"\n",
+	} {
 		if err := os.WriteFile(filepath.Join(p.bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -341,13 +348,13 @@ func laneScripts(replaced map[string]string) map[string]string {
 // interleavedLaneProblems runs two builds' image lanes on one node: B's Image
 // build between A's load and A's save, and B's Deployed check between A's load
 // and A's runs. Each build must save and run its own image.
-func interleavedLaneProblems(t *testing.T, replaced map[string]string) []string {
+func interleavedLaneProblems(t *testing.T, replaced map[string]string, machine string) []string {
 	t.Helper()
 	p := newPool(t)
 	a := p.checkout("FROM a\n", laneScripts(replaced))
 	b := p.checkout("FROM b\n", laneScripts(replaced))
-	envA := p.env("a", jenkinsBuild("hall/ci/a")...)
-	envB := p.env("b", jenkinsBuild("hall/ci/b")...)
+	envA := p.env("a", append(jenkinsBuild("hall/ci/a"), "STUB_MACHINE="+machine)...)
+	envB := p.env("b", append(jenkinsBuild("hall/ci/b"), "STUB_MACHINE="+machine)...)
 	var problems []string
 	lane := func(args, after, turn string) {
 		env := append(slices.Clone(envA), "STUB_HOOK_AFTER="+after, "STUB_HOOK="+p.hook(b, envB, turn))
@@ -358,9 +365,11 @@ func interleavedLaneProblems(t *testing.T, replaced map[string]string) []string 
 	lane(imageBuildLane, "--load", imageBuildLane)
 	lane(deployedCheckLane, "load", deployedCheckLane)
 	for who, dir := range map[string]string{"a": a, "b": b} {
-		raw, err := os.ReadFile(filepath.Join(dir, "ci-results", "board-image.tar"))
-		if _, content, _ := strings.Cut(string(raw), "\n"); err != nil || content != who+"\n" {
-			problems = append(problems, "build "+who+"'s tar holds the image of "+strings.TrimSpace(content))
+		for _, tar := range []string{"board-image.tar", "board-image-arm64.tar"} {
+			raw, err := os.ReadFile(filepath.Join(dir, "ci-results", tar))
+			if _, content, _ := strings.Cut(string(raw), "\n"); err != nil || content != who+"\n" {
+				problems = append(problems, "build "+who+"'s "+tar+" holds the image of "+strings.TrimSpace(content))
+			}
 		}
 		// vh version, the deployed-configuration test and the health probe.
 		if got := p.lines("ran-by-" + who); !slices.Equal(got, []string{who, who, who}) {
@@ -371,8 +380,10 @@ func interleavedLaneProblems(t *testing.T, replaced map[string]string) []string 
 }
 
 func TestTwoBuildsImageLanesOnOneNodeKeepToTheirOwnImage(t *testing.T) {
-	for _, problem := range interleavedLaneProblems(t, nil) {
-		t.Error(problem)
+	for _, machine := range []string{"x86_64", "aarch64"} {
+		for _, problem := range interleavedLaneProblems(t, nil, machine) {
+			t.Errorf("on %s: %s", machine, problem)
+		}
 	}
 	build := readRepoFile(t, "ci", "image-build.sh")
 	check := readRepoFile(t, "ci", "image-check.sh")
@@ -383,7 +394,7 @@ func TestTwoBuildsImageLanesOnOneNodeKeepToTheirOwnImage(t *testing.T) {
 		"a bare tag in Deployed check": {"ci/image-check.sh": bareCheck},
 		"a bare tag in both lanes":     {"ci/image-build.sh": bareBuild, "ci/image-check.sh": bareCheck},
 	} {
-		if len(interleavedLaneProblems(t, replaced)) == 0 {
+		if len(interleavedLaneProblems(t, replaced, "x86_64")) == 0 {
 			t.Errorf("%s was not caught", name)
 		}
 	}

@@ -5,7 +5,7 @@
 #   <try>     the number of the try that just ended: 1, 2, 3, ...
 #   <stage>   what the try was doing: docker (asking for the Docker daemon),
 #             checkout, image (pulling or building the toolchain image), unstash,
-#             or run (the unit's own command)
+#             race (ci/race-probe.sh), or run (the unit's own command)
 #   <status>  how it ended: the step's exit status, or lost (the agent is gone),
 #             silent (the agent stopped answering; so are status -1 and -2), bound (the
 #             unit ran out its time bound; so is status 124 of a run) or abort
@@ -32,7 +32,7 @@ set -eu
 tries=3
 
 usage() {
-    echo "usage: ci/attempt-class.sh <try> <docker|checkout|image|unstash|run> <exit status|lost|silent|bound|abort> [<log file>...]" >&2
+    echo "usage: ci/attempt-class.sh <try> <docker|checkout|image|unstash|race|run> <exit status|lost|silent|bound|abort> [<log file>...]" >&2
     exit 2
 }
 
@@ -46,7 +46,7 @@ case $try in
     '' | *[!0-9]* | 0*) usage ;;
 esac
 case $stage in
-    docker | checkout | image | unstash | run) ;;
+    docker | checkout | image | unstash | race | run) ;;
     *) usage ;;
 esac
 case $status in
@@ -88,7 +88,7 @@ elif [ "$status" = bound ] || { [ "$stage" = run ] && [ "$status" = 124 ]; }; th
 elif logged "$disk_full" "$@"; then
     cause="disk full"
 elif [ "$stage" = docker ] || logged "$no_docker" "$@" ||
-    { [ "$stage" = run ] && [ "$status" = 125 ]; }; then
+    { { [ "$stage" = run ] || [ "$stage" = race ]; } && [ "$status" = 125 ]; }; then
     # 125 is `docker run`'s own failure, not the command's.
     cause="Docker unavailable"
 elif [ "$stage" = run ] && logged "$no_race" "$@"; then
@@ -98,6 +98,7 @@ else
         checkout) cause="checkout failed" ;;
         image) cause="image pull failed" ;;
         unstash) cause="unstash failed" ;;
+        race) cause="race detector unavailable" ;;
         *) cause="test failure" ;;
     esac
 fi

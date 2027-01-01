@@ -166,15 +166,15 @@ func runImageBuildWithDist(t *testing.T, script string, files map[string]string)
 
 var stashedDist = map[string]string{"index.html": "<html></html>", ".ci-stashed-build": ""}
 
-// imageWebBuildProblems runs the Image unit's path (ci/image-build.sh once per
-// architecture group: the OCI build for both platforms and the amd64 load) with the
+// imageWebBuildProblems runs the Image unit's path (ci/image-build.sh:
+// the OCI build for both platforms, the amd64 load and the arm64 tar) with the
 // Web UI unit's stashed output, and reports every way the image would run a web build.
 func imageWebBuildProblems(t *testing.T, dockerfile, script string) []string {
 	t.Helper()
 	r := runImageBuildWithDist(t, script, stashedDist)
 	var problems []string
-	if len(r.builds) != 2 {
-		problems = append(problems, fmt.Sprintf("ci/image-build.sh ran %d buildx builds, want the two (OCI for both platforms, amd64 load)", len(r.builds)))
+	if len(r.builds) != 3 {
+		problems = append(problems, fmt.Sprintf("ci/image-build.sh ran %d buildx builds, want the three (OCI for both platforms, amd64 load, arm64 tar)", len(r.builds)))
 	}
 	for i, build := range r.builds {
 		if ran := webBuilds(dockerfile, buildStagesRun(dockerfile, r.contexts[i])); len(ran) > 0 {
@@ -184,7 +184,7 @@ func imageWebBuildProblems(t *testing.T, dockerfile, script string) []string {
 	return problems
 }
 
-// With the Web UI unit's output present, neither buildx build of the image runs
+// With the Web UI unit's output present, no buildx build of the image runs
 // the UI build; every doctored Dockerfile or script that would is caught.
 func TestImageEmbedsTheStashedWebBuildAndRunsNoWebBuild(t *testing.T) {
 	dockerfile, script := readRepoFile(t, "Dockerfile"), readRepoFile(t, "ci", "image-build.sh")
@@ -209,8 +209,10 @@ func TestImageEmbedsTheStashedWebBuildAndRunsNoWebBuild(t *testing.T) {
 			strings.Replace(replaceOnce(t, dockerfile, "AS web\n", "AS webui\n"), "COPY --from=web /", "COPY --from=webui /", 1), script},
 		"an image-build.sh that gives no context": {
 			dockerfile, strings.ReplaceAll(script, "$web_opts", "")},
-		"an image-build.sh that gives the context to the OCI build only": {
+		"an image-build.sh that gives the amd64 build no context": {
 			dockerfile, replaceOnce(t, script, "-f Dockerfile $procs_arg $web_opts $secret_opts $target_opts \\\n\t--platform linux/amd64 --provenance", "-f Dockerfile $procs_arg $secret_opts $target_opts \\\n\t--platform linux/amd64 --provenance")},
+		"an image-build.sh that gives the arm64 build no context": {
+			dockerfile, replaceOnce(t, script, "-f Dockerfile $procs_arg $web_opts $secret_opts $target_opts \\\n\t\t--platform linux/arm64", "-f Dockerfile $procs_arg $secret_opts $target_opts \\\n\t\t--platform linux/arm64")},
 		"an image-build.sh that names the wrong stage": {
 			dockerfile, strings.ReplaceAll(script, "--build-context web=", "--build-context webui=")},
 		"an image-build.sh that names a directory outside the checkout's dist": {
@@ -239,8 +241,8 @@ func TestImageBuildGivesNoWebContextWithoutTheStashedBuildsMarker(t *testing.T) 
 		"a dist holding only another file": {"assets/app.js": "x"},
 	} {
 		r := runImageBuildWithDist(t, script, files)
-		if len(r.builds) != 2 {
-			t.Fatalf("%s: %d buildx builds, want 2", name, len(r.builds))
+		if len(r.builds) != 3 {
+			t.Fatalf("%s: %d buildx builds, want 3", name, len(r.builds))
 		}
 		for i := range r.builds {
 			if len(r.contexts[i]) != 0 || strings.Contains(r.builds[i], "--build-context") {

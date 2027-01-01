@@ -52,6 +52,7 @@ type mapUnit struct {
 	Needs     []string `json:"needs"`
 	Sample    *string  `json:"sample"`
 	Publishes bool     `json:"publishes"`
+	Race      bool     `json:"race"`
 	Commands  []string `json:"commands"`
 }
 
@@ -180,7 +181,7 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 	if sampled != 1 {
 		problems = append(problems, "internal/server is not in one shard")
 	}
-	// A lane with no label of its own runs on amd64 (runUnit's default). The two
+	// No lane is left to runUnit's default, an amd64 node: each names its label. The two
 	// image checks wait for Image build and for nothing else.
 	for name, want := range map[string]struct {
 		label, after, signal string
@@ -188,10 +189,10 @@ func mapProblems(run mapRun, plan mapPlan, pool, docker, amd64 string) []string 
 	}{
 		"Lint":            {label: pool},
 		"Vitest":          {label: pool},
-		"Image build":     {after: "Web UI", signal: "Image build", needs: []string{"web-dist"}},
-		"Deployed check":  {after: "Image build", needs: []string{"image"}},
-		"Release dry run": {after: "Image build", needs: []string{"web-dist", "image"}},
-		"Allure smoke":    {},
+		"Image build":     {label: docker, after: "Web UI", signal: "Image build", needs: []string{"web-dist"}},
+		"Deployed check":  {label: pool, after: "Image build", needs: []string{"image"}},
+		"Release dry run": {label: pool, after: "Image build", needs: []string{"web-dist", "image"}},
+		"Allure smoke":    {label: pool},
 		"Two builds":      {label: docker, after: "Web UI", needs: []string{"web-dist"}},
 	} {
 		u, ok := one(name)

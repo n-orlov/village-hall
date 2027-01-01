@@ -63,7 +63,7 @@ var wrapperNodes = []struct {
 }{
 	{"runUnit", "def runUnit(Map u) {", []string{"node(label) {"}},
 	{"judgeElsewhere", "def judgeElsewhere(Map u, Map a, String pool, List failed) {", []string{"node(elsewhere) {"}},
-	{"post", "\n  post {\n", []string{"node(amd64Label()) {", "node(amd64Label()) {"}},
+	{"post", "\n  post {\n", []string{"node(poolLabel()) {", "node(poolLabel()) {"}},
 }
 
 // bypassProblems: every node() is the wrapper's, so a unit that takes a node
@@ -152,8 +152,8 @@ func wrapperProblems(jf string) []string {
 		"if (boundReached(a)) {\n    return 'shard bound reached'\n",
 		"if (a.status == 'lost') {\n    return 'agent lost'\n",
 		"if (a.status == '-1' || a.status == '-2') {\n    return 'agent silent'\n",
-		"if (a.stage == 'docker' || (a.stage == 'run' && a.status == '125')) {\n    return 'Docker unavailable'\n",
-		"return [checkout: 'checkout failed', image: 'image pull failed', unstash: 'unstash failed'][a.stage] ?: 'log not read'")
+		"if (a.stage == 'docker' || (a.stage in ['race', 'run'] && a.status == '125')) {\n    return 'Docker unavailable'\n",
+		"return [checkout: 'checkout failed', image: 'image pull failed', unstash: 'unstash failed',\n          race: 'race detector unavailable'][a.stage] ?: 'log not read'")
 	want("unjudgedVerdict", functionBody(jf, "String unjudgedVerdict(Map a) {"),
 		"  if (a.n < 3) {\n    return 'retry: ' + cause\n  }\n",
 		"return boundReached(a) ? 'stop: timed out on 3 nodes' : 'stop: infrastructure: ' + cause + ' on 3 nodes'")
@@ -180,8 +180,8 @@ func wrapperProblems(jf string) []string {
 func TestJenkinsfileUnitsTakeNodesThroughOneWrapper(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, bypassProblems, map[string]string{
-		"a unit body that takes its own node": replaceOnce(t, jf, "body: { unitStep('ci/run.sh ci/lint.sh') }", "body: { node(amd64Label()) { unitStep('ci/run.sh ci/lint.sh') } }"),
-		"a stage that takes a node":           replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          node(amd64Label()) { sh 'ci/run.sh ci/perf.sh out' }\n"),
+		"a unit body that takes its own node": replaceOnce(t, jf, "body: { unitStep('ci/run.sh ci/lint.sh') }", "body: { node(poolLabel()) { unitStep('ci/run.sh ci/lint.sh') } }"),
+		"a stage that takes a node":           replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          node(poolLabel()) { sh 'ci/run.sh ci/perf.sh out' }\n"),
 		"a node without a label":              replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          node { sh 'ci/run.sh ci/perf.sh out' }\n"),
 		"a stage with an agent of its own":    replaceOnce(t, jf, "    stage('Perf') {\n", "    stage('Perf') {\n      agent any\n"),
 		"the wrapper takes another label":     replaceOnce(t, jf, "      node(label) {", "      node(pool) {"),
@@ -243,7 +243,7 @@ func TestJenkinsfileHoldsNoLiteralLabelInANode(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	expectProblems(t, jf, literalLabelProblems, map[string]string{
 		"a literal in the wrapper":   replaceOnce(t, jf, "      node(label) {", "      node('village-hall-test && arm64') {"),
-		"a literal in the report":    replaceOnce(t, jf, "              node(amd64Label()) {\n                try {\n                  sh 'rm -rf", "              node(\"linux\") {\n                try {\n                  sh 'rm -rf"),
+		"a literal in the report":    replaceOnce(t, jf, "              node(poolLabel()) {\n                try {\n                  sh 'rm -rf", "              node(\"linux\") {\n                try {\n                  sh 'rm -rf"),
 		"a literal label argument":   replaceOnce(t, jf, "      node(label) {", "      node(label: 'linux') {"),
 		"a literal in a lone branch": replaceOnce(t, jf, "          unitMarkingStage(perf)\n", "          node('arm64') { sh 'true' }\n"),
 	})
@@ -357,7 +357,7 @@ func outerLimitProblems(jf string) []string {
 		`waiting[u.name] = "the ${u.after} unit"`)
 	want("Core", jf, "waiting['Quality'] = 'the map to end'\n            List mapped = runMap(", "waiting.remove('Quality')\n            stage('Quality') {")
 	post := cutFrom(jf, "  post {")
-	note, report := strings.Index(post, "noteOuterLimit()"), strings.Index(post, "node(amd64Label())")
+	note, report := strings.Index(post, "noteOuterLimit()"), strings.Index(post, "node(poolLabel())")
 	if note < 0 || note > report {
 		problems = append(problems, "post does not name the waiting units before the report")
 	}

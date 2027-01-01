@@ -102,7 +102,7 @@ func functionBodyFrom(text, sig string) string {
 func TestWebUIIsBuiltOnceAndStashedForShardsImageAndQuality(t *testing.T) {
 	jf := readRepoFile(t, "Jenkinsfile")
 	// The image path: with the Web UI unit's output present the Image build lane's
-	// ci/image-build.sh gives both builds the output, and neither runs a UI build.
+	// ci/image-build.sh gives every build the output, and none runs a UI build.
 	for _, p := range imageWebBuildProblems(t, readRepoFile(t, "Dockerfile"), readRepoFile(t, "ci", "image-build.sh")) {
 		t.Error(p)
 	}

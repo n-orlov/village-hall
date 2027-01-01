@@ -77,6 +77,8 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   def first = unitState('go-01', sc.body, sc.cleanup)
   def other = unitState('go-02', 'lost', sc.other ? [archive: sc.other.stop] : [:])
   def now = first
+  String lastScript = ''
+  def probed = []
   boolean besideRan = false
   def script = pipeline.newInstance()
   def env = [JOB_NAME: 'job', BUILD_NUMBER: '1']
@@ -125,7 +127,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
       l.each { def kv = it.toString().split('=', 2); if (kv[0] == 'BOARD_POOL') { env.BOARD_POOL = kv[1] } }
       c()
     },
-    writeFile: { Map m -> def f = new File(m.file.toString()); f.parentFile.mkdirs(); f.text = m.text.toString() },
+    writeFile: { Map m -> lastScript = m.text.toString(); def f = new File(m.file.toString()); f.parentFile.mkdirs(); f.text = m.text.toString() },
     readTrusted: { String p -> new File(dir, p.replace('ci/', '')).text },
     labelNodes: { String l ->
       now.online++
@@ -174,6 +176,13 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
         now.cutNoted = true
         cleanupStep('note')
       }
+      // The race probe ends with the scenario's status on the first node, 0 on a later one.
+      if (lastScript.trim() == 'ci/run.sh ci/race-probe.sh' && m.returnStatus) {
+        log(env.NODE_NAME, 'ci/race-probe.sh\n')
+        lastScript = ''
+        probed << now.labels.size()
+        return now.labels.size() == 1 ? (sc.race ?: 0) : 0
+      }
       return m.returnStatus ? 0 : m.returnStdout ? (s.contains('REGISTRY') ? '' : 'x') : null
     },
   ].each { k, v -> binding.setVariable(k, v) }
@@ -182,7 +191,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.run()
   def run = {
     def me = now
-    script.runUnit([name: me.name, kind: 'shard', label: 'pool', body: {
+    script.runUnit([name: me.name, kind: 'shard', label: 'pool', race: sc.race, body: {
       me.ran << me.labels.size()
       if (me.labels.size() > 1) {
         return 0
@@ -236,7 +245,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   attempt()
   println 'RESULT ' + JsonOutput.toJson([
     name: sc.name, error: first.error, labels: first.labels, thrown: first.thrown, wiped: first.wiped,
-    archived: first.archived, ran: first.ran,
+    archived: first.archived, ran: first.ran, probed: probed,
     otherThrown: other.thrown, otherLabels: other.labels, otherOutcomes: script.attemptLog['go-02'].collect { it.outcome },
     outcomes: script.attemptLog['go-01'].collect { it.outcome },
     result: build.result, description: build.description,

@@ -54,6 +54,8 @@ func TestAttemptClassTable(t *testing.T) {
 		{"shard bound reached", "run", "bound", "", true, "timed out on 3 nodes"},
 		// As main #171's features shard printed it on a phone with a 39-bit kernel.
 		{"race detector unavailable", "run", "1", "=== FAIL: features  (0.00s)\nFATAL: ThreadSanitizer: unsupported VMA range\nFATAL: Found 39 - Supported 48\nFAIL\tgithub.com/n-orlov/village-hall/features\t0.023s\n", true, "infrastructure: race detector unavailable on 3 nodes"},
+		{"race detector unavailable", "race", "1", "", true, "infrastructure: race detector unavailable on 3 nodes"},
+		{"Docker unavailable", "race", "125", "", true, "infrastructure: Docker unavailable on 3 nodes"},
 		{"test failure", "run", "1", "--- FAIL: TestX (0.01s)\nFAIL\n", false, "test failure"},
 		{"abort", "run", "abort", "", false, "abort"},
 	}

@@ -55,7 +55,7 @@ new JsonSlurper().parseText(new File(dir, 'scenarios.json').text).each { sc ->
   script.metaClass.publishImage = { -> current.commands << 'publishImage'; 0 }
   script.metaClass.runUnit = { Map u ->
     current = [name: u.name.toString(), kind: u.kind, label: u.label?.toString(), after: u.after,
-               signal: u.signal, bound: script.boundMinutes(u), needs: u.needs ?: [], sample: u.sample ? u.samples : null, publishes: u.publishes ?: false, commands: []]
+               signal: u.signal, bound: script.boundMinutes(u), needs: u.needs ?: [], sample: u.sample ? u.samples : null, publishes: u.publishes ?: false, race: u.race ?: false, commands: []]
     started << current
     u.body()
     script.results[u.name] = u.name in (sc.failed ?: []) ? 'fail' : 'pass'

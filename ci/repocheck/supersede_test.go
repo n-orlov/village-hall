@@ -52,12 +52,12 @@ func supersedeProblems(jf string) []string {
 	}
 	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")
 	report := strings.Index(post, "\n        untilSuperseded {\n          try {\n            timeout(time: 30, unit: 'MINUTES') {\n")
-	if report < 0 || report > strings.Index(post, "node(amd64Label())") {
+	if report < 0 || report > strings.Index(post, "node(poolLabel())") {
 		problems = append(problems, "the report does not run inside untilSuperseded")
 	}
 	_, cleanup, _ := strings.Cut(post, "\n    cleanup {\n      script {\n")
 	notify := strings.Index(cleanup, "\n        untilSuperseded {\n          // agent none")
-	if notify < 0 || notify > strings.Index(cleanup, "node(amd64Label())") || !strings.HasSuffix(strings.TrimRight(cleanup, "\n"), "\n          }\n        }\n      }\n    }\n  }\n}") {
+	if notify < 0 || notify > strings.Index(cleanup, "node(poolLabel())") || !strings.HasSuffix(strings.TrimRight(cleanup, "\n"), "\n          }\n        }\n      }\n    }\n  }\n}") {
 		problems = append(problems, "the notification, the build's last work, does not run inside untilSuperseded")
 	}
 	return append(problems, supersededEndProblems(jf)...)
@@ -115,7 +115,7 @@ func supersededEndProblems(jf string) []string {
 	}
 	_, post, _ := strings.Cut(jf, "\n  post {\n    always {\n      script {\n")
 	skip := strings.Index(post, "        if (isSuperseded() || currentBuild.currentResult == 'NOT_BUILT') {\n          endSuperseded()\n          echo timingReport()\n          return\n        }\n")
-	if skip < 0 || skip > strings.Index(post, "node(amd64Label())") {
+	if skip < 0 || skip > strings.Index(post, "node(poolLabel())") {
 		problems = append(problems, "post { always } does not end a superseded build ABORTED before the report")
 	}
 	history, ok := groovyFunction(jf, "String historyBuild()")

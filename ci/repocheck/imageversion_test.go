@@ -127,11 +127,11 @@ func imageVersionJenkinsProblems(jf string) []string {
 }
 
 // TestImageBuildAndJenkinsfilePassTheVersionArgs: the tag or the short sha, and
-// the commit, reach both docker builds as the two build args.
+// the commit, reach every docker build as the two build args.
 func TestImageBuildAndJenkinsfilePassTheVersionArgs(t *testing.T) {
 	build := readRepoFile(t, "ci", "image-build.sh")
-	if n := strings.Count(build, `--build-arg "VERSION=$version" --build-arg "REVISION=$revision"`); n != 2 {
-		t.Errorf("ci/image-build.sh passes VERSION and REVISION to %d of its 2 docker builds", n)
+	if n := strings.Count(build, `--build-arg "VERSION=$version" --build-arg "REVISION=$revision"`); n != 3 {
+		t.Errorf("ci/image-build.sh passes VERSION and REVISION to %d of its 3 docker builds", n)
 	}
 	for _, want := range []string{"BOARD_IMAGE_VERSION", "BOARD_IMAGE_REVISION"} {
 		if !strings.Contains(build, want) {

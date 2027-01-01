@@ -68,7 +68,7 @@ another build can move. `ci/image-name.sh toolchain|product` prints the names:
 |---|---|---|---|
 | `board-ci:<tag>` | the toolchain image, `<tag>` the hash of its inputs | the builds whose checkout has those inputs, which may share it | no build |
 | `<registry>/board-ci:<tag>` | the same image as pulled, when a registry is set | as above | no build |
-| `board:ci-<job>-<8 hex>-<build number>` | the amd64 product image; `<job>` and the hex tell the job's name | that build alone | its Image build and Deployed check lanes, each when it ends |
+| `board:ci-<job>-<8 hex>-<build number>` | the product image, amd64 in Image build and of the node's architecture in Deployed check; `<job>` and the hex tell the job's name | that build alone | its Image build and Deployed check lanes, each when it ends |
 
 Outside Jenkins the two names are `board-ci:local` and `board:ci`, and both stay.
 
@@ -76,8 +76,8 @@ Outside Jenkins the two names are `board-ci:local` and `board:ci`, and both stay
   `board-ci:<tag>` stays on the node, since a build of another branch may run it.
 - A lane removes the product tag of its own build and no other. A node lost in the
   middle of a lane keeps that tag; no later build uses it.
-- Image build's two tars carry what the build keeps: Deployed check loads the tag
-  from `board-image.tar`, and Release dry run and Quality read the tars without
+- Image build's tars carry what the build keeps: Deployed check loads the tag
+  from the tar of its node's architecture, and Release dry run and Quality read the tars without
   loading them.
 
 `ci/repocheck/imagenames_test.go` runs two builds on one node against a stub
@@ -434,7 +434,7 @@ its labels may run on it.
   architecture, `amd64` or `arm64`.
 - With 8 GB or more it also carries the label of its memory size (`mem-8g`,
   `mem-12g`, `mem-16g`, `mem-32g` or `mem-64g`). Then it takes `docker` shards and
-  Two builds, and an arm64 node takes Perf.
+  Two builds and Image build, and an arm64 node takes Perf.
 - An amd64 node also takes the units that ask for amd64 ("The node wrapper"),
   whatever its memory.
 
@@ -635,7 +635,7 @@ a unit that did not pass, and which nodes its next try may use. `runUnit`, the
 
 `ci/attempt-class.sh <try> <stage> <status> [<log file>...]` prints
 `retry: <cause>` or `stop: <cause>`. `<stage>` is `docker`, `checkout`, `image`,
-`unstash` or `run`. `<status>` is the step's exit status, or `lost`, `silent`,
+`unstash`, `race` or `run`. `<status>` is the step's exit status, or `lost`, `silent`,
 `bound` or `abort`. The first rule that fits names the cause:
 
 | What ended the try | Cause | Another try |
@@ -645,10 +645,11 @@ a unit that did not pass, and which nodes its next try may use. `runUnit`, the
 | `silent`, or status `-1` or `-2` (Jenkins lost the command, or never started it) | `agent silent` | yes |
 | `bound`, or status `124` of a `run` | `shard bound reached` | yes |
 | a log says the disk is full (`no space left on device`, `ENOSPC`, `disk quota exceeded`) | `disk full` | yes |
-| stage `docker`, a log line the Docker client starts with "cannot connect to the daemon", or status `125` of a `run` | `Docker unavailable` | yes |
+| stage `docker`, a log line the Docker client starts with "cannot connect to the daemon", or status `125` of a `race` or a `run` | `Docker unavailable` | yes |
 | stage `checkout` | `checkout failed` | yes |
 | stage `image` | `image pull failed` | yes |
 | stage `unstash` | `unstash failed` | yes |
+| stage `race`: `ci/race-probe.sh` found that the race detector cannot run on the node | `race detector unavailable` | yes |
 | a `run` whose log holds the line `FATAL: ThreadSanitizer: unsupported VMA range`, indented or not: under `-race`, a node whose kernel the race detector cannot run on (some arm64 phones). Indented, a test printed it from a run it started (`ci/suitecheck`). A Stability run keeps its log in a file, so `ci/stability.sh` repeats the line in the excerpt it prints | `race detector unavailable` | yes |
 | any other `run` | `test failure` | no |
 
@@ -732,8 +733,8 @@ a `GOPROXY` with no `|`), runs `ci/run.sh` against a stub `docker` to see what r
 the sibling, and pins that all three scripts source it before they forward anything.
 
 The Image build lane calls `ci/image-build.sh` directly, so that script probes the cache itself
-and hands `GOPROXY` to both of its `docker buildx build` calls, the two-platform OCI build
-and the amd64 load, as the BuildKit secret `goproxy` (`--secret id=goproxy,env=GOPROXY`:
+and hands `GOPROXY` to each of its `docker buildx build` calls, the two-platform OCI build,
+the amd64 load and the arm64 tar, as the BuildKit secret `goproxy` (`--secret id=goproxy,env=GOPROXY`:
 buildx reads the value from the environment, so no address is on a command line; with
 `GOPROXY` unset no secret is passed). The root `Dockerfile`'s `build` stage mounts it as
 `GOPROXY` on the one `RUN` that downloads modules (`--mount=type=secret,id=goproxy,
@@ -771,7 +772,7 @@ record of every build a run started, or in any image's `docker history --no-trun
 `docker image inspect`; its report names the place and line, never the address. The
 records come from `ci/buildx-records.sh`, which lists the builder's history before each
 `ci/image-build.sh` run and inspects every build the run added, so both builds of a
-successful run (the multi-platform OCI build and the amd64 load) are scanned, not only the
+successful run (the multi-platform OCI build, the amd64 load and the arm64 tar) are scanned, not only the
 newest; fewer new records than the run started (two, or one for the failing download), or
 one that cannot be listed or inspected, fails the probe. `ci/repocheck/goproxyscan_test.go`
 gives the scanner each part in each place, runs `ci/buildx-records.sh` against a stub
@@ -1014,10 +1015,10 @@ Once it has read the build's mode, Core runs three steps.
    | a shard with a pinned member | an amd64 node of its class: of 8 GB or more for a `docker` shard | `ci/shard.sh <id>` |
    | Lint | any pool node | `ci/run.sh ci/lint.sh` |
    | Vitest | any pool node | `ci/shard.sh vitest` |
-   | Image build | amd64 | `ci/image-build.sh`; stashes the two image tars as `image` |
-   | Deployed check | amd64, after Image build | `ci/image-check.sh` over those tars ("The image") |
-   | Release dry run | amd64, after Image build | `ci/release-check.sh` over those tars ("Release build") |
-   | Allure smoke | amd64 | the Godog formatter fixture, then `ci/allure-smoke.sh` |
+   | Image build | a pool node of 8 GB or more | `ci/image-build.sh`; stashes the image tars as `image` |
+   | Deployed check | any pool node, after Image build | `ci/image-check.sh` over those tars ("The image") |
+   | Release dry run | any pool node, after Image build | `ci/release-check.sh` over those tars ("Release build") |
+   | Allure smoke | any pool node | the Godog formatter fixture, then `ci/allure-smoke.sh` |
    | Two builds | a pool node of 8 GB or more, after Web UI | `ci/two-builds-check.sh` ("Two builds on a node") |
 
    A shard is a unit of kind `shard` named by its id, bound at 20 minutes, with the
@@ -1027,8 +1028,9 @@ Once it has read the build's mode, Core runs three steps.
    The image is three lanes of their own, each bound at 30 minutes under 1 CPU.
    Deployed check and Release dry run wait for Image build and for nothing else,
    so they run beside each other; when Image build failed, neither runs and both
-   are red. Each may run on another amd64 node than the build did: it unstashes
-   the `image` stash, and Deployed check loads the amd64 image from it
+   are red. Each may run on another node than the build did, and of another
+   architecture: it unstashes the `image` stash, and Deployed check loads the image
+   of its own node's architecture from it
    (`docker load`) before it runs it, under a tag with the build's id ("Image names
    on a node"), so it never runs an image the node happened to hold.
 3. **Quality**. Quality and the report start only when every unit of the map
@@ -1086,9 +1088,17 @@ variables with defaults:
 | setting | default | what it names |
 | --- | --- | --- |
 | `BOARD_CI_POOL_LABEL` | `village-hall-test && docker` | the pool |
-| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (Web UI, Image, Allure smoke, Quality, the Stryker unit, Mutation plan and Mutation gate), a shard with a pinned member, the amd64 toolchain publish, the report and the notification |
+| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (the Stryker unit, Mutation plan and Mutation gate), a shard with a pinned member and the amd64 toolchain publish |
 | `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish, and with the docker label Perf |
-| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Two builds lane, and with the arm64 label Perf (`(<arm64 label>) && (<docker label>)`, `perfLabel()`): the pool's nodes of 8 GB or more |
+| `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Image build and Two builds lanes, and with the arm64 label Perf (`(<arm64 label>) && (<docker label>)`, `perfLabel()`): the pool's nodes of 8 GB or more |
+
+**The race probe.** A unit that runs binaries built with `-race` (`race: true`) first
+runs `ci/race-probe.sh`, which builds and starts an empty one. On a node whose kernel the
+race detector cannot run on, the try ends there as `race detector unavailable`, before
+its tests compile, and the next try excludes that node. These units are the three
+Stability runs and the shard of `ci/suitecheck` (its fixtures run under `-race` in every
+build), and in an extended or nightly build every Go and features shard; a second opinion
+asks when its shard does. `ci/repocheck` `raceprobe_test.go` holds this.
 
 **Bounds.** A unit's bound starts when its node starts it. Time queued for a node
 is not part of it, is not a failure and uses no try; there is no queue cap. By
@@ -1750,9 +1760,10 @@ config, starts a digest-pinned `moby/buildkit` container as a `docker-container`
 builder (removed on exit), builds both platforms into one OCI layout
 (`ci-results/board-image-oci.tar`), builds amd64 again from the builder's cache and
 loads it under the name `ci/image-name.sh product` prints (`board:ci`, in a Jenkins build a
-tag with the build's id, "Image names on a node"), and saves it as `ci-results/board-image.tar`, which the
-`trivy-image` and `sbom-image` gates scan. `ci/image-check.sh`, in the Deployed
-check lane, then inspects what was built, after loading that name from that tar: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
+tag with the build's id, "Image names on a node"), saves it as `ci-results/board-image.tar`, which the
+`trivy-image` and `sbom-image` gates scan, and writes the arm64 image, from the cache too, to
+`ci-results/board-image-arm64.tar` (not when `BOARD_IMAGE_TAG` is set). `ci/image-check.sh`, in the Deployed
+check lane, then inspects what was built and loads that name from the tar of its node's architecture: `go run ./ci/imagecheck` (through `ci/run.sh`) requires a manifest for
 each platform, a non-root user, `/vh` as the entrypoint, the OCI title `Village Hall`,
 at most 30 MB of compressed layers, and an ELF `/vh` whose machine is that
 platform's (so an arm64 manifest holding the build host's binary fails);
@@ -1896,7 +1907,7 @@ two image tars that `ci/image-build.sh` left in `<dir>` (the lane unstashes them
 are missing) and builds `v0.0.0-dryrun` into `<dir>/release-dryrun` from them, with no second image build
 (the image carries the build's version, not `v0.0.0-dryrun`; the `vh` tarballs carry the dry-run version), runs `ci/repocheck`'s `TestReleaseBuild*` tests (build
 tag `releasebuild`; they assert the four tarballs, that `checksums.txt` verifies and covers every
-asset, that the linux/amd64 `vh version` prints the version, that every SBOM parses and that the OCI
+asset, that the `vh version` of the linux tarball of the node's architecture prints the version, that every SBOM parses and that the OCI
 index lists both platforms) through `ci/run.sh`, writes their JUnit to `<dir>/junit-merged/junit-release-dryrun.xml`,
 keeps `<dir>/release-dryrun-checksums.txt` and removes the assets and the `village-hall:v0.0.0-dryrun` tag.
 
@@ -2364,12 +2375,15 @@ Scripts, each run through `ci/run.sh` unless noted:
   generated type declarations with no statements.
 - `ci/image-build.sh [tar]`: builds the root `Dockerfile` for linux/amd64 and
   linux/arm64 (cross-compiled, no emulation, nothing pushed), loads amd64 as
-  `board:ci` (in a Jenkins build as the build's own tag, removed at the end) and writes `ci-results/board-image.tar` and
-  `ci-results/board-image-oci.tar` (the Jenkins Image build lane; on the agent). It passes the
+  `board:ci` (in a Jenkins build as the build's own tag, removed at the end) and writes `ci-results/board-image.tar`,
+  `ci-results/board-image-arm64.tar` and `ci-results/board-image-oci.tar` (the Jenkins Image build lane; on the agent). It passes the
   image's `VERSION` and `REVISION` build args (`BOARD_IMAGE_VERSION`, `BOARD_IMAGE_REVISION`, set by
   the Jenkinsfile to the commit's tag or short sha and the full commit), which the binary reports in
   `vh version` and `GET /api/v1/meta`.
-- `ci/image-check.sh [dir]`: loads `<dir>/board-image.tar`, then runs `ci/imagecheck`
+- `ci/race-probe.sh`: exit 1 when a binary built with `-race` cannot run on this node's kernel
+  ("The node wrapper"); every other outcome is exit 0, and the unit's tests decide.
+- `ci/image-check.sh [dir]`: loads `<dir>/board-image.tar` on amd64 and
+  `<dir>/board-image-arm64.tar` on arm64, then runs `ci/imagecheck`
   over the OCI layout, `vh version`, the deployed-configuration test and a `/healthz`
   probe against that image (the Jenkins Deployed check lane).
 - `ci/release-build.sh <version> <outdir>`: builds the release assets of SPEC 12.5 into

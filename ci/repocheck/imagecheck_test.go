@@ -25,6 +25,7 @@ load) [ -z "${STUB_LOAD_FAIL:-}" ] || exit 1 ;;
 port) echo 127.0.0.1:1 ;;
 esac
 `,
+		"bin/uname":                 "#!/bin/sh\necho \"${STUB_MACHINE:-x86_64}\"\n",
 		"bin/curl":                  "#!/bin/sh\nprintf 200\n",
 		"ci/image-goproxy-check.sh": "#!/bin/sh\n",
 		"ci/run.sh": `#!/bin/sh
@@ -51,20 +52,30 @@ done
 	t.Logf("ci/image-check.sh output:\n%s", out)
 	raw, readErr := os.ReadFile(log)
 	if readErr != nil {
+		if err != nil {
+			return nil, err
+		}
 		t.Fatalf("ci/image-check.sh called no docker: %v", readErr)
 	}
 	return strings.Split(strings.TrimSpace(string(raw)), "\n"), err
 }
 
 func TestImageCheckRunsTheImageOfTheTarItWasGiven(t *testing.T) {
-	calls, err := runImageCheck(t)
-	if err != nil {
-		t.Fatalf("ci/image-check.sh failed: %v", err)
+	for machine, tar := range map[string]string{
+		"x86_64": "board-image.tar", "aarch64": "board-image-arm64.tar", "arm64": "board-image-arm64.tar",
+	} {
+		calls, err := runImageCheck(t, "STUB_MACHINE="+machine)
+		if err != nil {
+			t.Fatalf("on %s ci/image-check.sh failed: %v", machine, err)
+		}
+		if want := "docker load --input ci-results/" + tar; calls[0] != want {
+			t.Errorf("on %s the first docker call is %q, want %q before anything runs board:ci", machine, calls[0], want)
+		}
 	}
-	if want := "docker load --input ci-results/board-image.tar"; calls[0] != want {
-		t.Errorf("the first docker call is %q, want %q before anything runs board:ci", calls[0], want)
+	if calls, err := runImageCheck(t, "STUB_MACHINE=riscv64"); err == nil {
+		t.Errorf("a machine no image is built for passed with the calls %v", calls)
 	}
-	calls, err = runImageCheck(t, "STUB_LOAD_FAIL=1")
+	calls, err := runImageCheck(t, "STUB_LOAD_FAIL=1")
 	if err == nil || len(calls) != 1 {
 		t.Errorf("a tar that does not load: error %v after the calls %v, want a failure and no container", err, calls)
 	}

@@ -167,7 +167,7 @@ func TestImageBuildCapsTheBuildKitContainer(t *testing.T) {
 }
 
 // TestImageBuildBoundsTheGoCompilerThreads: a BuildKit step cgroup hides the
-// builder's cpu quota from Go, so BOARD_CI_CPUS=3 is also passed to both
+// builder's cpu quota from Go, so BOARD_CI_CPUS=3 is also passed to all
 // `docker buildx build` calls as the Dockerfile's GOMAXPROCS build arg (the two
 // cross-compiles ran 28 runnable compile threads in #310's first minutes);
 // unset or empty, no build arg is passed.
@@ -182,8 +182,8 @@ func TestImageBuildBoundsTheGoCompilerThreads(t *testing.T) {
 		return out
 	}
 	capped := builds("BOARD_CI_CPUS=3")
-	if len(capped) != 2 {
-		t.Fatalf("want two buildx build calls, got %q", capped)
+	if len(capped) != 3 {
+		t.Fatalf("want three buildx build calls, got %q", capped)
 	}
 	for _, line := range capped {
 		if !strings.Contains(line, "--build-arg GOMAXPROCS=3") {

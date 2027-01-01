@@ -71,14 +71,14 @@ func runImageBuildForGoproxy(t *testing.T, env []string) imageGoproxyRun {
 	return run
 }
 
-// assertImageGoproxy checks both builds (the two-platform OCI build and the amd64
-// load): with a Go proxy chosen each passes it as the secret read from the environment
+// assertImageGoproxy checks the builds (the two-platform OCI build, the amd64
+// load and the arm64 tar): with a Go proxy chosen each passes it as the secret read from the environment
 // by name, never as a build arg and never with a value, and starts with it in its
 // environment; with none chosen (want is depsUnset) neither passes any secret.
 func assertImageGoproxy(t *testing.T, run imageGoproxyRun, want string) {
 	t.Helper()
-	if len(run.builds) != 2 {
-		t.Fatalf("%d buildx builds, want 2\n%s", len(run.builds), run.allLines)
+	if len(run.builds) != 3 {
+		t.Fatalf("%d buildx builds, want 3\n%s", len(run.builds), run.allLines)
 	}
 	for i, build := range run.builds {
 		secrets := 0

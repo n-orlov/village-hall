@@ -875,6 +875,18 @@ def tryUnit(Map u, Map a, int bound) {
       if (u.prepare) {
         u.prepare()
       }
+      // A node whose kernel the race detector cannot run on gives the unit back
+      // at once, before its tests compile for minutes and then end on it.
+      if (u.race) {
+        a.stage = 'race'
+        withEnv(['RALPHD_RUN_ID=' + a.runId, 'BOARD_CI_CPUS=2']) {
+          rc = unitStep('ci/run.sh ci/race-probe.sh', 'race')
+        }
+        if (rc != 0) {
+          a.status = "${rc}"
+          return
+        }
+      }
       a.stage = 'run'
       // The command's bound (unitSh): the try's bound less what checkout and
       // the image build used and 2 minutes for the summary.
@@ -885,7 +897,7 @@ def tryUnit(Map u, Map a, int bound) {
         a.status = "${u.body()}"
       }
       stash name: 'res-' + slug(u.name), includes: 'ci-results/**',
-            excludes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
+            excludes: 'ci-results/board-image.tar,ci-results/board-image-arm64.tar,ci-results/board-image-oci.tar', allowEmpty: true
       stashedUnits[u.name] = true
       a.stashed = true
       if (u.extraStash) {
@@ -942,7 +954,7 @@ def cleanUpTry(Map u, Map a, int bound) {
           echo "unit ${u.name}: try ${a.n} cut at ${bound} min (the unit's bound) or lost with its agent; the results it had written so far are kept" > ci-results/unit-cut-${slug(u.name)}.txt
         """)
         stash name: 'res-' + slug(u.name), includes: 'ci-results/**',
-              excludes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
+              excludes: 'ci-results/board-image.tar,ci-results/board-image-arm64.tar,ci-results/board-image-oci.tar', allowEmpty: true
         stashedUnits[u.name] = true
         archiveArtifacts artifacts: 'ci-results/*.log, ci-results/junit-*.xml, ci-results/flaky-*.txt, ci-results/unit-cut-*.txt, ci-results/mutation/*.json, ci-results/mutation-units/*/*.json', allowEmptyArchive: true
       }
@@ -1055,10 +1067,11 @@ String unjudgedCause(Map a) {
   if (a.status == '-1' || a.status == '-2') {
     return 'agent silent'
   }
-  if (a.stage == 'docker' || (a.stage == 'run' && a.status == '125')) {
+  if (a.stage == 'docker' || (a.stage in ['race', 'run'] && a.status == '125')) {
     return 'Docker unavailable'
   }
-  return [checkout: 'checkout failed', image: 'image pull failed', unstash: 'unstash failed'][a.stage] ?: 'log not read'
+  return [checkout: 'checkout failed', image: 'image pull failed', unstash: 'unstash failed',
+          race: 'race detector unavailable'][a.stage] ?: 'log not read'
 }
 
 // The verdict on a try no node could judge: such a try is an infrastructure
@@ -1465,7 +1478,7 @@ String secondLabel(Map u, String node) {
 Map secondUnit(Map u, String node) {
   String id = u.name
   return [name: id + ' second opinion', kind: 'shard', label: secondLabel(u, node),
-          needs: ['web-dist', 'select-' + id], body: { secondRun(id) }]
+          needs: ['web-dist', 'select-' + id], race: u.race, body: { secondRun(id) }]
 }
 
 // The failed tests of shard id once more, the results in a directory of their
@@ -1602,10 +1615,10 @@ Map readShardPlan(String text) {
   return [shards: shards, pinned: pinned]
 }
 
-// The lanes of the map. Lint and Vitest run on any node of the pool; the image
-// lanes run the amd64 vh and Allure smoke the agent's JRE, so they ask for no
-// label and run on amd64. Two builds runs a shard of the docker class, so it asks
-// for that class.
+// The lanes of the map. Each runs on any node of the pool, whatever its
+// architecture: the image lanes run the image and the vh of the node's own.
+// Image build compiles in a BuildKit container, outside ci/run.sh's memory cap,
+// and Two builds runs a shard of the docker class, so both ask for that class.
 List laneUnits() {
   def units = []
   // gofmt, go vet, tidy drift, golangci-lint.
@@ -1614,27 +1627,28 @@ List laneUnits() {
   // The image in three lanes (R4). Image build cross-builds both platforms,
   // never pushed, with the one ci/image-build.sh of the build, so the root
   // Dockerfile is built once per architecture, and stashes the OCI tar and the
-  // docker-save tar as `image`. The two checks wait for it alone, unstash that
-  // stash and run beside each other: Deployed check loads the amd64 image and
-  // inspects and runs it (ci/image-check.sh), and Release dry run
+  // docker-save tar of each architecture as `image`. The two checks wait for it
+  // alone, unstash that stash and run beside each other: Deployed check inspects
+  // both platforms and runs the image of its node's architecture
+  // (ci/image-check.sh), and Release dry run
   // (ci/release-check.sh) reuses the tars and builds no image of its own
   // (ci/repocheck imagebuildonce_test.go). Image build and Release dry run also
   // unstash the Web UI unit's build, so the image (ci/image-build.sh's named
   // context `web`) and the dry run's release binaries embed it and nothing
   // builds the UI again (ci/release-build.sh).
-  units << [name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'], signal: 'Image build',
+  units << [name: 'Image build', minutes: 30, cpus: 1, after: 'Web UI', needs: ['web-dist'], signal: 'Image build', label: dockerLabel(),
             body: { unitStep('ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"') },
             extraStash: {
-              stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar', allowEmpty: true
+              stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-arm64.tar,ci-results/board-image-oci.tar', allowEmpty: true
               imageTarStashed = true
             }]
-  units << [name: 'Deployed check', minutes: 30, cpus: 1, after: 'Image build', needs: ['image'],
+  units << [name: 'Deployed check', minutes: 30, cpus: 1, after: 'Image build', needs: ['image'], label: poolLabel(),
             body: { unitStep('ci/image-check.sh "$BOARD_CI_OUT"') }]
   // The release dry run (SPEC 12.5): every asset built at this commit and
   // checked, nothing published.
-  units << [name: 'Release dry run', minutes: 30, cpus: 1, after: 'Image build', needs: ['web-dist', 'image'],
+  units << [name: 'Release dry run', minutes: 30, cpus: 1, after: 'Image build', needs: ['web-dist', 'image'], label: poolLabel(),
             body: { unitStep('ci/release-check.sh "$BOARD_CI_OUT"') }]
-  units << [name: 'Allure smoke', minutes: 15, cpus: 1,
+  units << [name: 'Allure smoke', minutes: 15, cpus: 1, label: poolLabel(),
             body: {
               unitStep('''
                 set -e
@@ -1653,6 +1667,14 @@ List laneUnits() {
   return units
 }
 
+// Whether a shard of these members runs binaries built with -race: every Go and
+// features shard of a build whose tests run under it, and in every build
+// ci/suitecheck, whose fixtures run ci/suite.sh under it.
+boolean runsRace(List members) {
+  return members.contains('./ci/suitecheck') ||
+    ((env.BOARD_CI_GO_EXTRA_FLAGS ?: '').contains('-race') && !members.any { it.startsWith('e2e/') })
+}
+
 // The unit of one shard of the plan (R2, R4): ci/shard.sh runs it on a node of
 // its class, any pool node for `light` and one of 8 GB or more for `docker`,
 // that is an amd64 one too when a member of it is pinned there.
@@ -1660,7 +1682,7 @@ Map shardUnit(Map shard, List pinned) {
   String id = shard.id
   String label = shardLabel(shard.cls, shard.members.any { pinned.contains(it) })
   Map u = [name: id, kind: 'shard', label: label, after: 'Web UI', needs: ['web-dist'], second: true,
-           classLabel: shardLabel(shard.cls, false)]
+           classLabel: shardLabel(shard.cls, false), race: runsRace(shard.members)]
   u.body = { shardRun(u) }
   u.extraStash = {
     if (u.selected) {
@@ -1699,7 +1721,7 @@ List runMap(Map plan) {
 // them. settings are variables set in front of the script.
 Map stabilityUnit(int i, String settings) {
   String run = '"$BOARD_CI_OUT/stability/run-' + i + '"'
-  return [name: 'Stability ' + i, kind: 'stability', label: poolLabel(), needs: ['web-dist'],
+  return [name: 'Stability ' + i, kind: 'stability', label: poolLabel(), needs: ['web-dist'], race: true,
           body: { unitStep('mkdir -p ' + run + ' && ' + settings + 'TMPDIR="$WORKSPACE/$BOARD_CI_OUT/stability/run-' + i + '" ci/stability.sh 1') }]
 }
 
@@ -1959,7 +1981,7 @@ pipeline {
           // Image build, Release dry run and Quality (needs) unstash it and run no web build of their own
           // (ci/shard.sh finds the build's marker), and the Image build lane's image embeds
           // it too (ci/image-build.sh passes it as the Dockerfile's named context `web`).
-          def webUI = [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI',
+          def webUI = [name: 'Web UI', minutes: 15, cpus: 2, signal: 'Web UI', label: poolLabel(),
                        body: { unitStep('ci/run.sh ci/web-build.sh') },
                        extraStash: { stash name: 'web-dist', includes: 'internal/webui/dist/**', allowEmpty: true }]
           // A push build stops here once a newer push build of the branch exists,
@@ -1978,7 +2000,7 @@ pipeline {
             stage('Quality') {
               catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                 env.QUALITY_RESULT = 'failing'
-                runUnit([name: 'Quality', minutes: 30, cpus: 4, needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },
+                runUnit([name: 'Quality', minutes: 30, cpus: 4, label: poolLabel(), needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },
                          body: {
                            if (env.CI_NIGHTLY == 'true') {
                              // Nightly only (concurrent builds share the volume): fresh govulncheck
@@ -2084,7 +2106,7 @@ pipeline {
         untilSuperseded {
           try {
             timeout(time: 30, unit: 'MINUTES') {
-              node(amd64Label()) {
+              node(poolLabel()) {
                 try {
                   sh 'rm -rf ci-results ci-summary allure-report previous'
                   // The report runs the build's own scripts (ci/flakygate.sh, ci/cause.sh,
@@ -2235,7 +2257,7 @@ pipeline {
           // agent none: notifyTelegram's sh needs a workspace.
           try {
             timeout(time: 10, unit: 'MINUTES') {
-              node(amd64Label()) {
+              node(poolLabel()) {
                 try {
                   notifyTelegram(notifyOn: 'ALL', silent: watched ? null : true,
                                  extra: 'distributed' + (env.CI_NIGHTLY == 'true' ? ', extended lane' : '') +

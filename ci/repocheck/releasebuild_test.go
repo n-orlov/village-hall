@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -134,10 +135,11 @@ func TestReleaseBuildChecksumsVerify(t *testing.T) {
 	}
 }
 
-// TestReleaseBuildLinuxAmd64PrintsTheVersion runs the shipped binary.
-func TestReleaseBuildLinuxAmd64PrintsTheVersion(t *testing.T) {
+// TestReleaseBuildLinuxPrintsTheVersion runs the shipped binary of the node's
+// architecture.
+func TestReleaseBuildLinuxPrintsTheVersion(t *testing.T) {
 	dir, version := releaseOut(t)
-	files := readTarGz(t, filepath.Join(dir, "vh_linux_amd64.tar.gz"))
+	files := readTarGz(t, filepath.Join(dir, "vh_linux_"+runtime.GOARCH+".tar.gz"))
 	bin := filepath.Join(t.TempDir(), "vh")
 	if err := os.WriteFile(bin, files["vh"], 0o700); err != nil { //nolint:gosec // G306: the test executes this file
 		t.Fatal(err)

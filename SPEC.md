@@ -4559,8 +4559,8 @@ network requests (all assets embedded).
 - Built by cross-compiling: every builder stage is `FROM --platform=$BUILDPLATFORM` and the Go
   build takes `GOOS=$TARGETOS GOARCH=$TARGETARCH`; the final stage only `COPY`s, so no platform is
   built under emulation. Every `FROM` is pinned by digest. CI (`ci/image-build.sh`,
-  `ci/image-check.sh`, docs/ci.md) builds both platforms on every build, loads and runs the amd64
-  image (`vh version`, `GET /healthz`) and inspects both platforms' manifests; it pushes
+  `ci/image-check.sh`, docs/ci.md) builds both platforms on every build, loads and runs the image
+  of its node's architecture (`vh version`, `GET /healthz`) and inspects both platforms' manifests; it pushes
   nothing (the registry push is the release job's, Phase 4). `ci/repocheck` fails a final stage
   that is not scratch or distroless static, a root user, or a builder stage without
   `--platform=$BUILDPLATFORM`.
@@ -4575,7 +4575,7 @@ multi-arch image `village-hall` (linux/amd64 and linux/arm64, built as §12.4 bu
 `INSTALL-AGENT.md` from the tagged commit. `ci/release-build.sh <version> <outdir>` builds all of it and
 publishes nothing; every CI build runs it as a dry run (`ci/release-check.sh`, the Release dry run lane, which reuses the
 OCI and docker-save tars of the unit's own `ci/image-build.sh` and builds no image of its own) and asserts the
-four tarballs, that `checksums.txt` verifies, that the linux/amd64 `vh version` prints the version, that
+four tarballs, that `checksums.txt` verifies, that the `vh version` of the linux tarball of the node's architecture prints the version, that
 every SBOM parses and that the OCI index lists both platforms. Releases are immutable (§8.5, §15.3).
 
 The release job is `Jenkinsfile.release`, a pipeline job `<folder>/release` started by hand, with five stages in
@@ -4925,7 +4925,9 @@ clean workspace), with every test stage a parallel **unit** that takes its node 
 label in a `node()`), run in
 two phases, Core and then Perf. Labels are settings with
 defaults: `BOARD_CI_POOL_LABEL` (`village-hall-test && docker`) is the pool, `BOARD_CI_AMD64_LABEL` and
-`BOARD_CI_ARM64_LABEL` its amd64 and arm64 nodes, and `BOARD_CI_DOCKER_LABEL` its nodes of 8 GB or more. A push build has an
+`BOARD_CI_ARM64_LABEL` its amd64 and arm64 nodes, and `BOARD_CI_DOCKER_LABEL` its nodes of 8 GB or more. A unit that runs
+binaries built with `-race` first probes its node (`ci/race-probe.sh`) and is given to another node at once when the
+kernel there cannot run the race detector. A push build has an
 outer limit of 3 hours and an extended one (the nightly timer, `EXTENDED`, `MUTATION` or
 `MUTATION_FULL`) of 300 minutes; a build that reaches it ends `FAILURE` with `cause: timeout`, names in its
 description what was still waiting, and still gets its report and its notification.
@@ -4956,7 +4958,7 @@ build) and the Web UI unit, which builds the web UI once per build and stashes
 lanes and of every shard of `ci/shards.json` (read from the build's commit), each shard once through
 the wrapper and none waiting for another but Deployed check and Release dry run, which wait for Image build alone and run beside each other: a `light` shard, Lint and Vitest on any node of the pool,
 a `docker` shard on a node of 8 GB or more, a shard with a pinned member on an amd64 node of its
-class, the three image lanes and Allure smoke on amd64. In an extended or nightly build, and in one with mutation asked for, the same map
+class, Image build on a node of 8 GB or more, Deployed check, Release dry run and Allure smoke on any node of the pool. In an extended or nightly build, and in one with mutation asked for, the same map
 also starts **Stability** (with `EXTENDED=true` or the nightly timer) and **Mutation** (only with `MUTATION=true`, `MUTATION_FULL=true` or the nightly of `main`), side by side with the lanes and shards, neither waiting for the other or for a lane or shard. Stability is three units, `Stability 1` to `3`, each
 one `ci/stability.sh 1` run through the wrapper on any node of the pool under the 60-minute bound,
 the third at `go test -parallel 1`. The shards, Image build and Release dry run unstash the web build and run no
@@ -4982,8 +4984,8 @@ A failed Mutation plan unit marks its own stage FAILURE and leaves the build's r
 | Vitest (Core) | part of `ci/suite.sh` | `ci/shard.sh vitest` |
 | Allure smoke (Core) | `ci/allure-smoke.sh` over the Godog formatter fixture | same |
 | Two builds (Core) | `ci/two-builds-check.sh` on a node of the docker class, after Web UI: two shards of the plan run at the same time from two checkouts with two build ids, and the cleanup of one build (`ci/cleanup-containers.sh`, by its exact attempt id) runs while the other's containers run; both shards green and no container of the other build gone (`docs/ci.md`, "Two builds on a node") | same |
-| Image build (Core) | — (not in deck as a unit) | builds the root `Dockerfile` image for linux/amd64 and linux/arm64 with `ci/image-build.sh` (§12.4, never pushed) and stashes the OCI tar and the amd64 tar as `image`; the root `Dockerfile` is built once per architecture in the whole build, and `ci/repocheck` counts the builds against stub `docker` and `ci/image-build.sh`; the amd64 tar feeds the image gates |
-| Deployed check (Core) | — (not in deck as a unit) | after Image build alone: `ci/image-check.sh` (§12.4) loads the amd64 image from that stash, inspects both platforms, runs it in the deployed configuration and probes it |
+| Image build (Core) | — (not in deck as a unit) | builds the root `Dockerfile` image for linux/amd64 and linux/arm64 with `ci/image-build.sh` (§12.4, never pushed) and stashes the OCI tar and the docker-save tar of each architecture as `image`; the root `Dockerfile` is built once per architecture in the whole build, and `ci/repocheck` counts the builds against stub `docker` and `ci/image-build.sh`; the amd64 tar feeds the image gates |
+| Deployed check (Core) | — (not in deck as a unit) | after Image build alone: `ci/image-check.sh` (§12.4) loads the image of its node's architecture from that stash, inspects both platforms, runs it in the deployed configuration and probes it |
 | Release dry run (Core) | — (not in deck as a unit) | after Image build alone, beside Deployed check: `ci/release-check.sh` (§12.5), which reuses those tars and builds no image |
 | Quality (Core) | `ci/run.sh ci/quality.sh` with `ci/quality.json`, then `ci/run.sh ci/goexec.sh ./ci/pkgtime` (the package test-time budgets of §15.4) | gates in §15.4, over the merged results, then `ci/shard-check.sh`. It starts when every unit of the map has ended, the Stability and mutation units among them. The two mutation rows are reported as judged by the Mutation gate unit (`--mutation-deferred`), which reads the mutation units' reports and runs only when mutation does |
 | Stability | `EXTENDED=true` or the nightly timer: three units, `Stability 1` to `3`, each one `ci/stability.sh 1` run on any node of the pool under a 60-minute bound, the third at `go test -parallel 1` (`BOARD_STABILITY_PARALLEL=1`), in the map beside the lanes, shards and Mutation, waiting for none of them; any run failing fails the build | same |

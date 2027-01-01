@@ -1,16 +1,20 @@
 #!/bin/sh
 # ci/image-build.sh -- builds the container image from the root Dockerfile for
-# linux/amd64 and linux/arm64 and keeps three things, none of them pushed:
+# linux/amd64 and linux/arm64 and keeps four things, none of them pushed:
 #
 #   <dir>/board-image-oci.tar  both platforms as one OCI layout, which
 #                              ci/image-check.sh inspects
 #   <dir>/board-image.tar      the amd64 image as `docker save`, which
 #                              ci/quality.sh's trivy-image and sbom-image gates scan
+#   <dir>/board-image-arm64.tar  the arm64 image in the same form, which
+#                              ci/image-check.sh runs on an arm64 node; not made
+#                              when BOARD_IMAGE_TAG is set (a release build, the
+#                              Go proxy probe), which need amd64 alone
 #   board:ci                   the amd64 image, loaded into the docker daemon
 #
 # A pool node's daemon is shared by the builds that run on it, so in a Jenkins
 # build the loaded image is named by ci/image-name.sh instead, with the build's
-# id in the tag, and that tag is removed when this script ends: the two tars are
+# id in the tag, and that tag is removed when this script ends: the tars are
 # what the build keeps.
 #
 # Both platforms are built on the agent's own platform, without emulation: the
@@ -24,7 +28,7 @@
 #
 # The web UI is built once per CI build (ci/web-build.sh, the Jenkins Web UI unit).
 # When internal/webui/dist holds that build (the marker ci/web-build.sh leaves
-# beside it, and an index.html), both builds below pass it to the Dockerfile as the
+# beside it, and an index.html), the builds below all pass it to the Dockerfile as the
 # named build context `web`, which replaces the Dockerfile's `web` stage: the image
 # embeds the stashed UI and no web build runs. Without the marker (a standalone
 # run) the Dockerfile builds the UI itself, so a stale dist is never embedded.
@@ -38,7 +42,7 @@
 # each (28 runnable compile threads in #310's first minutes, load 22).
 #
 # GOPROXY (the Jenkins site's LAN Go module cache, once ci/deps-env.sh has judged it
-# healthy; upstream otherwise) reaches both builds as the BuildKit secret `goproxy`, read
+# healthy; upstream otherwise) reaches every build as the BuildKit secret `goproxy`, read
 # from the environment by name (--secret id=goproxy,env=GOPROXY), so no address is on a
 # command line, and the Dockerfile's `build` stage mounts it for `go mod download` only.
 # A secret, not a build arg: an arg is kept in the build's metadata and in the history of
@@ -55,7 +59,7 @@
 set -eu
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
-# The LAN dependency cache is probed once, before the two builds below pass GOPROXY by
+# The LAN dependency cache is probed once, before the builds below pass GOPROXY by
 # name: an unhealthy cache is dropped (GOPROXY keeps only its upstream part), so the
 # Dockerfile's `go mod download` reaches upstream. Sourced before the cd, which a
 # relative $0 would not survive.
@@ -74,6 +78,7 @@ revision=${BOARD_IMAGE_REVISION:-$(git rev-parse HEAD 2>/dev/null || true)}
 
 tar_path=${1:-ci-results/board-image.tar}
 oci_path="$(dirname "$tar_path")/board-image-oci.tar"
+arm64_path="$(dirname "$tar_path")/board-image-arm64.tar"
 # BOARD_IMAGE_TAG renames the amd64 image loaded into the daemon (whoever sets it
 # removes it), and BOARD_IMAGE_NAME names the image in the OCI layout (its
 # ref.name annotation); ci/release-build.sh sets both so the release image is
@@ -141,7 +146,7 @@ if [ -n "${BOARD_IMAGE_TARGET:-}" ]; then
 fi
 
 mkdir -p "$(dirname "$tar_path")"
-rm -f "$tar_path" "$oci_path"
+rm -f "$tar_path" "$oci_path" "$arm64_path"
 
 # procs_arg, secret_opts and target_opts are word groups, or empty, by design (SC2086 below).
 # Both platforms in one build: the OCI layout holds an image index with both.
@@ -157,6 +162,16 @@ docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts $sec
 	--build-arg "VERSION=$version" --build-arg "REVISION=$revision" \
 	--tag "$tag" --load .
 docker save -o "$tar_path" "$tag"
+# The arm64 image from the cache too, under the same name and straight to its tar:
+# the daemon would hold an image of another architecture under $tag.
+if [ -z "${BOARD_IMAGE_TAG:-}" ]; then
+	# shellcheck disable=SC2086
+	docker buildx build --builder "$builder" -f Dockerfile $procs_arg $web_opts $secret_opts $target_opts \
+		--platform linux/arm64 --provenance=false --sbom=false \
+		--build-arg "VERSION=$version" --build-arg "REVISION=$revision" \
+		--output "type=docker,dest=$arm64_path,name=$tag" .
+	[ -s "$arm64_path" ] || { echo "ci/image-build.sh: $arm64_path is empty" >&2; exit 1; }
+fi
 
 [ -s "$oci_path" ] || { echo "ci/image-build.sh: $oci_path is empty" >&2; exit 1; }
 [ -s "$tar_path" ] || { echo "ci/image-build.sh: $tar_path is empty" >&2; exit 1; }

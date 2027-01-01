@@ -6,9 +6,10 @@
 #      non-root user from /vh, is titled "Village Hall", is 30 MB or less, and
 #      each /vh is an ELF binary for that platform (ci/imagecheck, run through
 #      ci/run.sh);
-#   2. the amd64 image (ci/image-name.sh: board:ci, in a Jenkins build a tag
-#      with the build's id), loaded from <dir>/board-image.tar, answers
-#      `vh version`;
+#   2. the image of this node's architecture (ci/image-name.sh: board:ci, in a
+#      Jenkins build a tag with the build's id), loaded from
+#      <dir>/board-image.tar on amd64 and <dir>/board-image-arm64.tar on arm64,
+#      answers `vh version`;
 #   3. the deployed configuration (command [serve], BOARD_* variables only, a
 #      read-only root, tmpfs /tmp, a non-root uid, every capability dropped,
 #      OIDC on a mock provider, /data holding a database written at the
@@ -21,7 +22,7 @@
 #      (ci/image-goproxy-check.sh, against a fake proxy and a scratch module).
 #
 # On the Jenkins agent, outside ci/run.sh for the docker parts (they need the
-# docker CLI), in the Deployed check lane, which has <dir>'s two tars from the
+# docker CLI), in the Deployed check lane, which has <dir>'s tars from the
 # Image build lane's ci/image-build.sh, perhaps built on another node.
 #
 # In a Jenkins build the tag it loads is this build's own, and it is removed
@@ -52,7 +53,12 @@ ci/run.sh go run ./ci/imagecheck "$dir/board-image-oci.tar"
 
 # The daemon's $tag becomes this build's image: the node may not have built
 # it, or may hold the tag of another build.
-docker load --input "$dir/board-image.tar"
+case $(uname -m) in
+x86_64 | amd64) image_tar=board-image.tar ;;
+aarch64 | arm64) image_tar=board-image-arm64.tar ;;
+*) echo "ci/image-check.sh: no image is built for $(uname -m)" >&2; exit 1 ;;
+esac
+docker load --input "$dir/$image_tar"
 
 echo "ci/image-check.sh: vh version"
 docker run --rm "$tag" version

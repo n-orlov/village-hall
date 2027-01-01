@@ -35,6 +35,9 @@ type unitScenario struct {
 	Cleanup map[string]string `json:"cleanup"`
 	Link    string            `json:"link"`
 	Other   *besideUnit       `json:"other"`
+	// Race is the exit status of ci/race-probe.sh on the first node; 0 is a unit
+	// that does not ask for the probe.
+	Race int `json:"race"`
 }
 
 // besideUnit is another unit of the build, whose run falls into the step At of
@@ -58,7 +61,9 @@ type unitRun struct {
 	Description string   `json:"description"`
 	Superseded  bool     `json:"superseded"`
 	// Ran are the nodes, by number, the unit's command ran on.
-	Ran           []int    `json:"ran"`
+	Ran []int `json:"ran"`
+	// Probed are the nodes ci/race-probe.sh ran on.
+	Probed        []int    `json:"probed"`
 	OtherThrown   []string `json:"otherThrown"`
 	OtherLabels   []string `json:"otherLabels"`
 	OtherOutcomes []string `json:"otherOutcomes"`

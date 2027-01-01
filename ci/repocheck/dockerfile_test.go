@@ -246,7 +246,7 @@ func TestRootDockerfileBuildsTheMultiArchContainer(t *testing.T) {
 
 // TestImageCiStepBuildsBothPlatformsAndPushesNothing: the Quality stage's
 // image step builds linux/amd64 and linux/arm64 from the digest-pinned buildx
-// and BuildKit images, loads the amd64 image, runs `vh version`, probes
+// and BuildKit images, loads the image of the node's architecture, runs `vh version`, probes
 // /healthz and inspects both manifests, and never pushes.
 func TestImageCiStepBuildsBothPlatformsAndPushesNothing(t *testing.T) {
 	build := readRepoFile(t, "ci", "image-build.sh")
@@ -255,6 +255,7 @@ func TestImageCiStepBuildsBothPlatformsAndPushesNothing(t *testing.T) {
 		"--platform linux/amd64,linux/arm64",
 		"--platform linux/amd64",
 		"--load",
+		"type=docker,dest=$arm64_path",
 		"docker save",
 		"type=oci,dest=",
 		"docker/buildx-bin:", "moby/buildkit:",
@@ -305,7 +306,7 @@ func TestImageCiStepBuildsBothPlatformsAndPushesNothing(t *testing.T) {
 		"an image that is never checked":      replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"`, "true"),
 		"a pushed image":                      replaceOnce(t, jf, `ci/image-check.sh "$BOARD_CI_OUT"'`, `ci/image-check.sh "$BOARD_CI_OUT" && docker push board:ci'`),
 		"a pushing build":                     replaceOnce(t, jf, `ci/image-build.sh "$BOARD_CI_OUT/board-image.tar"'`, `ci/image-build.sh --push "$BOARD_CI_OUT/board-image.tar"'`),
-		"a tar nobody can scan":               replaceOnce(t, jf, "includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar'", "includes: 'ci-results/none.tar'"),
+		"a tar nobody can scan":               replaceOnce(t, jf, "includes: 'ci-results/board-image.tar,ci-results/board-image-arm64.tar,ci-results/board-image-oci.tar'", "includes: 'ci-results/none.tar'"),
 		"an image build with another limit":   replaceOnce(t, jf, "units << [name: 'Image build', minutes: 30,", "units << [name: 'Image build', minutes: 5,"),
 		"a check with another limit":          replaceOnce(t, jf, "units << [name: 'Deployed check', minutes: 30,", "units << [name: 'Deployed check', minutes: 90,"),
 	})
@@ -337,7 +338,7 @@ func imageUnitProblems(jf string) []string {
 			problems = append(problems, "the "+name+" lane's limit is not 30 minutes")
 		}
 	}
-	if !strings.Contains(build, "stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-oci.tar'") {
+	if !strings.Contains(build, "stash name: 'image', includes: 'ci-results/board-image.tar,ci-results/board-image-arm64.tar,ci-results/board-image-oci.tar'") {
 		problems = append(problems, "the Image build lane does not stash the image tars")
 	}
 	for _, l := range jenkinsfileLines(jf) {

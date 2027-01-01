@@ -5,7 +5,7 @@
 #
 #   * the four vh_<os>_<arch>.tar.gz, each holding an executable vh;
 #   * checksums.txt, in `<sha256>  <file>` form, covering every asset and verifying;
-#   * the linux/amd64 vh printing the version;
+#   * the linux vh of the node's architecture printing the version;
 #   * every CycloneDX SBOM parsing, one per tarball and one for the image;
 #   * the OCI index of the image village-hall listing linux/amd64 and linux/arm64;
 #   * install.sh and INSTALL-AGENT.md as committed.
