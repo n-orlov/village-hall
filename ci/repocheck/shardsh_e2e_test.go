@@ -83,17 +83,21 @@ func TestShardRunE2EWritesCoverageOfTheServedBoard(t *testing.T) {
 			t.Errorf("%s shard %s: the coverage data holds nothing of the served board (server.Serve: %v)", sort, id, serve)
 		}
 	}
-	run("whole-file", plan.Shards[whole].ID)
-	run("rest-of-a-file", plan.Shards[rest].ID)
-
-	// The listed parts are all full shards: one of their titles is a run of the
-	// same kind. The copy's plan is changed, never the checkout's.
-	plan.Shards[listed].Tests = plan.Shards[listed].Tests[:1]
+	// A committed part may be most of a full shard of a slow spec. In the copy's
+	// plan, never the checkout's, the two parts are those of smoke.spec.ts, which
+	// has two tests: one is listed, and the rest part runs the other.
+	small := []string{"e2e/smoke.spec.ts"}
+	plan.Shards[listed].Members = small
+	plan.Shards[listed].Tests = []string{"the embedded UI shell is served at /"}
+	plan.Shards[rest].Members = small
 	data, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeShardFile(t, filepath.Join(dir, "ci", "shards.json"), string(data)+"\n", 0o644)
+
+	run("whole-file", plan.Shards[whole].ID)
+	run("rest-of-a-file", plan.Shards[rest].ID)
 	run("listed-titles", plan.Shards[listed].ID)
 }
 
