@@ -116,7 +116,8 @@ under `.two-builds/` with a build id of its own. Beside its shard each of the tw
 builds holds one container that cannot end by itself. When the first shard ends,
 the check runs `ci/cleanup-containers.sh` for that build while the other's
 containers run. It passes when both shards are green, the cleanup left no
-container of its own build and every container of the other build is still there.
+container of its own build and the other build still has the one that cannot end by
+itself (a container of its shard may end while the cleanup runs).
 It removes what it started, however it ends, and leaves the shards' logs in
 `ci-results/two-builds/`; their tests are not part of the build's merged results.
 It runs on a node of the `docker` class, after Web UI, bound at 30 minutes, and on

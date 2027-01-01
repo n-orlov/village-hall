@@ -302,3 +302,21 @@ func TestBuildxRecordsFailWhenARecordIsMissing(t *testing.T) {
 		t.Errorf("since with too few arguments: exit %d, want 2", code)
 	}
 }
+
+// A phone's /tmp is memory (2.7 GB on a 6 GB node) and does not hold the image tars
+// of every case, so the real check drops a case's tars once it has its records.
+func TestGoproxyCheckDropsTheImageTarsOfEachCase(t *testing.T) {
+	drops := func(script string) []string {
+		recorded := strings.Index(script, "\t\trecord \"$out/ok$n\" 2 \"$tag\"\n")
+		dropped := strings.Index(script, "\t\trm -rf \"$out/ok$n/out\"\n")
+		next := strings.Index(script, "if [ \"$asked\" = none ]; then")
+		if recorded < 0 || dropped < 0 || dropped > next {
+			return []string{"the tars of a case stay until the check ends"}
+		}
+		return nil
+	}
+	script := readRepoFile(t, "ci", "image-goproxy-check.sh")
+	expectProblems(t, script, drops, map[string]string{
+		"tars that stay": replaceOnce(t, script, "\t\trm -rf \"$out/ok$n/out\"\n", ""),
+	})
+}

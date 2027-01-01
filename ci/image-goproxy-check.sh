@@ -208,6 +208,9 @@ run_case() {
 		(cd "$out/ok$n" && BOARD_IMAGE_BUILDER=$builder BOARD_IMAGE_TARGET=$target BOARD_IMAGE_TAG=$tag \
 			sh ci/image-build.sh "$out/ok$n/out/board-image.tar") >"$out/ok$n.out" 2>&1 ||
 			{ cat "$out/ok$n.out" >&2; fail "$name: the build of a module with no dependencies failed"; continue; }
+		# The image tars of all the cases together do not fit a phone's /tmp, which is
+		# memory; the image is loaded and nothing reads them.
+		rm -rf "$out/ok$n/out"
 		record "$out/ok$n" 2 "$tag"
 	done
 

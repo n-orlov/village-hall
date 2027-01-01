@@ -260,7 +260,8 @@ func TestTheTestsContainersCarryTheAttemptIDAndFixNothing(t *testing.T) {
 // hold their second container, the other until $NODE/seen says that the cleanup
 // ran (the stub writes it when the node is listed after a removal), so the order
 // does not hang on time. STUB_DETACHED_DELAY is the seconds a detached `run`
-// takes, as on a slow node.
+// takes, as on a slow node. With STUB_ENDS_BESIDE a removal returns only when
+// every shard's own container has ended, as one that is done just then.
 const sharedNodeStub = `#!/bin/sh
 case $1 in
 run)
@@ -319,6 +320,19 @@ rm)
 		rm -f "$NODE/containers/$id"
 		echo "$id" >> "$NODE/removed"
 	done
+	if [ -n "${STUB_ENDS_BESIDE:-}" ]; then
+		: > "$NODE/seen"
+		waited=0
+		while [ "$waited" -lt 200 ]; do
+			own=
+			for file in "$NODE"/containers/c*; do
+				[ ! -f "$file" ] || [ -f "$NODE/detached/${file##*/}" ] || own=yes
+			done
+			[ -n "$own" ] || break
+			waited=$((waited + 1))
+			sleep 0.1
+		done
+	fi
 	;;
 esac
 exit 0
@@ -420,6 +434,15 @@ func TestTheTwoBuildsCheckPassesWhenEachCleanupKeepsToItsBuild(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, ".two-builds")); !os.IsNotExist(err) {
 			t.Errorf("the check left its checkouts: %v", err)
 		}
+	}
+}
+
+// The other build's shard may end by itself while the cleanup runs: its container
+// is gone then, and no cleanup removed it.
+func TestAShardThatEndsDuringTheCleanupIsNoRemoval(t *testing.T) {
+	_, _, console, err := twoBuilds(t, nil, "STUB_ENDS_BESIDE=yes")
+	if err != nil || !strings.Contains(console, "ci/two-builds-check.sh: passed") {
+		t.Errorf("%v, want a pass:\n%s", err, console)
 	}
 }
 

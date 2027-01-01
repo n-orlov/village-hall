@@ -9,8 +9,8 @@
 # itself, as a try that was cut leaves one.
 #
 # It exits 0 when both shards are green, the cleanup left no container of its
-# own build and every container of the other build is still there; 1 when not,
-# and 2 on a usage error. The shards' logs go to
+# own build and the other build's container that cannot end by itself is still
+# there; 1 when not, and 2 on a usage error. The shards' logs go to
 # $BOARD_CI_OUT/two-builds/ (ci-results when unset).
 set -eu
 set -f # no word here is ever a file pattern
@@ -114,22 +114,23 @@ while [ -z "$(running "$id_a")" ] || [ -z "$(running "$id_b")" ]; do
 done
 echo "ci/two-builds-check.sh: the containers of both builds run at the same time"
 
-# A container of each build that only a cleanup removes.
-for id in "$id_a" "$id_b"; do
-    docker run -d --rm --label "ralphd.run=$id" --label ralphd.role=sibling "$image" sleep 3600 > /dev/null ||
-        fail "no container could be started beside the shard of $id"
-done
+# beside <id>: starts a container of the build that only a cleanup removes, and
+# prints its id.
+beside() {
+    docker run -d --rm --label "ralphd.run=$1" --label ralphd.role=sibling "$image" sleep 3600
+}
+beside_a=$(beside "$id_a") || fail "no container could be started beside the shard of $id_a"
+beside_b=$(beside "$id_b") || fail "no container could be started beside the shard of $id_b"
 
 while [ ! -f "$work/a.rc" ] && [ ! -f "$work/b.rc" ]; do
     sleep 1
 done
 if [ -f "$work/a.rc" ]; then
-    ended=a ended_id=$id_a other=b other_id=$id_b
+    ended=a ended_id=$id_a other=b other_id=$id_b kept=$beside_b
 else
-    ended=b ended_id=$id_b other=a other_id=$id_a
+    ended=b ended_id=$id_b other=a other_id=$id_a kept=$beside_a
 fi
-others=$(running "$other_id")
-if [ -f "$work/$other.rc" ] || [ -z "$others" ]; then
+if [ -f "$work/$other.rc" ]; then
     fail "both shards had ended before the cleanup of build $ended ran, so nothing ran beside it"
 fi
 
@@ -137,14 +138,12 @@ echo "ci/two-builds-check.sh: cleanup of build $ended while the containers of bu
 ci/cleanup-containers.sh "$ended_id" || fail "the cleanup of build $ended failed"
 left=$(docker ps -aq --filter "label=ralphd.run=$ended_id")
 [ -z "$left" ] || fail "the cleanup of build $ended left its containers: $(echo "$left" | tr '\n' ' ')"
-now=" $(running "$other_id" | tr '\n' ' ') "
-for container in $others; do
-    case "$now" in
-        *" $container "*) ;;
-        *) fail "the cleanup of build $ended removed container $container of build $other" ;;
-    esac
-done
-echo "ci/two-builds-check.sh: the containers of build $other are all there"
+# The shard's own containers may end by themselves while the cleanup runs, so the
+# one that cannot is what shows a removal. A shard whose container was removed is
+# red below.
+docker ps -q --no-trunc --filter "label=ralphd.run=$other_id" | grep -qxF "$kept" ||
+    fail "the cleanup of build $ended removed container $kept of build $other"
+echo "ci/two-builds-check.sh: the cleanup of build $ended left build $other alone"
 
 while [ ! -f "$work/a.rc" ] || [ ! -f "$work/b.rc" ]; do
     sleep 1
