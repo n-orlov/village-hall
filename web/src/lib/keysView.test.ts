@@ -5,7 +5,7 @@ import { sortRows } from './tableSort';
 import { openView, saveViewQuery, viewKey, type ViewStorage } from './viewState';
 
 function key(name: string, over: Partial<Key> = {}): Key {
-  return { id: name, name, display_prefix: `bk_${name}`, status: 'active', created_at: '2026-03-01T00:00:00Z', created_by: 'alice', role: 'agent', delegate: false, ...over };
+  return { id: name, name, display_prefix: `bk_${name}`, status: 'active', created_at: '2026-03-01T00:00:00Z', created_by: 'alice', ...over };
 }
 
 function memory(): ViewStorage & { data: Map<string, string> } {

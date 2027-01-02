@@ -30,11 +30,14 @@ func caller(ctx context.Context) (auth.Identity, problemResponse, bool) {
 	return who, failure(http.StatusUnauthorized, "no principal"), ok
 }
 
+// apiKey is k as the API answers it at now. Role and delegate are always there,
+// though the schema, to which they were added, has them as optional.
 func apiKey(k auth.Key, now time.Time) Key {
+	role := KeyRole(k.Role)
 	return Key{
 		Id: k.ID, Name: k.Name, DisplayPrefix: k.DisplayPrefix, Status: KeyStatus(k.Status(now)),
 		CreatedAt: k.CreatedAt, CreatedBy: k.CreatedBy, Owner: optionalText(k.Owner), LastUsedAt: k.LastUsedAt, ExpiresAt: k.ExpiresAt, RevokedAt: k.RevokedAt,
-		Role: KeyRole(k.Role), Delegate: k.Delegate, HandlePrefix: optionalText(k.Prefix),
+		Role: &role, Delegate: &k.Delegate, HandlePrefix: optionalText(k.Prefix),
 		Initiatives: optionalList(k.Initiatives), Tags: optionalList(k.Tags),
 	}
 }

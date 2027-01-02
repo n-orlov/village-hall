@@ -1171,7 +1171,7 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description An API key as the board stores it. It never holds the key itself. */
+        /** @description An API key as the board stores it. It never holds the key itself. Every answer carries `role` and `delegate`; they are not in `required` because they were added to a schema that clients already use. */
         Key: {
             /** @description The key's ULID. */
             id: string;
@@ -1209,13 +1209,13 @@ export interface components {
              * @description When the key was revoked. Absent for a key that was not.
              */
             revoked_at?: string;
-            role: components["schemas"]["KeyRole"];
+            role?: components["schemas"]["KeyRole"];
             /** @description The slugs of the initiatives a key narrowed by initiatives is limited to, sorted. Absent otherwise. */
             initiatives?: string[];
             /** @description The tags of a key narrowed by tags, sorted. Absent otherwise. With neither this nor `initiatives` the key follows its owner's scope. */
             tags?: string[];
             /** @description Whether the key may act for its owner. */
-            delegate: boolean;
+            delegate?: boolean;
             /** @description What the handles of the key start with. Absent for a key without a prefix. */
             handle_prefix?: string;
         };

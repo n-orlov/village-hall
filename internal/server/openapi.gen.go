@@ -1607,7 +1607,7 @@ type CreatedKey struct {
 	CreatedBy string `json:"created_by"`
 
 	// Delegate Whether the key may act for its owner.
-	Delegate bool `json:"delegate"`
+	Delegate *bool `json:"delegate,omitempty"`
 
 	// DisplayPrefix The 8 characters after `brd_`, which tell keys apart.
 	DisplayPrefix string `json:"display_prefix"`
@@ -1642,7 +1642,7 @@ type CreatedKey struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 
 	// Role The highest role a key may use; what it can do is also limited by its owner's grants. Left out of a new key, the lower of `agent` and the owner's highest role.
-	Role KeyRole `json:"role"`
+	Role *KeyRole `json:"role,omitempty"`
 
 	// Status The key's state now.
 	Status CreatedKeyStatus `json:"status"`
@@ -1947,7 +1947,7 @@ type InitiativePatch struct {
 	Title Maybe[string] `json:"title,omitempty"`
 }
 
-// Key An API key as the board stores it. It never holds the key itself.
+// Key An API key as the board stores it. It never holds the key itself. Every answer carries `role` and `delegate`; they are not in `required` because they were added to a schema that clients already use.
 type Key struct {
 	CreatedAt time.Time `json:"created_at"`
 
@@ -1955,7 +1955,7 @@ type Key struct {
 	CreatedBy string `json:"created_by"`
 
 	// Delegate Whether the key may act for its owner.
-	Delegate bool `json:"delegate"`
+	Delegate *bool `json:"delegate,omitempty"`
 
 	// DisplayPrefix The 8 characters after `brd_`, which tell keys apart.
 	DisplayPrefix string `json:"display_prefix"`
@@ -1987,7 +1987,7 @@ type Key struct {
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 
 	// Role The highest role a key may use; what it can do is also limited by its owner's grants. Left out of a new key, the lower of `agent` and the owner's highest role.
-	Role KeyRole `json:"role"`
+	Role *KeyRole `json:"role,omitempty"`
 
 	// Status The key's state now.
 	Status KeyStatus `json:"status"`

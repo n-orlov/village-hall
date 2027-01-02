@@ -38,6 +38,7 @@ Feature: A key is made with a role, a scope, delegate and a handle prefix
     And the response path "role" is "admin"
     When the browser lists the keys
     Then the response path "items.0.role" is "admin"
+    And the response path "items.0.delegate" is "false"
     And the key_created data of "boss-key" is "{'name':'boss-key','expires_at':null,'role':'admin','delegate':false}"
 
   Scenario: the option initiatives

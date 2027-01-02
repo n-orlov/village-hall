@@ -293,7 +293,8 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
     - A **Key** is `{id, name, display_prefix, status, created_at, created_by, owner?, last_used_at?, expires_at?, revoked_at?,
       role, initiatives?, tags?, delegate, handle_prefix?}` (`owner` is the owner's handle, omitted when the key has none;
       `initiatives` (slugs) or `tags`, sorted, only for a narrowed key, so neither means follow-me; `handle_prefix` only
-      for a key with a prefix):
+      for a key with a prefix). Every answer carries `role` and `delegate`; the OpenAPI schema has them, like the rest of
+      the grant, as optional properties, so that a client made for the earlier schema still fits. In a Key
       `status` is `active`, `expired` or `revoked`, timestamps are RFC 3339, an absent date is omitted, `created_by`
       is the creating principal (`key:<name>`, `oidc:<email>`, or `admin-cli` for the command line). A Key never holds the
       key: not in `GET /api/v1/keys`, not in `vh admin keys list`, not in the `api_keys` row.

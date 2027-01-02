@@ -3246,8 +3246,10 @@ components:
   schemas:
     Key:
       type: object
-      description: An API key as the board stores it. It never holds the key itself.
-      required: [id, name, display_prefix, status, created_at, created_by, role, delegate]
+      description: >-
+        An API key as the board stores it. It never holds the key itself. Every answer carries `role` and `delegate`;
+        they are not in `required` because they were added to a schema that clients already use.
+      required: [id, name, display_prefix, status, created_at, created_by]
       properties:
         id:
           type: string
