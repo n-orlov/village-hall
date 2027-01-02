@@ -490,6 +490,7 @@ one is `ErrNotFound` with nothing written. `Store.Links` reads a task's `Deps` a
 | outcome | text, nullable | short summary written at end |
 | acked_at, acked_by | ts, fk actor, nullable | the acknowledgement of an expired lease (§5.3); null until acknowledged |
 | notice | bool, default false | true for a notice lease, a broadcast that every agent and view sees until it ends or expires; false for an ordinary lease |
+| audience | `all` \| `initiatives` \| `tags`, nullable | the address of a notice lease (§4.13); null means unaddressed |
 
 `lease_resources(lease_id, resource)`: PK both, index on `resource`.
 
@@ -723,6 +724,7 @@ draw as point markers. `lease_renewed` is stored but not drawn (it is the heartb
 | initiative_id | fk, nullable | set automatically from the task when task_id is given |
 | resource | text, nullable | e.g. `host:build-1` |
 | mentions | json text | list of actor handles |
+| audience | `all` \| `initiatives` \| `tags`, nullable | the address of a broadcast note (§4.13); null means unaddressed |
 | created_at | ts | |
 
 A note's short ref is `N<n>`: `n` is the table's auto-incrementing key (`domain.FormatNoteRef`; read back by
@@ -775,7 +777,8 @@ returns no note (an answer alone included) moves no cursor and creates none.
 ### 4.9 `api_keys`, `sessions`
 
 `api_keys(n, id, name unique, key_hash unique, display_prefix, created_at, created_by,
-last_used_at, expires_at, revoked_at, owner)`. `owner` is a nullable fk to `actors`: the operator actor that owns the
+last_used_at, expires_at, revoked_at, owner, role, scope, delegate, handle_prefix)`. The last four are the key's
+grant (§4.13). `owner` is a nullable fk to `actors`: the operator actor that owns the
 key (§3.3); null when no operator was known at creation. Migration `00013_key_owner_and_origin` adds it, `events.origin`
 (§4.6) and `actors.origin` (§4.1), all nullable, and backfills them in one common SQL form for both dialects: every
 key's owner is the earliest operator row (null with none), an `oidc:` event's origin is that operator, a `key:<name>`
@@ -792,7 +795,7 @@ and is indexed on `expires_at` for that sweep.
 Phase 0 creates `actors`, `initiatives`, `initiative_tags`, `events`, `api_keys` and `sessions`; Phase 1 adds
 `tasks` and `task_deps` (migration `00003_tasks`, which also adds `initiatives.next_task_seq`) and `leases` and
 `lease_resources` (migration `00004_leases`, §4.4); Phase 2 adds `asks` (`00005_asks`, §4.5) and `notes` and
-`cursors` (`00006_notes`, §4.7, §4.8), `00007_ask_ended_at` adds `asks.ended_at` and `00008_ask_end_commit` adds `asks.end_commit_ns`; Phase 3 adds `notifications` (`00009_notifications`, §4.11); Phase 4 adds `idempotency_keys` (`00010_idempotency`, §4.12) and `00011_notes_concern_indexes` (indexes only, §4.10); Phase 5 drops the one-operator index (`00012_many_operators`, §4.1) and adds key owner and origin (`00013_key_owner_and_origin`, above) and a task's own tags (`00014_task_tags`, §4.3), an index of a task's leases by state (`00015_lease_task_state_index`, §4.4), and the indexes the hot reads need (`00016_hot_read_indexes`, §4.10), and the notice flag of a lease (`00017_lease_notice`, §4.4), and the index of the notes by creation time (`00018_notes_created_at_index`, §4.10), and the backlog rank of a task with its index (`00019_task_backlog_rank`, §4.3), and the choices, `multi`, picks and note of an ask (`00020_structured_asks`, §4.5). The other tables of this section arrive with the phases that use them. Migrations are additive and forward-only, except that `00020_structured_asks` rewrites `asks.options` into choices (§4.5), and rows written before
+`cursors` (`00006_notes`, §4.7, §4.8), `00007_ask_ended_at` adds `asks.ended_at` and `00008_ask_end_commit` adds `asks.end_commit_ns`; Phase 3 adds `notifications` (`00009_notifications`, §4.11); Phase 4 adds `idempotency_keys` (`00010_idempotency`, §4.12) and `00011_notes_concern_indexes` (indexes only, §4.10); Phase 5 drops the one-operator index (`00012_many_operators`, §4.1) and adds key owner and origin (`00013_key_owner_and_origin`, above) and a task's own tags (`00014_task_tags`, §4.3), an index of a task's leases by state (`00015_lease_task_state_index`, §4.4), and the indexes the hot reads need (`00016_hot_read_indexes`, §4.10), and the notice flag of a lease (`00017_lease_notice`, §4.4), and the index of the notes by creation time (`00018_notes_created_at_index`, §4.10), and the backlog rank of a task with its index (`00019_task_backlog_rank`, §4.3), and the choices, `multi`, picks and note of an ask (`00020_structured_asks`, §4.5); Phase 11 adds the access data (`00021_access`, §4.13). The other tables of this section arrive with the phases that use them. Migrations are additive and forward-only, except that `00020_structured_asks` rewrites `asks.options` into choices (§4.5), and rows written before
 an upgrade survive it. `events.task_id` is a plain nullable column with no foreign key. The indexes `events(task_id, id)` and `events(initiative_id, id)` exist, as does
 `initiative_tags(tag)`.
 
@@ -861,12 +864,54 @@ leaves none, and nothing deletes or cancels a row afterwards.
 | content_type | text, null | the answer's `Content-Type` once `done` |
 | body | text, null | the answer's body once `done`, sealed (base64 of the nonce and an AES-256-GCM ciphertext under a key derived from the principal and the key) |
 | created_at | timestamp | when the key was first used; a row older than 24 hours is stale |
+| access | text, null | the access the stored answer was made with (§4.13); null for a row that names none |
 
 The Idempotency-Key rows (§6.1). A request claims its key with one insert that does nothing on a conflict, so two requests with
 one key never both run. The answer is stored, in the same transaction as everything the request wrote, or the claim released, when the request ends (an answer that cannot be stored rolls back what the request wrote and releases the claim, so no write ever stands without its answer). The answer is encoded in full before the one `UPDATE` that seals the key (its `status`, `content_type` and sealed `body`), which does no encoding of its own, and that statement and the commit follow it at once. The write and its answer have to commit together, so the answer cannot be encoded after the unit commits: the one writer connection of SQLite is held by the unit from its start to its commit, and the encoding is the short step between the request's last write and the seal. A row older than 24
 hours is replaced by the next use of its key and deleted by the sweeper (§5.1); the index on `created_at` is for that
 sweep. `00010_idempotency` creates it, with the same DDL on SQLite and Postgres, and is additive: no existing table
-changes.
+changes. `00021_access` adds `access` (§4.13).
+
+### 4.13 Access data
+
+Migration `00021_access` (one file per dialect) adds what is stored about who may do what. Nothing reads it to allow or
+refuse a request (B10, §3).
+
+`grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
+
+| column | type | notes |
+|---|---|---|
+| id | ulid, unique | |
+| actor_id | fk | the person |
+| role | `viewer` \| `agent` \| `operator` \| `admin` | a check constraint refuses any other, and `admin` with a scope other than `all` |
+| scope | `all` \| `initiatives` \| `tags` | a check constraint refuses any other |
+| created_at | ts | when the grant was made |
+| created_by | text | the principal that made it; `system:migration` for the migration's own |
+
+`grant_members(grant_id, member)`, PK both, lists the members of a grant's scope: initiative ids for `initiatives`,
+tags for `tags`, none for `all`. Deleting a grant deletes its rows. `grants` has `n` (§4) and an index on `actor_id`.
+
+A key carries one grant in `api_keys`:
+
+| column | type | notes |
+|---|---|---|
+| role | `viewer` \| `agent` \| `operator` \| `admin`, default `agent` | |
+| scope | `follow` \| `initiatives` \| `tags`, default `follow` | `follow` is the owner's scope; the other two narrow it |
+| delegate | bool, default false | |
+| handle_prefix | text, default empty | empty means no prefix |
+
+`api_key_members(key_id, member)`, PK both, lists the initiative ids or tags of a narrowed key.
+
+The address of a broadcast note and of a notice lease is the `audience` column of `notes` and of `leases`: null for
+unaddressed, else `all`, `initiatives` or `tags`, with the initiative ids or tags in `note_audience(note_id, member)`
+and `lease_audience(lease_id, member)`, PK both columns.
+
+`idempotency_keys.access` (§4.12) is what a stored answer remembers of the access it was made with.
+
+The upgrade gives every `operator` row one grant, `admin` with scope `all` (the grant's id is the actor's id, so of
+grants made at one time the oldest person's sorts first), and makes every existing key `agent`, `delegate`, `follow`
+with no prefix. Notes and leases stay unaddressed and stored answers name no access. It writes no event and rewrites no
+other row. Its Down drops the new tables and columns, which restores the former schema.
 
 ---
 

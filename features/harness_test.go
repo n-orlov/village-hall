@@ -760,6 +760,7 @@ func registerSteps(sc *godog.ScenarioContext, h *harness) {
 	registerServeUpgradeSteps(sc, h)
 	registerTaskBacklogRankUpgradeSteps(sc, h)
 	registerStructuredAsksUpgradeSteps(sc, h)
+	registerAccessUpgradeSteps(sc, h)
 	registerTaskRankSteps(sc, h)
 	registerTaskMoveSteps(sc, h)
 	registerTaskIfMatchSteps(sc, h)

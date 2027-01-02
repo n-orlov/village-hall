@@ -95,8 +95,8 @@ func TestMigration00019TaskBacklogRank(t *testing.T) {
 		if err := s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if v, err := s.SchemaVersion(ctx); err != nil || v != 20 {
-			t.Fatalf("latest version = %d, %v; want 20", v, err)
+		if v, err := s.SchemaVersion(ctx); err != nil || v != 21 {
+			t.Fatalf("latest version = %d, %v; want 21", v, err)
 		}
 	})
 }
