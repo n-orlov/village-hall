@@ -333,7 +333,7 @@ gives every key without an owner the earliest admin (§3.3), on every start.
 |---|---|---|
 | id | ulid | |
 | handle | text, unique | stable identity string (§9) |
-| kind | `operator` \| `agent` | any number of `operator` rows may exist, one per handle (migration 00012 dropped the `actors_one_operator` index that allowed one); `serve` seeds the `VH_OPERATOR_HANDLE` row at start-up when the inbox bootstrap creates `inbox` (§4); otherwise (a database not served yet, or one whose `inbox` already existed) a handle's row is created by the first write a session acting as it makes (below) |
+| kind | `operator` \| `agent` | any number of `operator` rows may exist, one per handle (migration 00012 dropped the `actors_one_operator` index that allowed one); `serve` creates them in two start-up steps: the inbox bootstrap the `VH_OPERATOR_HANDLE` row when it creates `inbox` (§4), and the first start the row of every person `VH_OPERATOR_HANDLE` and `VH_OIDC_OPERATORS` name (§3.2). Any other person's row (one configured after the first start) is created by the first write a session acting as its handle makes (below) |
 | display_name | text | optional; never set in Phase 0 |
 | host | text | optional, from the handle; never set in Phase 0 |
 | way_back | text | optional: command/URL to reach this actor; set from `Board-Actor-Way-Back` (§6.1) |
@@ -345,8 +345,10 @@ gives every key without an owner the earliest admin (§3.3), on every start.
 An actor row is created on first use of a handle (upsert). In Phase 0 a use is a **write**: an operation that
 appends an event (`POST /initiatives`, `POST /keys`, `POST /keys/{name}/revoke`) and `PUT /actors/me/protocol-seen`.
 A read (`GET /meta`, the lists and gets) authenticates and echoes the identity but never touches `actors`, so a handle
-that has only read has no row, and the operator row exists after the start of `serve` whose inbox bootstrap created `inbox` (it writes the row, §4), or else not until the first write made by a session (its
-actor is the operator handle of the session's email, §3.1, kind `operator`). A handle's kind follows the strongest write seen for it, **per handle**: a session write acting as a handle (an email's mapped handle, or `VH_OPERATOR_HANDLE` for an unmapped one) makes
+that has only read has no row. People are the exception: the start of `serve` that creates `inbox` writes the `VH_OPERATOR_HANDLE` row (§4),
+and the first start writes the row of every configured person who holds no grant (§3.2), before any of them has signed in, so after it each of them has one.
+For a person configured later `serve` writes no row: theirs comes with the first write made by a session of theirs (its
+actor is the operator handle of the session's email, §3.1, kind `operator`). A handle's kind follows the strongest write seen for it, **per handle**: a start-up step that names a handle as a person, or a session write acting as a handle (an email's mapped handle, or `VH_OPERATOR_HANDLE` for an unmapped one) makes
 that handle's row `operator` and no other handle's, promoting a row an earlier key write created as `agent` under the same handle, and an
 `operator` row is never demoted, so a key write that names the operator's handle after a session write leaves the
 kind `operator` (the event's `principal` still records `key:<name>` or `oidc:<email>`, so the two stay
@@ -4675,7 +4677,7 @@ also accepted (§13.1).
 | `VH_LISTEN` | `:8080` | listen address |
 | `VH_DB_URL` | `sqlite:///data/board.db` | §12.2 |
 | `VH_MIGRATE` | `auto` | `auto` \| `off` |
-| `VH_OPERATOR_HANDLE` | `operator` | the operator actor a session acts as when its email has no `VH_OIDC_OPERATORS` entry. `serve` seeds its row at start-up when the inbox bootstrap creates the `inbox` initiative (§4), as that initiative's creator; on a database whose `inbox` already exists, or that is not migrated, the row is created by the first write a session makes (§4.1). The first start gives this person, and those of `VH_OIDC_OPERATORS`, the `admin` grant (§3.2) |
+| `VH_OPERATOR_HANDLE` | `operator` | the operator actor a session acts as when its email has no `VH_OIDC_OPERATORS` entry. `serve` creates its row at start-up: when the inbox bootstrap creates the `inbox` initiative (§4), as that initiative's creator, and at the first start (§3.2), which gives this person, and those of `VH_OIDC_OPERATORS`, a row and the `admin` grant. A handle set after the first start, on a database whose `inbox` exists, gets its row from the first write a session acting as it makes (§4.1), and no grant |
 | `BOARD_LEASE_DEFAULT_TTL` | `2h` | |
 | `BOARD_LEASE_MAX_TTL` | `12h` | |
 | `VH_SWEEP_INTERVAL` | `15s` | how often `vh serve` expires due leases and deletes expired sessions and Idempotency-Key rows older than 24 hours (§5.1). A Go duration above zero; `off` (also `0` or `0s`) turns the sweeper off, and reads still attempt to record due expiries (§5.1). Any other value exits 1 |
