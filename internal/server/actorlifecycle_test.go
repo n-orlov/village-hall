@@ -43,7 +43,7 @@ func (s *keyServer) actorRow(handle string) (wayBack sql.NullString, meta string
 func (s *keyServer) countActors() int {
 	s.t.Helper()
 	var n int
-	if err := s.keys.Store.Reader().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM actors`).Scan(&n); err != nil {
+	if err := s.keys.Store.Reader().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM actors WHERE `+notTheRigs).Scan(&n); err != nil {
 		s.t.Fatal(err)
 	}
 	return n

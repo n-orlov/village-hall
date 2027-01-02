@@ -7,9 +7,9 @@ Feature: Listing initiatives with filters, task counts and live leases
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with tags "home" as actor "claude@laptop"
     And I create the initiative "bb" titled "Second" with tags "home" as actor "claude@laptop"
     And I create the initiative "cc" titled "Third" with no tags as actor "claude@laptop"

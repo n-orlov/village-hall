@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type PlaywrightTestArgs } from '@playwright/test';
-import { test as base } from './fixtures';
+import { adminKey, test as base } from './fixtures';
 import { catalogRead } from './chips';
 
 // The live indicator in the shell (SPEC 11): `live` while the stream is open, `offline` while the browser
@@ -14,10 +14,10 @@ const viewports = [
 const FIVE_SECONDS = { timeout: 5000 };
 
 // A request from the test itself, never from the page: the change a view must show without a reload.
-async function apiAs(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined): Promise<APIRequestContext> {
+async function apiAs(playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, key = process.env.E2E_API_KEY): Promise<APIRequestContext> {
   return playwright.request.newContext({
     baseURL,
-    extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'live-spec' },
+    extraHTTPHeaders: { Authorization: `Bearer ${key}`, 'Board-Actor': 'live-spec' },
   });
 }
 
@@ -381,7 +381,7 @@ for (const vp of viewports) {
       playwright,
       baseURL,
     }) => {
-      const api = await apiAs(playwright, baseURL);
+      const api = await apiAs(playwright, baseURL, adminKey());
       const row = (name: string) => page.locator(`[data-testid=key-row][data-name=${name}]`);
       const online = `e2e-live-key-${vp.name}`;
       const offline = `e2e-live-key-offline-${vp.name}`;

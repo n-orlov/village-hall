@@ -63,7 +63,7 @@ func TestPerf(t *testing.T) {
 	}
 	t.Logf("config %+v (reduced: %v)", cfg, cfg.Reduced())
 	r.coldStartEmpty()
-	db, key, ok := r.seed()
+	db, ok := r.seed()
 	if !ok {
 		return
 	}
@@ -73,6 +73,12 @@ func TestPerf(t *testing.T) {
 	}
 	defer srv.stop()
 	r.idle(srv)
+	// after the server's first start and the idle reading
+	key, err := mintKey(context.Background(), r.bin, db, r.work)
+	if err != nil {
+		t.Errorf("%v", err)
+		return
+	}
 	a := newAPI(srv.base, key)
 	r.reads(a)
 	r.renew(a)
@@ -116,8 +122,8 @@ func (r *run) coldStartEmpty() {
 	r.record(MetricColdEmptyMillis, took)
 }
 
-// seed makes the seeded store, migrated, and mints a key in it.
-func (r *run) seed() (db, key string, ok bool) {
+// seed makes the seeded store, migrated.
+func (r *run) seed() (db string, ok bool) {
 	ctx := context.Background()
 	db = filepath.Join(r.work, "seeded", "board.db")
 	st, err := store.Open("sqlite://" + db)
@@ -126,25 +132,21 @@ func (r *run) seed() (db, key string, ok bool) {
 	}
 	if err != nil {
 		r.t.Errorf("preparing the seeded store: %v", err)
-		return "", "", false
+		return "", false
 	}
 	begin := time.Now()
 	plan := SeedPlan{Events: r.cfg.Events, Notes: r.cfg.Notes, Leases: r.cfg.Leases, Now: time.Now()}
 	if err := Seed(ctx, st.Writer(), plan); err != nil {
 		_ = st.Close()
 		r.t.Errorf("seeding: %v", err)
-		return "", "", false
+		return "", false
 	}
 	if err := st.Close(); err != nil {
 		r.t.Errorf("closing the seeded store: %v", err)
-		return "", "", false
+		return "", false
 	}
 	r.t.Logf("seeded %d events, %d notes, %d leases in %v", plan.Events, plan.Notes, plan.Leases, time.Since(begin).Round(time.Second))
-	if key, err = mintKey(ctx, r.bin, db, r.work); err != nil {
-		r.t.Errorf("%v", err)
-		return "", "", false
-	}
-	return db, key, true
+	return db, true
 }
 
 func (r *run) coldStartSeeded(db string) (*server, bool) {

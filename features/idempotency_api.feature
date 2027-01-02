@@ -7,9 +7,9 @@ Feature: Safe retries with an Idempotency-Key, on every POST under /api/v1
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
 
@@ -92,7 +92,7 @@ Feature: Safe retries with an Idempotency-Key, on every POST under /api/v1
   Scenario: another principal sending the same key makes a new request
     Given I send POST "/api/v1/notes" with body "{'summary':'same'}" as actor "claude@laptop" with the idempotency key "shared"
     And I note the counts of events, notes and live leases
-    When I run "vh admin keys create second"
+    When I make the shared key "second"
     And I remember the key stdout printed
     And I send POST "/api/v1/notes" with body "{'summary':'same'}" as actor "claude@laptop" with the idempotency key "shared"
     Then the response status is 201

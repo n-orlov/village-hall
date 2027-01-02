@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { expect, type APIRequestContext, type Page, type PlaywrightTestArgs } from '@playwright/test';
-import { test as base } from './fixtures';
+import { adminKey, test as base } from './fixtures';
 import { expectInitiatives } from './chips';
 import { band, items, showAllBands } from './now';
 
@@ -87,7 +87,7 @@ async function seedInitiativesAndKeys(playwright: PlaywrightTestArgs['playwright
     expect([201, 409], `seed ${body.slug}: ${res.status()}`).toContain(res.status());
   }
   for (const name of keyNames) {
-    const res = await seed.post('/api/v1/keys', { data: { name } });
+    const res = await seed.post('/api/v1/keys', { data: { name }, headers: { Authorization: `Bearer ${adminKey()}` } });
     expect([201, 409], `seed key ${name}: ${res.status()}`).toContain(res.status());
   }
   await seed.dispose();

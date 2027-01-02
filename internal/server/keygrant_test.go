@@ -9,7 +9,7 @@ import (
 // grant or delegate; each other grant is answered by the kind of its refusal.
 func TestARefusedKeyGrantIsAProblemWithItsStatus(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).ownerless()
 	for _, c := range []struct {
 		body string
 		want int

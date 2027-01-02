@@ -10,9 +10,9 @@ Feature: A task's own tags
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create the initiative "bb" titled "Second" with no tags as actor "claude@laptop"
 

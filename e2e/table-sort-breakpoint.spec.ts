@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { test } from './fixtures';
+import { adminKey, test } from './fixtures';
 
 // R11 breakpoint rule (SPEC 11, "The table-sort rule"): every sorted table, API keys included, exposes its column-header
 // buttons from 768 px and only the Sort select below it. Below 768 no header button is visible or focusable (a hidden header
@@ -29,8 +29,8 @@ const TABLES: Table[] = [
 async function seed(page: Page, slug: string, baseURL: string | undefined): Promise<void> {
   const headers = { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'playwright' };
   const api = page.request;
-  const post = async (path: string, data: object | undefined, status: number) => {
-    const response = await api.post(`${baseURL}${path}`, { data, headers });
+  const post = async (path: string, data: object | undefined, status: number, extra = {}) => {
+    const response = await api.post(`${baseURL}${path}`, { data, headers: { ...headers, ...extra } });
     expect(response.status(), `${path} ${await response.text()}`).toBe(status);
     return (await response.json().catch(() => ({}))) as { ref?: string };
   };
@@ -38,7 +38,7 @@ async function seed(page: Page, slug: string, baseURL: string | undefined): Prom
   await post('/api/v1/tasks', { initiative: slug, title: 'Breakpoint open task' }, 201);
   const closed = await post('/api/v1/tasks', { initiative: slug, title: 'Breakpoint closed task' }, 201);
   await post(`/api/v1/tasks/${closed.ref}/close`, { resolution: 'completed' }, 200);
-  await post('/api/v1/keys', { name: `${slug}-key` }, 201);
+  await post('/api/v1/keys', { name: `${slug}-key` }, 201, { Authorization: `Bearer ${adminKey()}` });
 }
 
 const headerButtons = (page: Page, scope: string) => page.locator(`${scope} th [data-testid^="sort-"]`);

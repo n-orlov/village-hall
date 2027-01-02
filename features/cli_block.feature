@@ -10,9 +10,9 @@ Feature: Raising an ask and stopping or waiting from the command line, vh block
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I run the client 'vh init add aa "First one"' as actor "claude@laptop"
     And 2 tasks exist in the initiative "aa" as actor "claude@laptop"
 

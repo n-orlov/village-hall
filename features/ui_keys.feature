@@ -8,11 +8,11 @@ Feature: The Settings -> API keys page
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board binary embeds the built web UI
     And the mock OIDC provider signs in "alice@example.com" with a verified email
     And the board server is running with OIDC login allowing "alice@example.com"
+    And I make the shared admin key "workstation"
+    And I remember the key stdout printed
 
   Scenario: a key revoked on the Settings -> API keys page gets 401
     When I create the API key "agent" as actor "claude@laptop" through the API with the remembered key

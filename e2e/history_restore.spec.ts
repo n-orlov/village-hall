@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
-import { test } from './fixtures';
+import { adminKey, test } from './fixtures';
 import { catalogRead, expectInitiatives, foldChips, initiativeChip, pickInitiative, pickTag, tagChip } from './chips';
 import { showAllBands } from './now';
 
@@ -23,8 +23,8 @@ async function post<T = { ref: string }>(api: APIRequestContext, path: string, d
   return (await response.json()) as T;
 }
 
-const apiContext = (playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined) =>
-  playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'playwright' } });
+const apiContext = (playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, key = process.env.E2E_API_KEY) =>
+  playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${key}`, 'Board-Actor': 'playwright' } });
 
 const actorContext = (playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined, handle: string) =>
   playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': handle } });
@@ -498,7 +498,7 @@ for (const vp of viewports) {
     });
 
     test('Settings -> API keys comes back with its sort, row order and scroll', async ({ page, playwright, baseURL }) => {
-      const api = await apiContext(playwright, baseURL);
+      const api = await apiContext(playwright, baseURL, adminKey());
       const prefix = `e2e-hr-key-${vp.name}-`;
       // Created in this order, so the default order (the oldest key first) is this one; no name sort gives it.
       const names = ['mango', 'apple', 'zebra', 'cherry', 'lemon', 'banana', 'quince', 'date', 'fig', 'grape', 'kiwi', 'olive', 'pear', 'jam', 'nut', 'ice', 'rye', 'oat', 'tea', 'bean', 'yam', 'plum', 'sage', 'leek'];

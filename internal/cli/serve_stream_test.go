@@ -33,7 +33,11 @@ func TestServeServesTheStreamWithTheConfiguredHeartbeat(t *testing.T) {
 	if err := st.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	token, _, err := (&auth.Keys{Store: st}).Create(context.Background(), "caller", "admin-cli", 0)
+	// an operator's delegate, owned by an admin
+	seedPerson(t, url, "OP1", "rig-owner")
+	role := auth.RoleOperator
+	token, _, err := (&auth.Keys{Store: st}).CreateOwned(context.Background(), "caller", "admin-cli", "rig-owner", 0,
+		auth.KeyAsk{Role: &role, Delegate: true})
 	if err != nil {
 		t.Fatal(err)
 	}

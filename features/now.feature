@@ -8,9 +8,9 @@ Feature: GET /api/v1/attention/now, the data behind the Now view
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with tags "web" as actor "claude@laptop"
     And I create the initiative "bb" titled "Second" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"

@@ -17,18 +17,18 @@ Feature: Liveness and readiness
   Scenario: /readyz answers 200 with a key on a migrated store
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I request GET "/readyz" with the remembered key
     Then the response status is 200
 
   Scenario: /readyz answers 400 with a key and no Board-Actor header
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I request GET "/readyz" with the remembered key and no Board-Actor header
     Then the response status is 400
 
@@ -49,9 +49,9 @@ Feature: Liveness and readiness
   Scenario: /readyz answers 503 once the Postgres database is stopped
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I request GET "/readyz" with the remembered key
     Then the response status is 200
     When the database is stopped

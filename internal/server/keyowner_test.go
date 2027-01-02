@@ -12,7 +12,7 @@ import (
 // "owned", that she owns.
 func ownedServer(t *testing.T) (*keyServer, string) {
 	t.Helper()
-	s := newKeyServer(t)
+	s := newKeyServer(t).ownerless()
 	if _, err := s.st.Writer().Exec(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES ('OP1', 'alice-op', 'operator', 1, 1)`); err != nil {
 		t.Fatal(err)
 	}

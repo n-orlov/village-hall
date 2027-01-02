@@ -9,9 +9,9 @@ Feature: Upgrading a database that holds tasks to backlog ranks
     Given a database at schema version 18 holding the tasks "aa-1", "aa-2" and "aa-3"
     When I run "vh admin migrate"
     Then the exit code is 0
-    When I run "vh admin keys create workstation"
+    When the board server is running on a free port
+    And I make the shared key "workstation"
     And I remember the key stdout printed
-    And the board server is running on a free port
     And I request GET "/api/v1/tasks" with the remembered key
     Then the response status is 200
     And the response lists the tasks "aa-1", "aa-2" and "aa-3" with backlog_rank 1024, 2048 and 3072

@@ -8,11 +8,11 @@ Feature: Lease expiry by the sweeper and on read
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
 
   Scenario: the sweeper expires a backdated lease within its interval and writes one event
     Given the board server is running on a free port with BOARD_SWEEP_INTERVAL=1s
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I start a lease with body "{'task':'aa-1','intent':'first'}" as actor "claude@laptop"
@@ -31,6 +31,8 @@ Feature: Lease expiry by the sweeper and on read
 
   Scenario: with the sweeper off nothing expires until a read asks
     Given the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I start a lease with body "{'task':'aa-1','intent':'first'}" as actor "claude@laptop"
@@ -40,6 +42,8 @@ Feature: Lease expiry by the sweeper and on read
 
   Scenario: the lease list expires a backdated lease
     Given the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I start a lease with body "{'task':'aa-1','intent':'first'}" as actor "claude@laptop"
@@ -51,6 +55,8 @@ Feature: Lease expiry by the sweeper and on read
 
   Scenario: the lease detail expires a backdated lease
     Given the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I start a lease with body "{'task':'aa-1','intent':'first'}" as actor "claude@laptop"
@@ -62,6 +68,8 @@ Feature: Lease expiry by the sweeper and on read
 
   Scenario: the task detail expires a backdated lease and lists no live lease
     Given the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I start a lease with body "{'task':'aa-1','intent':'first'}" as actor "claude@laptop"
@@ -73,6 +81,8 @@ Feature: Lease expiry by the sweeper and on read
 
   Scenario: three reads of a backdated lease write exactly one lease_expired event
     Given the board server is running on a free port with BOARD_SWEEP_INTERVAL=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I start a lease with body "{'task':'aa-1','intent':'first'}" as actor "claude@laptop"

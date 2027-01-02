@@ -1,5 +1,5 @@
 import { test as base } from '@playwright/test';
-import { startServer, workerDir, type WorkerServer } from './worker-server';
+import { mintKey, startServer, workerDir, type WorkerServer } from './worker-server';
 
 // Every spec imports test from here. Each Playwright worker starts its own board server (own port, own work
 // directory holding the binary and the SQLite store, own minted API key) before its first test and stops it after
@@ -39,5 +39,18 @@ export const keyedTest = test.extend({
     await use({ Authorization: `Bearer ${workerServer.apiKey}`, 'Board-Actor': 'playwright' });
   },
 });
+
+let admin: string | undefined;
+
+/**
+ * The key of a spec that creates or revokes keys through a key, which takes the role `admin`: a second key of the
+ * worker's server, `e2e-admin`, minted on first use. Call it inside a test or a hook.
+ */
+export function adminKey(): string {
+  const work = process.env.E2E_WORK;
+  if (!work) throw new Error('E2E_WORK is not set (the worker fixture sets it)');
+  admin ??= mintKey(work, 'e2e-admin', 'admin');
+  return admin;
+}
 
 export { expect } from '@playwright/test';

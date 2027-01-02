@@ -5,9 +5,9 @@ Feature: What the server says about itself and the caller, GET /api/v1/meta
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
 
   Scenario: meta returns the server version, the protocol version, the principal and the actor
     When I run "vh version"

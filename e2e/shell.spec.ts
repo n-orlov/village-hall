@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { test as base } from './fixtures';
+import { adminKey, test as base } from './fixtures';
 import { ROUTES } from '../web/src/lib/routes';
 
 // The responsive shell: one navigation surface per viewport (phone tab bar, tablet icon rail,
@@ -102,7 +102,7 @@ test.beforeAll(async ({ playwright, baseURL }) => {
     expect(task.status()).toBe(201);
     seeded.taskRef = ((await task.json()) as { ref: string }).ref;
   }
-  const key = await seed.post('/api/v1/keys', { data: { name: `shl${'W'.repeat(61)}` } });
+  const key = await seed.post('/api/v1/keys', { data: { name: `shl${'W'.repeat(61)}` }, headers: { Authorization: `Bearer ${adminKey()}` } });
   expect([201, 409]).toContain(key.status());
   await seed.dispose();
 });

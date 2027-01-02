@@ -33,10 +33,8 @@ type idemWorld struct {
 func newIdemWorld(t *testing.T, dbs databases) *idemWorld {
 	t.Helper()
 	s := newKeyServerOn(t, dbs.New(t), keyServerBuild)
-	token, _, err := s.keys.Create(context.Background(), "other", "admin-cli", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := rigKey(t, s.st, "other", auth.RoleOperator)
+	s.managingKeys()
 	return &idemWorld{keyServer: s, otherToken: token}
 }
 

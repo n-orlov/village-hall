@@ -128,9 +128,11 @@ func (s *server) stop() {
 	}
 }
 
-// mintKey makes an API key in the database at dbPath with `vh admin keys create`.
+// mintKey makes an API key in the database at dbPath with `vh admin keys create`:
+// an operator's delegate, which the command refuses until a server has started
+// on the database once, since only a key with an owner takes that grant.
 func mintKey(ctx context.Context, bin, dbPath, home string) (string, error) {
-	cmd := exec.CommandContext(ctx, bin, "admin", "keys", "create", "perf")
+	cmd := exec.CommandContext(ctx, bin, "admin", "keys", "create", "perf", "--role", "operator", "--delegate")
 	cmd.Env = vhEnv(home, "VH_DB_URL=sqlite://"+dbPath)
 	out, err := cmd.Output()
 	if err != nil {

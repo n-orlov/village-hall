@@ -68,10 +68,7 @@ func newKeyServerOn(t *testing.T, url string, b Build) *keyServer {
 func newKeyServerOver(t *testing.T, st *store.Store, b Build) *keyServer {
 	t.Helper()
 	keys, clock := &auth.Keys{Store: st}, newTestClock()
-	token, _, err := keys.Create(context.Background(), "caller", "admin-cli", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := rigKey(t, st, "caller", auth.RoleOperator)
 	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, WithInitiatives(&initiatives.Store{Store: st}),
 		WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithLeases(&leases.Store{Store: st}),
 		WithAsks(&asks.Store{Store: st}), WithNotes(&notes.Store{Store: st}), WithNotifications(&notify.Store{Store: st}), WithAttention(&attention.Store{Store: st}), WithTimeline(&timeline.Store{Store: st}, &leases.Store{Store: st}, &attention.Store{Store: st}), WithActors(&roster.Store{Store: st, Leases: &leases.Store{Store: st}, Asks: &asks.Store{Store: st}}), WithCursors(&cursors.Store{Store: st}),
@@ -124,7 +121,7 @@ func (s *keyServer) events() []eventRow {
 
 func TestCreateKeyReturnsTheKeyOnceAndRecordsPrincipalAndActorSeparately(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	rec := s.send(http.MethodPost, "/api/v1/keys", `{"name":"laptop","expires_in":"12h"}`, "claude@host")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create = %d %s", rec.Code, rec.Body)
@@ -164,7 +161,7 @@ func TestCreateKeyReturnsTheKeyOnceAndRecordsPrincipalAndActorSeparately(t *test
 
 func TestACreatedKeyWithoutExpiryHasNoExpiresAt(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	created := decode(t, s.send(http.MethodPost, "/api/v1/keys", `{"name":"laptop"}`, "a"))
 	if _, has := created["expires_at"]; has {
 		t.Errorf("expires_at = %v, want it absent", created["expires_at"])
@@ -176,7 +173,7 @@ func TestACreatedKeyWithoutExpiryHasNoExpiresAt(t *testing.T) {
 
 func TestCreateKeyTakesTheLongestExpiryInDaysOrHours(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	for name, in := range map[string]string{"days": "36500d", "hours": "876000h", "six-digit hours": "100000h"} {
 		rec := s.send(http.MethodPost, "/api/v1/keys", `{"name":"`+strings.ReplaceAll(name, " ", "-")+`","expires_in":"`+in+`"}`, "a")
 		if rec.Code != http.StatusCreated {
@@ -187,7 +184,7 @@ func TestCreateKeyTakesTheLongestExpiryInDaysOrHours(t *testing.T) {
 
 func TestCreateKeyRefusesWhatItCannotMake(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	for name, tc := range map[string]struct {
 		body string
 		want int
@@ -215,7 +212,7 @@ func TestCreateKeyRefusesWhatItCannotMake(t *testing.T) {
 
 func TestRevokeKeyRevokesOnceAndRecordsIt(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	created := decode(t, s.send(http.MethodPost, "/api/v1/keys", `{"name":"laptop"}`, "a"))
 	first := s.send(http.MethodPost, "/api/v1/keys/laptop/revoke", "", "b")
 	if first.Code != http.StatusOK {
@@ -241,7 +238,7 @@ func TestRevokeKeyRevokesOnceAndRecordsIt(t *testing.T) {
 
 func TestAKeyRevokedThroughTheAPIGets401(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	rec := s.send(http.MethodPost, "/api/v1/keys/caller/revoke", "", "a")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("revoke = %d", rec.Code)
@@ -281,7 +278,7 @@ func authedWith(method, path, body string) *http.Request {
 
 func TestKeyOperationsRefuseARequestWithoutAPrincipal(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t)
+	s := newKeyServer(t).managingKeys()
 	o := keyOps{keys: s.keys}
 	body := &CreateKeyJSONRequestBody{Name: "x"}
 	if r, err := o.CreateKey(context.Background(), CreateKeyRequestObject{Body: body}); err != nil || r.(problemResponse).status != 401 {

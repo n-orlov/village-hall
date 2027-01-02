@@ -1,5 +1,5 @@
 import { expect, type APIRequestContext, type Locator, type Page, type PlaywrightTestArgs } from '@playwright/test';
-import { test } from './fixtures';
+import { adminKey, test } from './fixtures';
 
 // The API keys table sort and saved view state (PRD R16, SPEC 11): the table sorts by Name (text), Status (status) and
 // Expires (time) through the shared header (desktop, with the keyboard) and the Sort select (phone); the sort rides in the
@@ -18,7 +18,7 @@ async function post(api: APIRequestContext, path: string, data: object | undefin
 }
 
 const apiContext = (playwright: PlaywrightTestArgs['playwright'], baseURL: string | undefined) =>
-  playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'playwright' } });
+  playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${adminKey()}`, 'Board-Actor': 'playwright' } });
 
 interface Seed {
   prefix: string;

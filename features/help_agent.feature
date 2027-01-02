@@ -6,9 +6,9 @@ Feature: The agent protocol, vh help agent
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
 
   Scenario: every command and flag the text names exists in the CLI command tree
     When I run the client 'vh help agent' as actor "claude@laptop"

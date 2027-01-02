@@ -8,9 +8,9 @@ Feature: The command-line output rules and exit codes
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
 
   Scenario: exit 0, a write prints one ok line and --json prints the full object
     When I run the client 'vh init add phone-onboard "Onboard the new phone"' as actor "claude@laptop"

@@ -68,10 +68,7 @@ func newSweepBoard(t *testing.T, dbs databases) sweepBoard {
 	before := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	c := &sweepClock{now: before}
 	keys := &auth.Keys{Store: st}
-	token, _, err := keys.Create(context.Background(), "caller", "admin-cli", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := rigKey(t, st, "caller", auth.RoleOperator)
 	ls := &leases.Store{Store: st, Now: c.Now}
 	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, WithInitiatives(&initiatives.Store{Store: st, Now: c.Now}),
 		WithTasks(&tasks.Store{Store: st, Now: c.Now}, ls), WithLeases(ls), WithAsks(&asks.Store{Store: st, Now: c.Now}),

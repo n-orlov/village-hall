@@ -22,7 +22,7 @@ Feature: Migrating an empty store
 
   Scenario: a server started on an empty store with BOARD_MIGRATE unset migrates it and is ready
     Given the board server is running on a free port
-    When I run "vh admin keys create workstation"
+    When I make the shared key "workstation"
     And I remember the key stdout printed
     And I request GET "/readyz" with the remembered key
     Then the response status is 200

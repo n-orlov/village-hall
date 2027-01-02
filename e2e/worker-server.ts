@@ -2,6 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 /** One board server, with the port, the work directory (binary and SQLite store) and the API key it owns. */
 export interface WorkerServer {
@@ -95,9 +96,36 @@ export function runDir(): string {
 }
 
 /**
+ * Mints a key named `name` on the server under `work` with the `vh admin keys create` an operator runs, as a
+ * delegate with `role`: `operator` for specs that are not about access, `admin` where a spec manages keys through
+ * the key. Then reads the key's row back and fails unless it holds that grant. Only a key with an owner takes it,
+ * so the server must have started once.
+ */
+export function mintKey(work: string, name: string, role: 'operator' | 'admin'): string {
+  const db = join(work, 'board.db');
+  const out = execFileSync(join(work, 'vh'), ['admin', 'keys', 'create', name, '--role', role, '--delegate'], {
+    env: cleanEnv({ BOARD_DB_URL: `sqlite://${db}` }),
+    encoding: 'utf8',
+  });
+  const key = out.trim().split(/\s+/).pop() ?? '';
+  if (!/^brd_[0-9a-z]{52}$/.test(key)) throw new Error('vh admin keys create did not print a key');
+  const store = new DatabaseSync(db);
+  try {
+    store.exec('PRAGMA busy_timeout = 10000');
+    const row = store.prepare('SELECT role, delegate FROM api_keys WHERE name = ?').get(name);
+    if (row?.role !== role || row.delegate !== 1) {
+      throw new Error(`the key ${name} is role ${row?.role} delegate ${row?.delegate}, want role ${role} delegate 1`);
+    }
+  } finally {
+    store.close();
+  }
+  return key;
+}
+
+/**
  * Starts one real board server under `work` with serve.sh (the script that builds and serves the real binary): the
  * binary built from this checkout, a freshly migrated SQLite store, the mock OIDC provider, a free port. Then mints
- * this server's own API key with the `vh admin keys create` an operator runs, against this server's own store.
+ * this server's own API key (`mintKey`: an operator's delegate) against this server's own store.
  */
 export async function startServer(work: string): Promise<WorkerServer> {
   mkdirSync(work, { recursive: true });
@@ -131,12 +159,7 @@ export async function startServer(work: string): Promise<WorkerServer> {
       if (Date.now() > until) throw new Error(`the board server for ${work} was not up on ${baseURL} in time:\n${tail()}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    const out = execFileSync(join(work, 'vh'), ['admin', 'keys', 'create', 'e2e'], {
-      env: cleanEnv({ BOARD_DB_URL: `sqlite://${join(work, 'board.db')}` }),
-      encoding: 'utf8',
-    });
-    const apiKey = out.trim().split(/\s+/).pop() ?? '';
-    if (!/^brd_[0-9a-z]{52}$/.test(apiKey)) throw new Error('vh admin keys create did not print a key');
+    const apiKey = mintKey(work, 'e2e', 'operator');
     return { port, baseURL, work, apiKey, stop };
   } catch (error) {
     await stop();

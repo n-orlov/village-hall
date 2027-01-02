@@ -208,10 +208,7 @@ func TestGetReadyzIsTwoReaderStatements(t *testing.T) {
 	t.Parallel()
 	st, rec := storetest.OpenMigrated(t)
 	keys := &auth.Keys{Store: st}
-	token, _, err := keys.Create(context.Background(), "caller", "admin-cli", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := rigKey(t, st, "caller", auth.RoleOperator)
 	h := NewHandler(st.Ready, (&auth.Verifier{Store: st}).Verify, nil, keys)
 	r := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	r.Header.Set("Authorization", "Bearer "+token)

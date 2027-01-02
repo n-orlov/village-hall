@@ -21,9 +21,9 @@ Feature: The store and vh admin migrate
   Scenario: a database migrated by vh admin migrate is ready without BOARD_MIGRATE
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the board server is running on a free port with BOARD_MIGRATE=off
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I request GET "/readyz" with the remembered key
     Then the response status is 200
 

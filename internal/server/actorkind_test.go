@@ -26,10 +26,7 @@ func newKindServer(t *testing.T) *kindServer {
 	t.Helper()
 	l := newLogin(t, &fakeIdentity{})
 	keys := &auth.Keys{Store: l.Sessions.Store}
-	token, _, err := keys.Create(context.Background(), "caller", "admin-cli", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	token := rigKey(t, l.Sessions.Store, "caller", auth.RoleAdmin)
 	h := NewHandler(ok, (&auth.Verifier{Store: l.Sessions.Store}).Verify, l, keys)
 	return &kindServer{t: t, l: l, h: h, token: token}
 }
@@ -84,7 +81,7 @@ func (s *kindServer) sessionWriteAs(email string) string {
 
 func (s *kindServer) kinds() map[string]string {
 	s.t.Helper()
-	rows, err := s.l.Sessions.Store.Reader().QueryContext(context.Background(), `SELECT handle, kind FROM actors`)
+	rows, err := s.l.Sessions.Store.Reader().QueryContext(context.Background(), `SELECT handle, kind FROM actors WHERE `+notTheRigs)
 	if err != nil {
 		s.t.Fatal(err)
 	}

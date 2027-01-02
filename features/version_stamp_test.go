@@ -46,15 +46,16 @@ func TestLinkerStampedVersionAndRevisionReachTheBinaryAndTheAPI(t *testing.T) {
 	if err := h.freshDatabase(); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"admin", "migrate"}, {"admin", "keys", "create", "stamp"}} {
-		if err := h.runArgs(ctx, args); err != nil || h.exit != 0 {
-			t.Fatalf("board %v: %v, exit %d, stderr %q", args, err, h.exit, h.stderr)
-		}
-	}
-	if err := h.rememberKey(); err != nil {
-		t.Fatal(err)
+	if err := h.runArgs(ctx, []string{"admin", "migrate"}); err != nil || h.exit != 0 {
+		t.Fatalf("vh admin migrate: %v, exit %d, stderr %q", err, h.exit, h.stderr)
 	}
 	if _, err := h.startServer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.makeSharedKey(ctx, "stamp", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.rememberKey(); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.sendKeyed(ctx, http.MethodGet, "/api/v1/meta", h.key, "stamp@test", nil); err != nil {

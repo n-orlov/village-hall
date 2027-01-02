@@ -248,11 +248,7 @@ func (s *sse) ended(d time.Duration) bool {
 
 func newToken(t *testing.T, st *store.Store) string {
 	t.Helper()
-	token, _, err := (&auth.Keys{Store: st}).Create(context.Background(), "caller", "admin-cli", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return token
+	return rigKey(t, st, "caller", auth.RoleOperator)
 }
 
 // newRig opens and migrates a database of the leg and serves it.

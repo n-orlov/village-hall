@@ -8,10 +8,10 @@ Feature: A refused lease write from a browser session changes nothing
   Background:
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And I run "vh admin keys create workstation"
-    And I remember the key stdout printed
     And the mock OIDC provider signs in "alice@example.com" with a verified email
     And the board server is running with OIDC login allowing "alice@example.com" and BOARD_SWEEP_INTERVAL set to "off"
+    And I make the shared key "workstation"
+    And I remember the key stdout printed
     And I create the initiative "aa" titled "First" with no tags as actor "claude@laptop"
     And I create a task in "aa" titled "one" as actor "claude@laptop"
     And I create a task in "aa" titled "two" as actor "claude@laptop"
