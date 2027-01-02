@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/n-orlov/village-hall/api"
-	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/asks"
 	"github.com/n-orlov/village-hall/internal/idempotency"
 	"github.com/n-orlov/village-hall/internal/swaggerui"
@@ -84,7 +83,7 @@ type operations struct {
 	idem *idempotency.Store
 	// access computes the access of each request's subject (WithAccess); nil
 	// means none is computed.
-	access *access.Loader
+	access AccessSource
 	// writeTimeout is the http.Server write timeout; 0 means none.
 	writeTimeout time.Duration
 	ready        Readiness

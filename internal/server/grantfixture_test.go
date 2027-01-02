@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/auth"
 	"github.com/n-orlov/village-hall/internal/store"
 )
@@ -32,6 +33,28 @@ func rigKey(t *testing.T, st *store.Store, name, role string) string {
 	}
 	return token
 }
+
+// rigSubjects answers every subject of a rig with the access of the key rigKey
+// makes, without a read of the database: a test that is not about access counts
+// the statements of its operation alone.
+type rigSubjects struct{ role access.Role }
+
+func (r rigSubjects) access() (access.Access, error) {
+	return access.Compute(rigOwner, []access.Grant{{Role: access.Admin, Scope: access.ScopeAll}},
+		&access.Key{Role: r.role, Scope: access.ScopeFollow, Delegate: true}, nil), nil
+}
+
+func (r rigSubjects) Key(context.Context, string) (access.Access, error) { return r.access() }
+
+func (r rigSubjects) Person(context.Context, string) (access.Access, error) { return r.access() }
+
+// rigAccess gives every request of a rig the access of an operator key with
+// delegate and scope `all`.
+func rigAccess() Option { return WithAccess(rigSubjects{access.Operator}) }
+
+// rigAdminAccess is rigAccess with the role `admin`, for a test that manages
+// keys through the key.
+func rigAdminAccess() Option { return WithAccess(rigSubjects{access.Admin}) }
 
 // managingKeys gives the key "caller" the role `admin` and computes access, for
 // a test that manages keys through it.

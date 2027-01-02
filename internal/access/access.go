@@ -103,6 +103,9 @@ type Access struct {
 	// in holds the roles of each initiative where the person has one and a
 	// grant or the key names it.
 	in map[string]roles
+	// granted is the highest role a grant gives the subject in any scope,
+	// whether or not an initiative is in that scope now.
+	granted Role
 }
 
 // Compute is the access of the person called person holding grants, or, with
@@ -113,6 +116,10 @@ func Compute(person string, grants []Grant, key *Key, initiatives []Initiative) 
 	a := Access{person: person, in: map[string]roles{}}
 	if key != nil {
 		a.delegate, a.prefix = key.Delegate, key.Prefix
+	}
+	a.granted = highest(grants, func(Grant) bool { return true })
+	if key != nil {
+		a.granted = min(a.granted, key.Role)
 	}
 	a.all = rolesFor(highest(grants, func(g Grant) bool { return g.Scope == ScopeAll }),
 		key, key != nil && key.Scope == ScopeFollow)
@@ -165,6 +172,27 @@ func (a Access) Highest() Role {
 		role = max(role, r.subject)
 	}
 	return role
+}
+
+// Granted is the highest role a grant gives the subject in any scope, limited
+// by a key's own role. Unlike Highest it does not ask whether an initiative is
+// in that scope now: it judges what may make one.
+func (a Access) Granted() Role { return a.granted }
+
+// MayRelay reports whether there is a place where the subject may relay what
+// its owner does as operator: a delegate key, of role agent or above there, of
+// an owner who is operator or above there.
+func (a Access) MayRelay() bool {
+	relays := func(r roles) bool { return r.subject >= Agent && r.person >= Operator }
+	if !a.delegate {
+		return false
+	}
+	for _, r := range a.in {
+		if relays(r) {
+			return true
+		}
+	}
+	return relays(a.all)
 }
 
 // Readable are the ids, sorted, of the initiatives a limited subject has a role

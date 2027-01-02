@@ -89,6 +89,7 @@ func newLiveAskBoard(t *testing.T) *liveAskBoard {
 	b.w = &asks.Store{Store: st, Now: b.clock}
 	verify := func(context.Context, string) (string, error) { return "key:x", nil }
 	h := server.NewHandler(func(context.Context) error { return nil }, verify, nil, nil,
+		server.WithAccess(rigSubjects{}),
 		server.WithAsks(b.reads), server.WithStream(f, time.Minute), server.WithIdempotency(&idempotency.Store{Store: st}))
 	b.srv = httptest.NewServer(b.delayed(h))
 	t.Cleanup(b.srv.Close)

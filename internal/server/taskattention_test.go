@@ -26,7 +26,7 @@ func TestTaskDocumentCarriesItsReasonsWhicheverOptionComesFirst(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newKeyServer(t)
 			s.h = NewHandler(ok, (&auth.Verifier{Store: s.st}).Verify, nil, s.keys,
-				append([]Option{WithInitiatives(&initiatives.Store{Store: s.st})}, order(s)...)...)
+				append([]Option{rigAccess(), WithInitiatives(&initiatives.Store{Store: s.st})}, order(s)...)...)
 			s.create("aa", "")
 			s.task(`{"initiative":"aa","title":"one"}`)
 			s.task(`{"initiative":"aa","title":"two"}`)
@@ -106,7 +106,7 @@ func TestInitiativeAttentionCountOnListAndGetWhicheverOptionComesFirst(t *testin
 		t.Run(name, func(t *testing.T) {
 			s := newKeyServer(t)
 			s.h = NewHandler(ok, (&auth.Verifier{Store: s.st}).Verify, nil, s.keys,
-				append([]Option{WithInitiatives(&initiatives.Store{Store: s.st})}, order(s)...)...)
+				append([]Option{rigAccess(), WithInitiatives(&initiatives.Store{Store: s.st})}, order(s)...)...)
 			s.create("aa", "")
 			s.create("bb", "")
 			for _, in := range []string{"aa", "aa", "aa", "bb"} {

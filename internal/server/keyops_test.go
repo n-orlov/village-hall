@@ -42,9 +42,10 @@ type keyServer struct {
 	build func(...Option) http.Handler
 }
 
-// accessed has the server compute the access of each request, as `serve` does
-// and as the key operations need. It is not on by default, because the tests
-// that count the statements of a read count the read's alone.
+// accessed has the server compute the access of each request from the database,
+// as `serve` does, in place of the rig's fixed one (rigAccess). It is not on by
+// default, because the tests that count the statements of a read count the
+// read's alone.
 func (s *keyServer) accessed() *keyServer {
 	s.h = s.build(WithAccess(&access.Loader{Store: s.st}))
 	return s
@@ -82,7 +83,7 @@ func newKeyServerOver(t *testing.T, st *store.Store, b Build) *keyServer {
 	keys, clock := &auth.Keys{Store: st}, newTestClock()
 	token := rigKey(t, st, "caller", auth.RoleOperator)
 	build := func(extra ...Option) http.Handler {
-		return NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, append(extra, WithInitiatives(&initiatives.Store{Store: st}),
+		return NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, append(append([]Option{rigAccess()}, extra...), WithInitiatives(&initiatives.Store{Store: st}),
 			WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithLeases(&leases.Store{Store: st}),
 			WithAsks(&asks.Store{Store: st}), WithNotes(&notes.Store{Store: st}), WithNotifications(&notify.Store{Store: st}), WithAttention(&attention.Store{Store: st}), WithTimeline(&timeline.Store{Store: st}, &leases.Store{Store: st}, &attention.Store{Store: st}), WithActors(&roster.Store{Store: st, Leases: &leases.Store{Store: st}, Asks: &asks.Store{Store: st}}), WithCursors(&cursors.Store{Store: st}),
 			WithMeta(b, &actors.Store{Store: st}), WithIdempotency(&idempotency.Store{Store: st, Now: clock.Now}))...)
@@ -265,7 +266,7 @@ func TestAKeyRevokedThroughTheAPIGets401(t *testing.T) {
 
 func TestKeyOperationsAnswer503WithoutAStore(t *testing.T) {
 	t.Parallel()
-	h := NewHandler(ok, acceptKey, nil, nil)
+	h := NewHandler(ok, acceptKey, nil, nil, rigAdminAccess())
 	for method, path := range map[string]string{http.MethodGet: "/api/v1/keys"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, authedWith(method, path, ""))

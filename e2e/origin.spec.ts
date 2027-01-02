@@ -8,8 +8,8 @@ import { logicViewports } from './viewports';
 // event in the task timeline (and none on the operator's own event).
 const FIVE_SECONDS = { timeout: 5000 };
 
-async function post<T = Record<string, never>>(api: APIRequestContext, path: string, data: object, status: number): Promise<T> {
-  const response = await api.post(path, { data });
+async function post<T = Record<string, never>>(api: APIRequestContext, path: string, data: object, status: number, headers?: Record<string, string>): Promise<T> {
+  const response = await api.post(path, { data, headers });
   expect(response.status(), `${path} ${await response.text()}`).toBe(status);
   return (await response.json()) as T;
 }
@@ -37,9 +37,9 @@ for (const vp of logicViewports) {
       const row = page.locator(`[data-testid=key-row][data-name=${keyName}]`);
       await expect(row.getByTestId('key-owner')).toContainText(operator, FIVE_SECONDS);
 
-      // The agent acts through that key: an initiative and a task, as the agent.
+      // The agent acts through that key: a task. The key is an agent's, so the initiative is the worker key's to make.
+      await post(page.request, '/api/v1/initiatives', { slug, title: `Origin ${vp.name}` }, 201, { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': 'playwright' });
       const api = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${key}`, 'Board-Actor': agent } });
-      await post(api, '/api/v1/initiatives', { slug, title: `Origin ${vp.name}` }, 201);
       const ref = (await post<{ ref: string }>(api, '/api/v1/tasks', { initiative: slug, title: 'Made by an agent' }, 201)).ref;
 
       // Actors: the agent's origin is the key's owner.

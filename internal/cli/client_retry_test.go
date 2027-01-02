@@ -262,6 +262,7 @@ func TestACommandThroughAProxyThatDropsTheFirstResponseHasOneEffectAndExitsZero(
 	}
 	verify := func(context.Context, string) (string, error) { return "key:x", nil }
 	backend := httptest.NewServer(server.NewHandler(func(context.Context) error { return nil }, verify, nil, (*auth.Keys)(nil),
+		server.WithAccess(rigSubjects{}),
 		server.WithInitiatives(&initiatives.Store{Store: st}), server.WithIdempotency(&idempotency.Store{Store: st})))
 	defer backend.Close()
 	proxy, seen := dropFirstResponse(t, backend.URL)

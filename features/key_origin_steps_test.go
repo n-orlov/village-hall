@@ -93,13 +93,18 @@ func (h *harness) keyCreatesInitiative(ctx context.Context, st *keyOriginState, 
 	return h.sendKeyed(ctx, http.MethodPost, "/api/v1/initiatives", key, actor, map[string]string{"slug": slug, "title": slug})
 }
 
-// keyCreatesKey has the named key, as actor, create the API key child and keeps it.
-func (h *harness) keyCreatesKey(ctx context.Context, st *keyOriginState, name, actor, child string) error {
+// keyCreatesKey has the named key, as actor, create the API key child, of role
+// when that is not empty, and keeps it.
+func (h *harness) keyCreatesKey(ctx context.Context, st *keyOriginState, name, actor, child, role string) error {
 	key, err := h.keyNamed(st, name)
 	if err != nil {
 		return err
 	}
-	if err := h.sendKeyed(ctx, http.MethodPost, "/api/v1/keys", key, actor, map[string]string{"name": child}); err != nil {
+	body := map[string]string{"name": child}
+	if role != "" {
+		body["role"] = role
+	}
+	if err := h.sendKeyed(ctx, http.MethodPost, "/api/v1/keys", key, actor, body); err != nil {
 		return err
 	}
 	var doc struct {
@@ -256,8 +261,8 @@ func registerKeyOriginSteps(sc *godog.ScenarioContext, h *harness) {
 	sc.Step(`^the key "([^"]*)" as actor "([^"]*)" creates the initiative "([^"]*)"$`, func(ctx context.Context, key, actor, slug string) error {
 		return h.keyCreatesInitiative(ctx, st, key, actor, slug)
 	})
-	sc.Step(`^the key "([^"]*)" as actor "([^"]*)" creates the API key "([^"]*)"$`, func(ctx context.Context, key, actor, child string) error {
-		return h.keyCreatesKey(ctx, st, key, actor, child)
+	sc.Step(`^the key "([^"]*)" as actor "([^"]*)" creates the API key "([^"]*)"(?: of role "([^"]*)")?$`, func(ctx context.Context, key, actor, child, role string) error {
+		return h.keyCreatesKey(ctx, st, key, actor, child, role)
 	})
 	sc.Step(`^the key "([^"]*)" reads the event of the initiative "([^"]*)" with origin "([^"]*)"$`, func(ctx context.Context, key, slug, origin string) error {
 		return h.apiEventOrigin(ctx, st, key, slug, origin)

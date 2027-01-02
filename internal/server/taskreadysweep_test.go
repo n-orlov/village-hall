@@ -70,7 +70,7 @@ func newSweepBoard(t *testing.T, dbs databases) sweepBoard {
 	keys := &auth.Keys{Store: st}
 	token := rigKey(t, st, "caller", auth.RoleOperator)
 	ls := &leases.Store{Store: st, Now: c.Now}
-	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, WithInitiatives(&initiatives.Store{Store: st, Now: c.Now}),
+	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, rigAccess(), WithInitiatives(&initiatives.Store{Store: st, Now: c.Now}),
 		WithTasks(&tasks.Store{Store: st, Now: c.Now}, ls), WithLeases(ls), WithAsks(&asks.Store{Store: st, Now: c.Now}),
 		WithAttention(&attention.Store{Store: st, Now: c.Now}), WithIdempotency(&idempotency.Store{Store: st}))
 	b := sweepBoard{h: h, token: token, rec: rec, st: st, clock: c,

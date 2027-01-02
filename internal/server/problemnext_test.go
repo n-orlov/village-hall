@@ -53,7 +53,7 @@ func TestEveryErrorPathOfTheHandlerAnswersAProblemWithNext(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rec := httptest.NewRecorder()
-		NewHandler(ok, acceptKey, nil, nil).ServeHTTP(rec, tc.req)
+		NewHandler(ok, acceptKey, nil, nil, rigAdminAccess()).ServeHTTP(rec, tc.req)
 		if rec.Code != tc.want {
 			t.Errorf("%s: %d, want %d (%s)", tc.name, rec.Code, tc.want, rec.Body.String())
 			continue

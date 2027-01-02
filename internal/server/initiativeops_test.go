@@ -147,7 +147,7 @@ func TestListInitiativesPagesFiltersAndRefusesBadParameters(t *testing.T) {
 
 func TestInitiativesAreUnavailableWithoutAStore(t *testing.T) {
 	t.Parallel()
-	h := NewHandler(ok, acceptKey, nil, nil)
+	h := NewHandler(ok, acceptKey, nil, nil, rigAccess())
 	for _, c := range []struct{ method, path string }{{"GET", "/api/v1/initiatives"}, {"POST", "/api/v1/initiatives"}, {"GET", "/api/v1/initiatives/abc"}, {"PATCH", "/api/v1/initiatives/abc"}} {
 		r := httptest.NewRequest(c.method, c.path, strings.NewReader(`{"slug":"abc","title":"t"}`))
 		r.Header.Set("Authorization", "Bearer "+testKey)
@@ -310,7 +310,7 @@ func TestCloseAndReopenUnknownInitiativeAreNotFound(t *testing.T) {
 
 func TestCloseInitiativeNeedsTheTaskStoreAndReopenNeedsTheInitiativeStore(t *testing.T) {
 	t.Parallel()
-	h := NewHandler(ok, acceptKey, nil, nil)
+	h := NewHandler(ok, acceptKey, nil, nil, rigAccess())
 	for _, verb := range []string{"close", "reopen"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, authedWith("POST", "/api/v1/initiatives/aa/"+verb, ""))

@@ -52,6 +52,7 @@ func newNoticeBoard(t *testing.T) noticeBoard {
 	ls := &leases.Store{Store: st}
 	verify := func(context.Context, string) (string, error) { return "key:x", nil }
 	h := server.NewHandler(func(context.Context) error { return nil }, verify, nil, nil,
+		server.WithAccess(rigSubjects{}),
 		server.WithInitiatives(&initiatives.Store{Store: st}), server.WithTasks(&tasks.Store{Store: st}, ls),
 		server.WithEvents(&events.Store{Store: st}), server.WithLeases(ls), server.WithAsks(&asks.Store{Store: st}),
 		server.WithNotes(&notes.Store{Store: st}), server.WithAttention(&attention.Store{Store: st}),

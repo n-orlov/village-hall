@@ -85,8 +85,9 @@ func newHandler(ready Readiness, verify KeyVerifier, login *Login, keys *auth.Ke
 	if ops.hub != nil {
 		h = wakeFeedAfterWrites(h, ops.hub.feed)
 	}
-	// The access is read first, so that a replayed answer has it too.
-	h = withAccess(h, ops.access)
+	// The access is read first, so that a role too low for the operation is
+	// refused before anything runs, and a replayed answer has it too.
+	h = withAccess(decided(h, mux, decisions), ops.access)
 	return logged(withProblemNext(authenticated(h, verify, login)), ops.logger), ops
 }
 
@@ -112,9 +113,16 @@ func WithUI(ui fs.FS) Option {
 	return func(o *operations) { o.ui = ui }
 }
 
+// AccessSource computes the access of a request's subject, a key by its name or
+// a person by their handle, as *access.Loader does.
+type AccessSource interface {
+	Key(ctx context.Context, name string) (access.Access, error)
+	Person(ctx context.Context, handle string) (access.Access, error)
+}
+
 // WithAccess computes the access of every authenticated request from l and
-// carries it to the stores; without it a request carries none.
-func WithAccess(l *access.Loader) Option {
+// carries it to the stores; without it a request carries none, and so no role.
+func WithAccess(l AccessSource) Option {
 	return func(o *operations) { o.access = l }
 }
 

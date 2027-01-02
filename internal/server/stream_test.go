@@ -96,7 +96,7 @@ func startRig(t *testing.T, st *store.Store, token string, cfg streamSettings) *
 	}
 	r.base = "http://" + ln.Addr().String()
 	keys := &auth.Keys{Store: st}
-	opts := []Option{WithInitiatives(&initiatives.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithStream(f, cfg.heartbeat)}
+	opts := []Option{rigAccess(), WithInitiatives(&initiatives.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithStream(f, cfg.heartbeat)}
 	if cfg.writeTimeout > 0 {
 		opts = append(opts, WithWriteTimeout(cfg.writeTimeout))
 	}

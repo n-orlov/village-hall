@@ -202,3 +202,48 @@ func TestRoleNames(t *testing.T) {
 		t.Errorf(`ParseRole("root") = %s, want none`, got)
 	}
 }
+
+// Granted is the highest role a grant gives in any scope, whether or not an
+// initiative is in it, under a key's own role.
+func TestGrantedAsksTheGrantsNotTheInitiatives(t *testing.T) {
+	t.Parallel()
+	grants := []access.Grant{{Role: access.Viewer, Scope: access.ScopeAll}, {Role: access.Operator, Scope: access.ScopeTags, Members: []string{"unused"}}}
+	person := access.Compute("alice-op", grants, nil, nil)
+	if person.Granted() != access.Operator || person.Highest() != access.Viewer {
+		t.Errorf("person: granted %v, highest %v", person.Granted(), person.Highest())
+	}
+	key := access.Compute("alice-op", grants, &access.Key{Role: access.Agent, Scope: access.ScopeFollow}, nil)
+	if key.Granted() != access.Agent {
+		t.Errorf("key: granted %v, want agent", key.Granted())
+	}
+	if got := (access.Access{}).Granted(); got != access.None {
+		t.Errorf("no access: granted %v", got)
+	}
+}
+
+// A delegate may relay where it is at least agent and its owner at least
+// operator: under `all`, or in one initiative.
+func TestMayRelayNeedsADelegateAndAnOperatorOwnerSomewhere(t *testing.T) {
+	t.Parallel()
+	inOne := []access.Grant{{Role: access.Operator, Scope: access.ScopeInitiatives, Members: []string{"I1"}}}
+	ini := []access.Initiative{{ID: "I1"}}
+	all := func(r access.Role) []access.Grant { return []access.Grant{{Role: r, Scope: access.ScopeAll}} }
+	for name, c := range map[string]struct {
+		grants []access.Grant
+		key    *access.Key
+		want   bool
+	}{
+		"delegate of an operator":       {all(access.Operator), &access.Key{Role: access.Agent, Scope: access.ScopeFollow, Delegate: true}, true},
+		"operator in one initiative":    {inOne, &access.Key{Role: access.Agent, Scope: access.ScopeFollow, Delegate: true}, true},
+		"no delegate":                   {all(access.Operator), &access.Key{Role: access.Agent, Scope: access.ScopeFollow}, false},
+		"no delegate, one initiative":   {inOne, &access.Key{Role: access.Agent, Scope: access.ScopeFollow}, false},
+		"owner is an agent":             {all(access.Agent), &access.Key{Role: access.Agent, Scope: access.ScopeFollow, Delegate: true}, false},
+		"key is a viewer":               {all(access.Operator), &access.Key{Role: access.Viewer, Scope: access.ScopeFollow, Delegate: true}, false},
+		"key covers none of the grants": {inOne, &access.Key{Role: access.Agent, Scope: access.ScopeInitiatives, Members: []string{"I2"}, Delegate: true}, false},
+		"a person":                      {all(access.Admin), nil, false},
+	} {
+		if got := access.Compute("alice-op", c.grants, c.key, ini).MayRelay(); got != c.want {
+			t.Errorf("%s: MayRelay %v, want %v", name, got, c.want)
+		}
+	}
+}

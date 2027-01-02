@@ -45,3 +45,23 @@ export function ageTaskEvents(id: string, hours: number): void {
     db.close();
   }
 }
+
+/**
+ * Clears the origin of the agent `handle` and of its events (of one `type` when given), as data written before keys
+ * had owners has none. No request writes such a row now: a key without an owner has no access.
+ */
+export function forgetOrigin(handle: string, type?: string): void {
+  const work = process.env.E2E_WORK;
+  if (!work) throw new Error('E2E_WORK is not set (the worker fixture in fixtures.ts sets it)');
+  const db = new DatabaseSync(join(work, 'board.db'));
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    const events = db
+      .prepare('UPDATE events SET origin = NULL WHERE actor_id = (SELECT id FROM actors WHERE handle = ?) AND (? IS NULL OR type = ?)')
+      .run(handle, type ?? null, type ?? null);
+    if (events.changes === 0) throw new Error(`${handle} has no event to clear`);
+    db.prepare('UPDATE actors SET origin = NULL WHERE handle = ?').run(handle);
+  } finally {
+    db.close();
+  }
+}

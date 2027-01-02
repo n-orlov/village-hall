@@ -198,3 +198,16 @@ Feature: A key is made with a role, a scope, delegate and a handle prefix
       | --initiative alpha               | 2    | needs a handle prefix           |
       | --prefix alice                   | 1    | a person's handle starts with   |
       | --initiative= --prefix team-     | 2    | --initiative needs a value      |
+
+  Scenario: a viewer key is refused a write in one line, before its target is looked at
+    Given I create the admin key "watcher" of role "viewer" owned by "alice-op"
+    And the key "watcher" is the client's key
+    When I run the client 'vh task ls' as actor "claude@laptop"
+    Then the exit code is 0
+    When I run the client 'vh task add alpha "Nope"' as actor "claude@laptop"
+    Then the exit code is 1
+    And stderr is one line saying "your role is too low for this: it needs the role agent or higher →"
+    When I run the client 'vh task add nowhere "Nope"' as actor "claude@laptop"
+    Then the exit code is 1
+    And stderr is one line saying "your role is too low for this: it needs the role agent or higher →"
+    And there is no actor row for "claude@laptop"

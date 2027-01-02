@@ -63,7 +63,7 @@ themselves from what their environment exposes (§9).
 
 ### Non-goals (v1)
 
-- Roles, permissions, teams (§3). Any number of operators and agents (several operator actors may coexist, §3.1, and a key is owned by one, §3.3), yet no role differs from another, except on the API keys (§3.3): on everything else every authenticated principal can do everything, and no owner or origin allows or refuses a request.
+- Roles, permissions, teams (§3). Any number of operators and agents (several operator actors may coexist, §3.1, and a key is owned by one, §3.3), and no custom roles or teams. Every person and key has one of four fixed roles and a scope (§3.5), which decide what an operation refuses; no origin allows or refuses a request.
 - A task queue or automatic pickup (§17).
 - Replacing an external issue tracker. Tasks may link to external tickets; they do not mirror them.
 - Rich text editing, attachments, comments threads. Notes are text (Markdown rendered).
@@ -118,10 +118,10 @@ used it.
 
 A third thing is recorded beside them, the **origin**: the operator actor behind a write. A session's
 origin is its own operator actor. A key's origin is the key's **owner**, the operator actor that owns
-it (§3.3); a key without an owner (below) has no origin, so the write's origin is null. The origin is
+it (§3.3); a key without an owner (below) has no access (§3.5), so it writes nothing. The origin is
 written on the event (`events.origin`, §4.6) and, for an agent, on the actor row (`actors.origin`,
-§4.1) as the owner of the key behind its latest write; a write through a key with no owner sets it
-back to null, so an agent's origin always matches its latest keyed write. It is a record of who is behind an agent, for
+§4.1) as the owner of the key behind its latest write, so an agent's origin always matches its latest keyed write
+(null only where data written before keys had owners left it so). It is a record of who is behind an agent, for
 the people reading the board: **no permission check uses it**.
 
 ### 3.2 Humans: OIDC
@@ -336,9 +336,24 @@ The server records **who** did everything (§4.6), so misuse is visible after th
 For every authenticated request, of a key or of a session, the server computes what its subject may do, once, before the
 operation or a replayed answer (§4.12), from the grants as they are then (§4.13): a grant or a tag changed counts from the
 next request. The subject of a session is the person it acts as (§3.1). The computed access is carried with the request to
-the stores. Only the key operations refuse or narrow anything by it yet (§3.3; the grant of a new key is judged on its
-owner's grants); a request whose access the database cannot answer
-gets **503**.
+the stores. A request whose access the database cannot answer gets **503**.
+
+**One decision per operation.** Before anything of an operation runs, the server judges it by one table
+(`internal/server/decisions.go`) that has an entry for each `operationId` of `api/openapi.yaml`, saying who may call it,
+the role it needs and how its target is found. An operation without an entry is refused with **403**.
+
+| Who | Operations |
+|---|---|
+| anyone, without a credential | `GET /healthz`, `GET /auth/login`, `GET /auth/oidc/callback` (§3.2); `GET /auth/session` and `POST /auth/logout` take the session cookie alone |
+| any signed-in person or valid key | `GET /readyz`, the OpenAPI document and the docs, `GET /api/v1/meta`, the cursors, protocol-seen, catch-up, and every read |
+| `agent` or higher | create, patch, done, reopen and move a task; its dependencies, tags, checks and milestones; start, renew, end and acknowledge a lease; raise and withdraw an ask; post a note; `start`, `finish`, `ping`; patch an initiative |
+| `operator` or higher | answer an ask, close a task, close an initiative (each also open to a **delegate** key: its own role `agent` or higher and its owner `operator`, in the same place); reopen an initiative; create an initiative |
+| the key operations | §3.3 |
+
+A caller is refused with **403** and a `next` when its role is too low **everywhere** for the operation: the highest role
+it has in any initiative or under scope `all` decides. The initiative of the target is not looked at yet. Creating an
+initiative is judged on the roles the grants give in any scope, limited by a key's own role, whether or not an initiative
+is in that scope now. Reads are not narrowed by the access yet.
 
 - The roles are ordered `viewer` < `agent` < `operator` < `admin`, and are judged **per initiative**.
 - A scope **covers** an initiative when it is `all`, lists it, or is a set of tags of which the initiative carries at least
@@ -393,7 +408,7 @@ gives every key without an owner the earliest admin (§3.3), on every start.
 | host | text | optional, from the handle; never set in Phase 0 |
 | way_back | text | optional: command/URL to reach this actor; set from `Board-Actor-Way-Back` (§6.1) |
 | meta | json text | free-form environment facts the agent chose to send; a JSON object set from `Board-Actor-Meta` (§6.1), `{}` until one is sent |
-| origin | fk, nullable | the operator actor whose key made this actor's latest write (§3.1, §3.3): set on every key write, so an agent that moves to another operator's key changes origin and one whose latest write came through a key with no owner has null; null for an agent no keyed write has reached, and left null on an operator row (an operator is its own origin). Migration 00013 backfilled it from each agent's latest key-principal event |
+| origin | fk, nullable | the operator actor whose key made this actor's latest write (§3.1, §3.3): set on every key write, so an agent that moves to another operator's key changes origin and one whose latest write came through a key with no owner, before such a key lost all access (§3.5), has null; null for an agent no keyed write has reached, and left null on an operator row (an operator is its own origin). Migration 00013 backfilled it from each agent's latest key-principal event |
 | first_seen_at, last_seen_at | ts | the full product bumps `last_seen_at` on any API call with this handle (coalesced, §14); Phase 0 bumps it on every write that records the actor, uncoalesced, and a read does not |
 | protocol_seen | int, nullable | highest agent protocol version this actor has read (`vh help agent`, §8.6) |
 
@@ -952,7 +967,7 @@ changes. `00021_access` adds `access` (§4.13).
 ### 4.13 Access data
 
 Migration `00021_access` (one file per dialect) adds what is stored about who may do what. The server reads the grants and
-the keys' columns to compute the access of each request (§3.5); only the key operations refuse or narrow anything by it yet (§3.3). The grants of people also limit what a new key may carry (§3.3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
+the keys' columns to compute the access of each request (§3.5), which operations refuse by (§3.5, §3.3). The grants of people also limit what a new key may carry (§3.3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
 `vh admin grants` (§8); there is no HTTP operation for them.
 
 `grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
@@ -1268,7 +1283,8 @@ ref without being one, so they carry no tags of their own; `task_marks` covers t
   - A duplicate that arrives while the first request with the key is still running is 409 with a `next` (send the
     same request again shortly), and sees nothing the running request has written. The server holds a response back
     until its answer is stored, so a retry sent on receiving it finds the answer, never a running request.
-  - A 403 of what the caller may do (the refused grant of a new key, or a key operation of a key that manages none, §3.3) is never stored and releases the key, so the
+  - A 403 of what the caller may do (a role too low for the operation, §3.5, which is answered before the key is even
+    claimed; or the refused grant of a new key, §3.3) is never stored and releases the key, so the
     same request with the same key runs again.
   - A 5xx answer, or a request that panics, before the request's unit of work has committed is not stored and
     releases the key: the retry runs the request again (the CLI's retry on 502, 503 or 504 relies on this). A server
@@ -1305,6 +1321,14 @@ ref without being one, so they carry no tags of their own; `task_marks` covers t
 - Pagination: `limit` (default 100, max 1000) + `after=<ulid|ref>` cursor. Lists are ordered by id.
 - Path and query parameters accept the short ref (§8.2) or the ULID of an object; responses
   carry both (`id`, `ref`).
+- **Order of refusals.** The first of these that applies answers a request: (1) the credential, **401** (with it: 400
+  for a key without `Board-Actor`, 403 for a session write without its CSRF token or `Origin`, 503 when the key, session
+  or access cannot be checked); (2) the role, **403** when the caller's is too low everywhere for the operation (§3.5),
+  before its target, parameters or body are looked at, whether or not it carries an `Idempotency-Key`: nothing is
+  changed, no actor is recorded and nothing is stored; (3) for a `POST` with an `Idempotency-Key`, the refusals of the
+  header and the stored answer, as above; (4) the operation's own refusals: 400 for a request it cannot read, 404 for a
+  target that is not there, and what else its section says. `api/openapi.yaml` declares 403 on every operation that can
+  answer it, and `vh` prints one as its one error line and exits 1 (§8.1).
 - Errors carry a `next` field (the suggested next action) that the CLI prints (§8.1). Every problem
   document the server writes has `type`, `title`, `status`, `detail` and `next`; an error with no
   operation-specific advice carries a default `next` for its status (401: how to send a key and an

@@ -57,19 +57,13 @@ func rightsOf(ctx context.Context, who auth.Identity) keyRights {
 	return r
 }
 
-// manages reports whether the subject may create and revoke any key at all: of
-// the keys only an admin one may.
+// manages reports whether the subject lists more than itself: of the keys only
+// an admin one does. Who creates and revokes is the table's (decisions).
 func (r keyRights) manages() bool { return r.every || r.person != "" }
 
 // covers reports whether k is among the keys the subject lists and revokes.
 func (r keyRights) covers(k auth.Key) bool {
 	return r.every || (r.person != "" && k.Owner == r.person)
-}
-
-// notManaging is the refusal of a key that does not manage keys.
-func notManaging() problemResponse {
-	return failure(http.StatusForbidden, "only a key with the role admin manages keys").
-		withNext("Do it from a signed-in session, or with a key whose role is admin.")
 }
 
 // apiKey is k as the API answers it at now. Role and delegate are always there,
@@ -164,9 +158,6 @@ func (o keyOps) CreateKey(ctx context.Context, req CreateKeyRequestObject) (Crea
 	if !ok {
 		return r, nil
 	}
-	if !rightsOf(ctx, who).manages() {
-		return notManaging(), nil
-	}
 	if req.Body == nil {
 		return failure(http.StatusBadRequest, "the request needs a JSON body with a name"), nil
 	}
@@ -231,11 +222,7 @@ func (o keyOps) RevokeKey(ctx context.Context, req RevokeKeyRequestObject) (Revo
 	if !ok {
 		return r, nil
 	}
-	rights := rightsOf(ctx, who)
-	if !rights.manages() {
-		return notManaging(), nil
-	}
-	k, err := o.revoke(ctx, who, rights, strings.TrimSpace(req.Name))
+	k, err := o.revoke(ctx, who, rightsOf(ctx, who), strings.TrimSpace(req.Name))
 	switch {
 	case errors.Is(err, auth.ErrKeyNotFound):
 		return failure(http.StatusNotFound, "there is no key called "+req.Name), nil

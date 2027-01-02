@@ -40,21 +40,26 @@ func TestAKeyWriteCarriesTheKeysOwnerAsItsOriginAndTheAgentTakesIt(t *testing.T)
 		return decode(t, rec)
 	}
 	call(owned, http.MethodPost, "/api/v1/initiatives", `{"slug":"mine","title":"Mine"}`, "claude@host")
-	call(s.token, http.MethodPost, "/api/v1/initiatives", `{"slug":"theirs","title":"Theirs"}`, "codex@host")
-	evs := call(s.token, http.MethodGet, "/api/v1/events?type=initiative_created", "", "reader")["items"].([]any)
+	// A key without an owner has no access: it writes nothing, so no origin-less
+	// row of its own follows.
+	if rec := s.send(http.MethodPost, "/api/v1/initiatives", `{"slug":"theirs","title":"Theirs"}`, "codex@host"); rec.Code != http.StatusForbidden {
+		t.Errorf("create through an ownerless key = %d %s, want 403", rec.Code, rec.Body)
+	}
+	evs := call(owned, http.MethodGet, "/api/v1/events?type=initiative_created", "", "reader")["items"].([]any)
 	got := map[string]any{}
 	for _, e := range evs {
 		m := e.(map[string]any)
 		got[m["initiative"].(string)] = m["origin"]
 	}
-	if len(got) != 2 || got["mine"] != "alice-op" || got["theirs"] != nil {
-		t.Errorf("origins by initiative = %v, want mine from alice-op and theirs with none", got)
+	if len(got) != 1 || got["mine"] != "alice-op" {
+		t.Errorf("origins by initiative = %v, want mine from alice-op alone", got)
 	}
-	if actor := call(s.token, http.MethodGet, "/api/v1/actors/claude@host", "", "reader"); actor["origin"] != "alice-op" {
+	if actor := call(owned, http.MethodGet, "/api/v1/actors/claude@host", "", "reader"); actor["origin"] != "alice-op" {
 		t.Errorf("actor = %v, want origin alice-op", actor)
 	}
-	if actor := call(s.token, http.MethodGet, "/api/v1/actors/codex@host", "", "reader"); actor["origin"] != nil {
-		t.Errorf("actor of an ownerless key = %v, want no origin", actor)
+	var rows int
+	if err := s.st.Reader().QueryRow(`SELECT COUNT(*) FROM actors WHERE handle = 'codex@host'`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("actor rows of the refused write = %d (%v), want none", rows, err)
 	}
 	// A key made through the owned key is owned by alice-op, and says so on the
 	// 201 and in the list; the ownerless key makes none.

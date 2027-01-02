@@ -40,7 +40,7 @@ func newSessionServer(t *testing.T) *sessionServer {
 	s := &sessionServer{t: t, st: st, now: time.Now().UTC().Truncate(time.Millisecond)}
 	sessions := auth.Sessions{Store: st, Idle: 100 * time.Second, Now: func() time.Time { return s.now }}
 	login := &Login{Identity: &fakeIdentity{}, Sessions: sessions, Allowed: map[string]bool{"alice@example.com": true}, Operator: "operator", PublicURL: publicURL}
-	s.h = NewHandler(ok, (&auth.Verifier{Store: st}).Verify, login, nil, WithInitiatives(&initiatives.Store{Store: st}),
+	s.h = NewHandler(ok, (&auth.Verifier{Store: st}).Verify, login, nil, rigAccess(), WithInitiatives(&initiatives.Store{Store: st}),
 		WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithLeases(&leases.Store{Store: st}),
 		WithMeta(Build{Version: "v9.9.9", Protocol: 7}, &actors.Store{Store: st}))
 	id, sess, err := sessions.Create(context.Background(), "alice@example.com")

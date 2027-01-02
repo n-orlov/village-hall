@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import { test } from './fixtures';
+import { forgetOrigin } from './store';
 import { logicViewports } from './viewports';
 
 // Origin and owner in the UI over the whole set (PRD R13, SPEC 11). origin.spec.ts follows one seeded example through the
@@ -11,7 +12,8 @@ import { logicViewports } from './viewports';
 // agent with none, nothing for an operator), every key in Settings -> API keys shows the owner GET /api/v1/keys holds for
 // it ("no owner" for a key without one), and every event in a task's timeline says "via <origin>" exactly when the
 // event's origin is set and differs from its actor. The seed gives each set all of its cases: an agent acting through a
-// key the signed-in operator owns, an agent acting through a key made with no owner, and the operator's own write.
+// key the signed-in operator owns, an agent whose events have no origin, as data older than key owners has, the
+// operator's own write, and a key with no owner.
 const FIVE_SECONDS = { timeout: 5000 };
 
 type ActorView = { handle: string; kind: 'operator' | 'agent'; origin?: string };
@@ -33,7 +35,7 @@ async function list<T>(page: Page, path: string): Promise<T[]> {
 // A key with no owner, the state a key made before any admin existed is in until the next start of `serve` (SPEC 3.3).
 // `vh admin keys create` makes none on a board that has an admin, so the key is made for `operator` and its owner column
 // is then cleared in the run's own store, while this server stays up.
-function mintOwnerless(name: string, operator: string): string {
+function mintOwnerless(name: string, operator: string): void {
   const work = process.env.E2E_WORK;
   if (!work) throw new Error('E2E_WORK is not set (the worker fixture in fixtures.ts sets it)');
   const env: NodeJS.ProcessEnv = {};
@@ -51,7 +53,6 @@ function mintOwnerless(name: string, operator: string): string {
   } finally {
     db.close();
   }
-  return key;
 }
 
 const squash = (text: string | null) => (text ?? '').replace(/\s+/g, ' ').trim();
@@ -78,13 +79,14 @@ for (const vp of logicViewports) {
       const ownedKey = (await page.getByTestId('new-key-value').textContent()) ?? '';
       expect(ownedKey).toMatch(/^brd_/);
 
-      // One agent writes through the owned key, another through a key with no owner.
-      const plainKey = mintOwnerless(`e2e-originall-${vp.name}-plain-key`, operator);
+      // One agent writes through the owned key. Another's write then loses its origin, and one more key its owner.
+      mintOwnerless(`e2e-originall-${vp.name}-plain-key`, operator);
       const viaOwned = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${ownedKey}`, 'Board-Actor': owned } });
-      const viaPlain = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${plainKey}`, 'Board-Actor': plain } });
-      await post(viaOwned, '/api/v1/initiatives', { slug, title: `Origin over all ${vp.name}` }, 201);
+      const viaPlain = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${process.env.E2E_API_KEY}`, 'Board-Actor': plain } });
+      await post(viaPlain, '/api/v1/initiatives', { slug, title: `Origin over all ${vp.name}` }, 201);
       const ref = (await post<{ ref: string }>(viaOwned, '/api/v1/tasks', { initiative: slug, title: 'Every origin' }, 201)).ref;
-      await post(viaPlain, `/api/v1/tasks/${ref}/milestones`, { summary: 'a milestone through a key with no owner' }, 200);
+      await post(viaPlain, `/api/v1/tasks/${ref}/milestones`, { summary: 'a milestone with no origin' }, 200);
+      forgetOrigin(plain);
 
       // The operator's own write, from the task page.
       await page.goto(`/#/t/${ref}`);

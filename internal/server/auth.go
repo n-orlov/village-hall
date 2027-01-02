@@ -143,7 +143,7 @@ func authenticated(next http.Handler, verify KeyVerifier, login *Login) http.Han
 // carries it in the request's context (access.From). A request with no subject,
 // which is a public one or a sign-in's, carries none, and so does every request
 // when l is nil. A request whose access cannot be read gets 503.
-func withAccess(next http.Handler, l *access.Loader) http.Handler {
+func withAccess(next http.Handler, l AccessSource) http.Handler {
 	if l == nil {
 		return next
 	}
@@ -164,7 +164,7 @@ func withAccess(next http.Handler, l *access.Loader) http.Handler {
 
 // subjectAccess is the access of the key who authenticated with, or else of the
 // person their session acts as.
-func subjectAccess(ctx context.Context, l *access.Loader, who auth.Identity) (access.Access, error) {
+func subjectAccess(ctx context.Context, l AccessSource, who auth.Identity) (access.Access, error) {
 	if name, ok := strings.CutPrefix(who.Principal, "key:"); ok {
 		return l.Key(ctx, name)
 	}

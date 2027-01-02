@@ -98,7 +98,7 @@ func TestGetTaskCarriesOverdueBlockedAndClosedFields(t *testing.T) {
 
 func TestTasksAreUnavailableWithoutAStore(t *testing.T) {
 	t.Parallel()
-	h := NewHandler(ok, acceptKey, nil, nil)
+	h := NewHandler(ok, acceptKey, nil, nil, rigAccess())
 	for _, c := range []struct{ method, path string }{{"POST", "/api/v1/tasks"}, {"GET", "/api/v1/tasks/aa-1"}, {"PATCH", "/api/v1/tasks/aa-1"}} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, authedWith(c.method, c.path, `{"initiative":"aa","title":"t"}`))
@@ -404,7 +404,7 @@ func TestTaskDocumentListsOpenAsksWhicheverOptionComesFirst(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newKeyServer(t)
-			opts := append([]Option{WithInitiatives(&initiatives.Store{Store: s.st})}, order(s)...)
+			opts := append([]Option{rigAccess(), WithInitiatives(&initiatives.Store{Store: s.st})}, order(s)...)
 			s.h = NewHandler(ok, (&auth.Verifier{Store: s.st}).Verify, nil, s.keys, opts...)
 			s.create("aa", "")
 			s.task(`{"initiative":"aa","title":"one"}`)

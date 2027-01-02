@@ -75,7 +75,7 @@ func newCrossingBoard(t *testing.T, dbs databases) crossingBoard {
 	keys := &auth.Keys{Store: st}
 	token := rigKey(t, st, "caller", auth.RoleOperator)
 	ls := &leases.Store{Store: st, Now: c.Now}
-	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, WithInitiatives(&initiatives.Store{Store: st, Now: c.Now}),
+	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, rigAccess(), WithInitiatives(&initiatives.Store{Store: st, Now: c.Now}),
 		WithTasks(&tasks.Store{Store: st, Now: c.Now}, ls), WithLeases(ls), WithAsks(&asks.Store{Store: st, Now: c.Now}),
 		WithAttention(&attention.Store{Store: st, Now: c.Now}))
 	b := crossingBoard{t: t, h: h, token: token, clock: c}
