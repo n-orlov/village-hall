@@ -40,8 +40,8 @@ func TestAKeyWriteCarriesTheKeysOwnerAsItsOriginAndTheAgentTakesIt(t *testing.T)
 		return decode(t, rec)
 	}
 	call(owned, http.MethodPost, "/api/v1/initiatives", `{"slug":"mine","title":"Mine"}`, "claude@host")
-	// A key without an owner has no access: it writes nothing, so no origin-less
-	// row of its own follows.
+	// A key without an owner has no role, so a write that needs one is refused
+	// and records no actor.
 	if rec := s.send(http.MethodPost, "/api/v1/initiatives", `{"slug":"theirs","title":"Theirs"}`, "codex@host"); rec.Code != http.StatusForbidden {
 		t.Errorf("create through an ownerless key = %d %s, want 403", rec.Code, rec.Body)
 	}
@@ -82,5 +82,53 @@ func TestAKeyWriteCarriesTheKeysOwnerAsItsOriginAndTheAgentTakesIt(t *testing.T)
 		if owners[name] != owner {
 			t.Errorf("listed owner of %s = %v, want %v (all: %v)", name, owners[name], owner, owners)
 		}
+	}
+}
+
+// A key without an owner has no role, yet keeps the three writes about its
+// caller that need none (SPEC 3.5). Each records the caller with no origin, in
+// place of the one an owned key left, and the catch-up its event with none.
+func TestAnOwnerlessKeyStillRecordsWhatItsCallerHasReadWithNoOrigin(t *testing.T) {
+	t.Parallel()
+	s, owned := ownedServer(t)
+	ownerless := s.token
+	originOf := func(query string) string {
+		t.Helper()
+		var origin string
+		if err := s.st.Reader().QueryRow(query).Scan(&origin); err != nil {
+			t.Fatal(err)
+		}
+		return origin
+	}
+	actor := `SELECT COALESCE(origin, 'none') FROM actors WHERE handle = 'claude@host'`
+	s.token = owned
+	if rec := s.send(http.MethodPost, "/api/v1/notes", `{"summary":"read me"}`, "writer@host"); rec.Code != http.StatusCreated {
+		t.Fatalf("note = %d %s", rec.Code, rec.Body)
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/v1/actors/me/protocol-seen", `{"version":7}`},
+		{http.MethodPost, "/api/v1/catchup", `{}`},
+		{http.MethodPut, "/api/v1/cursors/notes", `{"position":"N1"}`},
+	} {
+		s.token = owned
+		if rec := s.send(http.MethodPut, "/api/v1/actors/me/protocol-seen", `{"version":1}`, "claude@host"); rec.Code != http.StatusOK {
+			t.Fatalf("protocol-seen through the owned key = %d %s", rec.Code, rec.Body)
+		}
+		if got := originOf(actor); got != "OP1" {
+			t.Fatalf("origin after the owned key's write = %s, want OP1", got)
+		}
+		s.token = ownerless
+		if rec := s.send(c.method, c.path, c.body, "claude@host"); rec.Code != http.StatusOK {
+			t.Errorf("%s %s through an ownerless key = %d %s, want 200", c.method, c.path, rec.Code, rec.Body)
+		}
+		if got := originOf(actor); got != "none" {
+			t.Errorf("origin after %s %s = %s, want none", c.method, c.path, got)
+		}
+	}
+	if seen := s.protocolSeen("claude@host"); seen == nil || *seen != 7 {
+		t.Errorf("protocol_seen = %v, want 7", seen)
+	}
+	if got := originOf(`SELECT COALESCE(origin, 'none') FROM events WHERE type = 'catchup'`); got != "none" {
+		t.Errorf("origin of the catchup event = %s, want none", got)
 	}
 }

@@ -48,7 +48,7 @@ export function ageTaskEvents(id: string, hours: number): void {
 
 /**
  * Clears the origin of the agent `handle` and of its events (of one `type` when given), as data written before keys
- * had owners has none. No request writes such a row now: a key without an owner has no access.
+ * had owners has none. A key without an owner has no role, so no request through one writes such an event on a task now.
  */
 export function forgetOrigin(handle: string, type?: string): void {
   const work = process.env.E2E_WORK;

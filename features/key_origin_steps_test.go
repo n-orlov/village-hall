@@ -93,6 +93,15 @@ func (h *harness) keyCreatesInitiative(ctx context.Context, st *keyOriginState, 
 	return h.sendKeyed(ctx, http.MethodPost, "/api/v1/initiatives", key, actor, map[string]string{"slug": slug, "title": slug})
 }
 
+// keyRecordsProtocol has the named key, as actor, record the version as read.
+func (h *harness) keyRecordsProtocol(ctx context.Context, st *keyOriginState, name, actor string, version int) error {
+	key, err := h.keyNamed(st, name)
+	if err != nil {
+		return err
+	}
+	return h.sendKeyed(ctx, http.MethodPut, "/api/v1/actors/me/protocol-seen", key, actor, map[string]int{"version": version})
+}
+
 // keyCreatesKey has the named key, as actor, create the API key child, of role
 // when that is not empty, and keeps it.
 func (h *harness) keyCreatesKey(ctx context.Context, st *keyOriginState, name, actor, child, role string) error {
@@ -260,6 +269,9 @@ func registerKeyOriginSteps(sc *godog.ScenarioContext, h *harness) {
 	})
 	sc.Step(`^the key "([^"]*)" as actor "([^"]*)" creates the initiative "([^"]*)"$`, func(ctx context.Context, key, actor, slug string) error {
 		return h.keyCreatesInitiative(ctx, st, key, actor, slug)
+	})
+	sc.Step(`^the key "([^"]*)" as actor "([^"]*)" records protocol version (\d+) as read$`, func(ctx context.Context, key, actor string, version int) error {
+		return h.keyRecordsProtocol(ctx, st, key, actor, version)
 	})
 	sc.Step(`^the key "([^"]*)" as actor "([^"]*)" creates the API key "([^"]*)"(?: of role "([^"]*)")?$`, func(ctx context.Context, key, actor, child, role string) error {
 		return h.keyCreatesKey(ctx, st, key, actor, child, role)

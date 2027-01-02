@@ -4,7 +4,7 @@ Feature: Key ownership and origin
   the owner of the key the write came through. An agent actor carries the
   origin of its latest keyed write, while an event keeps the origin it was
   written with. Migration 00013 backfills all three on a Phase 4 database.
-  Nothing checks any of it. Each scenario runs on the leg BOARD_DB_LEG names.
+  No check reads an origin. Each scenario runs on the leg BOARD_DB_LEG names.
 
   Scenario: migrating a Phase 4 database gives its keys, events and agents the operator as origin
     Given a Phase 4 database at schema version 11 holding one operator, two agents, one API key and events
@@ -85,6 +85,21 @@ Feature: Key ownership and origin
     Then the response status is 403
     And the response path "next" is present
     And the key "alice-key" reads the actor "claude@laptop" with origin "alice-op"
+    And the key "alice-key" reads the event of the initiative "by-alice" with origin "alice-op"
+
+  Scenario: a key with no owner still records what its caller has read, with no origin
+    Given a new database for the board commands
+    When I run "vh admin migrate"
+    And I create the admin key "loose-key" with no owner
+    And the operators "alice-op" exist
+    And I run "vh admin grants add alice-op --role admin --all"
+    And I create the admin key "alice-key" of role "operator" owned by "alice-op"
+    And the board server is running on a free port
+    And the api_keys row "loose-key" loses its owner
+    And the key "alice-key" as actor "claude@laptop" creates the initiative "by-alice"
+    And the key "loose-key" as actor "claude@laptop" records protocol version 7 as read
+    Then the response status is 200
+    And the actor "claude@laptop" has no origin
     And the key "alice-key" reads the event of the initiative "by-alice" with origin "alice-op"
 
   Scenario: a key made through a key is owned by that key's owner
