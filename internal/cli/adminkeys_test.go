@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -153,18 +152,6 @@ func runKeysEnv(t *testing.T, url string, extra map[string]string, args ...strin
 	return code, errb.String()
 }
 
-// runKeysEnvOut is runKeysEnv that also returns stdout.
-func runKeysEnvOut(t *testing.T, url string, extra map[string]string, args ...string) (int, string, string) {
-	t.Helper()
-	env := map[string]string{"BOARD_DB_URL": url}
-	for k, v := range extra {
-		env[k] = v
-	}
-	var out, errb bytes.Buffer
-	code := Run(append([]string{"admin", "keys"}, args...), &out, &errb, envWith(env))
-	return code, out.String(), errb.String()
-}
-
 // seedActor inserts an actors row of the kind.
 func seedActor(t *testing.T, url, id, handle, kind string) {
 	t.Helper()
@@ -175,6 +162,21 @@ func seedActor(t *testing.T, url, id, handle, kind string) {
 	defer func() { _ = st.Close() }()
 	d := st.Dialect()
 	if _, err := st.Writer().Exec(d.Rebind(d.Insert("actors", []string{"id", "handle", "kind", "first_seen_at", "last_seen_at"})), id, handle, kind, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedAdmin inserts a person's row and its `admin` grant, made at the time at.
+func seedAdmin(t *testing.T, url, id, handle string, at int) {
+	t.Helper()
+	seedActor(t, url, id, handle, "operator")
+	st, err := store.Open(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	d := st.Dialect()
+	if _, err := st.Writer().Exec(d.Rebind(d.Insert("grants", []string{"id", "actor_id", "role", "scope", "created_at", "created_by"})), "G-"+id, id, "admin", "all", at, "test"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -213,8 +215,8 @@ func TestAdminKeysCreateOwnerNamesTheOperatorWhoOwnsTheKey(t *testing.T) {
 
 func TestAdminKeysCreateWithoutOwnerDefaultsToVHOperatorHandle(t *testing.T) {
 	url := migrated(t)
-	seedActor(t, url, "OP1", "operator", "operator")
-	seedActor(t, url, "OP2", "boss", "operator")
+	seedAdmin(t, url, "OP1", "operator", 1)
+	seedAdmin(t, url, "OP2", "boss", 2)
 	if code, _, errs := runKeys(t, url, "create", "plain"); code != ExitOK || errs != "" {
 		t.Fatalf("create with the built-in default: code=%d err=%q", code, errs)
 	}
@@ -246,42 +248,52 @@ func TestAdminKeysCreateWithoutAnOperatorLeavesTheOwnerNull(t *testing.T) {
 	}
 }
 
-func TestAdminKeysCreateRefusesADefaultOwnerThatIsNoOperatorOnAnEstablishedBoard(t *testing.T) {
+func TestAdminKeysCreateGivesADefaultOwnerWhoIsNoAdminTheEarliestAdmin(t *testing.T) {
 	cases := []struct {
 		name string
 		env  map[string]string
-		ops  []string
 	}{
-		{"variable names an agent", map[string]string{"VH_OPERATOR_HANDLE": "worker"}, []string{"boss"}},
-		{"variable names nobody", map[string]string{"VH_OPERATOR_HANDLE": "ghost"}, []string{"boss"}},
-		{"built-in default is no operator", nil, []string{"boss"}},
-		{"several operators, none the default", map[string]string{"VH_OPERATOR_HANDLE": "ghost"}, []string{"alice-op", "bob-op"}},
+		{"variable names an agent", map[string]string{"VH_OPERATOR_HANDLE": "worker"}},
+		{"variable names nobody", map[string]string{"VH_OPERATOR_HANDLE": "ghost"}},
+		{"variable names a person who is no admin", map[string]string{"VH_OPERATOR_HANDLE": "guest"}},
+		{"built-in default is no admin", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			url := migrated(t)
-			for i, op := range c.ops {
-				seedActor(t, url, fmt.Sprintf("OP%d", i), op, "operator")
-			}
+			seedAdmin(t, url, "OP1", "later", 2)
+			seedAdmin(t, url, "OP2", "boss", 1)
+			seedActor(t, url, "OP3", "guest", "operator")
 			seedActor(t, url, "AG1", "worker", "agent")
-			code, out, errs := runKeysEnvOut(t, url, c.env, "create", "refused")
-			if code != ExitUsage || out != "" || strings.Count(errs, "\n") != 1 || !strings.Contains(errs, "--owner") {
-				t.Errorf("code=%d out=%q err=%q", code, out, errs)
+			code, errs := runKeysEnv(t, url, c.env, "create", "fallback")
+			if code != ExitOK || errs != "" {
+				t.Fatalf("code=%d err=%q", code, errs)
 			}
-			if _, list, _ := runKeys(t, url, "list"); list != "" {
-				t.Errorf("the refusal left a key behind: %q", list)
-			}
-			if code, _, errs := runKeysEnvOut(t, url, c.env, "create", "refused", "--owner", c.ops[0]); code != ExitOK || errs != "" {
-				t.Errorf("the name is not free after the refusal: code=%d err=%q", code, errs)
+			if got := keyOwner(t, url, "fallback"); got != "boss" {
+				t.Errorf("owner = %q, want boss, the earliest admin", got)
 			}
 		})
+	}
+}
+
+func TestAdminKeysCreateWhileThereIsNoAdminLeavesTheOwnerNull(t *testing.T) {
+	url := migrated(t)
+	seedActor(t, url, "OP1", "operator", "operator")
+	seedActor(t, url, "OP2", "boss", "operator")
+	for name, env := range map[string]map[string]string{"plain": nil, "bossed": {"VH_OPERATOR_HANDLE": "boss"}, "ghosted": {"VH_OPERATOR_HANDLE": "ghost"}} {
+		if code, errs := runKeysEnv(t, url, env, "create", name); code != ExitOK || errs != "" {
+			t.Fatalf("create %s: code=%d err=%q", name, code, errs)
+		}
+		if got := keyOwner(t, url, name); got != "" {
+			t.Errorf("%s: owner = %q, want none", name, got)
+		}
 	}
 }
 
 func TestAdminKeysCreateWithAnAgentButNoOperatorLeavesTheOwnerNull(t *testing.T) {
 	url := migrated(t)
 	seedActor(t, url, "AG1", "worker", "agent")
-	code, _, errs := runKeysEnvOut(t, url, map[string]string{"VH_OPERATOR_HANDLE": "worker"}, "create", "first")
+	code, errs := runKeysEnv(t, url, map[string]string{"VH_OPERATOR_HANDLE": "worker"}, "create", "first")
 	if code != ExitOK || errs != "" {
 		t.Fatalf("code=%d err=%q", code, errs)
 	}

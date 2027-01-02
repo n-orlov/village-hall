@@ -20,6 +20,15 @@ import (
 // VH_OPERATOR_HANDLE is unset.
 const DefaultOperatorHandle = "operator"
 
+// orDefaultOperator is the handle VH_OPERATOR_HANDLE gave, or
+// DefaultOperatorHandle when it gave none.
+func orDefaultOperator(handle string) string {
+	if handle == "" {
+		return DefaultOperatorHandle
+	}
+	return handle
+}
+
 // loginSettings are the VH_* variables of browser login (SPEC 13).
 type loginSettings struct {
 	issuer, clientID, secret, publicURL string
@@ -64,10 +73,7 @@ func readLoginSettings(env Env) (loginSettings, error) {
 	cfg := loginSettings{
 		issuer: envvar.OIDCIssuer.Get(env), clientID: envvar.OIDCClientID.Get(env), secret: secret,
 		publicURL: envvar.PublicURL.Get(env), allowed: allowedEmails(envvar.OIDCAllowedEmails.Get(env)),
-		ttl: ttl, idle: idle, operator: envvar.OperatorHandle.Get(env), operators: operators,
-	}
-	if cfg.operator == "" {
-		cfg.operator = DefaultOperatorHandle
+		ttl: ttl, idle: idle, operator: orDefaultOperator(envvar.OperatorHandle.Get(env)), operators: operators,
 	}
 	err := errors.Join(secretErr, ttlErr, idleErr, opErr, requireSet(env, envvar.OIDCClientID, envvar.OIDCAllowedEmails, envvar.PublicURL), validPublicURL(cfg.publicURL))
 	if len(cfg.allowed) == 0 && err == nil {

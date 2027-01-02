@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -250,8 +252,9 @@ func serveUntil(ctx context.Context, stderr io.Writer, env Env, url, addr string
 }
 
 // startupSteps readies the store before serve listens: the schema, the alert
-// settings, the leases a crash left behind and the inbox, in that order, stopping
-// at the first error.
+// settings, the leases a crash left behind, the inbox, the grants of the first
+// start and the owners of the keys that have none, in that order, stopping at the
+// first error.
 func startupSteps(ctx context.Context, st *store.Store, env Env, migrate bool, logger *slog.Logger) error {
 	if err := prepareSchema(ctx, st, migrate, logger); err != nil {
 		return err
@@ -262,7 +265,10 @@ func startupSteps(ctx context.Context, st *store.Store, env Env, migrate bool, l
 	if err := reopenLeased(ctx, st); err != nil {
 		return err
 	}
-	return bootstrapInbox(ctx, st, env)
+	if err := bootstrapInbox(ctx, st, env); err != nil {
+		return err
+	}
+	return bootstrapAccess(ctx, st, env)
 }
 
 // configureNotify turns on the alerts VH_NOTIFY_URL and VH_NOTIFY_ON ask for,
@@ -328,11 +334,31 @@ func bootstrapInbox(ctx context.Context, st *store.Store, env Env) error {
 	if st.Ready(ctx) != nil {
 		return nil
 	}
-	operator := envvar.OperatorHandle.Get(env)
-	if operator == "" {
-		operator = DefaultOperatorHandle
+	_, err := (&initiatives.Store{Store: st}).EnsureInbox(ctx, orDefaultOperator(envvar.OperatorHandle.Get(env)))
+	return err
+}
+
+// bootstrapAccess gives the people VH_OPERATOR_HANDLE and VH_OIDC_OPERATORS name
+// their grants on the first start (SPEC 3.2), then, on every start, gives each
+// key without an owner the earliest admin (SPEC 3.3). Like bootstrapInbox it
+// waits for the next start on a database that is not migrated.
+func bootstrapAccess(ctx context.Context, st *store.Store, env Env) error {
+	if st.Ready(ctx) != nil {
+		return nil
 	}
-	_, err := (&initiatives.Store{Store: st}).EnsureInbox(ctx, operator)
+	mapped, err := parseOperators(envvar.OIDCOperators.Get(env))
+	if err != nil {
+		return err
+	}
+	operator := orDefaultOperator(envvar.OperatorHandle.Get(env))
+	// VH_OPERATOR_HANDLE first, so that of the grants made here theirs is the
+	// earliest; the others in handle order.
+	people := append([]string{operator}, slices.Sorted(maps.Values(mapped))...)
+	gs := auth.Grants{Store: st}
+	if _, err := gs.FirstStart(ctx, operator, initiatives.BootstrapPrincipal, people); err != nil {
+		return err
+	}
+	_, err = gs.OwnKeys(ctx)
 	return err
 }
 

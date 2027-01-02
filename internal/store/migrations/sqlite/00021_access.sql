@@ -57,7 +57,15 @@ CREATE TABLE lease_audience (
 
 ALTER TABLE idempotency_keys ADD COLUMN access TEXT;
 
+-- The one row says the first start gave its grants (SPEC 3.2). The migration
+-- writes none, so the first `serve` on this schema finds none.
+CREATE TABLE first_start (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    done_at BIGINT  NOT NULL
+);
+
 -- +goose Down
+DROP TABLE first_start;
 ALTER TABLE idempotency_keys DROP COLUMN access;
 DROP TABLE lease_audience;
 ALTER TABLE leases DROP COLUMN audience;

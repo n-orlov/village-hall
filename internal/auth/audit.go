@@ -29,6 +29,8 @@ type Identity struct {
 // Event types of the key operations.
 const (
 	EventKeyCreated = "key_created"
+	// EventGrantAdded records a grant given to a person (SPEC 4.6).
+	EventGrantAdded = "grant_added"
 	EventKeyRevoked = "key_revoked"
 )
 

@@ -72,6 +72,7 @@ Feature: Key ownership and origin
     And the operators "alice-op" exist
     And I create the admin key "alice-key" owned by "alice-op"
     And the board server is running on a free port
+    And the api_keys row "loose-key" loses its owner
     And the key "alice-key" as actor "claude@laptop" creates the initiative "by-alice"
     And the key "alice-key" reads the actor "claude@laptop" with origin "alice-op"
     And the key "loose-key" as actor "claude@laptop" creates the initiative "by-loose"
@@ -92,32 +93,47 @@ Feature: Key ownership and origin
     And the key "child" as actor "other@laptop" creates the initiative "by-child"
     And the key "child" reads the event of the initiative "by-child" with origin "alice-op"
 
-  Scenario: an admin-made key carries the owner --owner names, and VH_OPERATOR_HANDLE's operator by default
+  Scenario: an admin-made key carries the owner --owner names, and VH_OPERATOR_HANDLE's admin by default
     Given a new database for the board commands
     When I run "vh admin migrate"
-    And the operators "operator,bob-op" exist
+    And the operators "bob-op" exist
+    And the board server is running on a free port with BOARD_OIDC_OPERATORS set to "carol@example.com=carol"
     And I run "vh admin keys create explicit --owner bob-op"
     Then the exit code is 0
     And the api_keys row "explicit" has owner "bob-op"
     When I run "vh admin keys create default"
     Then the exit code is 0
     And the api_keys row "default" has owner "operator"
+    When I run "vh admin keys create named" with BOARD_OPERATOR_HANDLE=carol
+    Then the exit code is 0
+    And the api_keys row "named" has owner "carol"
 
-  Scenario Outline: a default owner that is no operator is refused on a board that has one, and nothing is written
+  Scenario Outline: a default owner who is no admin gives the key the earliest admin
     Given a new database for the board commands
     When I run "vh admin migrate"
     And the operators "boss" exist
     And the agent "worker" exists
-    And I run "vh admin keys create refused" with BOARD_OPERATOR_HANDLE=<handle>
-    Then the exit code is 2
-    And stdout is empty
-    And stderr is exactly one line containing "--owner"
-    And the api_keys table holds 0 rows
+    And the board server is running on a free port
+    And I run "vh admin keys create fallback" with BOARD_OPERATOR_HANDLE=<handle>
+    Then the exit code is 0
+    And the api_keys row "fallback" has owner "operator"
 
     Examples:
       | handle |
+      | boss   |
       | worker |
       | ghost  |
+
+  Scenario: a key made without --owner while there is no admin has no owner
+    Given a new database for the board commands
+    When I run "vh admin migrate"
+    And the operators "operator,bob-op" exist
+    And I run "vh admin keys create default"
+    Then the exit code is 0
+    And the api_keys row "default" has no owner
+    When I run "vh admin keys create other" with BOARD_OPERATOR_HANDLE=ghost
+    Then the exit code is 0
+    And the api_keys row "other" has no owner
 
   Scenario Outline: --owner naming no operator is refused and changes nothing
     Given a new database for the board commands

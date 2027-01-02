@@ -30,9 +30,9 @@ async function list<T>(page: Page, path: string): Promise<T[]> {
   return ((await response.json()) as { items: T[] }).items;
 }
 
-// A key with no owner, the state a key made before any operator existed is left in (SPEC 3.3). `vh admin keys create` no
-// longer makes one on a board that has an operator (a default owner that is no operator is refused), so the key is made
-// for `operator` and its owner column is then cleared in the run's own store, as the migration leaves a pre-operator key.
+// A key with no owner, the state a key made before any admin existed is in until the next start of `serve` (SPEC 3.3).
+// `vh admin keys create` makes none on a board that has an admin, so the key is made for `operator` and its owner column
+// is then cleared in the run's own store, while this server stays up.
 function mintOwnerless(name: string, operator: string): string {
   const work = process.env.E2E_WORK;
   if (!work) throw new Error('E2E_WORK is not set (the worker fixture in fixtures.ts sets it)');

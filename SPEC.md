@@ -160,6 +160,15 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   style, and an email with no entry acts as `VH_OPERATOR_HANDLE`, so a deployment that sets only
   `VH_OPERATOR_HANDLE` keeps its single operator actor, unchanged from before several could coexist. The handle is read from the setting on every
   request, never stored on the session row.
+- **First start.** The first `vh serve` on a database with the access data (§4.13), new or upgraded, gives the grant
+  `admin` with scope `all` to each person that `VH_OPERATOR_HANDLE` (`operator` when unset, as for the inbox, §4) and
+  `VH_OIDC_OPERATORS` name, whether or not login is on, and that holds no grant yet. It creates the person's row, of kind
+  `operator`, when there is none and makes an agent row under that handle a person's (§4.1). It records that it has done
+  so, and **later starts give no grant**: a person configured afterwards has none until an admin gives one. Each grant
+  appends one `grant_added` event (§4.6) with the bootstrap's actor (the `VH_OPERATOR_HANDLE` operator) and principal
+  `system:bootstrap`, its `ref_id` the grant's id and its `data` `{handle, role, scope}`. The record, the rows, the
+  grants and the events are one transaction, and of two servers started together on one database one makes them. A
+  database that is not migrated (`VH_MIGRATE=off`) waits for the next start.
 - Session: random 256-bit ID in an **HttpOnly, Secure, SameSite=Lax** cookie `board_session`, path
   `/`, `Max-Age` = the absolute lifetime; stored server-side as SHA-256 hash (§4.9), so logout and
   expiry are real. The cookie value is never stored. Two expiries end a session, both enforced
@@ -229,15 +238,15 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   - a key made through a session is owned by that session's operator (§3.1);
   - a key made through a key (`POST /api/v1/keys`) is owned by that key's owner, and by nobody when that
     key has none;
-  - a key made by `vh admin keys create` is owned by the operator `--owner <handle>` names, or, with no
-    `--owner`, by the operator actor `VH_OPERATOR_HANDLE` names (default `operator`, §13). An `--owner`
+  - a key made by `vh admin keys create` is owned by the operator `--owner <handle>` names. An `--owner`
     that is not the handle of an existing operator actor row (unknown, or the handle of an agent) is
-    refused and nothing is written (§8.3). When no `--owner` is given and the board has no operator row at
-    all yet (a database bootstrapped before anyone signed in), the key is made with a null owner rather
-    than refused, so the bootstrap still works; its origin stays null. Once any operator exists, a default
-    handle that is not one (unknown, or the handle of an agent) is refused like a bad `--owner` and
-    nothing is written: an ownerless key is never made for it.
-  - The migration (00013) gave every key that existed the operator row as its owner, and leaves the owner
+    refused and nothing is written (§8.3). With no `--owner` it is owned by the person `VH_OPERATOR_HANDLE` names
+    (default `operator`, §13) while they are an **admin** (they hold an `admin` grant, §4.13), otherwise by the
+    **earliest admin**: by the time the grant was made, then by its id. While there is no admin (a database not yet
+    served, so its first start has not run) the key is made with a null owner rather than refused.
+  - **Every start** of `vh serve`, after the first-start grants (§3.2), gives each key that has no owner, however it was
+    made, the earliest admin as its owner.
+  - The migration (00013) gave every key that existed the operator row as its owner, and left the owner
     null on a database with no operator row. Nothing reads the owner to allow or refuse a request.
 - A revoked or expired key gets 401 (`key revoked` / `key expired` in the problem detail); a key
   that is not shaped like a key or that no row holds gets 401 (`key unknown`).
@@ -298,7 +307,7 @@ The server records **who** did everything (§4.6), so misuse is visible after th
 All timestamps are UTC, stored with millisecond precision as a `BIGINT` of milliseconds since the Unix epoch
 in every dialect (`store.EncodeTime` / `store.DecodeTime`). A stored instant is compared with the clock by the strict rule *stored < clock* (a lease is expired, a watch task overdue, only when its instant is strictly earlier than the clock), and the clock keeps its sub-millisecond part: the SQL predicates bind `store.EncodeBound(clock)` (the clock rounded up to a whole millisecond), so they answer exactly as the derived fields do. Equality never expires or makes overdue; dates (`target_start`, `target_end`) are
 `YYYY-MM-DD` text; JSON columns are text. IDs are ULIDs (sortable by creation time, text in every dialect). Within one server process a ULID always sorts after the one made before it, even in the same millisecond, so ids order objects by creation.
-Every table except the join tables and `sessions` also has an integer identity column `n` (unique, never
+Every table except the join tables, `sessions` and `first_start` (§4.13) also has an integer identity column `n` (unique, never
 reused: SQLite `AUTOINCREMENT`, Postgres `GENERATED ALWAYS AS IDENTITY`) from which the **short ref** is
 formed (§8.2):
 initiative `slug`, task `<initiative-slug>-<n>` (per-initiative counter `seq`, e.g.
@@ -314,6 +323,9 @@ one event: the unique slug makes the loser's transaction roll back, and the lose
 not migrated (`VH_MIGRATE=off`) waits for the next start. The inbox is an ordinary initiative afterwards: it
 lists first in a list in creation order (§6.3), can be edited, closed and reopened, and is never recreated while it
 exists.
+
+After the inbox, the same start gives the configured people their first-start grants (§3.2), once per database, and then
+gives every key without an owner the earliest admin (§3.3), on every start.
 
 ### 4.1 `actors`
 
@@ -658,6 +670,8 @@ Event types (closed set in v1, extended by migration):
 `check_recorded` (watch), `milestone` (an actor marks a notable point), `note_posted`, `catchup` (§6.5, §8.4).
 `key_created` and `key_revoked` record an API key being made or revoked over HTTP (§3.3); they have no
 `initiative_id` or `task_id`.
+`grant_added` records a grant given to a person (§3.2, §4.13); it has no `initiative_id` or `task_id`, its `ref_id` is
+the grant's id and its `data` is `{handle, role, scope}`.
 `task_moved` records a task moving in its initiative's backlog (§4.3): it carries the task and its initiative, and its `data` is `{ref, position, anchor?, renumbered?}` with `position` one of `top`, `bottom`, `before`, `after`, `anchor` the anchor task's ref and `renumbered` `true` only when the move renumbered the initiative's ranks.
 
 **Short ref and summary.** An event's sequence number `n` (the table's auto-incrementing key) is its short ref `E<n>`
@@ -779,7 +793,7 @@ returns no note (an answer alone included) moves no cursor and creates none.
 `api_keys(n, id, name unique, key_hash unique, display_prefix, created_at, created_by,
 last_used_at, expires_at, revoked_at, owner, role, scope, delegate, handle_prefix)`. The last four are the key's
 grant (§4.13). `owner` is a nullable fk to `actors`: the operator actor that owns the
-key (§3.3); null when no operator was known at creation. Migration `00013_key_owner_and_origin` adds it, `events.origin`
+key (§3.3); null when none was known at creation and no start of `serve` has given it one since. Migration `00013_key_owner_and_origin` adds it, `events.origin`
 (§4.6) and `actors.origin` (§4.1), all nullable, and backfills them in one common SQL form for both dialects: every
 key's owner is the earliest operator row (null with none), an `oidc:` event's origin is that operator, a `key:<name>`
 event's origin is that key's owner, and an agent's origin is the origin of its latest `key:` event. Its Down drops the three
@@ -875,7 +889,7 @@ changes. `00021_access` adds `access` (§4.13).
 ### 4.13 Access data
 
 Migration `00021_access` (one file per dialect) adds what is stored about who may do what. Nothing reads it to allow or
-refuse a request (B10, §3).
+refuse a request (B10, §3). The grants of people are read to choose the owner of a key (§3.3).
 
 `grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
 
@@ -907,6 +921,9 @@ unaddressed, else `all`, `initiatives` or `tags`, with the initiative ids or tag
 and `lease_audience(lease_id, member)`, PK both columns.
 
 `idempotency_keys.access` (§4.12) is what a stored answer remembers of the access it was made with.
+
+`first_start(id, done_at)` holds at most one row, `id` 1: it records that the first start gave its grants (§3.2). The
+migration writes none.
 
 The upgrade gives every `operator` row one grant, `admin` with scope `all` (the grant's id is the actor's id, so of
 grants made at one time the oldest person's sorts first), and makes every existing key `agent`, `delegate`, `follow`
@@ -2300,9 +2317,9 @@ refuses a database that is not migrated (one stderr line ending `→ vh admin mi
   <YYYY-MM-DD> brd_…` with `--expires`. The key is printed this once and never stored. `--expires` takes a
   positive count of days (`90d`) or hours (`12h`), at most 36500 days in either unit (`36500d`, `876000h`), and the flag may come before or
   after the name; without it the key never expires. `created_by` is `admin-cli`. `--owner` names the operator that
-  owns the key (§3.3); without it the owner is the operator `VH_OPERATOR_HANDLE` names, and a database that has no operator
-  row at all yet gets an ownerless key. An `--owner` that is no existing operator, or, with no `--owner`, a
-  default handle that is no operator on a board that has one, exits 2 with one `vh: …` stderr line
+  owns the key (§3.3); without it the owner is the person `VH_OPERATOR_HANDLE` names while they are an admin, otherwise the
+  earliest admin, and while there is no admin the key has no owner until the next start of `serve`. An `--owner` that is
+  no existing operator exits 2 with one `vh: …` stderr line
   naming `--owner`, and stores nothing. A name that already exists
   exits 1 with the single stderr line `vh: key "<name>" already exists → vh admin keys list`, and
   stores nothing.
@@ -4658,7 +4675,7 @@ also accepted (§13.1).
 | `VH_LISTEN` | `:8080` | listen address |
 | `VH_DB_URL` | `sqlite:///data/board.db` | §12.2 |
 | `VH_MIGRATE` | `auto` | `auto` \| `off` |
-| `VH_OPERATOR_HANDLE` | `operator` | the operator actor a session acts as when its email has no `VH_OIDC_OPERATORS` entry. `serve` seeds its row at start-up when the inbox bootstrap creates the `inbox` initiative (§4), as that initiative's creator; on a database whose `inbox` already exists, or that is not migrated, the row is created by the first write a session makes (§4.1) |
+| `VH_OPERATOR_HANDLE` | `operator` | the operator actor a session acts as when its email has no `VH_OIDC_OPERATORS` entry. `serve` seeds its row at start-up when the inbox bootstrap creates the `inbox` initiative (§4), as that initiative's creator; on a database whose `inbox` already exists, or that is not migrated, the row is created by the first write a session makes (§4.1). The first start gives this person, and those of `VH_OIDC_OPERATORS`, the `admin` grant (§3.2) |
 | `BOARD_LEASE_DEFAULT_TTL` | `2h` | |
 | `BOARD_LEASE_MAX_TTL` | `12h` | |
 | `VH_SWEEP_INTERVAL` | `15s` | how often `vh serve` expires due leases and deletes expired sessions and Idempotency-Key rows older than 24 hours (§5.1). A Go duration above zero; `off` (also `0` or `0s`) turns the sweeper off, and reads still attempt to record due expiries (§5.1). Any other value exits 1 |

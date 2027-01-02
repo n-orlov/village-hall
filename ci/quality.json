@@ -225,6 +225,7 @@
                 "write.go"
             ],
             "internal/auth": [
+                "grants.go",
                 "keys.go",
                 "session.go",
                 "verify.go"

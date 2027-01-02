@@ -49,7 +49,7 @@ Feature: Several operators
     When the browser sends POST "/api/v1/initiatives" with body "{'slug':'by-carol','title':'By carol'}", the session's CSRF token and the board's own Origin
     Then the response status is 201
     And the initiative "by-carol" was created by "boss"
-    And the actors table holds the operator handles "boss"
+    And the actors table holds the operator handles "alice-op,boss"
 
   Scenario Outline: a malformed VH_OIDC_OPERATORS makes vh serve exit 1
     Given the mock OIDC provider signs in "alice@example.com" with a verified email

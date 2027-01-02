@@ -123,25 +123,33 @@ func TestVerifyHandsTheKeysOwnerToTheRequest(t *testing.T) {
 	}
 }
 
-func TestCreateDefaultOwnedFallsBackToNoOwnerOnlyOnABoardWithNoOperator(t *testing.T) {
+func TestCreateDefaultOwnedGoesToThePreferredAdminElseTheEarliest(t *testing.T) {
 	k := newKeys(t, t0)
 	ctx := context.Background()
-	seedActors(t, k, [2]string{"claude", "agent"})
-	_, row, err := k.CreateDefaultOwned(ctx, "first", "admin-cli", "operator", 0)
-	if err != nil || row.Owner != "" {
-		t.Fatalf("no operator on the board = %+v, %v, want an ownerless key", row, err)
-	}
-	seedActors(t, k, [2]string{"alice-op", "operator"})
-	for _, owner := range []string{"operator", "claude"} {
-		if _, _, err := k.CreateDefaultOwned(ctx, "second", "admin-cli", owner, 0); !errors.Is(err, ErrOwnerNotOperator) {
-			t.Fatalf("default %q on an established board = %v, want ErrOwnerNotOperator", owner, err)
+	seedActors(t, k, [2]string{"claude", "agent"}, [2]string{"operator", "operator"}, [2]string{"alice-op", "operator"}, [2]string{"bob-op", "operator"})
+	check := func(name, preferred, want string) {
+		t.Helper()
+		_, row, err := k.CreateDefaultOwned(ctx, name, "admin-cli", preferred, 0)
+		if err != nil || row.Owner != want {
+			t.Fatalf("default %q = %+v, %v, want owner %q", preferred, row, err, want)
+		}
+		if got, err := k.Get(ctx, name); err != nil || got.Owner != want {
+			t.Fatalf("stored %s = %+v, %v, want owner %q", name, got, err, want)
 		}
 	}
-	if keys, err := k.List(ctx); err != nil || len(keys) != 1 {
-		t.Fatalf("a refused create left keys %v (%v)", keys, err)
+	check("no-admin", "operator", "")
+	for _, q := range []string{
+		`INSERT INTO grants (id, actor_id, role, scope, created_at, created_by) VALUES ('G1', 'ID-operator', 'operator', 'all', 1, 'test')`,
+		`INSERT INTO grants (id, actor_id, role, scope, created_at, created_by) VALUES ('G2', 'ID-bob-op', 'admin', 'all', 3, 'test')`,
+		`INSERT INTO grants (id, actor_id, role, scope, created_at, created_by) VALUES ('G3', 'ID-alice-op', 'admin', 'all', 2, 'test')`,
+	} {
+		if _, err := k.Store.Writer().Exec(q); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, row, err := k.CreateDefaultOwned(ctx, "third", "admin-cli", "alice-op", 0); err != nil || row.Owner != "alice-op" {
-		t.Errorf("default naming an operator = %+v, %v", row, err)
+	check("preferred", "bob-op", "bob-op")
+	for name, preferred := range map[string]string{"not-admin": "operator", "agent": "claude", "unknown": "ghost"} {
+		check(name, preferred, "alice-op")
 	}
 	if _, _, err := k.CreateDefaultOwned(ctx, "bad name", "admin-cli", "alice-op", 0); !errors.Is(err, ErrInvalidName) {
 		t.Errorf("bad name = %v", err)
