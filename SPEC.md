@@ -164,7 +164,7 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   `admin` with scope `all` to each person that `VH_OPERATOR_HANDLE` (`operator` when unset, as for the inbox, §4) and
   `VH_OIDC_OPERATORS` name, whether or not login is on, and that holds no grant yet. It creates the person's row, of kind
   `operator`, when there is none and makes an agent row under that handle a person's (§4.1). It records that it has done
-  so, and **later starts give no grant**: a person configured afterwards has none until an admin gives one. Each grant
+  so, and **later starts give no grant**: a person configured afterwards has none until an admin gives one (`vh admin grants add`, §8). Each grant
   appends one `grant_added` event (§4.6) with the bootstrap's actor (the `VH_OPERATOR_HANDLE` operator) and principal
   `system:bootstrap`, its `ref_id` the grant's id and its `data` `{handle, role, scope}`. The record, the rows, the
   grants and the events are one transaction, and of two servers started together on one database one makes them. A
@@ -333,7 +333,7 @@ gives every key without an owner the earliest admin (§3.3), on every start.
 |---|---|---|
 | id | ulid | |
 | handle | text, unique | stable identity string (§9) |
-| kind | `operator` \| `agent` | any number of `operator` rows may exist, one per handle (migration 00012 dropped the `actors_one_operator` index that allowed one); `serve` creates them in two start-up steps: the inbox bootstrap the `VH_OPERATOR_HANDLE` row when it creates `inbox` (§4), and the first start the row of every person `VH_OPERATOR_HANDLE` and `VH_OIDC_OPERATORS` name (§3.2). Any other person's row (one configured after the first start) is created by the first write a session acting as its handle makes (below) |
+| kind | `operator` \| `agent` | any number of `operator` rows may exist, one per handle (migration 00012 dropped the `actors_one_operator` index that allowed one); `serve` creates them in two start-up steps: the inbox bootstrap the `VH_OPERATOR_HANDLE` row when it creates `inbox` (§4), and the first start the row of every person `VH_OPERATOR_HANDLE` and `VH_OIDC_OPERATORS` name (§3.2). Any other person's row (one configured after the first start) is created by the first write a session acting as its handle makes, or by `vh admin grants add` (§8) (both below) |
 | display_name | text | optional; never set in Phase 0 |
 | host | text | optional, from the handle; never set in Phase 0 |
 | way_back | text | optional: command/URL to reach this actor; set from `Board-Actor-Way-Back` (§6.1) |
@@ -348,7 +348,9 @@ A read (`GET /meta`, the lists and gets) authenticates and echoes the identity b
 that has only read has no row. People are the exception: the start of `serve` that creates `inbox` writes the `VH_OPERATOR_HANDLE` row (§4),
 and the first start writes the row of every configured person who holds no grant (§3.2), before any of them has signed in, so after it each of them has one.
 For a person configured later `serve` writes no row: theirs comes with the first write made by a session of theirs (its
-actor is the operator handle of the session's email, §3.1, kind `operator`). A handle's kind follows the strongest write seen for it, **per handle**: a start-up step that names a handle as a person, or a session write acting as a handle (an email's mapped handle, or `VH_OPERATOR_HANDLE` for an unmapped one) makes
+actor is the operator handle of the session's email, §3.1, kind `operator`), or with `vh admin grants add` (§8), which creates the
+row, or makes an existing `agent` row of that handle `operator`, and leaves the `last_seen_at` of a row that exists as it was.
+The events of `vh admin grants` are made by the `agent` row `system:admin-cli`, which the first of them creates. A handle's kind follows the strongest write seen for it, **per handle**: a start-up step or a `vh admin grants add` that names a handle as a person, or a session write acting as a handle (an email's mapped handle, or `VH_OPERATOR_HANDLE` for an unmapped one) makes
 that handle's row `operator` and no other handle's, promoting a row an earlier key write created as `agent` under the same handle, and an
 `operator` row is never demoted, so a key write that names the operator's handle after a session write leaves the
 kind `operator` (the event's `principal` still records `key:<name>` or `oidc:<email>`, so the two stay
@@ -672,8 +674,11 @@ Event types (closed set in v1, extended by migration):
 `check_recorded` (watch), `milestone` (an actor marks a notable point), `note_posted`, `catchup` (§6.5, §8.4).
 `key_created` and `key_revoked` record an API key being made or revoked over HTTP (§3.3); they have no
 `initiative_id` or `task_id`.
-`grant_added` records a grant given to a person (§3.2, §4.13); it has no `initiative_id` or `task_id`, its `ref_id` is
-the grant's id and its `data` is `{handle, role, scope}`.
+`grant_added` records a grant given to a person and `grant_removed` one taken from them (§3.2, §4.13, §8), one event per grant,
+in the transaction of the change. Each has no `initiative_id` or `task_id`, its `ref_id` is the grant's id and its `data` is
+`{handle, role, scope}`, `scope` the kind (`all`, `initiatives` or `tags`), with `initiatives` (slugs) or `tags` beside it, sorted, for
+those two kinds. The events of the first start carry the bootstrap's actor and principal (§3.2); those of `vh admin grants` are
+made by the system actor `system:admin-cli` under principal `admin-cli`, with no origin, never by the person the grant is about.
 `task_moved` records a task moving in its initiative's backlog (§4.3): it carries the task and its initiative, and its `data` is `{ref, position, anchor?, renumbered?}` with `position` one of `top`, `bottom`, `before`, `after`, `anchor` the anchor task's ref and `renumbered` `true` only when the move renumbered the initiative's ranks.
 
 **Short ref and summary.** An event's sequence number `n` (the table's auto-incrementing key) is its short ref `E<n>`
@@ -891,7 +896,8 @@ changes. `00021_access` adds `access` (§4.13).
 ### 4.13 Access data
 
 Migration `00021_access` (one file per dialect) adds what is stored about who may do what. Nothing reads it to allow or
-refuse a request (B10, §3). The grants of people are read to choose the owner of a key (§3.3).
+refuse a request (B10, §3). The grants of people are read to choose the owner of a key (§3.3), and changed by the first start (§3.2)
+and by `vh admin grants` (§8); there is no HTTP operation for them.
 
 `grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
 
@@ -902,7 +908,7 @@ refuse a request (B10, §3). The grants of people are read to choose the owner o
 | role | `viewer` \| `agent` \| `operator` \| `admin` | a check constraint refuses any other, and `admin` with a scope other than `all` |
 | scope | `all` \| `initiatives` \| `tags` | a check constraint refuses any other |
 | created_at | ts | when the grant was made |
-| created_by | text | the principal that made it; `system:migration` for the migration's own |
+| created_by | text | the principal that made it; `system:migration` for the migration's own, `system:bootstrap` for the first start's, `admin-cli` for `vh admin grants add` |
 
 `grant_members(grant_id, member)`, PK both, lists the members of a grant's scope: initiative ids for `initiatives`,
 tags for `tags`, none for `all`. Deleting a grant deletes its rows. `grants` has `n` (§4) and an index on `actor_id`.
@@ -2308,7 +2314,7 @@ Positional arguments, an unknown flag, or `--url` without a value or given twice
 that is not applied yet, and prints `ok migrated, schema version <N>` on stdout (exit 0); running it again is a
 no-op that prints the same line. It refuses a newer schema the same way `serve` does (one stderr line, exit 1),
 and any other failure is one stderr line and exit 1. `vh admin` with no subcommand, a subcommand other than
-`migrate` and `keys`, or extra arguments to `migrate`, is the exit-2 usage error (`usage: vh <serve|version|healthcheck|update|help|whoami|init|task|lease|start|new|finish|block|ping|catchup|now|milestone|check|events|ask|answer|note|notes|attention|admin>`).
+`migrate`, `keys` and `grants`, or extra arguments to `migrate`, is the exit-2 usage error (`usage: vh <serve|version|healthcheck|update|help|whoami|init|task|lease|start|new|finish|block|ping|catchup|now|milestone|check|events|ask|answer|note|notes|attention|admin>`).
 
 `vh admin keys` opens `VH_DB_URL` (default `sqlite:///data/board.db`), needs no server and no key, and
 refuses a database that is not migrated (one stderr line ending `→ vh admin migrate`, exit 1). A key name is
@@ -2334,6 +2340,28 @@ refuses a database that is not migrated (one stderr line ending `→ vh admin mi
 - A malformed command line (missing or extra arguments, an unknown flag) exits 2 with the single stderr line
   `usage: vh admin keys create <name> [--expires 90d] [--owner <handle>] | list | revoke <name>`. An invalid name,
   `--expires` value or `--owner` handle exits 2 with one `vh: …` stderr line.
+
+`vh admin grants` manages the grants of people (§4.13). Like `vh admin keys` it opens `VH_DB_URL` directly, needs no server and
+no key, and refuses a database that is not migrated. Each change and its `grant_added` or `grant_removed` events (§4.6) are one
+transaction, and a change counts from the next read of the grants.
+
+- `vh admin grants add <handle> --role <viewer|agent|operator|admin> (--all | --initiative <slug>... | --tag <tag>...)` gives
+  the person one more grant, creating their row, or making an `agent` row of the handle a person's (§4.1), and prints
+  `ok grant <id> <role> <scope> to <handle>`, `<scope>` being `all`, `initiatives <slug,...>` or `tags <tag,...>`. Repeated
+  slugs and tags count once; tags are normalised as an initiative's are (§4.2), with no limit on their number.
+- `vh admin grants list [<handle>] [--json]` prints one line per grant, `<id> <handle> <role> <scope>`, by handle and then in the
+  order they were made, of everyone or of that handle. No grant prints nothing (exit 0). `--json` prints
+  `{"grants": [{id, handle, role, scope, initiatives?, tags?, created_at, created_by}]}`, an empty list when there is none.
+- `vh admin grants remove <grant id>` takes that grant away and prints `ok grant <id> removed from <handle>`.
+- `vh admin grants revoke <handle>` takes every grant of the person away at once and prints `ok grants of <handle> revoked: <N>`
+  (`0` for a person without a grant).
+- A refusal prints one `vh: …` stderr line and writes nothing. Exit 2: an unknown role, `admin` without `--all`, no scope or
+  two kinds of scope, a bad tag, a bad handle (§9; a handle starting `system:` is no person's). Exit 4: an unknown initiative
+  (`→ vh init ls`), an unknown grant id, or a `revoke` of a handle that is no person's (`→ vh admin grants list`). Exit 6: a
+  `remove` or `revoke` that would take away the last `admin` grant
+  (`→ vh admin grants add <handle> --role admin --all`).
+- A malformed command line (a missing or extra argument, an unknown flag, `add` without one `--role`) exits 2 with the single
+  stderr line `usage: vh admin grants add <handle> --role <role> (--all | --initiative <slug>... | --tag <tag>...) | list [<handle>] [--json] | remove <grant id> | revoke <handle>`.
 
 ### 8.1 Output rules
 
@@ -2372,9 +2400,9 @@ Exit codes:
 | 1 | error (server, network, unexpected) | the server cannot be reached, `VH_URL` is unset, the server refused the request (a bad slug or tag), a database or schema failure of `serve` or `admin` |
 | 2 | usage error (bad flags or arguments) | an unknown subcommand or flag, a missing or extra argument, an invalid `--limit` or `--expires` value, one usage line on stderr |
 | 3 | timed out waiting (`--poll`), the ask stays open | `vh ask <task> "<question>" --poll D` when the deadline D passes with the ask still open (it prints `A<n> still open → vh ask show A<n>`; the stop-mode `vh ask` never waits) |
-| 4 | not found (unknown ref) | `vh init show` of an unknown slug, `vh task show` of an unknown task, `vh admin keys revoke` of an unknown name, `vh ask show`, `vh ask withdraw` and `vh answer` of an unknown `A<n>`, `vh note show` of an unknown `N<n>`, `vh ask`, `vh note` and `vh notes` on an unknown task or initiative |
+| 4 | not found (unknown ref) | `vh init show` of an unknown slug, `vh task show` of an unknown task, `vh admin keys revoke` of an unknown name, `vh admin grants` of an unknown initiative, grant or person (§8), `vh ask show`, `vh ask withdraw` and `vh answer` of an unknown `A<n>`, `vh note show` of an unknown `N<n>`, `vh ask`, `vh note` and `vh notes` on an unknown task or initiative |
 | 5 | authentication failed (missing, revoked or expired key) | `VH_API_KEY` is unset, or the server answers 401 to the key |
-| 6 | state conflict (expired lease, task closed, dependency cycle) | `vh init close` of an initiative with open or done tasks and no `--force`, of a closed one, and `vh init reopen` of an open one; `vh task add` in a closed initiative and `vh task edit` of a closed task; `vh task done` while another actor holds a live lease and `--force` is not given (`→ wait for L<n> to end, or --force`) and `vh lease start` on a done task (`→ vh task reopen <ref> first`); `vh lease ack` of a lease that has not expired (live or ended); `vh ask` on a closed task and `vh answer` or `vh ask withdraw` of an ask that is not open; the rest arrives with leases and the other task commands (a taken initiative slug is a plain error, exit 1) |
+| 6 | state conflict (expired lease, task closed, dependency cycle) | `vh init close` of an initiative with open or done tasks and no `--force`, of a closed one, and `vh init reopen` of an open one; `vh task add` in a closed initiative and `vh task edit` of a closed task; `vh task done` while another actor holds a live lease and `--force` is not given (`→ wait for L<n> to end, or --force`) and `vh lease start` on a done task (`→ vh task reopen <ref> first`); `vh lease ack` of a lease that has not expired (live or ended); `vh ask` on a closed task and `vh answer` or `vh ask withdraw` of an ask that is not open; `vh admin grants` removing the last `admin` grant; the rest arrives with leases and the other task commands (a taken initiative slug is a plain error, exit 1) |
 | 7 | succeeded **with a conflict warning** (`vh start`, `vh lease start/renew`, `vh now --resources`): the action happened, live leases overlap | `vh lease start` and `vh lease renew` when a live lease of another holds a resource of the lease; `vh now --resources` and `vh now` when a conflict touches one of my live leases or a resource given; `vh start` arrives later |
 
 `features/cli_output.feature` holds one scenario per Phase 0 code 0, 1, 2, 4 and 5, and two list scenarios: 20
@@ -2408,7 +2436,7 @@ case-insensitive on input. The API accepts refs wherever it accepts IDs (§6.1).
 
 ### 8.3 Commands
 
-Shipped: `version`, `update`, `serve`, `healthcheck`, `help agent`, `admin migrate`, `admin keys create|list|revoke`, `whoami`, `init add|ls|show|edit|close|reopen`, `task add|ls|show|edit|done|reopen|close|tag|untag|dep add|dep rm|move|events`, `lease start|renew|end|ack|ls`, `now`, `attention`, `milestone`, `check`, `events`, `ask`, `ask show|ls|withdraw`, `answer`, `note`, `note show`, `note ls|list` and `notes`, and the shortcuts `start`, `new`, `finish`, `block`, `ping` and `catchup` (§8.4); of the lines below only `admin backup` is not served yet.
+Shipped: `version`, `update`, `serve`, `healthcheck`, `help agent`, `admin migrate`, `admin keys create|list|revoke`, `admin grants add|list|remove|revoke`, `whoami`, `init add|ls|show|edit|close|reopen`, `task add|ls|show|edit|done|reopen|close|tag|untag|dep add|dep rm|move|events`, `lease start|renew|end|ack|ls`, `now`, `attention`, `milestone`, `check`, `events`, `ask`, `ask show|ls|withdraw`, `answer`, `note`, `note show`, `note ls|list` and `notes`, and the shortcuts `start`, `new`, `finish`, `block`, `ping` and `catchup` (§8.4); of the lines below only `admin backup` is not served yet.
 The client commands (`whoami`, `init …`, `task …`, `lease …`, `now`, `attention`, `milestone`, `check`, `events`, `ask …`, `answer`, `note …`, `notes` and the shortcuts) call the server at `VH_URL` with
 `Authorization: Bearer $VH_API_KEY`, `Board-Actor: $VH_ACTOR` and, when there is one, `Board-Actor-Way-Back:
 $VH_WAY_BACK`. The key is read from the environment only: no command has a flag that takes a key (a unit test
@@ -2799,6 +2827,7 @@ vh note ls|list [<vh notes flags>]
 vh milestone <task> "<summary>"
 vh check <task> "<summary>" [--next 24h]
 vh admin keys create <name> [--expires 90d] [--owner <handle>] | list | revoke <name>   # direct DB, no HTTP
+vh admin grants add <handle> --role <role> (--all | --initiative <slug>... | --tag <tag>...) | list [<handle>] [--json] | remove <grant id> | revoke <handle>   # direct DB, no HTTP
 vh admin migrate | backup <dest>   # backup: not yet served (no such command today); migrate is served
 ```
 

@@ -149,8 +149,15 @@ func keysArgError(stderr io.Writer, err error) int {
 	return ExitUsage
 }
 
-// withKeys opens the migrated database named by VH_DB_URL and runs f.
+// withKeys runs f on the keys of the migrated database named by VH_DB_URL.
 func withKeys(env Env, stderr io.Writer, f keysAction) int {
+	return withStore(env, stderr, func(ctx context.Context, st *store.Store) int {
+		return f(ctx, auth.Keys{Store: st})
+	})
+}
+
+// withStore opens the migrated database named by VH_DB_URL and runs f.
+func withStore(env Env, stderr io.Writer, f func(context.Context, *store.Store) int) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st, err := store.Open(dbURL(env))
@@ -164,7 +171,7 @@ func withKeys(env Env, stderr io.Writer, f keysAction) int {
 		}
 		return fail(stderr, err)
 	}
-	return f(ctx, auth.Keys{Store: st})
+	return f(ctx, st)
 }
 
 // makeKey creates the key. An --owner that names no operator is refused and

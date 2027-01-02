@@ -14,10 +14,16 @@ import (
 	"github.com/n-orlov/village-hall/internal/store"
 )
 
-// The one role and scope the first start gives.
+// The roles of a grant, lowest first, and the kinds of its scope.
 const (
-	RoleAdmin = "admin"
-	ScopeAll  = "all"
+	RoleViewer   = "viewer"
+	RoleAgent    = "agent"
+	RoleOperator = "operator"
+	RoleAdmin    = "admin"
+
+	ScopeAll         = "all"
+	ScopeInitiatives = "initiatives"
+	ScopeTags        = "tags"
 )
 
 // Grants reads and writes the grants of people of one store (SPEC 4.13). A

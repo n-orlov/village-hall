@@ -31,7 +31,9 @@ const (
 	EventKeyCreated = "key_created"
 	// EventGrantAdded records a grant given to a person (SPEC 4.6).
 	EventGrantAdded = "grant_added"
-	EventKeyRevoked = "key_revoked"
+	// EventGrantRemoved records a grant taken from a person (SPEC 4.6).
+	EventGrantRemoved = "grant_removed"
+	EventKeyRevoked   = "key_revoked"
 )
 
 // record appends one event about the key keyID, made by who. data holds the

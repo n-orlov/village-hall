@@ -62,6 +62,29 @@ func UpsertActor(ctx context.Context, tx *sql.Tx, d store.Dialect, a Actor, now 
 	return upsertActor(ctx, tx, d, a, now, origin)
 }
 
+// EnsurePerson makes sure handle has a person's row and returns its id: a
+// missing row is created and an agent row becomes an `operator` row. It is for a
+// write about the person, not by them, so the last_seen_at of a row that exists
+// stays as it is.
+func EnsurePerson(ctx context.Context, tx *sql.Tx, d store.Dialect, handle string, now time.Time) (string, error) {
+	id, err := domain.NewULID(now)
+	if err != nil {
+		return "", err
+	}
+	at := store.EncodeTime(now)
+	var actorID string
+	err = tx.QueryRowContext(ctx, d.Rebind(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES (?, ?, 'operator', ?, ?)
+		ON CONFLICT (handle) DO UPDATE SET kind = 'operator' RETURNING id`), id, strings.TrimSpace(handle), at, at).Scan(&actorID)
+	if err != nil {
+		return "", fmt.Errorf("record person: %w", err)
+	}
+	// A request's origin may name this person, who had no row until now.
+	if st := stateFrom(ctx); st != nil {
+		st.forget()
+	}
+	return actorID, nil
+}
+
 // upsertActor is UpsertActor with the origin handle to record on an agent row,
 // or nil to leave the row's origin as it is. It is one statement,
 // INSERT ... ON CONFLICT DO UPDATE ... RETURNING: it creates the row or moves

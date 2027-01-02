@@ -333,3 +333,36 @@ func TestUpsertActorAndBehalfTakesBothRowsInHandleOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestEnsurePersonCreatesOrPromotesAndLeavesLastSeen(t *testing.T) {
+	st := newStore(t)
+	d := st.Dialect()
+	ctx := context.Background()
+	var agent, promoted, created, again string
+	inTx(t, st, func(tx *sql.Tx) {
+		var err error
+		if agent, err = UpsertActor(ctx, tx, d, Actor{Handle: "claude@host"}, t0); err != nil {
+			t.Fatal(err)
+		}
+		if promoted, err = EnsurePerson(ctx, tx, d, "claude@host", t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if created, err = EnsurePerson(ctx, tx, d, " bob ", t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if again, err = EnsurePerson(ctx, tx, d, "bob", t0.Add(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if agent != promoted || created != again || created == agent {
+		t.Errorf("ids %s %s %s %s", agent, promoted, created, again)
+	}
+	for handle, seen := range map[string]time.Time{"claude@host": t0, "bob": t0.Add(time.Hour)} {
+		var kind string
+		var first, last int64
+		err := st.Reader().QueryRowContext(ctx, `SELECT kind, first_seen_at, last_seen_at FROM actors WHERE handle = ?`, handle).Scan(&kind, &first, &last)
+		if err != nil || kind != "operator" || first != store.EncodeTime(seen) || last != store.EncodeTime(seen) {
+			t.Errorf("%s: %q %d %d (%v)", handle, kind, first, last, err)
+		}
+	}
+}
