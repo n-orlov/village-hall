@@ -232,6 +232,7 @@
                 "doc.go",
                 "grantadmin.go",
                 "grants.go",
+                "keygrant.go",
                 "keys.go",
                 "session.go",
                 "verify.go"

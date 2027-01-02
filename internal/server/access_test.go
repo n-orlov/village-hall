@@ -116,7 +116,7 @@ func TestARequestCarriesTheAccessItHasNow(t *testing.T) {
 		}
 		wide := add(auth.NewGrant{Handle: "alice", Role: auth.RoleOperator, All: true})
 		add(auth.NewGrant{Handle: "alice", Role: auth.RoleViewer, Tags: []string{"blue"}})
-		plain, _, err := (&auth.Keys{Store: s.st}).CreateOwned(ctx, "team", "admin-cli", "alice", 0)
+		plain, _, err := (&auth.Keys{Store: s.st}).CreateOwned(ctx, "team", "admin-cli", "alice", 0, auth.KeyAsk{})
 		if err != nil {
 			t.Fatal(err)
 		}

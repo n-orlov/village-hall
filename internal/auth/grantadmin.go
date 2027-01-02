@@ -139,7 +139,7 @@ func grantTags(tags []string) ([]string, error) {
 // appends name no origin.
 func (g Grants) inTx(ctx context.Context, f func(context.Context, *sql.Tx) error) error {
 	ctx = audit.WithOrigin(ctx, "")
-	return Keys(g).inTx(ctx, func(tx *sql.Tx) error { return f(ctx, tx) })
+	return Keys{Store: g.Store, Now: g.Now}.inTx(ctx, func(tx *sql.Tx) error { return f(ctx, tx) })
 }
 
 // Add makes the grant n asks for, creating the person's row when there is none
@@ -175,11 +175,7 @@ func (g Grants) Add(ctx context.Context, principal string, n NewGrant) (Grant, e
 // initiativeIDs is the ids and the slugs of the initiatives named, each once, in
 // slug order. A slug that names none is refused.
 func (g Grants) initiativeIDs(ctx context.Context, tx *sql.Tx, named []string) (ids, slugs []string, err error) {
-	for _, s := range named {
-		slugs = append(slugs, strings.ToLower(strings.TrimSpace(s)))
-	}
-	slices.Sort(slugs)
-	slugs = slices.Compact(slugs)
+	slugs = normalSlugs(named)
 	for _, slug := range slugs {
 		var id string
 		err := tx.QueryRowContext(ctx, g.Store.Dialect().Rebind(`SELECT id FROM initiatives WHERE slug = ?`), slug).Scan(&id)
@@ -192,6 +188,16 @@ func (g Grants) initiativeIDs(ctx context.Context, tx *sql.Tx, named []string) (
 		ids = append(ids, id)
 	}
 	return ids, slugs, nil
+}
+
+// normalSlugs is the slugs named, in lower case, each once, in order.
+func normalSlugs(named []string) []string {
+	var slugs []string
+	for _, s := range named {
+		slugs = append(slugs, strings.ToLower(strings.TrimSpace(s)))
+	}
+	slices.Sort(slugs)
+	return slices.Compact(slugs)
 }
 
 // insertGrant writes the grant and its members, for the person of grant.Handle.

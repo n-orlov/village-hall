@@ -123,7 +123,8 @@ func serveIdempotent(next http.Handler, st *idempotency.Store, principal, actor,
 // answer and not a running request. When the answer cannot be stored the unit
 // rolls back, the request has written nothing, and the key is released: a
 // success is then answered 503, so the client sends the same request again and
-// it runs once. A 5xx or a panic rolls back and releases as well.
+// it runs once. A 5xx, a 403 or a panic rolls back and releases as well: a
+// refusal of what the caller may do is never stored.
 func runClaimed(next http.Handler, st *idempotency.Store, req idempotency.Request, w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	unitCtx, unit, err := st.Store.BeginUnit(r.Context())
@@ -141,7 +142,7 @@ func runClaimed(next http.Handler, st *idempotency.Store, req idempotency.Reques
 	held := &heldResponse{header: http.Header{}}
 	next.ServeHTTP(held, r.WithContext(unitCtx))
 	answer := idempotency.Answer{Status: held.code(), ContentType: held.header.Get("Content-Type"), Body: held.body.Bytes()}
-	if answer.Status >= http.StatusInternalServerError || !settle(unitCtx, ctx, st, unit, req, answer) {
+	if unstored(answer.Status) || !settle(unitCtx, ctx, st, unit, req, answer) {
 		_ = unit.Rollback()
 		_ = st.Release(ctx, req)
 		if answer.Status < http.StatusBadRequest {
@@ -152,6 +153,11 @@ func runClaimed(next http.Handler, st *idempotency.Store, req idempotency.Reques
 	}
 	keepHeaders(w.Header(), held.header)
 	deliver(w, answer.Status, answer.ContentType, answer.Body)
+}
+
+// unstored reports whether an answer of status is not kept for its key.
+func unstored(status int) bool {
+	return status >= http.StatusInternalServerError || status == http.StatusForbidden
 }
 
 // keepHeaders copies the headers the handler set, such as a task document's

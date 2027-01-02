@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -19,7 +20,8 @@ import (
 
 // KeysUsage is the single line printed to stderr for a malformed
 // `vh admin keys` command line.
-const KeysUsage = "usage: vh admin keys create <name> [--expires 90d] [--owner <handle>] | list | revoke <name>"
+const KeysUsage = "usage: vh admin keys create <name> [--expires 90d] [--owner <handle>] [--role <role>] " +
+	"[--initiative <slug>... | --tag <tag>...] [--delegate] [--prefix <prefix>] | list | revoke <name>"
 
 // ExitNotFound is the exit code for an unknown name (SPEC §8.1).
 const ExitNotFound = 4
@@ -39,16 +41,23 @@ func ParseExpiry(s string) (time.Duration, error) {
 }
 
 // createOpts is what `vh admin keys create` was asked for: the key's name, its
-// lifetime and the handle of the operator that owns it (empty: the default).
+// lifetime, the handle of the operator that owns it (empty: the default) and its
+// grant.
 type createOpts struct {
 	name  string
 	ttl   time.Duration
 	owner string
+	grant auth.KeyAsk
 	// defaultOwner is VH_OPERATOR_HANDLE, the owner when --owner is not given.
 	defaultOwner string
 }
 
-// parseCreate reads `<name> [--expires D] [--owner HANDLE]` in any order.
+// createFlags are the flags of `vh admin keys create`, each with whether it
+// takes a value.
+var createFlags = []flagSpec{{"--expires", true}, {"--owner", true}, {"--role", true},
+	{"--initiative", true}, {"--tag", true}, {"--delegate", false}, {"--prefix", true}}
+
+// parseCreate reads `<name>` and the flags of createFlags in any order.
 func parseCreate(args []string) (createOpts, error) {
 	var o createOpts
 	for i := 0; i < len(args); i++ {
@@ -66,34 +75,82 @@ func parseCreate(args []string) (createOpts, error) {
 // createArg reads args[i], which is the name or a flag with its value, and
 // returns the options after it and the index of the last argument it consumed.
 func createArg(args []string, i int, o createOpts) (createOpts, int, error) {
-	var err error
-	switch a := args[i]; {
-	case (a == "--expires" || a == "--owner") && i+1 < len(args):
-		i++
-		o, err = createFlag(o, a, args[i])
-	case strings.HasPrefix(a, "--expires="), strings.HasPrefix(a, "--owner="):
-		flag, value, _ := strings.Cut(a, "=")
-		o, err = createFlag(o, flag, value)
-	case strings.HasPrefix(a, "-") || o.name != "":
-		err = errUsage
-	default:
-		o.name = a
+	if !strings.HasPrefix(args[i], "-") {
+		if o.name != "" {
+			return o, i, errUsage
+		}
+		o.name = args[i]
+		return o, i, nil
 	}
+	flag, value, i, err := flagAt(args, i)
+	switch {
+	case err != nil:
+		return o, i, err
+	case flag == "--delegate":
+		o.grant.Delegate = true
+		return o, i, nil
+	}
+	o, err = createFlag(o, flag, value)
 	return o, i, err
+}
+
+// flagAt reads the flag of createFlags at args[i] and its value, joined to it by
+// `=` or the next argument, and the index of the last argument it consumed. A
+// flag that takes no value has none.
+func flagAt(args []string, i int) (flag, value string, last int, err error) {
+	flag, value, joined := strings.Cut(args[i], "=")
+	spec := slices.IndexFunc(createFlags, func(f flagSpec) bool { return f.Name == flag })
+	switch {
+	case spec < 0:
+		return flag, value, i, errUsage
+	case !createFlags[spec].Value:
+		if joined {
+			return flag, value, i, errUsage
+		}
+	case !joined:
+		if i+1 >= len(args) {
+			return flag, value, i, errUsage
+		}
+		i++
+		value = args[i]
+	}
+	return flag, value, i, nil
 }
 
 // createFlag sets the option the flag names to its value.
 func createFlag(o createOpts, flag, value string) (createOpts, error) {
-	if flag == "--owner" {
+	var err error
+	switch flag {
+	case "--owner":
 		if err := domain.ValidateHandle(value); err != nil {
 			return o, fmt.Errorf("--owner %w", err)
 		}
 		o.owner = value
-		return o, nil
+	case "--expires":
+		o.ttl, err = ParseExpiry(value)
+	default:
+		o, err = grantFlag(o, flag, value)
 	}
-	var err error
-	o.ttl, err = ParseExpiry(value)
 	return o, err
+}
+
+// grantFlag adds to the key's grant what the flag says. An empty value is
+// refused: `--initiative "$UNSET"` must not make a key that is not narrowed.
+func grantFlag(o createOpts, flag, value string) (createOpts, error) {
+	if value == "" {
+		return o, fmt.Errorf("%s needs a value", flag)
+	}
+	switch flag {
+	case "--role":
+		o.grant.Role = &value
+	case "--initiative":
+		o.grant.Initiatives = append(o.grant.Initiatives, value)
+	case "--tag":
+		o.grant.Tags = append(o.grant.Tags, value)
+	case "--prefix":
+		o.grant.Prefix = value
+	}
+	return o, nil
 }
 
 var errUsage = errors.New("usage")
@@ -109,12 +166,7 @@ func parseKeys(args []string, stdout, stderr io.Writer, env Env) (keysAction, er
 	}
 	switch rest := args[1:]; args[0] {
 	case "create":
-		opts, err := parseCreate(rest)
-		if err != nil {
-			return nil, err
-		}
-		opts.defaultOwner = envvar.OperatorHandle.Get(env)
-		return func(ctx context.Context, k auth.Keys) int { return createKey(ctx, k, stdout, stderr, opts) }, nil
+		return parseCreateAction(rest, stdout, stderr, env)
 	case "list":
 		if len(rest) == 0 {
 			return func(ctx context.Context, k auth.Keys) int { return listKeys(ctx, k, stdout, stderr) }, nil
@@ -125,6 +177,27 @@ func parseKeys(args []string, stdout, stderr io.Writer, env Env) (keysAction, er
 		}
 	}
 	return nil, errUsage
+}
+
+// parseCreateAction reads the arguments of `vh admin keys create` and what the
+// environment says about its owner.
+func parseCreateAction(args []string, stdout, stderr io.Writer, env Env) (keysAction, error) {
+	opts, err := parseCreate(args)
+	if err != nil {
+		return nil, err
+	}
+	opts.defaultOwner = envvar.OperatorHandle.Get(env)
+	var people []string
+	// Only a handle prefix is compared with them.
+	if opts.grant.Prefix != "" {
+		if people, err = configuredPeople(env); err != nil {
+			return nil, err
+		}
+	}
+	return func(ctx context.Context, k auth.Keys) int {
+		k.People = people
+		return createKey(ctx, k, stdout, stderr, opts)
+	}, nil
 }
 
 // adminKeys runs `vh admin keys ...` against the database directly.
@@ -180,14 +253,17 @@ func withStore(env Env, stderr io.Writer, f func(context.Context, *store.Store) 
 // admin, and the key has no owner while there is no admin.
 func makeKey(ctx context.Context, k auth.Keys, o createOpts) (string, auth.Key, error) {
 	if o.owner != "" {
-		return k.CreateOwned(ctx, o.name, adminCreatedBy, o.owner, o.ttl)
+		return k.CreateOwned(ctx, o.name, adminCreatedBy, o.owner, o.ttl, o.grant)
 	}
-	return k.CreateDefaultOwned(ctx, o.name, adminCreatedBy, orDefaultOperator(o.defaultOwner), o.ttl)
+	return k.CreateDefaultOwned(ctx, o.name, adminCreatedBy, orDefaultOperator(o.defaultOwner), o.ttl, o.grant)
 }
 
 func createKey(ctx context.Context, k auth.Keys, stdout, stderr io.Writer, o createOpts) int {
 	name := o.name
 	plain, row, err := makeKey(ctx, k, o)
+	if code, refused := grantRefused(stderr, err); refused {
+		return code
+	}
 	switch {
 	case errors.Is(err, auth.ErrOwnerNotOperator):
 		return ownerRefused(stderr, o.owner)
@@ -207,6 +283,27 @@ func createKey(ctx context.Context, k auth.Keys, stdout, stderr io.Writer, o cre
 	return ExitOK
 }
 
+// grantRefused prints the one stderr line for a refused grant and returns the
+// exit code, or false when err is no such refusal.
+func grantRefused(stderr io.Writer, err error) (int, bool) {
+	for _, r := range []struct {
+		kind error
+		code int
+		hint string
+	}{
+		{auth.ErrKeyGrantInvalid, ExitUsage, ""},
+		{auth.ErrGrantInitiative, ExitNotFound, " → vh init ls"},
+		{auth.ErrKeyGrantForbidden, ExitError, " → vh admin grants list"},
+		{auth.ErrKeyPrefixTaken, ExitError, " → choose another --prefix"},
+	} {
+		if errors.Is(err, r.kind) {
+			_, _ = fmt.Fprintf(stderr, "vh: %v%s\n", err, r.hint)
+			return r.code, true
+		}
+	}
+	return 0, false
+}
+
 func listKeys(ctx context.Context, k auth.Keys, stdout, stderr io.Writer) int {
 	keys, err := k.List(ctx)
 	if err != nil {
@@ -219,8 +316,8 @@ func listKeys(ctx context.Context, k auth.Keys, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// keyLine is one list line: name, display prefix, status, then the dates the
-// key has.
+// keyLine is one list line: name, display prefix, status, the dates the key
+// has, then its grant.
 func keyLine(key auth.Key, now time.Time) string {
 	line := fmt.Sprintf("%s %s%s %s created %s", key.Name, auth.KeyPrefix, key.DisplayPrefix,
 		key.Status(now), key.CreatedAt.Format(dateLayout))
@@ -232,7 +329,27 @@ func keyLine(key auth.Key, now time.Time) string {
 			line += " " + d.label + " " + d.at.Format(dateLayout)
 		}
 	}
-	return line
+	return line + grantWords(key)
+}
+
+// grantWords is the grant of a list line: the role, then the initiatives or the
+// tags that narrow the key, `delegate` and the handle prefix, each where the key
+// has it.
+func grantWords(key auth.Key) string {
+	words := " role " + key.Role
+	if len(key.Initiatives) > 0 {
+		words += " initiatives " + strings.Join(key.Initiatives, ",")
+	}
+	if len(key.Tags) > 0 {
+		words += " tags " + strings.Join(key.Tags, ",")
+	}
+	if key.Delegate {
+		words += " delegate"
+	}
+	if key.Prefix != "" {
+		words += " prefix " + key.Prefix
+	}
+	return words
 }
 
 func revokeKey(ctx context.Context, k auth.Keys, stdout, stderr io.Writer, name string) int {

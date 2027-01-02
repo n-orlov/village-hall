@@ -29,6 +29,7 @@ Feature: Key ownership and origin
     Given a new database for the board commands
     When I run "vh admin migrate"
     And the operators "alice-op,bob-op" exist
+    And I run "vh admin grants add alice-op --role admin --all"
     And I create the admin key "alice-key" owned by "alice-op"
     And the board server is running on a free port
     And the key "alice-key" as actor "claude@laptop" creates the initiative "by-alice"
@@ -41,6 +42,8 @@ Feature: Key ownership and origin
     Given a new database for the board commands
     When I run "vh admin migrate"
     And the operators "alice-op,bob-op" exist
+    And I run "vh admin grants add alice-op --role admin --all"
+    And I run "vh admin grants add bob-op --role admin --all"
     And I create the admin key "alice-key" owned by "alice-op"
     And I create the admin key "bob-key" owned by "bob-op"
     And the board server is running on a free port
@@ -55,6 +58,8 @@ Feature: Key ownership and origin
     Given a new database for the board commands
     When I run "vh admin migrate"
     And the operators "alice-op,bob-op" exist
+    And I run "vh admin grants add alice-op --role admin --all"
+    And I run "vh admin grants add bob-op --role admin --all"
     And I create the admin key "alice-key" owned by "alice-op"
     And I create the admin key "bob-key" owned by "bob-op"
     And the board server is running on a free port
@@ -70,6 +75,7 @@ Feature: Key ownership and origin
     And I create the admin key "loose-key" with no owner
     And the api_keys row "loose-key" has no owner
     And the operators "alice-op" exist
+    And I run "vh admin grants add alice-op --role admin --all"
     And I create the admin key "alice-key" owned by "alice-op"
     And the board server is running on a free port
     And the api_keys row "loose-key" loses its owner
@@ -85,6 +91,7 @@ Feature: Key ownership and origin
     Given a new database for the board commands
     When I run "vh admin migrate"
     And the operators "alice-op,bob-op" exist
+    And I run "vh admin grants add alice-op --role admin --all"
     And I create the admin key "alice-key" owned by "alice-op"
     And the board server is running on a free port
     And the key "alice-key" as actor "claude@laptop" creates the API key "child"
@@ -97,6 +104,7 @@ Feature: Key ownership and origin
     Given a new database for the board commands
     When I run "vh admin migrate"
     And the operators "bob-op" exist
+    And I run "vh admin grants add bob-op --role admin --all"
     And the board server is running on a free port with BOARD_OIDC_OPERATORS set to "carol@example.com=carol"
     And I run "vh admin keys create explicit --owner bob-op"
     Then the exit code is 0

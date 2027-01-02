@@ -741,6 +741,7 @@ func registerSteps(sc *godog.ScenarioContext, h *harness) {
 	})
 	registerKeySteps(sc, h)
 	registerAPIKeySteps(sc, h)
+	registerKeyGrantSteps(sc, h)
 	registerOpenAPISteps(sc, h)
 	registerOIDCSteps(sc, h)
 	registerUIKeySteps(sc, h)

@@ -21,7 +21,7 @@ func TestCreateAsRecordsTheEventInOneTransactionWithTheRow(t *testing.T) {
 	k := newKeys(t, t0)
 	ctx := context.Background()
 	who := Identity{Principal: "key:ralphd", Actor: "claude@host"}
-	_, row, err := k.CreateAs(ctx, who, "laptop", 24*time.Hour)
+	_, row, err := k.CreateAs(ctx, who, "laptop", 24*time.Hour, KeyAsk{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestCreateAsRecordsTheEventInOneTransactionWithTheRow(t *testing.T) {
 		t.Errorf("row = %+v", row)
 	}
 	// A taken name rolls the whole transaction back: no second event, no actor.
-	if _, _, err := k.CreateAs(ctx, Identity{Principal: "key:ralphd", Actor: "other"}, "laptop", 0); !errors.Is(err, ErrKeyExists) {
+	if _, _, err := k.CreateAs(ctx, Identity{Principal: "key:ralphd", Actor: "other"}, "laptop", 0, KeyAsk{}); !errors.Is(err, ErrKeyExists) {
 		t.Fatalf("duplicate = %v, want ErrKeyExists", err)
 	}
 	var actors int
@@ -43,7 +43,7 @@ func TestCreateAsRecordsTheEventInOneTransactionWithTheRow(t *testing.T) {
 	if eventCount(t, k, EventKeyCreated) != 1 || actors != 1 {
 		t.Errorf("a refused create left %d events and %d actors", eventCount(t, k, EventKeyCreated), actors)
 	}
-	if _, _, err := k.CreateAs(ctx, who, "bad name", 0); !errors.Is(err, ErrInvalidName) {
+	if _, _, err := k.CreateAs(ctx, who, "bad name", 0, KeyAsk{}); !errors.Is(err, ErrInvalidName) {
 		t.Errorf("bad name = %v", err)
 	}
 }
@@ -52,9 +52,10 @@ func TestAnActorIsUpsertedOnUseAndKeepsItsKind(t *testing.T) {
 	k := newKeys(t, t0)
 	ctx := context.Background()
 	k.Now = func() time.Time { return t0 }
+	grantAdmin(t, k, "operator")
 	for i, name := range []string{"a", "b"} {
 		k.Now = func() time.Time { return t0.Add(time.Duration(i) * time.Hour) }
-		if _, _, err := k.CreateAs(ctx, Identity{Principal: "oidc:x@y", Actor: "operator", Operator: true}, name, 0); err != nil {
+		if _, _, err := k.CreateAs(ctx, Identity{Principal: "oidc:x@y", Actor: "operator", Operator: true}, name, 0, KeyAsk{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,7 +74,7 @@ func TestRevokeAsRecordsOnlyARevocationThatHappened(t *testing.T) {
 	if _, _, err := k.RevokeAs(ctx, who, "nobody"); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf("unknown = %v", err)
 	}
-	if _, _, err := k.CreateAs(ctx, who, "laptop", 0); err != nil {
+	if _, _, err := k.CreateAs(ctx, who, "laptop", 0, KeyAsk{}); err != nil {
 		t.Fatal(err)
 	}
 	key, already, err := k.RevokeAs(ctx, who, "laptop")

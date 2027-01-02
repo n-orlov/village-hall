@@ -9,7 +9,7 @@ import (
 func newGrants(t *testing.T) Grants {
 	t.Helper()
 	k := newKeys(t, t0)
-	return Grants(k)
+	return Grants{Store: k.Store, Now: k.Now}
 }
 
 func execSQL(t *testing.T, s Grants, query string) {

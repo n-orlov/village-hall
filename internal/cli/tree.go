@@ -64,7 +64,7 @@ var commandTree = map[string][]flagSpec{
 	"attention":           attentionFlags,
 	"help agent":          helpAgentFlags,
 	"admin migrate":       nil,
-	"admin keys create":   {{"--expires", true}},
+	"admin keys create":   createFlags,
 	"admin keys list":     nil,
 	"admin keys revoke":   nil,
 	"admin grants add":    grantAddFlags,

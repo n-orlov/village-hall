@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/n-orlov/village-hall/internal/audit"
+	"github.com/n-orlov/village-hall/internal/store"
 )
 
 func seedActors(t *testing.T, k Keys, rows ...[2]string) {
@@ -28,26 +29,44 @@ func originOfEvent(t *testing.T, k Keys, typ string) string {
 	return got.String
 }
 
+// grantAdmin gives the person handle the grant `admin` with scope `all`, which
+// an owner needs for a key, making their row (first seen at t0) when there is
+// none.
+func grantAdmin(t *testing.T, k Keys, handle string) {
+	t.Helper()
+	d := k.Store.Dialect()
+	at := store.EncodeTime(t0)
+	if _, err := k.Store.Writer().Exec(d.Rebind(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at)
+		VALUES (?, ?, 'operator', ?, ?) ON CONFLICT (handle) DO NOTHING`), "P-"+handle, handle, at, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Store.Writer().Exec(d.Rebind(`INSERT INTO grants (id, actor_id, role, scope, created_at, created_by)
+		SELECT ?, id, 'admin', 'all', ?, 'test' FROM actors WHERE handle = ?`), "G-"+handle, at, handle); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreateOwnedNeedsAnExistingOperatorAndWritesNothingOtherwise(t *testing.T) {
 	k := newKeys(t, t0)
 	ctx := context.Background()
 	seedActors(t, k, [2]string{"alice-op", "operator"}, [2]string{"claude", "agent"})
+	grantAdmin(t, k, "alice-op")
 	for _, owner := range []string{"nobody", "claude"} {
-		if _, _, err := k.CreateOwned(ctx, "laptop", "admin-cli", owner, 0); !errors.Is(err, ErrOwnerNotOperator) {
+		if _, _, err := k.CreateOwned(ctx, "laptop", "admin-cli", owner, 0, KeyAsk{}); !errors.Is(err, ErrOwnerNotOperator) {
 			t.Fatalf("owner %q = %v, want ErrOwnerNotOperator", owner, err)
 		}
 	}
 	if keys, err := k.List(ctx); err != nil || len(keys) != 0 {
 		t.Fatalf("a refused create left keys %v (%v)", keys, err)
 	}
-	if _, _, err := k.CreateOwned(ctx, "bad name", "admin-cli", "alice-op", 0); !errors.Is(err, ErrInvalidName) {
+	if _, _, err := k.CreateOwned(ctx, "bad name", "admin-cli", "alice-op", 0, KeyAsk{}); !errors.Is(err, ErrInvalidName) {
 		t.Errorf("bad name = %v", err)
 	}
-	_, row, err := k.CreateOwned(ctx, "laptop", "admin-cli", "alice-op", 0)
+	_, row, err := k.CreateOwned(ctx, "laptop", "admin-cli", "alice-op", 0, KeyAsk{})
 	if err != nil || row.Owner != "alice-op" {
 		t.Fatalf("CreateOwned = %+v, %v", row, err)
 	}
-	if _, _, err := k.CreateOwned(ctx, "laptop", "admin-cli", "alice-op", 0); !errors.Is(err, ErrKeyExists) {
+	if _, _, err := k.CreateOwned(ctx, "laptop", "admin-cli", "alice-op", 0, KeyAsk{}); !errors.Is(err, ErrKeyExists) {
 		t.Errorf("duplicate = %v, want ErrKeyExists", err)
 	}
 	if got, err := k.Get(ctx, "laptop"); err != nil || got.Owner != "alice-op" {
@@ -69,8 +88,9 @@ func TestCreateWithoutAnOwnerLeavesItNull(t *testing.T) {
 func TestCreateAsOwnsTheKeyByTheOperatorBehindTheRequest(t *testing.T) {
 	k := newKeys(t, t0)
 	bg := context.Background()
+	grantAdmin(t, k, "alice-op")
 	session := Identity{Principal: "oidc:a@example.com", Actor: "alice-op", Operator: true}
-	_, row, err := k.CreateAs(bg, session, "by-session", 0)
+	_, row, err := k.CreateAs(bg, session, "by-session", 0, KeyAsk{})
 	if err != nil || row.Owner != "alice-op" {
 		t.Fatalf("session create = %+v, %v, want owner alice-op", row, err)
 	}
@@ -81,7 +101,7 @@ func TestCreateAsOwnsTheKeyByTheOperatorBehindTheRequest(t *testing.T) {
 	}
 	// A key request: the owner is the owner of the key it came through.
 	ctx := audit.WithOrigin(bg, "alice-op")
-	_, row, err = k.CreateAs(ctx, Identity{Principal: "key:by-session", Actor: "claude"}, "child", 0)
+	_, row, err = k.CreateAs(ctx, Identity{Principal: "key:by-session", Actor: "claude"}, "child", 0, KeyAsk{})
 	if err != nil || row.Owner != "alice-op" {
 		t.Fatalf("key create = %+v, %v, want owner alice-op", row, err)
 	}
@@ -92,7 +112,7 @@ func TestCreateAsOwnsTheKeyByTheOperatorBehindTheRequest(t *testing.T) {
 	// operator, makes an ownerless key.
 	for i, o := range []context.Context{audit.WithOrigin(bg, ""), audit.WithOrigin(bg, "claude"), bg} {
 		name := []string{"orphan-a", "orphan-b", "orphan-c"}[i]
-		_, row, err = k.CreateAs(o, Identity{Principal: "key:x", Actor: "claude"}, name, 0)
+		_, row, err = k.CreateAs(o, Identity{Principal: "key:x", Actor: "claude"}, name, 0, KeyAsk{})
 		if err != nil || row.Owner != "" {
 			t.Errorf("%s = %+v, %v, want no owner", name, row, err)
 		}
@@ -102,8 +122,8 @@ func TestCreateAsOwnsTheKeyByTheOperatorBehindTheRequest(t *testing.T) {
 func TestVerifyHandsTheKeysOwnerToTheRequest(t *testing.T) {
 	k := newKeys(t, t0)
 	bg := context.Background()
-	seedActors(t, k, [2]string{"alice-op", "operator"})
-	owned, _, err := k.CreateOwned(bg, "owned", "admin-cli", "alice-op", 0)
+	grantAdmin(t, k, "alice-op")
+	owned, _, err := k.CreateOwned(bg, "owned", "admin-cli", "alice-op", 0, KeyAsk{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +149,7 @@ func TestCreateDefaultOwnedGoesToThePreferredAdminElseTheEarliest(t *testing.T) 
 	seedActors(t, k, [2]string{"claude", "agent"}, [2]string{"operator", "operator"}, [2]string{"alice-op", "operator"}, [2]string{"bob-op", "operator"})
 	check := func(name, preferred, want string) {
 		t.Helper()
-		_, row, err := k.CreateDefaultOwned(ctx, name, "admin-cli", preferred, 0)
+		_, row, err := k.CreateDefaultOwned(ctx, name, "admin-cli", preferred, 0, KeyAsk{})
 		if err != nil || row.Owner != want {
 			t.Fatalf("default %q = %+v, %v, want owner %q", preferred, row, err, want)
 		}
@@ -151,7 +171,7 @@ func TestCreateDefaultOwnedGoesToThePreferredAdminElseTheEarliest(t *testing.T) 
 	for name, preferred := range map[string]string{"not-admin": "operator", "agent": "claude", "unknown": "ghost"} {
 		check(name, preferred, "alice-op")
 	}
-	if _, _, err := k.CreateDefaultOwned(ctx, "bad name", "admin-cli", "alice-op", 0); !errors.Is(err, ErrInvalidName) {
+	if _, _, err := k.CreateDefaultOwned(ctx, "bad name", "admin-cli", "alice-op", 0, KeyAsk{}); !errors.Is(err, ErrInvalidName) {
 		t.Errorf("bad name = %v", err)
 	}
 }

@@ -243,12 +243,16 @@ func serveUntil(ctx context.Context, stderr io.Writer, env Env, url, addr string
 	stopSweeper := startSweeper(ctx, stderr, env, st)
 	defer stopSweeper()
 	defer startNotifier(ctx, stderr, env, st)()
+	keys, err := serverKeys(st, env)
+	if err != nil {
+		return fail(stderr, err)
+	}
 	stream, stopFeed, err := startFeed(ctx, stderr, env, st)
 	if err != nil {
 		return fail(stderr, err)
 	}
 	defer stopFeed()
-	if err := server.Serve(ctx, addr, st.Ready, (&auth.Verifier{Store: st}).Verify, login, &auth.Keys{Store: st}, server.WithAccess(&access.Loader{Store: st}), server.WithInitiatives(&initiatives.Store{Store: st}), server.WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), server.WithEvents(&events.Store{Store: st}), server.WithLeases(&leases.Store{Store: st}), server.WithAsks(&asks.Store{Store: st}), server.WithNotes(&notes.Store{Store: st}), server.WithNotifications(&notify.Store{Store: st}), server.WithAttention(&attention.Store{Store: st}), server.WithTimeline(&timeline.Store{Store: st}, &leases.Store{Store: st}, &attention.Store{Store: st}), server.WithActors(&roster.Store{Store: st, Leases: &leases.Store{Store: st}, Asks: &asks.Store{Store: st}}), server.WithCursors(&cursors.Store{Store: st}), server.WithIdempotency(&idempotency.Store{Store: st}), server.WithMeta(server.Build{Version: version.Current(), Revision: version.Revision(), Protocol: ProtocolVersion()}, &actors.Store{Store: st}), server.WithLogger(logger), stream); err != nil {
+	if err := server.Serve(ctx, addr, st.Ready, (&auth.Verifier{Store: st}).Verify, login, keys, server.WithAccess(&access.Loader{Store: st}), server.WithInitiatives(&initiatives.Store{Store: st}), server.WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), server.WithEvents(&events.Store{Store: st}), server.WithLeases(&leases.Store{Store: st}), server.WithAsks(&asks.Store{Store: st}), server.WithNotes(&notes.Store{Store: st}), server.WithNotifications(&notify.Store{Store: st}), server.WithAttention(&attention.Store{Store: st}), server.WithTimeline(&timeline.Store{Store: st}, &leases.Store{Store: st}, &attention.Store{Store: st}), server.WithActors(&roster.Store{Store: st, Leases: &leases.Store{Store: st}, Asks: &asks.Store{Store: st}}), server.WithCursors(&cursors.Store{Store: st}), server.WithIdempotency(&idempotency.Store{Store: st}), server.WithMeta(server.Build{Version: version.Current(), Revision: version.Revision(), Protocol: ProtocolVersion()}, &actors.Store{Store: st}), server.WithLogger(logger), stream); err != nil {
 		return fail(stderr, err)
 	}
 	logger.Info("stopped")
@@ -342,6 +346,24 @@ func bootstrapInbox(ctx context.Context, st *store.Store, env Env) error {
 	return err
 }
 
+// configuredPeople are the handles VH_OPERATOR_HANDLE and VH_OIDC_OPERATORS
+// name: VH_OPERATOR_HANDLE first, so that of the grants of a first start theirs
+// is the earliest, then the others in handle order.
+func configuredPeople(env Env) ([]string, error) {
+	mapped, err := parseOperators(envvar.OIDCOperators.Get(env))
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{orDefaultOperator(envvar.OperatorHandle.Get(env))}, slices.Sorted(maps.Values(mapped))...), nil
+}
+
+// serverKeys is the keys of the API: no handle prefix may start the handle of a
+// configured person.
+func serverKeys(st *store.Store, env Env) (*auth.Keys, error) {
+	people, err := configuredPeople(env)
+	return &auth.Keys{Store: st, People: people}, err
+}
+
 // bootstrapAccess gives the people VH_OPERATOR_HANDLE and VH_OIDC_OPERATORS name
 // their grants on the first start (SPEC 3.2), then, on every start, gives each
 // key without an owner the earliest admin (SPEC 3.3). Like bootstrapInbox it
@@ -350,14 +372,11 @@ func bootstrapAccess(ctx context.Context, st *store.Store, env Env) error {
 	if st.Ready(ctx) != nil {
 		return nil
 	}
-	mapped, err := parseOperators(envvar.OIDCOperators.Get(env))
+	people, err := configuredPeople(env)
 	if err != nil {
 		return err
 	}
-	operator := orDefaultOperator(envvar.OperatorHandle.Get(env))
-	// VH_OPERATOR_HANDLE first, so that of the grants made here theirs is the
-	// earliest; the others in handle order.
-	people := append([]string{operator}, slices.Sorted(maps.Values(mapped))...)
+	operator := people[0]
 	gs := auth.Grants{Store: st}
 	if _, err := gs.FirstStart(ctx, operator, initiatives.BootstrapPrincipal, people); err != nil {
 		return err

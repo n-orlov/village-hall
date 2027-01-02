@@ -247,7 +247,26 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   - **Every start** of `vh serve`, after the first-start grants (§3.2), gives each key that has no owner, however it was
     made, the earliest admin as its owner.
   - The migration (00013) gave every key that existed the operator row as its owner, and left the owner
-    null on a database with no operator row. Nothing reads the owner to allow or refuse a request.
+    null on a database with no operator row. A request is not refused by its owner yet (B10); what a new key may carry is.
+- **Grant of a key.** A key carries one grant (§4.13): a **role** (`viewer`, `agent`, `operator` or `admin`), a
+  **scope** (**follow-me**, its owner's, or **narrowed** to initiatives or to tags), **`delegate`** and a **handle
+  prefix**. `POST /api/v1/keys` takes them as `role`, `initiatives` (slugs) or `tags`, `delegate` and `handle_prefix`,
+  `vh admin keys create` as `--role`, `--initiative <slug>` or `--tag <tag>` (each repeatable), `--delegate` and
+  `--prefix`; all are optional. Left out they are the lower of `agent` and the **owner's highest role** (the highest of
+  their grants), follow-me, not a delegate and no prefix. Slugs and tags are taken in lower case, each once.
+- **A refused grant** writes nothing: no key, no actor row and no event.
+  - It cannot be, whoever the owner is (400): an unknown role, `initiatives` together with `tags`, an empty list of
+    either, `admin` with a narrowed scope, a narrowed key without a prefix, a bad tag, or a prefix that no valid handle
+    starts with (white space, a control character or over 100 characters).
+  - It is above what the owner has (403): a role above the owner's highest (an owner without a grant has none, so gets
+    no key), which covers `admin` for an owner who is no admin; a tag outside the owner's scope (an owner with a grant of
+    scope `all` may name any tag, any other only the tags of their grants, so one limited to initiatives none); and
+    `delegate` for an owner who is `operator` or higher nowhere.
+  - An initiative that the owner's grants do not cover answers as one that does not exist (404).
+  - The prefix is someone else's (409): a person's handle starts with it (an `operator` row, or a handle that
+    `VH_OPERATOR_HANDLE` or `VH_OIDC_OPERATORS` name), or it overlaps (either one starts with the other) the prefix of
+    an **active** key of another owner. Letter case does not count, and an owner's own keys may overlap.
+  - A key without an owner takes only the default grant, with or without `delegate` (403 otherwise).
 - A revoked or expired key gets 401 (`key revoked` / `key expired` in the problem detail); a key
   that is not shaped like a key or that no row holds gets 401 (`key unknown`).
 - The server checks a presented key against `api_keys` on every request (no cache, so a revocation
@@ -258,27 +277,30 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   gets 400.
 - Management:
   - **UI** (after SSO): Settings → API keys: create (name, optional expiry), list, revoke.
-  - **Bootstrap, no HTTP**: `vh admin keys create <name> [--expires 90d] [--owner <handle>]`, `vh admin keys
+  - **Bootstrap, no HTTP**: `vh admin keys create <name> [--expires 90d] [--owner <handle>]` with the grant flags above, `vh admin keys
     list`, `vh admin keys revoke <name>`, run inside the container against `VH_DB_URL`
     directly. This is how the first key is made, and the recovery path if SSO is broken. The
     commands are described in §8.
-  - API (any authenticated principal, v1 has no ACL; all three are in `api/openapi.yaml`):
+  - API (any authenticated principal: who may manage keys is not limited yet, B10; all three are in `api/openapi.yaml`):
     - `GET /api/v1/keys` answers 200 `{"items": [Key, ...]}`, every key oldest first (not paginated: keys are few).
-    - `POST /api/v1/keys` takes `{"name": "...", "expires_in": "90d"}`. `name` follows the CLI's rule and
+    - `POST /api/v1/keys` takes `{"name": "...", "expires_in": "90d"}` and the grant above. `name` follows the CLI's rule and
       `expires_in` is optional, in the CLI's `--expires` form (a positive count of days `90d` or hours `12h`, at most
       36500 days in either unit, so up to `36500d` or `876000h`). It answers 201 with the Key plus `key`, the `brd_` key, which is returned by this response only and
-      never again. A bad name or expiry, or an unreadable body, is 400. A name already taken is 409.
+      never again. A bad name or expiry, or an unreadable body, is 400. A name already taken is 409, and a refused grant
+      is answered as listed under **A refused grant**.
     - `POST /api/v1/keys/{name}/revoke` sets `revoked_at` and answers 200 with the Key. An unknown name is 404. Revoking
       a revoked key changes nothing and answers 200 with the first `revoked_at`.
-    - A **Key** is `{id, name, display_prefix, status, created_at, created_by, owner?, last_used_at?, expires_at?, revoked_at?}`
-      (`owner` is the owner's handle, omitted when the key has none):
+    - A **Key** is `{id, name, display_prefix, status, created_at, created_by, owner?, last_used_at?, expires_at?, revoked_at?,
+      role, initiatives?, tags?, delegate, handle_prefix?}` (`owner` is the owner's handle, omitted when the key has none;
+      `initiatives` (slugs) or `tags`, sorted, only for a narrowed key, so neither means follow-me; `handle_prefix` only
+      for a key with a prefix):
       `status` is `active`, `expired` or `revoked`, timestamps are RFC 3339, an absent date is omitted, `created_by`
       is the creating principal (`key:<name>`, `oidc:<email>`, or `admin-cli` for the command line). A Key never holds the
       key: not in `GET /api/v1/keys`, not in `vh admin keys list`, not in the `api_keys` row.
     - A creation and a revocation that happens each append an event in the same transaction as the row, `key_created` and
       `key_revoked` (§4.6), with `ref_id` the key's id, `principal` the caller's principal (`key:<name>` or
       `oidc:<email>`) and `actor_id` the actor it acted as (the `Board-Actor` handle, or the operator for a session), in
-      separate columns, and `origin` the operator behind the request (§3.1). Their `data` holds the key's `name` (and `expires_at` for a creation), never the key. The actor
+      separate columns, and `origin` the operator behind the request (§3.1). Their `data` holds the key's `name`, and for a creation `expires_at`, `role`, `delegate` and, where the key has them, `initiatives`, `tags` and `handle_prefix`, never the key. The actor
       is upserted on first use. `vh admin keys` has no actor and records no event.
 - **Swagger UI** declares a `bearerAuth` security scheme, so "Authorize" accepts a key; inside a
   logged-in browser session it also works with the session cookie and CSRF header.
@@ -305,7 +327,8 @@ The server records **who** did everything (§4.6), so misuse is visible after th
 For every authenticated request, of a key or of a session, the server computes what its subject may do, once, before the
 operation or a replayed answer (§4.12), from the grants as they are then (§4.13): a grant or a tag changed counts from the
 next request. The subject of a session is the person it acts as (§3.1). The computed access is carried with the request to
-the stores. No operation refuses or narrows anything by it yet (B10); a request whose access the database cannot answer
+the stores. No operation refuses or narrows anything by it yet (B10; the grant of a new key is judged on its owner's
+grants, §3.3); a request whose access the database cannot answer
 gets **503**.
 
 - The roles are ordered `viewer` < `agent` < `operator` < `admin`, and are judged **per initiative**.
@@ -822,7 +845,8 @@ returns no note (an answer alone included) moves no cursor and creates none.
 
 `api_keys(n, id, name unique, key_hash unique, display_prefix, created_at, created_by,
 last_used_at, expires_at, revoked_at, owner, role, scope, delegate, handle_prefix)`. The last four are the key's
-grant (§4.13). `owner` is a nullable fk to `actors`: the operator actor that owns the
+grant (§4.13), written with the row (and the members of a narrowed scope in `api_key_members`) when the key is made
+(§3.3) and not changed afterwards. `owner` is a nullable fk to `actors`: the operator actor that owns the
 key (§3.3); null when none was known at creation and no start of `serve` has given it one since. Migration `00013_key_owner_and_origin` adds it, `events.origin`
 (§4.6) and `actors.origin` (§4.1), all nullable, and backfills them in one common SQL form for both dialects: every
 key's owner is the earliest operator row (null with none), an `oidc:` event's origin is that operator, a `key:<name>`
@@ -920,7 +944,7 @@ changes. `00021_access` adds `access` (§4.13).
 
 Migration `00021_access` (one file per dialect) adds what is stored about who may do what. The server reads the grants and
 the keys' columns to compute the access of each request (§3.5); no operation refuses or narrows anything by it yet (B10,
-§3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
+§3). The grants of people also limit what a new key may carry (§3.3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
 `vh admin grants` (§8); there is no HTTP operation for them.
 
 `grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
@@ -1229,13 +1253,15 @@ ref without being one, so they carry no tags of their own; `task_marks` covers t
     body, the original `Content-Type`, plus `Idempotent-Replayed: true`. A replay runs no operation: it writes no row of any
     task, lease, ask, note, event or actor, and wakes no stream. The one write it makes is authentication's own,
     the key's `last_used_at`, as for any request that succeeds. A refusal below 500 (a 404, a 409) is the original answer
-    too and is replayed the same way.
+    too and is replayed the same way, except a 403 (below).
   - The same key with a different request (another method, path, query, actor or body) is 422 with a `next`, and
     nothing is written. `POST /api/v1/asks/{ref}/answer` also answers 422 with a `next` for an answer the ask does not
     allow (§6.6); that one is an ordinary refusal of a request, stored and replayed like any other below 500.
   - A duplicate that arrives while the first request with the key is still running is 409 with a `next` (send the
     same request again shortly), and sees nothing the running request has written. The server holds a response back
     until its answer is stored, so a retry sent on receiving it finds the answer, never a running request.
+  - A 403 of what the caller may do (the refused grant of a new key, §3.3) is never stored and releases the key, so the
+    same request with the same key runs again.
   - A 5xx answer, or a request that panics, before the request's unit of work has committed is not stored and
     releases the key: the retry runs the request again (the CLI's retry on 502, 503 or 504 relies on this). A server
     that stops between starting a request and storing its answer leaves the key running until it is 24 hours old.
@@ -1318,7 +1344,7 @@ ref without being one, so they carry no tags of their own; `task_marks` covers t
 | PUT | `/actors/me/protocol-seen` | record that the calling actor has read protocol version N (§8.6) |
 | GET | `/healthz` | liveness, **unauthenticated** |
 | GET | `/readyz` | 200 when the DB is reachable and migrated, 503 otherwise. The binary's newest embedded migration is computed once when the store is opened, so a probe reads only the applied version (one reader statement, no writer, no goose provider) |
-| GET/POST | `/keys`, POST `/keys/{name}/revoke` | API keys (§3.3) |
+| GET/POST | `/keys`, POST `/keys/{name}/revoke` | API keys; a create takes the key's grant, `role`, `initiatives` or `tags`, `delegate` and `handle_prefix`, and every answer shows it (§3.3) |
 | GET | `/auth/login`, `/auth/oidc/callback`; GET `/auth/session`; POST `/auth/logout` | OIDC (§3.2); outside `/api/v1` |
 | GET | `/metrics` | Prometheus text. **Not yet served**: the route does not exist today and answers 401 without a credential or 404 with one, like any unknown path |
 
@@ -2344,7 +2370,8 @@ and any other failure is one stderr line and exit 1. `vh admin` with no subcomma
 refuses a database that is not migrated (one stderr line ending `→ vh admin migrate`, exit 1). A key name is
 1 to 64 characters of `a-z A-Z 0-9 . _ -`, starting with a letter or digit.
 
-- `vh admin keys create <name> [--expires 90d] [--owner <handle>]` makes a key and prints exactly one stdout line, with the
+- `vh admin keys create <name> [--expires 90d] [--owner <handle>] [--role <role>] [--initiative <slug>... | --tag <tag>...]
+  [--delegate] [--prefix <prefix>]` makes a key and prints exactly one stdout line, with the
   key as its last field and nowhere else: `ok key <name> created brd_…`, or `ok key <name> created exp
   <YYYY-MM-DD> brd_…` with `--expires`. The key is printed this once and never stored. `--expires` takes a
   positive count of days (`90d`) or hours (`12h`), at most 36500 days in either unit (`36500d`, `876000h`), and the flag may come before or
@@ -2354,15 +2381,19 @@ refuses a database that is not migrated (one stderr line ending `→ vh admin mi
   no existing operator exits 2 with one `vh: …` stderr line
   naming `--owner`, and stores nothing. A name that already exists
   exits 1 with the single stderr line `vh: key "<name>" already exists → vh admin keys list`, and
-  stores nothing.
+  stores nothing. `--role`, `--initiative`, `--tag`, `--delegate` and `--prefix` are the key's grant, with the defaults
+  and refusals of §3.3; an empty value is refused. A refused grant prints one `vh: …` stderr line and stores nothing:
+  exit 2 for one that cannot be, exit 4 for an initiative that is unknown or outside the owner's scope, and exit 1 for
+  one above what the owner has and for a prefix that is someone else's.
 - `vh admin keys list` prints one line per key, oldest first, and never the key:
   `<name> brd_<display prefix> <active|expired|revoked> created <YYYY-MM-DD>`, followed by ` exp <date>`,
-  ` used <date>` and ` revoked <date>` for the dates the key has. No keys prints nothing (exit 0).
+  ` used <date>` and ` revoked <date>` for the dates the key has, then ` role <role>` and, where the key has them,
+  ` initiatives <slug,…>` or ` tags <tag,…>`, ` delegate` and ` prefix <prefix>`. No keys prints nothing (exit 0).
 - `vh admin keys revoke <name>` sets `revoked_at` and prints `ok key <name> revoked`. Revoking a
   revoked key prints `ok key <name> already revoked` (exit 0) and keeps the first `revoked_at`. An unknown
   name exits 4 with `vh: key "<name>" not found → vh admin keys list`.
 - A malformed command line (missing or extra arguments, an unknown flag) exits 2 with the single stderr line
-  `usage: vh admin keys create <name> [--expires 90d] [--owner <handle>] | list | revoke <name>`. An invalid name,
+  `usage: vh admin keys create <name> [--expires 90d] [--owner <handle>] [--role <role>] [--initiative <slug>... | --tag <tag>...] [--delegate] [--prefix <prefix>] | list | revoke <name>`. An invalid name,
   `--expires` value or `--owner` handle exits 2 with one `vh: …` stderr line.
 
 `vh admin grants` manages the grants of people (§4.13). Like `vh admin keys` it opens `VH_DB_URL` directly, needs no server and
@@ -2424,7 +2455,7 @@ Exit codes:
 | 1 | error (server, network, unexpected) | the server cannot be reached, `VH_URL` is unset, the server refused the request (a bad slug or tag), a database or schema failure of `serve` or `admin` |
 | 2 | usage error (bad flags or arguments) | an unknown subcommand or flag, a missing or extra argument, an invalid `--limit` or `--expires` value, one usage line on stderr |
 | 3 | timed out waiting (`--poll`), the ask stays open | `vh ask <task> "<question>" --poll D` when the deadline D passes with the ask still open (it prints `A<n> still open → vh ask show A<n>`; the stop-mode `vh ask` never waits) |
-| 4 | not found (unknown ref) | `vh init show` of an unknown slug, `vh task show` of an unknown task, `vh admin keys revoke` of an unknown name, `vh admin grants` of an unknown initiative, grant or person (§8), `vh ask show`, `vh ask withdraw` and `vh answer` of an unknown `A<n>`, `vh note show` of an unknown `N<n>`, `vh ask`, `vh note` and `vh notes` on an unknown task or initiative |
+| 4 | not found (unknown ref) | `vh init show` of an unknown slug, `vh task show` of an unknown task, `vh admin keys revoke` of an unknown name, `vh admin keys create` of an unknown or uncovered initiative, `vh admin grants` of an unknown initiative, grant or person (§8), `vh ask show`, `vh ask withdraw` and `vh answer` of an unknown `A<n>`, `vh note show` of an unknown `N<n>`, `vh ask`, `vh note` and `vh notes` on an unknown task or initiative |
 | 5 | authentication failed (missing, revoked or expired key) | `VH_API_KEY` is unset, or the server answers 401 to the key |
 | 6 | state conflict (expired lease, task closed, dependency cycle) | `vh init close` of an initiative with open or done tasks and no `--force`, of a closed one, and `vh init reopen` of an open one; `vh task add` in a closed initiative and `vh task edit` of a closed task; `vh task done` while another actor holds a live lease and `--force` is not given (`→ wait for L<n> to end, or --force`) and `vh lease start` on a done task (`→ vh task reopen <ref> first`); `vh lease ack` of a lease that has not expired (live or ended); `vh ask` on a closed task and `vh answer` or `vh ask withdraw` of an ask that is not open; `vh admin grants` removing the last `admin` grant; the rest arrives with leases and the other task commands (a taken initiative slug is a plain error, exit 1) |
 | 7 | succeeded **with a conflict warning** (`vh start`, `vh lease start/renew`, `vh now --resources`): the action happened, live leases overlap | `vh lease start` and `vh lease renew` when a live lease of another holds a resource of the lease; `vh now --resources` and `vh now` when a conflict touches one of my live leases or a resource given; `vh start` arrives later |
@@ -2850,7 +2881,7 @@ vh note show <N…>
 vh note ls|list [<vh notes flags>]
 vh milestone <task> "<summary>"
 vh check <task> "<summary>" [--next 24h]
-vh admin keys create <name> [--expires 90d] [--owner <handle>] | list | revoke <name>   # direct DB, no HTTP
+vh admin keys create <name> [--expires 90d] [--owner <handle>] [--role <role>] [--initiative <slug>... | --tag <tag>...] [--delegate] [--prefix <prefix>] | list | revoke <name>   # direct DB, no HTTP
 vh admin grants add <handle> --role <role> (--all | --initiative <slug>... | --tag <tag>...) | list [<handle>] [--json] | remove <grant id> | revoke <handle>   # direct DB, no HTTP
 vh admin migrate | backup <dest>   # backup: not yet served (no such command today); migrate is served
 ```

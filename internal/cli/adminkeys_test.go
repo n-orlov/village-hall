@@ -42,7 +42,7 @@ func TestAdminKeysCreatePrintsTheKeyOnceAndListNeverDoes(t *testing.T) {
 	if code != ExitOK || errs != "" || strings.Contains(out, key) {
 		t.Fatalf("list: code=%d out=%q err=%q", code, out, errs)
 	}
-	want := "workstation brd_" + key[4:12] + " active created " + time.Now().UTC().Format(dateLayout) + "\n"
+	want := "workstation brd_" + key[4:12] + " active created " + time.Now().UTC().Format(dateLayout) + " role agent\n"
 	if out != want {
 		t.Fatalf("list output %q, want %q", out, want)
 	}
@@ -58,7 +58,7 @@ func TestAdminKeysCreateWithExpiryShowsItInCreateAndList(t *testing.T) {
 	if code, out, _ = runKeys(t, url, "create", "laptop", "--expires=12h"); code != ExitOK || !strings.Contains(out, " exp ") {
 		t.Fatalf("create after the name: code=%d out=%q", code, out)
 	}
-	if _, out, _ = runKeys(t, url, "list"); !strings.Contains(out, "ralphd") || !strings.Contains(out, " exp "+exp+"\n") {
+	if _, out, _ = runKeys(t, url, "list"); !strings.Contains(out, "ralphd") || !strings.Contains(out, " exp "+exp+" role agent\n") {
 		t.Fatalf("list output %q", out)
 	}
 }
@@ -152,6 +152,23 @@ func runKeysEnv(t *testing.T, url string, extra map[string]string, args ...strin
 	return code, errb.String()
 }
 
+// seedPerson inserts a person's row and gives them `admin` with scope `all`,
+// which an owner needs for a key.
+func seedPerson(t *testing.T, url, id, handle string) {
+	t.Helper()
+	seedActor(t, url, id, handle, "operator")
+	st, err := store.Open(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	d := st.Dialect()
+	if _, err := st.Writer().Exec(d.Rebind(d.Insert("grants", []string{"id", "actor_id", "role", "scope", "created_at", "created_by"})),
+		"G-"+id, id, "admin", "all", 1, "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // seedActor inserts an actors row of the kind.
 func seedActor(t *testing.T, url, id, handle, kind string) {
 	t.Helper()
@@ -198,8 +215,8 @@ func keyOwner(t *testing.T, url, name string) string {
 
 func TestAdminKeysCreateOwnerNamesTheOperatorWhoOwnsTheKey(t *testing.T) {
 	url := migrated(t)
-	seedActor(t, url, "OP1", "alice-op", "operator")
-	seedActor(t, url, "OP2", "bob-op", "operator")
+	seedPerson(t, url, "OP1", "alice-op")
+	seedPerson(t, url, "OP2", "bob-op")
 	for _, args := range [][]string{{"create", "a-key", "--owner", "alice-op"}, {"create", "--owner=bob-op", "b-key"}} {
 		if code, out, errs := runKeys(t, url, args...); code != ExitOK || errs != "" || !strings.HasPrefix(out, "ok key ") {
 			t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, errs)
@@ -304,7 +321,7 @@ func TestAdminKeysCreateWithAnAgentButNoOperatorLeavesTheOwnerNull(t *testing.T)
 
 func TestAdminKeysCreateRefusesAnOwnerThatIsNoOperatorAndChangesNothing(t *testing.T) {
 	url := migrated(t)
-	seedActor(t, url, "OP1", "operator", "operator")
+	seedPerson(t, url, "OP1", "operator")
 	seedActor(t, url, "AG1", "claude@laptop", "agent")
 	for _, owner := range []string{"nobody", "claude@laptop"} {
 		code, out, errs := runKeys(t, url, "create", "refused", "--owner", owner)

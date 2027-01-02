@@ -61,7 +61,7 @@ func (h hallDB) remove(id string) {
 // key makes a key of owner with the role given and the scope `follow`.
 func (h hallDB) key(name, owner, role string) {
 	h.t.Helper()
-	if _, _, err := (&auth.Keys{Store: h.st}).CreateOwned(context.Background(), name, "admin-cli", owner, 0); err != nil {
+	if _, _, err := (&auth.Keys{Store: h.st}).CreateOwned(context.Background(), name, "admin-cli", owner, 0, auth.KeyAsk{}); err != nil {
 		h.t.Fatal(err)
 	}
 	h.exec(`UPDATE api_keys SET role = '` + role + `' WHERE name = '` + name + `'`)

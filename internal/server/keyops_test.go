@@ -301,6 +301,7 @@ func TestASessionActsAsTheOperatorOnTheKeyOperations(t *testing.T) {
 	l := newLogin(t, &fakeIdentity{})
 	keys := &auth.Keys{Store: l.Sessions.Store}
 	h := NewHandler(ok, acceptKey, l, keys)
+	grantAdmin(t, l.Sessions.Store, "operator")
 	id, sess, err := l.Sessions.Create(context.Background(), "alice@example.com")
 	if err != nil {
 		t.Fatal(err)

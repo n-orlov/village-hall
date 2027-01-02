@@ -9,6 +9,8 @@ const key = (name: string, extra: Partial<Key> = {}): Key => ({
   status: 'active',
   created_at: '2026-01-01T00:00:00Z',
   created_by: 'oidc:op@example.test',
+  role: 'agent',
+  delegate: false,
   ...extra,
 });
 

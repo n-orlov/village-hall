@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/n-orlov/village-hall/internal/auth"
 )
 
 // ownedServer is a key server with an operator row, alice-op, and a second key,
@@ -14,7 +16,8 @@ func ownedServer(t *testing.T) (*keyServer, string) {
 	if _, err := s.st.Writer().Exec(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES ('OP1', 'alice-op', 'operator', 1, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	token, _, err := s.keys.CreateOwned(context.Background(), "owned", "admin-cli", "alice-op", 0)
+	grantAdmin(t, s.st, "alice-op")
+	token, _, err := s.keys.CreateOwned(context.Background(), "owned", "admin-cli", "alice-op", 0, auth.KeyAsk{})
 	if err != nil {
 		t.Fatal(err)
 	}

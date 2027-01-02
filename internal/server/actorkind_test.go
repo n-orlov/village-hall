@@ -57,6 +57,7 @@ func (s *kindServer) sessionWrite() { s.sessionWriteAs("alice@example.com") }
 func (s *kindServer) sessionWriteAs(email string) string {
 	s.t.Helper()
 	s.n++
+	grantAdmin(s.t, s.l.Sessions.Store, s.l.ActorFor(email))
 	id, sess, err := s.l.Sessions.Create(context.Background(), email)
 	if err != nil {
 		s.t.Fatal(err)

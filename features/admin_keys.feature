@@ -51,3 +51,25 @@ Feature: Bootstrapping API keys without a server
     When I run "vh admin keys revoke workstation"
     And I request GET "/readyz" with the remembered key
     Then the response status is 401
+
+  Scenario: without an admin a key takes only the default grant or --delegate
+    Given a new database for the board commands
+    When I run "vh admin migrate"
+    And I run "vh admin keys create early --role agent"
+    Then the exit code is 0
+    And the api_keys row "early" has no owner
+    When I run "vh admin keys create relay --delegate"
+    Then the exit code is 0
+    And the api_keys row "relay" has no owner
+    When I note every row of every table
+    And I run "vh admin keys create no --role viewer"
+    Then the exit code is 1
+    And stderr is exactly one line containing "a key without an owner takes only the default grant, or delegate"
+    When I run "vh admin keys create no --prefix team-"
+    Then the exit code is 1
+    When I run "vh admin keys create no --tag red --prefix team-"
+    Then the exit code is 1
+    And every row of every table is unchanged
+    When I run "vh admin keys list"
+    Then the list line of "early" ends with "role agent"
+    And the list line of "relay" ends with "role agent delegate"
