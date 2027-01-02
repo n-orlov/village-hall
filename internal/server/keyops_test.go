@@ -278,7 +278,7 @@ func authedWith(method, path, body string) *http.Request {
 
 func TestKeyOperationsRefuseARequestWithoutAPrincipal(t *testing.T) {
 	t.Parallel()
-	s := newKeyServer(t).managingKeys()
+	s := newKeyServer(t)
 	o := keyOps{keys: s.keys}
 	body := &CreateKeyJSONRequestBody{Name: "x"}
 	if r, err := o.CreateKey(context.Background(), CreateKeyRequestObject{Body: body}); err != nil || r.(problemResponse).status != 401 {

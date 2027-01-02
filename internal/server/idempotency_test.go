@@ -34,8 +34,18 @@ func newIdemWorld(t *testing.T, dbs databases) *idemWorld {
 	t.Helper()
 	s := newKeyServerOn(t, dbs.New(t), keyServerBuild)
 	token := rigKey(t, s.st, "other", auth.RoleOperator)
-	s.managingKeys()
 	return &idemWorld{keyServer: s, otherToken: token}
+}
+
+// newIdemWorldFor is newIdemWorld for the case of op in idemCases: "caller" is
+// an admin where the case manages keys, and an operator in every other one.
+func newIdemWorldFor(t *testing.T, dbs databases, op string) *idemWorld {
+	t.Helper()
+	w := newIdemWorld(t, dbs)
+	if strings.HasPrefix(op, "POST /api/v1/keys") {
+		w.managingKeys()
+	}
+	return w
 }
 
 // call sends a request as the principal that token names; keys are the values
@@ -294,6 +304,7 @@ func TestEveryWritingPostReplaysItsAnswerAndWritesOnce(t *testing.T) {
 	t.Parallel()
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		w := newIdemWorld(t, dbs)
+		w.managingKeys()
 		w.must("/api/v1/initiatives", `{"slug":"aa","title":"A"}`, "claude@host")
 		ops := make([]string, 0, len(idemCases))
 		for op := range idemCases {
@@ -336,6 +347,7 @@ func TestAReplayOfAKeyCreationReturnsTheSameKeyAndTheStoredRowHoldsNeitherKeyNor
 	t.Parallel()
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		w := newIdemWorld(t, dbs)
+		w.managingKeys()
 		keys := w.count("api_keys")
 		first := w.post("/api/v1/keys", `{"name":"laptop"}`, "claude@host", "make-laptop")
 		second := w.post("/api/v1/keys", `{"name":"laptop"}`, "claude@host", "make-laptop")
@@ -730,7 +742,7 @@ func TestEveryWritingPostWhoseAnswerCannotBeStoredWritesNothingAndItsRetryRunsOn
 				// the worlds are separate databases, so the cases run side by side
 				t.Run(op+"/"+string(fault), func(t *testing.T) {
 					t.Parallel()
-					w := newIdemWorld(t, dbs)
+					w := newIdemWorldFor(t, dbs, op)
 					w.must("/api/v1/initiatives", `{"slug":"aa","title":"A"}`, "claude@host")
 					c := idemCases[op]
 					path, body, actor := c.build(w)
@@ -825,6 +837,7 @@ func TestAKeyCreationWhoseAnswerCannotBeStoredLeavesNoKeyAndItsRetryReplaysTheOn
 	forEachLeg(t, func(t *testing.T, _ string, dbs databases) {
 		for _, fault := range []answerFault{silentFault, raisedFault} {
 			w := newIdemWorld(t, dbs)
+			w.managingKeys()
 			keys, events := w.count("api_keys"), w.count("events")
 			lift := failAnswers(t, w, fault)
 			notCarriedOut(t, string(fault)+" first send", w.post("/api/v1/keys", `{"name":"laptop"}`, "claude@host", "make-laptop"))

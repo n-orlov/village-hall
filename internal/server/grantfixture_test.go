@@ -33,11 +33,11 @@ func rigKey(t *testing.T, st *store.Store, name, role string) string {
 	return token
 }
 
-// managingKeys gives the server's rig keys the role `admin`, for a test that
-// manages keys through them.
+// managingKeys gives the key "caller" the role `admin`, for a test that manages
+// keys through it.
 func (s *keyServer) managingKeys() *keyServer {
 	s.t.Helper()
-	s.execKeys(`UPDATE api_keys SET role = 'admin' WHERE owner = 'ACT-` + rigOwner + `'`)
+	s.execKeys(`UPDATE api_keys SET role = 'admin' WHERE name = 'caller'`)
 	return s
 }
 

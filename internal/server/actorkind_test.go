@@ -26,14 +26,17 @@ func newKindServer(t *testing.T) *kindServer {
 	t.Helper()
 	l := newLogin(t, &fakeIdentity{})
 	keys := &auth.Keys{Store: l.Sessions.Store}
-	token := rigKey(t, l.Sessions.Store, "caller", auth.RoleAdmin)
 	h := NewHandler(ok, (&auth.Verifier{Store: l.Sessions.Store}).Verify, l, keys)
-	return &kindServer{t: t, l: l, h: h, token: token}
+	return &kindServer{t: t, l: l, h: h}
 }
 
-// keyWrite creates a key by API key, acting as handle.
+// keyWrite creates a key by the API key "caller", acting as handle. The first
+// one makes "caller", an admin's since keys are managed through it.
 func (s *kindServer) keyWrite(handle string) {
 	s.t.Helper()
+	if s.token == "" {
+		s.token = rigKey(s.t, s.l.Sessions.Store, "caller", auth.RoleAdmin)
+	}
 	s.n++
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(fmt.Sprintf(`{"name":"k%d"}`, s.n)))
 	r.Header.Set("Authorization", "Bearer "+s.token)
