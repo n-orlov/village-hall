@@ -9,15 +9,16 @@ import (
 )
 
 // ownedServer is a key server with an operator row, alice-op, and a second key,
-// "owned", that she owns.
+// "owned", of role admin, that she owns.
 func ownedServer(t *testing.T) (*keyServer, string) {
 	t.Helper()
-	s := newKeyServer(t).ownerless()
+	s := newKeyServer(t).ownerless().accessed()
 	if _, err := s.st.Writer().Exec(`INSERT INTO actors (id, handle, kind, first_seen_at, last_seen_at) VALUES ('OP1', 'alice-op', 'operator', 1, 1)`); err != nil {
 		t.Fatal(err)
 	}
 	grantAdmin(t, s.st, "alice-op")
-	token, _, err := s.keys.CreateOwned(context.Background(), "owned", "admin-cli", "alice-op", 0, auth.KeyAsk{})
+	role := auth.RoleAdmin
+	token, _, err := s.keys.CreateOwned(context.Background(), "owned", "admin-cli", "alice-op", 0, auth.KeyAsk{Role: &role})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,19 +57,22 @@ func TestAKeyWriteCarriesTheKeysOwnerAsItsOriginAndTheAgentTakesIt(t *testing.T)
 		t.Errorf("actor of an ownerless key = %v, want no origin", actor)
 	}
 	// A key made through the owned key is owned by alice-op, and says so on the
-	// 201 and in the list; one made through the ownerless key has no owner.
+	// 201 and in the list; the ownerless key makes none.
 	if made := call(owned, http.MethodPost, "/api/v1/keys", `{"name":"child"}`, "claude@host"); made["owner"] != "alice-op" {
 		t.Errorf("created = %v, want owner alice-op", made)
 	}
-	if made := call(s.token, http.MethodPost, "/api/v1/keys", `{"name":"orphan"}`, "codex@host"); made["owner"] != nil {
-		t.Errorf("created through an ownerless key = %v, want no owner", made)
+	if rec := s.send(http.MethodPost, "/api/v1/keys", `{"name":"orphan"}`, "codex@host"); rec.Code != http.StatusForbidden {
+		t.Errorf("create through an ownerless key = %d %s, want 403", rec.Code, rec.Body)
 	}
 	owners := map[string]any{}
-	for _, k := range call(s.token, http.MethodGet, "/api/v1/keys", "", "reader")["items"].([]any) {
+	for _, k := range call(owned, http.MethodGet, "/api/v1/keys", "", "reader")["items"].([]any) {
 		m := k.(map[string]any)
 		owners[m["name"].(string)] = m["owner"]
 	}
-	want := map[string]any{"caller": nil, "owned": "alice-op", "child": "alice-op", "orphan": nil}
+	want := map[string]any{"caller": nil, "owned": "alice-op", "child": "alice-op"}
+	if len(owners) != len(want) {
+		t.Errorf("listed = %v, want %v", owners, want)
+	}
 	for name, owner := range want {
 		if owners[name] != owner {
 			t.Errorf("listed owner of %s = %v, want %v (all: %v)", name, owners[name], owner, owners)

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/auth"
 )
 
@@ -14,9 +16,10 @@ func (p problemResponse) VisitListKeysResponse(w http.ResponseWriter) error  { r
 func (p problemResponse) VisitCreateKeyResponse(w http.ResponseWriter) error { return p.write(w) }
 func (p problemResponse) VisitRevokeKeyResponse(w http.ResponseWriter) error { return p.write(w) }
 
-// keyOps is the /api/v1/keys operations (SPEC 3.3). Any authenticated
-// principal may use them; what a new key carries is limited by its owner's
-// grants (auth.KeyAsk).
+// keyOps is the /api/v1/keys operations (SPEC 3.3). An admin, in a session or
+// with a key of role admin, manages every key; any other person manages the keys
+// they own; any other key only sees itself. What a new key carries is limited by
+// its owner's grants (auth.KeyAsk).
 type keyOps struct{ keys *auth.Keys }
 
 // ready answers 503 when the operations have no store behind them.
@@ -28,6 +31,45 @@ func (o keyOps) ready() (problemResponse, bool) {
 func caller(ctx context.Context) (auth.Identity, problemResponse, bool) {
 	who, ok := identityFrom(ctx)
 	return who, failure(http.StatusUnauthorized, "no principal"), ok
+}
+
+// keyRights is what one request may do with the keys.
+type keyRights struct {
+	// every is an admin's right to every key.
+	every bool
+	// person is the handle of a session's person, who otherwise manages the keys
+	// they own; empty for a request made with a key.
+	person string
+	// key is the name of the key the request was made with; empty for a session.
+	key string
+}
+
+// rightsOf is the rights of who, whose access ctx carries. A request that
+// carries no access is no admin's.
+func rightsOf(ctx context.Context, who auth.Identity) keyRights {
+	a, _ := access.From(ctx)
+	r := keyRights{every: a.AllRole() == access.Admin}
+	if name, keyed := strings.CutPrefix(who.Principal, "key:"); keyed {
+		r.key = name
+	} else {
+		r.person = strings.TrimSpace(who.Actor)
+	}
+	return r
+}
+
+// manages reports whether the subject may create and revoke any key at all: of
+// the keys only an admin one may.
+func (r keyRights) manages() bool { return r.every || r.person != "" }
+
+// covers reports whether k is among the keys the subject lists and revokes.
+func (r keyRights) covers(k auth.Key) bool {
+	return r.every || (r.person != "" && k.Owner == r.person)
+}
+
+// notManaging is the refusal of a key that does not manage keys.
+func notManaging() problemResponse {
+	return failure(http.StatusForbidden, "only a key with the role admin manages keys").
+		withNext("Do it from a signed-in session, or with a key whose role is admin.")
 }
 
 // apiKey is k as the API answers it at now. Role and delegate are always there,
@@ -69,12 +111,17 @@ func keyAsk(body KeyCreate) auth.KeyAsk {
 	return ask
 }
 
-// ListKeys lists every key, never the key itself.
+// ListKeys lists the keys the caller manages, and for a key that manages none
+// that key alone, never a key itself.
 func (o keyOps) ListKeys(ctx context.Context, _ ListKeysRequestObject) (ListKeysResponseObject, error) {
 	if r, off := o.ready(); off {
 		return r, nil
 	}
-	keys, err := o.keys.List(ctx)
+	who, r, ok := caller(ctx)
+	if !ok {
+		return r, nil
+	}
+	keys, err := o.listed(ctx, rightsOf(ctx, who))
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +131,16 @@ func (o keyOps) ListKeys(ctx context.Context, _ ListKeysRequestObject) (ListKeys
 		items[i] = apiKey(k, now)
 	}
 	return ListKeys200JSONResponse{Items: items}, nil
+}
+
+// listed is the keys that a subject with rights reads.
+func (o keyOps) listed(ctx context.Context, rights keyRights) ([]auth.Key, error) {
+	if !rights.manages() {
+		own, err := o.keys.Get(ctx, rights.key)
+		return []auth.Key{own}, err
+	}
+	keys, err := o.keys.List(ctx)
+	return slices.DeleteFunc(keys, func(k auth.Key) bool { return !rights.covers(k) }), err
 }
 
 // expiry reads the optional expires_in of a new key.
@@ -106,6 +163,9 @@ func (o keyOps) CreateKey(ctx context.Context, req CreateKeyRequestObject) (Crea
 	who, r, ok := caller(ctx)
 	if !ok {
 		return r, nil
+	}
+	if !rightsOf(ctx, who).manages() {
+		return notManaging(), nil
 	}
 	if req.Body == nil {
 		return failure(http.StatusBadRequest, "the request needs a JSON body with a name"), nil
@@ -161,7 +221,8 @@ func grantFailure(err error) (problemResponse, bool) {
 	return problemResponse{}, false
 }
 
-// RevokeKey revokes the named key; a key already revoked stays as it was.
+// RevokeKey revokes the named key; a key already revoked stays as it was. A key
+// the caller does not manage answers as one that does not exist.
 func (o keyOps) RevokeKey(ctx context.Context, req RevokeKeyRequestObject) (RevokeKeyResponseObject, error) {
 	if r, off := o.ready(); off {
 		return r, nil
@@ -170,7 +231,11 @@ func (o keyOps) RevokeKey(ctx context.Context, req RevokeKeyRequestObject) (Revo
 	if !ok {
 		return r, nil
 	}
-	k, _, err := o.keys.RevokeAs(ctx, who, strings.TrimSpace(req.Name))
+	rights := rightsOf(ctx, who)
+	if !rights.manages() {
+		return notManaging(), nil
+	}
+	k, err := o.revoke(ctx, who, rights, strings.TrimSpace(req.Name))
 	switch {
 	case errors.Is(err, auth.ErrKeyNotFound):
 		return failure(http.StatusNotFound, "there is no key called "+req.Name), nil
@@ -178,4 +243,18 @@ func (o keyOps) RevokeKey(ctx context.Context, req RevokeKeyRequestObject) (Revo
 		return nil, err
 	}
 	return RevokeKey200JSONResponse(apiKey(k, time.Now())), nil
+}
+
+// revoke revokes the key called name if rights covers it. The owner of a key
+// that has one never changes, so what is read here holds for the revocation.
+func (o keyOps) revoke(ctx context.Context, who auth.Identity, rights keyRights, name string) (auth.Key, error) {
+	k, err := o.keys.Get(ctx, name)
+	if err != nil {
+		return auth.Key{}, err
+	}
+	if !rights.covers(k) {
+		return auth.Key{}, auth.ErrKeyNotFound
+	}
+	k, _, err = o.keys.RevokeAs(ctx, who, name)
+	return k, err
 }

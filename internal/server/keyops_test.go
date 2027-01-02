@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/actors"
 	"github.com/n-orlov/village-hall/internal/asks"
 	"github.com/n-orlov/village-hall/internal/attention"
@@ -36,6 +38,16 @@ type keyServer struct {
 	st    *store.Store
 	// clock is the time the idempotency store reads; tests move it.
 	clock *testClock
+	// build makes h over, with the options added.
+	build func(...Option) http.Handler
+}
+
+// accessed has the server compute the access of each request, as `serve` does
+// and as the key operations need. It is not on by default, because the tests
+// that count the statements of a read count the read's alone.
+func (s *keyServer) accessed() *keyServer {
+	s.h = s.build(WithAccess(&access.Loader{Store: s.st}))
+	return s
 }
 
 // keyServerBuild is the build the key server reports, unless a test asks
@@ -69,11 +81,13 @@ func newKeyServerOver(t *testing.T, st *store.Store, b Build) *keyServer {
 	t.Helper()
 	keys, clock := &auth.Keys{Store: st}, newTestClock()
 	token := rigKey(t, st, "caller", auth.RoleOperator)
-	h := NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, WithInitiatives(&initiatives.Store{Store: st}),
-		WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithLeases(&leases.Store{Store: st}),
-		WithAsks(&asks.Store{Store: st}), WithNotes(&notes.Store{Store: st}), WithNotifications(&notify.Store{Store: st}), WithAttention(&attention.Store{Store: st}), WithTimeline(&timeline.Store{Store: st}, &leases.Store{Store: st}, &attention.Store{Store: st}), WithActors(&roster.Store{Store: st, Leases: &leases.Store{Store: st}, Asks: &asks.Store{Store: st}}), WithCursors(&cursors.Store{Store: st}),
-		WithMeta(b, &actors.Store{Store: st}), WithIdempotency(&idempotency.Store{Store: st, Now: clock.Now}))
-	return &keyServer{t: t, h: h, keys: keys, token: token, st: st, clock: clock}
+	build := func(extra ...Option) http.Handler {
+		return NewHandler(ok, (&auth.Verifier{Store: st}).Verify, nil, keys, append(extra, WithInitiatives(&initiatives.Store{Store: st}),
+			WithTasks(&tasks.Store{Store: st}, &leases.Store{Store: st}), WithEvents(&events.Store{Store: st}), WithLeases(&leases.Store{Store: st}),
+			WithAsks(&asks.Store{Store: st}), WithNotes(&notes.Store{Store: st}), WithNotifications(&notify.Store{Store: st}), WithAttention(&attention.Store{Store: st}), WithTimeline(&timeline.Store{Store: st}, &leases.Store{Store: st}, &attention.Store{Store: st}), WithActors(&roster.Store{Store: st, Leases: &leases.Store{Store: st}, Asks: &asks.Store{Store: st}}), WithCursors(&cursors.Store{Store: st}),
+			WithMeta(b, &actors.Store{Store: st}), WithIdempotency(&idempotency.Store{Store: st, Now: clock.Now}))...)
+	}
+	return &keyServer{t: t, h: build(), keys: keys, token: token, st: st, clock: clock, build: build}
 }
 
 func (s *keyServer) send(method, path, body, actor string) *httptest.ResponseRecorder {
@@ -287,7 +301,12 @@ func TestKeyOperationsRefuseARequestWithoutAPrincipal(t *testing.T) {
 	if r, err := o.RevokeKey(context.Background(), RevokeKeyRequestObject{Name: "caller"}); err != nil || r.(problemResponse).status != 401 {
 		t.Errorf("revoke without a principal = %v %v", r, err)
 	}
-	ctx := withIdentity(context.Background(), auth.Identity{Principal: "key:caller", Actor: "a"})
+	admin := access.Compute("pat", []access.Grant{{Role: access.Admin, Scope: access.ScopeAll}},
+		&access.Key{Role: access.Admin, Scope: access.ScopeFollow}, nil)
+	ctx := access.With(withIdentity(context.Background(), auth.Identity{Principal: "key:caller", Actor: "a"}), admin)
+	if r, err := o.ListKeys(context.Background(), ListKeysRequestObject{}); err != nil || r.(problemResponse).status != 401 {
+		t.Errorf("list without a principal = %v %v", r, err)
+	}
 	if r, err := o.CreateKey(ctx, CreateKeyRequestObject{}); err != nil || r.(problemResponse).status != 400 {
 		t.Errorf("create without a body = %v %v", r, err)
 	}
@@ -297,7 +316,7 @@ func TestASessionActsAsTheOperatorOnTheKeyOperations(t *testing.T) {
 	t.Parallel()
 	l := newLogin(t, &fakeIdentity{})
 	keys := &auth.Keys{Store: l.Sessions.Store}
-	h := NewHandler(ok, acceptKey, l, keys)
+	h := NewHandler(ok, acceptKey, l, keys, WithAccess(&access.Loader{Store: l.Sessions.Store}))
 	grantAdmin(t, l.Sessions.Store, "operator")
 	id, sess, err := l.Sessions.Create(context.Background(), "alice@example.com")
 	if err != nil {
@@ -320,6 +339,57 @@ func TestASessionActsAsTheOperatorOnTheKeyOperations(t *testing.T) {
 		`SELECT e.principal, a.handle, a.kind FROM events e JOIN actors a ON a.id = e.actor_id`).Scan(&principal, &handle, &kind)
 	if err != nil || principal != "oidc:alice@example.com" || handle != "operator" || kind != "operator" {
 		t.Errorf("event principal %q actor %q kind %q (%v)", principal, handle, kind, err)
+	}
+}
+
+// listedNames are the names in a key list.
+func listedNames(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	names := []string{}
+	for _, k := range decode(t, rec)["items"].([]any) {
+		names = append(names, k.(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+func TestAKeyThatIsNoAdminSeesOnlyItselfAndManagesNone(t *testing.T) {
+	t.Parallel()
+	s := newKeyServer(t).accessed()
+	rigKey(t, s.st, "other", auth.RoleAdmin)
+	if got := listedNames(t, s.send(http.MethodGet, "/api/v1/keys", "", "a")); !slices.Equal(got, []string{"caller"}) {
+		t.Errorf("listed = %v, want caller alone", got)
+	}
+	for path, body := range map[string]string{
+		"/api/v1/keys": `{"name":"child"}`, "/api/v1/keys/other/revoke": "",
+		"/api/v1/keys/caller/revoke": "", "/api/v1/keys/nobody/revoke": "",
+	} {
+		rec := s.send(http.MethodPost, path, body, "a")
+		if next, _ := decode(t, rec)["next"].(string); rec.Code != http.StatusForbidden || next == "" {
+			t.Errorf("POST %s = %d %s, want 403 with a next", path, rec.Code, rec.Body)
+		}
+	}
+	if ev := s.events(); len(ev) != 0 {
+		t.Errorf("a refusal left events %+v", ev)
+	}
+}
+
+func TestAPersonWhoIsNoAdminManagesOnlyTheirOwnKeys(t *testing.T) {
+	t.Parallel()
+	s := newViewerSession(t)
+	rigKey(t, s.st, "other", auth.RoleOperator)
+	if rec := s.send(http.MethodPost, "/api/v1/keys", `{"name":"mine"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", rec.Code, rec.Body)
+	}
+	if got := listedNames(t, s.send(http.MethodGet, "/api/v1/keys", "")); !slices.Equal(got, []string{"mine"}) {
+		t.Errorf("listed = %v, want mine alone", got)
+	}
+	theirs := s.send(http.MethodPost, "/api/v1/keys/other/revoke", "")
+	unknown := s.send(http.MethodPost, "/api/v1/keys/nobody/revoke", "")
+	if theirs.Code != http.StatusNotFound || theirs.Body.String() != strings.ReplaceAll(unknown.Body.String(), "nobody", "other") {
+		t.Errorf("another's key = %d %s, an unknown one %s", theirs.Code, theirs.Body, unknown.Body)
+	}
+	if rec := s.send(http.MethodPost, "/api/v1/keys/mine/revoke", ""); rec.Code != http.StatusOK {
+		t.Errorf("revoke of my own = %d %s", rec.Code, rec.Body)
 	}
 }
 

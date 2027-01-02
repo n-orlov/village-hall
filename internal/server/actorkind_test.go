@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/auth"
 )
 
@@ -26,7 +27,7 @@ func newKindServer(t *testing.T) *kindServer {
 	t.Helper()
 	l := newLogin(t, &fakeIdentity{})
 	keys := &auth.Keys{Store: l.Sessions.Store}
-	h := NewHandler(ok, (&auth.Verifier{Store: l.Sessions.Store}).Verify, l, keys)
+	h := NewHandler(ok, (&auth.Verifier{Store: l.Sessions.Store}).Verify, l, keys, WithAccess(&access.Loader{Store: l.Sessions.Store}))
 	return &kindServer{t: t, l: l, h: h}
 }
 

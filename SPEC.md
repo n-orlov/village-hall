@@ -63,7 +63,7 @@ themselves from what their environment exposes (§9).
 
 ### Non-goals (v1)
 
-- Roles, permissions, teams (§3). Any number of operators and agents (several operator actors may coexist, §3.1, and a key is owned by one, §3.3), yet no role differs from another: every authenticated principal can do everything, and nothing reads an owner or origin to allow or refuse a request.
+- Roles, permissions, teams (§3). Any number of operators and agents (several operator actors may coexist, §3.1, and a key is owned by one, §3.3), yet no role differs from another, except on the API keys (§3.3): on everything else every authenticated principal can do everything, and no owner or origin allows or refuses a request.
 - A task queue or automatic pickup (§17).
 - Replacing an external issue tracker. Tasks may link to external tickets; they do not mirror them.
 - Rich text editing, attachments, comments threads. Notes are text (Markdown rendered).
@@ -97,9 +97,9 @@ These names are fixed. Code, API, UI and skill text use exactly these words.
 ## 3. Authentication and rules of use
 
 **B10.** Every request except `GET /healthz` and the six public PWA files (§12.3) is authenticated, by a browser session (humans)
-or an API key (agents). v1 has **no roles or ACL**: any authenticated principal can do
-everything the API offers, including closing tasks and answering asks. Access control is a
-later addition (§17).
+or an API key (agents). Apart from managing API keys (§3.3), there are **no roles or ACL** yet: any authenticated
+principal can do everything else the API offers, including closing tasks and answering asks. The rest of access control is
+a later addition (§17).
 
 ### 3.1 Principal and actor
 
@@ -122,7 +122,7 @@ it (§3.3); a key without an owner (below) has no origin, so the write's origin 
 written on the event (`events.origin`, §4.6) and, for an agent, on the actor row (`actors.origin`,
 §4.1) as the owner of the key behind its latest write; a write through a key with no owner sets it
 back to null, so an agent's origin always matches its latest keyed write. It is a record of who is behind an agent, for
-the people reading the board: **no permission check uses it** (v1 has no ACL).
+the people reading the board: **no permission check uses it**.
 
 ### 3.2 Humans: OIDC
 
@@ -247,7 +247,7 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   - **Every start** of `vh serve`, after the first-start grants (§3.2), gives each key that has no owner, however it was
     made, the earliest admin as its owner.
   - The migration (00013) gave every key that existed the operator row as its owner, and left the owner
-    null on a database with no operator row. A request is not refused by its owner yet (B10); what a new key may carry is.
+    null on a database with no operator row. The owner limits what a new key may carry, and which keys a person manages.
 - **Grant of a key.** A key carries one grant (§4.13): a **role** (`viewer`, `agent`, `operator` or `admin`), a
   **scope** (**follow-me**, its owner's, or **narrowed** to initiatives or to tags), **`delegate`** and a **handle
   prefix**. `POST /api/v1/keys` takes them as `role`, `initiatives` (slugs) or `tags`, `delegate` and `handle_prefix`,
@@ -276,13 +276,21 @@ Generic OpenID Connect; the app is provider-neutral (any issuer with discovery).
   unreachable or not migrated, gets 503 and never a 2xx; a valid key without a `Board-Actor` header
   gets 400.
 - Management:
-  - **UI** (after SSO): Settings → API keys: create (name, optional expiry), list, revoke.
+  - **UI** (after SSO): Settings → API keys: create (name, optional expiry), list, revoke, of the keys the person manages.
   - **Bootstrap, no HTTP**: `vh admin keys create <name> [--expires 90d] [--owner <handle>]` with the grant flags above, `vh admin keys
     list`, `vh admin keys revoke <name>`, run inside the container against `VH_DB_URL`
     directly. This is how the first key is made, and the recovery path if SSO is broken. The
     commands are described in §8.
-  - API (any authenticated principal: who may manage keys is not limited yet, B10; all three are in `api/openapi.yaml`):
-    - `GET /api/v1/keys` answers 200 `{"items": [Key, ...]}`, every key oldest first (not paginated: keys are few).
+  - API (all three are in `api/openapi.yaml`). Who manages which keys, judged on the access of the request (§3.5):
+    - An **admin** manages every key: a person who holds an `admin` grant, in a session, and a key whose **effective**
+      role is `admin` (its own role and its owner's are both `admin`), which has its owner's rights here.
+    - **Any other person**, in a session, creates keys and lists and revokes the keys they own. Revoking any other key
+      answers **404** exactly as for a name that no key has. A person without a grant creates none (a refused grant,
+      403), and still lists and revokes their own.
+    - **Any other key** manages none: `GET /api/v1/keys` answers that key alone (so `vh whoami`, which reads it, works
+      with every key), and a creation or a revocation, its own included, is **403** with a `next`, and changes nothing.
+  - The operations:
+    - `GET /api/v1/keys` answers 200 `{"items": [Key, ...]}`, the caller's keys as above, oldest first (not paginated: keys are few).
     - `POST /api/v1/keys` takes `{"name": "...", "expires_in": "90d"}` and the grant above. `name` follows the CLI's rule and
       `expires_in` is optional, in the CLI's `--expires` form (a positive count of days `90d` or hours `12h`, at most
       36500 days in either unit, so up to `36500d` or `876000h`). It answers 201 with the Key plus `key`, the `brd_` key, which is returned by this response only and
@@ -328,8 +336,8 @@ The server records **who** did everything (§4.6), so misuse is visible after th
 For every authenticated request, of a key or of a session, the server computes what its subject may do, once, before the
 operation or a replayed answer (§4.12), from the grants as they are then (§4.13): a grant or a tag changed counts from the
 next request. The subject of a session is the person it acts as (§3.1). The computed access is carried with the request to
-the stores. No operation refuses or narrows anything by it yet (B10; the grant of a new key is judged on its owner's
-grants, §3.3); a request whose access the database cannot answer
+the stores. Only the key operations refuse or narrow anything by it yet (§3.3; the grant of a new key is judged on its
+owner's grants); a request whose access the database cannot answer
 gets **503**.
 
 - The roles are ordered `viewer` < `agent` < `operator` < `admin`, and are judged **per initiative**.
@@ -944,8 +952,7 @@ changes. `00021_access` adds `access` (§4.13).
 ### 4.13 Access data
 
 Migration `00021_access` (one file per dialect) adds what is stored about who may do what. The server reads the grants and
-the keys' columns to compute the access of each request (§3.5); no operation refuses or narrows anything by it yet (B10,
-§3). The grants of people also limit what a new key may carry (§3.3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
+the keys' columns to compute the access of each request (§3.5); only the key operations refuse or narrow anything by it yet (§3.3). The grants of people also limit what a new key may carry (§3.3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
 `vh admin grants` (§8); there is no HTTP operation for them.
 
 `grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
@@ -1261,7 +1268,7 @@ ref without being one, so they carry no tags of their own; `task_marks` covers t
   - A duplicate that arrives while the first request with the key is still running is 409 with a `next` (send the
     same request again shortly), and sees nothing the running request has written. The server holds a response back
     until its answer is stored, so a retry sent on receiving it finds the answer, never a running request.
-  - A 403 of what the caller may do (the refused grant of a new key, §3.3) is never stored and releases the key, so the
+  - A 403 of what the caller may do (the refused grant of a new key, or a key operation of a key that manages none, §3.3) is never stored and releases the key, so the
     same request with the same key runs again.
   - A 5xx answer, or a request that panics, before the request's unit of work has committed is not stored and
     releases the key: the retry runs the request again (the CLI's retry on 502, 503 or 504 relies on this). A server
@@ -3468,7 +3475,7 @@ and refreshes through `KeysStore.refresh` in the same way: the list changes in p
 once-shown new-key box and an open create form are untouched. Both reconnect and `reset` refetches come from the stream
 module, so a change made while the browser was offline shows once it is back online.
 
-**Settings → API keys** is the `#/settings/keys` view, linked from the navigation. It lists every key
+**Settings → API keys** is the `#/settings/keys` view, linked from the navigation. It lists the keys the person manages (§3.3: every key for an admin)
 from `GET /api/v1/keys` as one `<table>` that is a dense table from 768 px up and one card per key
 below it (the same rows, so the `key-row`, `key-status`, `new-key` and `new-key-value` test ids keep
 their meaning at every width; the table's columns are percentages of the table, so it fits the main column of a 768 px screen without scrolling the page sideways, and the header row is `display: none` below 768 px so no header button takes focus there). A row shows the name, the display prefix in monospace, the status as a

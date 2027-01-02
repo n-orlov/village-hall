@@ -243,6 +243,7 @@ func (h *harness) keyRowsHold(ctx context.Context, want int) error {
 
 func registerKeyOriginSteps(sc *godog.ScenarioContext, h *harness) {
 	st := &keyOriginState{keys: map[string]string{}}
+	registerKeyManagementSteps(sc, h, st)
 	sc.Step(`^a Phase 4 database at schema version 11 holding one agent, one API key and a keyed event but no operator$`, h.seedNoOperator)
 	sc.Step(`^the operators "([^"]*)" exist$`, h.operatorsExist)
 	sc.Step(`^the agent "([^"]*)" exists$`, h.agentExists)

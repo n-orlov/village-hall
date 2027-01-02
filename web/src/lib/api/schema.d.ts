@@ -133,13 +133,13 @@ export interface paths {
         };
         /**
          * List the API keys
-         * @description Every key, oldest first. A key is described by its name and display prefix only: the key itself is shown once, by the response that created it, and is stored nowhere.
+         * @description The keys the caller manages, oldest first: every key for an admin (a session, or a key whose effective role is `admin`), the keys they own for any other session, and for any other key that key alone. A key is described by its name and display prefix only: the key itself is shown once, by the response that created it, and is stored nowhere.
          */
         get: operations["listKeys"];
         put?: never;
         /**
          * Create an API key
-         * @description Makes a key called `name`, with an optional expiry, and returns the key in `key` exactly once. Appends a `key_created` event that records the caller's principal and `Board-Actor` handle in separate columns.
+         * @description Makes a key called `name`, with an optional expiry, and returns the key in `key` exactly once. Appends a `key_created` event that records the caller's principal and `Board-Actor` handle in separate columns. A session may always ask; of the keys only one whose effective role is `admin`, and any other gets 403. The new key is owned by the session's person, or by the owner of the key that made it.
          *     `role`, `initiatives` or `tags`, `delegate` and `handle_prefix` are the key's grant. Left out, the key gets the lower of `agent` and its owner's highest role, follows its owner's scope, is no delegate and has no handle prefix. A refused grant writes nothing: 400 for one that cannot be (an unknown role, `initiatives` together with `tags`, an empty list, `admin` with a narrowed scope, a narrowed key without a prefix, a prefix that starts no valid handle), 403 for one above what the owner has (a role above the owner's highest, which is none without a grant; a tag outside the owner's scope; `delegate` for an owner who is operator nowhere; anything but the default grant or `delegate` for a key without an owner), 404 for an initiative that does not exist or is outside the owner's scope, and 409 for a prefix that a person's handle starts with or that overlaps the prefix of an active key of another owner.
          */
         post: operations["createKey"];
@@ -160,7 +160,7 @@ export interface paths {
         put?: never;
         /**
          * Revoke an API key
-         * @description Sets `revoked_at`, so the key gets 401 from its next request on. Revoking a revoked key changes nothing and answers 200 with the first revocation time. A revocation that happens appends a `key_revoked` event.
+         * @description Sets `revoked_at`, so the key gets 401 from its next request on. Revoking a revoked key changes nothing and answers 200 with the first revocation time. A revocation that happens appends a `key_revoked` event. An admin (a session, or a key whose effective role is `admin`) revokes any key; another session only the keys its person owns, and any other name answers 404 as one that no key has. A key whose effective role is not `admin` gets 403.
          */
         post: operations["revokeKey"];
         delete?: never;
@@ -2874,6 +2874,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotPermitted"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["Unprocessable"];

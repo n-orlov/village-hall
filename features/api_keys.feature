@@ -1,6 +1,6 @@
 Feature: API keys over HTTP
-  Any authenticated principal can create, list and revoke API keys through
-  /api/v1/keys. A key is returned once, by the response that creates it, and is
+  A key of role admin creates, lists and revokes API keys through /api/v1/keys
+  (access_key_management.feature has who may). A key is returned once, by the response that creates it, and is
   stored nowhere: the database keeps its SHA-256 hash and a display prefix. A
   key expires at its expires_at, and the event of a creation records who
   authenticated (the principal) and who acted (the Board-Actor handle) in
