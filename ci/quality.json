@@ -154,6 +154,7 @@
                 "ui.go"
             ],
             "internal/cli": [
+                "admingrants.go",
                 "adminkeys.go",
                 "args.go",
                 "askoptions.go",
@@ -225,6 +226,9 @@
                 "write.go"
             ],
             "internal/auth": [
+                "audit.go",
+                "doc.go",
+                "grantadmin.go",
                 "grants.go",
                 "keys.go",
                 "session.go",
@@ -280,6 +284,7 @@
             },
             "internal/cli": {
                 "core": [
+                    "admingrants.go",
                     "adminkeys.go",
                     "args.go",
                     "askoptions.go",
