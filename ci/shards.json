@@ -27,25 +27,39 @@
       "id": "go-03",
       "kind": "go",
       "class": "light",
-      "seconds": 219.4,
+      "seconds": 240,
       "members": [
-        "./api",
-        "./ci/allureverify",
         "./ci/cause",
-        "./ci/covgate",
         "./ci/crapgate",
-        "./ci/imagecheck",
-        "./ci/installcheck",
         "./ci/junit2allure",
         "./ci/junitflaky",
-        "./ci/legcompare",
         "./ci/mutationgate",
         "./ci/perf",
-        "./ci/perf/judge",
-        "./ci/pkgtime",
         "./ci/qualitycheck",
         "./ci/shardmerge",
         "./ci/shardplan",
+        "./internal/access",
+        "./internal/checkin",
+        "./internal/cli",
+        "./internal/events",
+        "./internal/notify",
+        "./internal/timeline"
+      ]
+    },
+    {
+      "id": "go-04",
+      "kind": "go",
+      "class": "light",
+      "seconds": 39.4,
+      "members": [
+        "./api",
+        "./ci/allureverify",
+        "./ci/covgate",
+        "./ci/imagecheck",
+        "./ci/installcheck",
+        "./ci/legcompare",
+        "./ci/perf/judge",
+        "./ci/pkgtime",
         "./ci/testinventory",
         "./cmd/fake-oidc",
         "./cmd/vh",
@@ -54,16 +68,12 @@
         "./internal/attention",
         "./internal/audit",
         "./internal/auth",
-        "./internal/checkin",
-        "./internal/cli",
         "./internal/cursors",
         "./internal/domain",
         "./internal/envvar",
-        "./internal/events",
         "./internal/idempotency",
         "./internal/initiatives",
         "./internal/notes",
-        "./internal/notify",
         "./internal/oidc",
         "./internal/oidc/oidctest",
         "./internal/roster",
@@ -71,12 +81,11 @@
         "./internal/swaggerui",
         "./internal/sweep",
         "./internal/testport",
-        "./internal/timeline",
         "./internal/update"
       ]
     },
     {
-      "id": "go-04",
+      "id": "go-05",
       "kind": "go",
       "class": "docker",
       "seconds": 240,
@@ -91,7 +100,7 @@
       ]
     },
     {
-      "id": "go-05",
+      "id": "go-06",
       "kind": "go",
       "class": "docker",
       "seconds": 240,
@@ -108,7 +117,7 @@
       ]
     },
     {
-      "id": "go-06",
+      "id": "go-07",
       "kind": "go",
       "class": "docker",
       "seconds": 240,
@@ -130,7 +139,7 @@
       ]
     },
     {
-      "id": "go-07",
+      "id": "go-08",
       "kind": "go",
       "class": "docker",
       "seconds": 122.7,
@@ -140,7 +149,7 @@
       "rest": true
     },
     {
-      "id": "go-08",
+      "id": "go-09",
       "kind": "go",
       "class": "docker",
       "seconds": 240,
@@ -172,7 +181,7 @@
       ]
     },
     {
-      "id": "go-09",
+      "id": "go-10",
       "kind": "go",
       "class": "docker",
       "seconds": 79,
@@ -182,7 +191,7 @@
       "rest": true
     },
     {
-      "id": "go-10",
+      "id": "go-11",
       "kind": "go",
       "class": "docker",
       "seconds": 237.8,
@@ -192,7 +201,7 @@
       ]
     },
     {
-      "id": "go-11",
+      "id": "go-12",
       "kind": "go",
       "class": "docker",
       "seconds": 67.8,

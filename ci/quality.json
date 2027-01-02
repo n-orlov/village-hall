@@ -63,7 +63,8 @@
             "internal/update",
             "internal/auth",
             "internal/actors",
-            "internal/testport"
+            "internal/testport",
+            "internal/access"
         ],
         "lanes": {
             "base": [
@@ -97,7 +98,8 @@
                 "internal/update",
                 "internal/auth",
                 "internal/actors",
-                "internal/testport"
+                "internal/testport",
+                "internal/access"
             ],
             "server-ops": [
                 "internal/server#ops"

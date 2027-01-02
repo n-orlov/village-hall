@@ -300,6 +300,29 @@ Conventions are carried by the agent protocol (`vh help agent`, §8.6), not enfo
 
 The server records **who** did everything (§4.6), so misuse is visible after the fact.
 
+### 3.5 Access of a request
+
+For every authenticated request, of a key or of a session, the server computes what its subject may do, once, before the
+operation or a replayed answer (§4.12), from the grants as they are then (§4.13): a grant or a tag changed counts from the
+next request. The subject of a session is the person it acts as (§3.1). The computed access is carried with the request to
+the stores. No operation refuses or narrows anything by it yet (B10); a request whose access the database cannot answer
+gets **503**.
+
+- The roles are ordered `viewer` < `agent` < `operator` < `admin`, and are judged **per initiative**.
+- A scope **covers** an initiative when it is `all`, lists it, or is a set of tags of which the initiative carries at least
+  one, now or later. A task's tags cover nothing.
+- A **person's** role in an initiative is the highest role of the grants of theirs that cover it; none when no grant does.
+- A **key's** role there is the lower of its own role and its owner's role there, and none when either does not cover it: a
+  `follow` key covers what its owner does, a narrowed one its listed initiatives or those carrying its tags. A key without
+  an owner has no role anywhere.
+- A subject has **full access** when its scope is `all`: a person with a grant of scope `all`, or a `follow` key whose
+  owner has one. Every other subject is **limited**.
+- What belongs to no initiative is judged by the role under scope `all`: for a person the highest of their grants of scope
+  `all`, for a key the lower of that and its own. A limited subject has none there.
+- The access also says whether the subject is a key with `delegate`, the handle prefix of a key, who the person behind it
+  is (the person, or the key's owner) and that person's own role in each initiative.
+- A read for a subject with full access carries no condition for its access.
+
 ---
 
 ## 4. Data model
@@ -895,9 +918,10 @@ changes. `00021_access` adds `access` (§4.13).
 
 ### 4.13 Access data
 
-Migration `00021_access` (one file per dialect) adds what is stored about who may do what. Nothing reads it to allow or
-refuse a request (B10, §3). The grants of people are read to choose the owner of a key (§3.3), and changed by the first start (§3.2)
-and by `vh admin grants` (§8); there is no HTTP operation for them.
+Migration `00021_access` (one file per dialect) adds what is stored about who may do what. The server reads the grants and
+the keys' columns to compute the access of each request (§3.5); no operation refuses or narrows anything by it yet (B10,
+§3). The grants of people are also read to choose the owner of a key (§3.3), and changed by the first start (§3.2) and by
+`vh admin grants` (§8); there is no HTTP operation for them.
 
 `grants` holds the grants of people; a person is an `operator` actor row (§4.1), and may hold several grants.
 

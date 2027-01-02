@@ -103,6 +103,10 @@
       "minutes": 1.8,
       "basis": "covered run 6 s + gremlins 1.7 min"
     },
+    "internal/access": {
+      "minutes": 1.8,
+      "basis": "not in #53: estimated as internal/auth, a package of about the same size with the same kind of tests"
+    },
     "internal/actors": {
       "minutes": 0.2,
       "basis": "covered run 3 s + gremlins 0.2 min"

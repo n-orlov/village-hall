@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/audit"
 	"github.com/n-orlov/village-hall/internal/auth"
 )
@@ -135,6 +136,39 @@ func authenticated(next http.Handler, verify KeyVerifier, login *Login) http.Han
 		}
 		serveBrowser(next, login, w, r)
 	})
+}
+
+// withAccess computes the access of the request's subject (SPEC 3.5), a key or
+// the person of a session, once, before anything runs for the request, and
+// carries it in the request's context (access.From). A request with no subject,
+// which is a public one or a sign-in's, carries none, and so does every request
+// when l is nil. A request whose access cannot be read gets 503.
+func withAccess(next http.Handler, l *access.Loader) http.Handler {
+	if l == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who, ok := identityFrom(r.Context())
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+		a, err := subjectAccess(r.Context(), l, who)
+		if err != nil {
+			writeProblem(w, http.StatusServiceUnavailable, "the access could not be checked")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(access.With(r.Context(), a)))
+	})
+}
+
+// subjectAccess is the access of the key who authenticated with, or else of the
+// person their session acts as.
+func subjectAccess(ctx context.Context, l *access.Loader, who auth.Identity) (access.Access, error) {
+	if name, ok := strings.CutPrefix(who.Principal, "key:"); ok {
+		return l.Key(ctx, name)
+	}
+	return l.Person(ctx, who.Actor)
 }
 
 // serveKeyed serves r when key is valid and the request names its actor.

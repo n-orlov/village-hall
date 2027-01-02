@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/n-orlov/village-hall/internal/access"
 	"github.com/n-orlov/village-hall/internal/actors"
 	"github.com/n-orlov/village-hall/internal/asks"
 	"github.com/n-orlov/village-hall/internal/attention"
@@ -84,6 +85,8 @@ func newHandler(ready Readiness, verify KeyVerifier, login *Login, keys *auth.Ke
 	if ops.hub != nil {
 		h = wakeFeedAfterWrites(h, ops.hub.feed)
 	}
+	// The access is read first, so that a replayed answer has it too.
+	h = withAccess(h, ops.access)
 	return logged(withProblemNext(authenticated(h, verify, login)), ops.logger), ops
 }
 
@@ -107,6 +110,12 @@ type Option func(*operations)
 // WithUI serves the app from ui instead of the embedded build.
 func WithUI(ui fs.FS) Option {
 	return func(o *operations) { o.ui = ui }
+}
+
+// WithAccess computes the access of every authenticated request from l and
+// carries it to the stores; without it a request carries none.
+func WithAccess(l *access.Loader) Option {
+	return func(o *operations) { o.access = l }
 }
 
 // WithInitiatives serves /api/v1/initiatives from st.
