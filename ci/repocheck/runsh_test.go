@@ -43,10 +43,14 @@ func runShRun(t *testing.T, env []string, command ...string) []string {
 	cmd := exec.Command("sh", filepath.Join(root, "ci", "run.sh"))
 	cmd.Args = append(cmd.Args, command...)
 	cmd.Dir = root
-	cmd.Env = append([]string{
-		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"STUB_RUN_LOG=" + log,
-	}, env...)
+	path := dir + string(os.PathListSeparator) + os.Getenv("PATH")
+	for _, kv := range env {
+		// STUB_PATH_FIRST=<dir> puts a test's own stubs ahead of the rest.
+		if first, ok := strings.CutPrefix(kv, "STUB_PATH_FIRST="); ok {
+			path = first + string(os.PathListSeparator) + path
+		}
+	}
+	cmd.Env = append([]string{"PATH=" + path, "STUB_RUN_LOG=" + log}, env...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("ci/run.sh failed: %v\n%s", err, out)
 	}
@@ -329,6 +333,46 @@ func TestRunShMountsTheDockerSocketForTheSiblingMatrix(t *testing.T) {
 	}
 	if tail[len(tail)-1] != "true" {
 		t.Errorf("the caller's command must come last: %q", tail)
+	}
+}
+
+// statStub stands in for `stat`: it reports group 4242 for a file, or for a link
+// it was told to follow, and group 1111 for a symbolic link itself. A test cannot
+// give a link and its target different real groups without a second group of its
+// own.
+const statStub = `#!/bin/sh
+follow=
+for a in "$@"; do
+    case "$a" in -L*) follow=1 ;; esac
+    path=$a
+done
+if [ -h "$path" ] && [ -z "$follow" ]; then echo 1111; else echo 4242; fi
+`
+
+// TestRunShJoinsTheGroupOfTheSocketASymlinkPointsTo: /var/run/docker.sock may be
+// a symbolic link (a docker proxy's socket), whose own group cannot open the
+// socket; the sibling joins the group of the link's target.
+func TestRunShJoinsTheGroupOfTheSocketASymlinkPointsTo(t *testing.T) {
+	sock := listenOnSocket(t)
+	link := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "stat"), []byte(statStub), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
+	for name, path := range map[string]string{"symlink": link, "plain socket": sock} {
+		t.Run(name, func(t *testing.T) {
+			argv := runShRun(t, []string{
+				"RALPHD_HOST_WORKSPACE=/host/ws",
+				"BOARD_CI_DOCKER_SOCK=" + path,
+				"STUB_PATH_FIRST=" + bin,
+			}, "true")
+			if got := argAfter(argv, "--group-add", ""); got != "4242" {
+				t.Errorf("--group-add = %q, want 4242, the group of the socket: %q", got, argv)
+			}
+		})
 	}
 }
 

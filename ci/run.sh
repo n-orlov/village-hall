@@ -77,7 +77,9 @@ set -- "$@" docker run --rm \
 
 # The docker socket (the Postgres leg of the feature matrix): the sibling mounts
 # the host daemon's socket, joins the socket's group so the non-root uid can use
-# it, and resolves host.docker.internal to the docker host. Containers the
+# it (the group of the link's target when the path is a symbolic link, since a
+# link has a group of its own that grants nothing), and resolves
+# host.docker.internal to the docker host. Containers the
 # features harness starts through testcontainers are siblings of this one, on
 # the host daemon; their published ports are on the host, so the harness reaches
 # them at host.docker.internal (BOARD_CI_DOCKER_HOST) and labels them as
@@ -90,7 +92,7 @@ sock=${BOARD_CI_DOCKER_SOCK:-/var/run/docker.sock}
 # directory under the sibling's /tmp.
 extra_env="GOMODCACHE=/tmp/gomod npm_config_cache=/tmp/npm-cache GOLANGCI_LINT_CACHE=/tmp/golangci"
 if [ -S "$sock" ]; then
-    sock_gid=$(stat -c %g "$sock" 2>/dev/null || stat -f %g "$sock")
+    sock_gid=$(stat -L -c %g "$sock" 2>/dev/null || stat -L -f %g "$sock")
     set -- "$@" \
         --mount "type=bind,src=$sock,dst=/var/run/docker.sock" \
         --group-add "$sock_gid" \

@@ -695,8 +695,9 @@ the image above, on the host docker daemon:
   `ci/image-name.sh toolchain`, "Image names on a node") and the volume names;
 - when the docker socket exists (`/var/run/docker.sock`, or
   `BOARD_CI_DOCKER_SOCK`) it is bind-mounted into the sibling, the sibling joins
-  the socket's group so its non-root uid can use it, and `host.docker.internal`
-  resolves to the docker host. See the next section.
+  the socket's group so its non-root uid can use it (when the path is a symbolic
+  link, the group of the link's target), and `host.docker.internal` resolves to
+  the docker host. See the next section.
 
 `ci/repocheck/runsh_test.go` runs the script against a stub `docker` and checks
 that argv.
