@@ -2001,7 +2001,9 @@ pipeline {
             stage('Quality') {
               catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
                 env.QUALITY_RESULT = 'failing'
-                runUnit([name: 'Quality', minutes: 30, cpus: 4, label: poolLabel(), needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },
+                // Last of the phase, so every build waits out its whole run: 9 minutes on a
+                // phone, 3 on an amd64 node.
+                runUnit([name: 'Quality', minutes: 30, cpus: 4, label: amd64Label(), needs: stashedUnits['Web UI'] ? ['web-dist'] : [], prepare: { unstashResults(mapped) },
                          body: {
                            if (env.CI_NIGHTLY == 'true') {
                              // Nightly only (concurrent builds share the volume): fresh govulncheck

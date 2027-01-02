@@ -1089,7 +1089,7 @@ variables with defaults:
 | setting | default | what it names |
 | --- | --- | --- |
 | `BOARD_CI_POOL_LABEL` | `village-hall-test && docker` | the pool |
-| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | the units that ask for no other label (the Stryker unit, Mutation plan and Mutation gate), a shard with a pinned member and the amd64 toolchain publish |
+| `BOARD_CI_AMD64_LABEL` | `(<pool label>) && amd64` | Quality (the last unit of Core, about 3 minutes there and 9 on a phone), the units that ask for no other label (the Stryker unit, Mutation plan and Mutation gate), a shard with a pinned member and the amd64 toolchain publish |
 | `BOARD_CI_ARM64_LABEL` | `(<pool label>) && arm64` | the arm64 toolchain publish, and with the docker label Perf |
 | `BOARD_CI_DOCKER_LABEL` | `(<pool label>) && (mem-8g \|\| mem-12g \|\| mem-16g \|\| mem-32g \|\| mem-64g)` | a shard of the `docker` class and the Image build and Two builds lanes, and with the arm64 label Perf (`(<arm64 label>) && (<docker label>)`, `perfLabel()`): the pool's nodes of 8 GB or more |
 

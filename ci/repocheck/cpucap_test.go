@@ -33,6 +33,22 @@ const (
 	agentExecutors = 4
 )
 
+// qualityNodeProblems checks that Quality, which every build waits for after the
+// map, asks for an amd64 node: on a phone it takes three times as long.
+func qualityNodeProblems(jf string) []string {
+	if !strings.Contains(jf, "runUnit([name: 'Quality', minutes: 30, cpus: 4, label: amd64Label(),") {
+		return []string{"the Quality unit does not ask for amd64Label()"}
+	}
+	return nil
+}
+
+func TestQualityRunsOnAnAMD64Node(t *testing.T) {
+	jf := readRepoFile(t, "Jenkinsfile")
+	expectProblems(t, jf, qualityNodeProblems, map[string]string{
+		"a Quality on any node": replaceOnce(t, jf, "name: 'Quality', minutes: 30, cpus: 4, label: amd64Label(),", "name: 'Quality', minutes: 30, cpus: 4, label: poolLabel(),"),
+	})
+}
+
 // cpuCapProblems checks that every Core unit and Quality carries a cap, that the
 // attempt exports it, and that the largest four caps fit the agent's threads.
 func cpuCapProblems(jf string) []string {

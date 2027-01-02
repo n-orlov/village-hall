@@ -4925,7 +4925,8 @@ clean workspace), with every test stage a parallel **unit** that takes its node 
 label in a `node()`), run in
 two phases, Core and then Perf. Labels are settings with
 defaults: `BOARD_CI_POOL_LABEL` (`village-hall-test && docker`) is the pool, `BOARD_CI_AMD64_LABEL` and
-`BOARD_CI_ARM64_LABEL` its amd64 and arm64 nodes, and `BOARD_CI_DOCKER_LABEL` its nodes of 8 GB or more. A unit that runs
+`BOARD_CI_ARM64_LABEL` its amd64 and arm64 nodes, and `BOARD_CI_DOCKER_LABEL` its nodes of 8 GB or more. Quality, the last
+unit of Core, runs on an amd64 node. A unit that runs
 binaries built with `-race` first probes its node (`ci/race-probe.sh`) and is given to another node at once when the
 kernel there cannot run the race detector. A push build has an
 outer limit of 3 hours and an extended one (the nightly timer, `EXTENDED`, `MUTATION` or
